@@ -25,7 +25,6 @@ struct MindNode {
     int branch = 0;                                      // the root's child it is in
     MindShape shape = kMindPlain;
     bool left = false;                                   // on the root's left
-    Label label;
     double width = 0.0, height = 0.0;
     double bulgeX = 0.0, bulgeY = 0.0;                   // a cloud's bumps out of its text box
     double band = 0.0, centre = 0.0, shift = 0.0;        // its subtree's height, its centre and its children's top in it
@@ -164,12 +163,12 @@ bool ReadMindmap(Cursor cursor, std::vector<MindNode>& nodes, SvgHost& host) {
     return !nodes.empty();
 }
 
-// Stacks the subtrees of `kids` down from 0: their height, and the middle between the first and
-// the last one's node, where their parent goes.
-void MindStack(const std::vector<MindNode>& nodes, const std::vector<int>& kids, double gap, double& height, double& middle) {
+// Stacks the subtrees of the `count` nodes at `kids` down from 0: their height, and the middle
+// between the first and the last one's node, where their parent goes.
+void MindStack(const std::vector<MindNode>& nodes, const int* kids, size_t count, double gap, double& height, double& middle) {
     height = 0.0;
     double first = 0.0, last = 0.0;
-    for (size_t k = 0; k < kids.size(); k++) {
+    for (size_t k = 0; k < count; k++) {
         const MindNode& kid = nodes[static_cast<size_t>(kids[k])];
         if (k > 0) height += gap;
         last = height + kid.centre;
@@ -186,10 +185,13 @@ bool DrawMindmap(Canvas& canvas, Cursor cursor, double& width, double& height) {
     const Palette& pal = canvas.palette;
 
     // Sizes.
-    for (MindNode& n : nodes) {
-        if (!SetLabel(n.text, n.depth == 0 ? kMindRootSize : kFontSize, host, n.label)) return false;
-        WrapLabel(n.label, kMindWrap, host);
-        const double tw = n.label.width, th = std::max(n.label.height, LineHeight(n.label.size));
+    std::vector<Label> labels(nodes.size());
+    for (size_t index = 0; index < nodes.size(); index++) {
+        MindNode& n = nodes[index];
+        Label& label = labels[index];
+        if (!SetLabel(n.text, n.depth == 0 ? kMindRootSize : kFontSize, host, label)) return false;
+        WrapLabel(label, kMindWrap, host);
+        const double tw = label.width, th = std::max(label.height, LineHeight(label.size));
         switch (n.shape) {
         case kMindCircle:
             n.width = n.height = Sqrt(tw * tw + th * th) + 16.0;
@@ -234,7 +236,7 @@ bool DrawMindmap(Canvas& canvas, Cursor cursor, double& width, double& height) {
         MindNode& n = nodes[index];
         children(n);
         double stack = 0.0, middle = n.height / 2.0;
-        if (!kids.empty()) MindStack(nodes, kids, kMindGap, stack, middle);
+        if (!kids.empty()) MindStack(nodes, kids.data(), kids.size(), kMindGap, stack, middle);
         const double top = std::min(0.0, middle - n.height / 2.0), bottom = std::max(stack, middle + n.height / 2.0);
         n.band = bottom - top;
         n.centre = middle - top;
@@ -262,16 +264,17 @@ bool DrawMindmap(Canvas& canvas, Cursor cursor, double& width, double& height) {
         }
     }
     for (size_t k = split; k < count; k++) nodes[static_cast<size_t>(kids[k])].left = true;
-    std::vector<int> side;
+    // The left side goes up from the last branch: its branches reversed in place.
+    for (size_t a = split, b = count; a + 1 < b; a++, b--) std::swap(kids[a], kids[b - 1]);
     for (int pass = 0; pass < 2; pass++) {
-        if (pass == 0) side.assign(kids.begin(), kids.begin() + static_cast<std::ptrdiff_t>(split));
-        else side.assign(kids.rbegin(), kids.rend() - static_cast<std::ptrdiff_t>(split));
+        const size_t from = pass == 0 ? 0 : split, to = pass == 0 ? split : count;
         double stack, middle;
-        MindStack(nodes, side, kMindBranchGap, stack, middle);
+        MindStack(nodes, kids.data() + from, to - from, kMindBranchGap, stack, middle);
         double top = -middle;
-        for (int kid : side) {
-            nodes[static_cast<size_t>(kid)].top = top;
-            top += nodes[static_cast<size_t>(kid)].band + kMindBranchGap;
+        for (size_t k = from; k < to; k++) {
+            MindNode& kid = nodes[static_cast<size_t>(kids[k])];
+            kid.top = top;
+            top += kid.band + kMindBranchGap;
         }
     }
     // Places, parents before their children.
@@ -409,7 +412,7 @@ bool DrawMindmap(Canvas& canvas, Cursor cursor, double& width, double& height) {
             NumAttr(out, "stroke-width", n.depth == 0 ? 1.5 : 1.0);
             out += "/>\n";
         }
-        CentredLabel(canvas, n.label, x + w / 2.0, y + h / 2.0, n.depth == 0 ? pal.text : TextOn(pal, fill), {}, static_cast<int>(index));
+        CentredLabel(canvas, labels[index], x + w / 2.0, y + h / 2.0, n.depth == 0 ? pal.text : TextOn(pal, fill), {}, static_cast<int>(index));
         if (Geometry* geometry = canvas.geometry) geometry->nodes.push_back({ x, y, w, h, shape });
     }
     return true;

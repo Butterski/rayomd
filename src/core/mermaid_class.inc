@@ -26,8 +26,9 @@ constexpr double kEndLabelGap = 4.0;         // between a cardinality and its li
 enum ClassMark : uint8_t { kNoMark, kTriangleMark, kCompositionMark, kAggregationMark, kArrowMark };
 
 struct Member {
-    Label label;
+    std::string text;         // as drawn
     bool underline = false;   // static
+    Label label;
 };
 
 // What a class diagram adds to a vertex.
@@ -35,8 +36,6 @@ struct ClassBox {
     bool note = false;
     std::string name;                        // the name as drawn: generics as <T>, or the label
     std::vector<std::string> annotations;    // as written, without << >>
-    std::vector<std::pair<std::string, bool>> attributes, methods;   // as drawn; static
-    Label header;
     std::vector<Member> members[2];          // attributes, methods
     double compartment[2] = { 0.0, 0.0 };    // their heights
 };
@@ -45,7 +44,6 @@ struct ClassBox {
 struct Relation {
     ClassMark mark[2] = { kNoMark, kNoMark };   // at the source and the target
     std::string_view card[2];                   // the cardinalities, as written
-    Label cardLabel[2];
 };
 
 // Mermaid's generics: "~T~" as "<T>", nested ("List~List~int~~"). A '~' opens where an id
@@ -222,20 +220,21 @@ private:
         ClassBox& box = boxes_[static_cast<size_t>(vertex)];
         const bool method = text.find('(') != std::string_view::npos;
         bool isStatic = false;
-        std::string drawn;
+        std::string_view written = text;
+        std::string joined;   // the text without the mark after its parameters
         if (text.back() == '$' || text.back() == '*') {
             isStatic = text.back() == '$';
-            drawn = Generics(Trim(text.substr(0, text.size() - 1)));
+            written = Trim(text.substr(0, text.size() - 1));
         } else {
             const size_t close = method ? text.rfind(')') : std::string_view::npos;
             if (close != std::string_view::npos && close + 1 < text.size() && (text[close + 1] == '$' || text[close + 1] == '*')) {
                 isStatic = text[close + 1] == '$';
-                drawn = Generics(std::string(text.substr(0, close + 1)) + std::string(text.substr(close + 2)));
-            } else {
-                drawn = Generics(text);
+                written = joined.assign(text.data(), close + 1).append(text.substr(close + 2));
             }
         }
-        (method ? box.methods : box.attributes).emplace_back(std::move(drawn), isStatic);
+        Member& member = box.members[method ? 1 : 0].emplace_back();
+        member.text = Generics(written);
+        member.underline = isStatic;
         return true;
     }
 
@@ -683,12 +682,12 @@ void DrawClassBox(Canvas& canvas, const Vertex& v, const ClassBox& box, int inde
         PaintAttr(out, "fill", p.noteFill);
         PaintAttr(out, "stroke", p.clusterStroke);
         out += " stroke-width=\"1\"/>\n";
-        CentredLabel(canvas, box.header, x + w / 2.0, y + h / 2.0, p.text, {}, index);
+        CentredLabel(canvas, v.label, x + w / 2.0, y + h / 2.0, p.text, {}, index);
     } else {
         ShapePaint(canvas, p.nodeFill, p.nodeStroke, 1.0, v.style);
         out += "/>\n";
-        LabelLines(canvas, box.header, x + w / 2.0, y + kClassPadY, kMiddle, p.text, v.style.color, index);
-        double top = y + 2.0 * kClassPadY + box.header.height;
+        LabelLines(canvas, v.label, x + w / 2.0, y + kClassPadY, kMiddle, p.text, v.style.color, index);
+        double top = y + 2.0 * kClassPadY + v.label.height;
         for (int k = 0; k < 2; k++) {
             Rule(out, x, x + w, top, p.nodeStroke, v.style);
             DrawMembers(canvas, box.members[k], x + kClassPadX, top + kMemberPadY, p.text, v.style.color, index);
@@ -727,15 +726,12 @@ bool DrawClassDiagram(Canvas& canvas, Cursor cursor, double& width, double& heig
     for (size_t index = 0; index < f.vertices.size(); index++) {
         Vertex& v = f.vertices[index];
         ClassBox& box = boxes[index];
-        if (v.cluster) {
+        if (v.cluster || box.note) {
             if (!SetLabel(box.name, kFontSize, host, v.label)) return false;
-            continue;
-        }
-        if (box.note) {
+            if (v.cluster) continue;
             v.style = Style();
-            if (!SetLabel(box.name, kFontSize, host, box.header)) return false;
-            v.width = box.header.width + 2.0 * kNotePadX;
-            v.height = box.header.height + 2.0 * kNotePadY;
+            v.width = v.label.width + 2.0 * kNotePadX;
+            v.height = v.label.height + 2.0 * kNotePadY;
             continue;
         }
         header.clear();
@@ -745,36 +741,34 @@ bool DrawClassDiagram(Canvas& canvas, Cursor cursor, double& width, double& heig
             header += "\xC2\xBB<br>";
         }
         header += box.name;
-        if (!SetLabel(header, kFontSize, host, box.header)) return false;
-        double textWidth = box.header.width;
-        v.height = box.header.height + 2.0 * kClassPadY;
+        if (!SetLabel(header, kFontSize, host, v.label)) return false;
+        double textWidth = v.label.width;
+        v.height = v.label.height + 2.0 * kClassPadY;
         for (int k = 0; k < 2; k++) {
-            const auto& source = k == 0 ? box.attributes : box.methods;
-            box.members[k].resize(source.size());
             double compartment = 0.0;
-            for (size_t m = 0; m < source.size(); m++) {
-                Member& member = box.members[k][m];
-                if (!SetLabel(source[m].first, kFontSize, host, member.label)) return false;
-                member.underline = source[m].second;
+            for (Member& member : box.members[k]) {
+                if (!SetLabel(member.text, kFontSize, host, member.label)) return false;
                 if (member.label.text.empty()) member.label.height = LineHeight(kFontSize);
                 textWidth = std::max(textWidth, member.label.width);
                 compartment += member.label.height;
             }
-            box.compartment[k] = source.empty() ? kEmptyCompartment : compartment + 2.0 * kMemberPadY;
+            box.compartment[k] = box.members[k].empty() ? kEmptyCompartment : compartment + 2.0 * kMemberPadY;
             v.height += box.compartment[k];
         }
         v.width = textWidth + 2.0 * kClassPadX;
     }
     // Labels, and the room cardinalities need between the rows.
     const bool horizontal = Horizontal(f.dir);
+    std::vector<Label> cardLabels(2 * f.edges.size());   // two a relation, its source's first
     for (size_t k = 0; k < f.edges.size(); k++) {
         Edge& edge = f.edges[k];
         Relation& relation = relations[k];
         if (edge.hasText && !SetLabel(edge.text, kEdgeFontSize, host, edge.label)) return false;
         for (int side = 0; side < 2; side++) {
             if (relation.card[side].empty()) continue;
-            if (!SetLabel(relation.card[side], kEdgeFontSize, host, relation.cardLabel[side])) return false;
-            f.rankGap = std::max(f.rankGap, EndLabels::Room(relation.cardLabel[side], horizontal, MarkCut(relation.mark[side])));
+            Label& card = cardLabels[2 * k + static_cast<size_t>(side)];
+            if (!SetLabel(relation.card[side], kEdgeFontSize, host, card)) return false;
+            f.rankGap = std::max(f.rankGap, EndLabels::Room(card, horizontal, MarkCut(relation.mark[side])));
         }
     }
     if (!LayOutFlow(canvas, f, width, height)) return false;
@@ -802,7 +796,7 @@ bool DrawClassDiagram(Canvas& canvas, Cursor cursor, double& width, double& heig
                 const double mark = MarkCut(relations[k].mark[side]);
                 const RelationEnds& end = ends[k];
                 if (pass == 0) endLabels.Mark(vertex, owner, end.at[side], end.ux[side], end.uy[side], mark);
-                else endLabels.Place(canvas, f.vertices[static_cast<size_t>(vertex)], vertex, owner, relations[k].cardLabel[side], end.at[side], end.ux[side], end.uy[side], mark);
+                else endLabels.Place(canvas, f.vertices[static_cast<size_t>(vertex)], vertex, owner, cardLabels[static_cast<size_t>(owner)], end.at[side], end.ux[side], end.uy[side], mark);
             }
         }
     }

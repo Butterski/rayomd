@@ -29,7 +29,7 @@ struct StateItem {
     int descriptionCount = 0;
     std::string notes[2];       // left of, right of: their lines as written, "<br>" between them
     int start = -1, end = -1;   // a composite's [*] nodes
-    Label title, body, note[2];
+    Label body, note[2];
 };
 
 // Appends a line to a text of lines joined by <br>.
@@ -361,8 +361,8 @@ void DrawStateNode(Canvas& canvas, const Vertex& v, const StateItem& item, int i
             CentredLabel(canvas, v.label, cx, cy, p.text, v.style.color, index);
         } else {
             // The name, a rule across, the descriptions.
-            LabelLines(canvas, item.title, cx, y + kStatePadY, kMiddle, p.text, v.style.color, index);
-            const double rule = y + kStatePadY + item.title.height + kRuleGap;
+            LabelLines(canvas, v.label, cx, y + kStatePadY, kMiddle, p.text, v.style.color, index);
+            const double rule = y + kStatePadY + v.label.height + kRuleGap;
             Rule(out, x, x + w, rule, p.nodeStroke, v.style);
             LabelLines(canvas, item.body, cx, rule + kRuleGap, kMiddle, p.text, v.style.color, index);
         }
@@ -415,9 +415,9 @@ bool DrawState(Canvas& canvas, Cursor cursor, double& width, double& height) {
         v.shape = Geometry::kRound;
         double textWidth = v.label.width, textHeight = std::max(v.label.height, LineHeight(kFontSize));
         if (item.descriptionCount >= 2) {
-            if (!SetLabel(v.id, kFontSize, host, item.title) || !SetLabel(item.descriptions, kFontSize, host, item.body)) return false;
-            textWidth = std::max(item.title.width, item.body.width);
-            textHeight = item.title.height + 2.0 * kRuleGap + item.body.height;
+            if (!SetLabel(item.descriptions, kFontSize, host, item.body)) return false;
+            textWidth = std::max(v.label.width, item.body.width);
+            textHeight = v.label.height + 2.0 * kRuleGap + item.body.height;
         }
         v.width = textWidth + 2.0 * kNodePadX;
         v.height = textHeight + 2.0 * kStatePadY;

@@ -28,13 +28,13 @@ enum : int { kEndMany = 1, kEndZero = 2 };
 
 struct Attribute {
     std::string_view text[4];   // type, name, keys, comment
-    Label label[4];
 };
 
 // What an ER diagram adds to a vertex.
 struct Entity {
     std::string_view name;      // the alias where given
     std::vector<Attribute> attributes;
+    size_t firstCell = 0;                         // its attributes' cells among the diagram's, four a row
     double column[4] = { 0.0, 0.0, 0.0, 0.0 };   // the columns' widths, 0 for an empty one
     double header = 0.0;                          // the name's row
     double row = 0.0;                             // each attribute's row
@@ -333,7 +333,7 @@ void DrawErEnd(std::string& out, int end, Point tip, double ux, double uy, uint3
     }
 }
 
-void DrawEntity(Canvas& canvas, const Vertex& v, const Entity& entity, int index) {
+void DrawEntity(Canvas& canvas, const Vertex& v, const Entity& entity, const Label* cells, int index) {
     std::string& out = canvas.body;
     const Palette& p = canvas.palette;
     const double x = v.ax, y = v.ay, w = v.width;
@@ -356,7 +356,7 @@ void DrawEntity(Canvas& canvas, const Vertex& v, const Entity& entity, int index
         double left = x;
         for (int c = 0; c <= last; c++) {
             if (entity.column[c] <= 0.0) continue;
-            LabelLines(canvas, entity.attributes[k].label[c], left + kCellPadX, top + kCellPadY, kStart, p.text, v.style.color, index);
+            LabelLines(canvas, cells[4 * k + static_cast<size_t>(c)], left + kCellPadX, top + kCellPadY, kStart, p.text, v.style.color, index);
             left += entity.column[c];
             if (c < last) Line(out, { left, top }, { left, top + entity.row }, p.nodeStroke, 1.0);
         }
@@ -379,17 +379,24 @@ bool DrawEr(Canvas& canvas, Cursor cursor, double& width, double& height) {
 
     // Tables: the name's row, then a row per attribute with its columns as wide as their widest
     // cell; empty columns left out.
+    size_t rows = 0;
+    for (Entity& entity : entities) {
+        entity.firstCell = 4 * rows;
+        rows += entity.attributes.size();
+    }
+    std::vector<Label> cells(4 * rows);
     for (size_t index = 0; index < f.vertices.size(); index++) {
         Vertex& v = f.vertices[index];
         Entity& entity = entities[index];
         if (!SetLabel(entity.name, kFontSize, host, v.label)) return false;
         entity.header = std::max(v.label.height, LineHeight(kFontSize)) + 2.0 * kEntityPadY;
         double lines = 1.0;
-        for (Attribute& attribute : entity.attributes) {
-            for (int c = 0; c < 4; c++) {
-                if (!SetLabel(attribute.text[c], kEdgeFontSize, host, attribute.label[c])) return false;
-                if (!attribute.label[c].text.empty()) entity.column[c] = std::max(entity.column[c], attribute.label[c].width + 2.0 * kCellPadX);
-                lines = std::max(lines, attribute.label[c].height / LineHeight(kEdgeFontSize));
+        Label* cell = cells.data() + entity.firstCell;
+        for (const Attribute& attribute : entity.attributes) {
+            for (int c = 0; c < 4; c++, cell++) {
+                if (!SetLabel(attribute.text[c], kEdgeFontSize, host, *cell)) return false;
+                if (!cell->text.empty()) entity.column[c] = std::max(entity.column[c], cell->width + 2.0 * kCellPadX);
+                lines = std::max(lines, cell->height / LineHeight(kEdgeFontSize));
             }
         }
         entity.row = lines * LineHeight(kEdgeFontSize) + 2.0 * kCellPadY;
@@ -412,6 +419,8 @@ bool DrawEr(Canvas& canvas, Cursor cursor, double& width, double& height) {
         for (int side = 0; side < 2; side++) DrawErEnd(canvas.body, ends[2 * k + side], at.at[side], at.ux[side], at.uy[side], canvas.palette.line);
     }
     RelationLabels(canvas, f);
-    for (size_t index = 0; index < f.vertices.size(); index++) DrawEntity(canvas, f.vertices[index], entities[index], f.nodeIndex[index]);
+    for (size_t index = 0; index < f.vertices.size(); index++) {
+        DrawEntity(canvas, f.vertices[index], entities[index], cells.data() + entities[index].firstCell, f.nodeIndex[index]);
+    }
     return true;
 }

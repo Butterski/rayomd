@@ -28,7 +28,6 @@ struct GitBranch {
     int head = -1;            // its last commit, or the one it was made at
     long long order = 0;
     size_t lane = 0;          // its place among the lanes
-    Label label;
 };
 
 struct GitCommit {
@@ -39,7 +38,6 @@ struct GitCommit {
     bool merge = false;       // made by merge: `other` was merged
     std::string_view id;      // as given; empty when the source gives none
     size_t firstTag = 0, tagCount = 0;
-    Label idLabel;
     int nextOnLane = -1, previousOnLane = -1;   // the commits of its branch after and before it
     GitRoute route = kGitAlongFirst;   // the other link's
     int track = 0;            // its channel's place among those between the two lanes
@@ -63,8 +61,9 @@ public:
     explicit GitReader(GitGraph& graph) : g_(graph) {}
 
     bool Read(Cursor cursor) {
-        g_.branches.emplace_back();
-        g_.branches.back().name = "main";
+        GitBranch trunk;
+        trunk.name = "main";
+        g_.branches.push_back(trunk);
         while (!cursor.Done()) {
             const std::string_view line = Trim(cursor.Line());
             if (line.empty() || line.substr(0, 2) == "%%") continue;
@@ -153,9 +152,13 @@ private:
             if (o.hasParent && !(named(picked.parent) || named(picked.other))) return false;
             if ((picked.merge && !o.hasParent) || picked.branch == g_.current || g_.branches[static_cast<size_t>(g_.current)].head < 0) return false;
             if (!o.tagged) {   // Mermaid's own tag; empty given tags make none
-                std::string text = "cherry-pick:" + std::string(o.id);
-                if (picked.merge) text += "|parent:" + std::string(o.parent);
-                g_.tagText.push_back(std::move(text));
+                std::string_view prefix = "cherry-pick:";   // an lvalue: tagText's one emplace_back<string_view&>
+                std::string& text = g_.tagText.emplace_back(prefix);
+                text += o.id;
+                if (picked.merge) {
+                    text += "|parent:";
+                    text += o.parent;
+                }
                 tags_ = 1;
             }
             return Add({}, kGitCherry, source, false);
@@ -296,10 +299,12 @@ bool DrawGitGraph(Canvas& canvas, Cursor cursor, double& width, double& height) 
 
     // Labels: branch names in boxes, ids under a background, tags in tag shapes.
     std::vector<double> before(lanes, r), after(lanes, r), cross(lanes, 0.0), names(lanes, 0.0);
+    std::vector<Label> branchLabels(lanes);   // by lane
     double nameEnd = 0.0;
-    for (GitBranch& branch : g.branches) {
-        if (!SetLabel(branch.name, kFontSize, host, branch.label)) return false;
-        const double w = branch.label.width + 18.0, h = std::max(branch.label.height, LineHeight(kFontSize)) + 4.0;
+    for (const GitBranch& branch : g.branches) {
+        Label& label = branchLabels[branch.lane];
+        if (!SetLabel(branch.name, kFontSize, host, label)) return false;
+        const double w = label.width + 18.0, h = std::max(label.height, LineHeight(kFontSize)) + 4.0;
         names[branch.lane] = across(w, h);
         nameEnd = std::max(nameEnd, along(w, h));
     }
@@ -343,16 +348,19 @@ bool DrawGitGraph(Canvas& canvas, Cursor cursor, double& width, double& height) 
     // Labels: an id after the lane (under it going across, right of it going down), tags before
     // it, either moved over where links use only its side; a side's labels stacked out from the
     // commit, the id first.
-    for (GitCommit& c : g.commits) {
+    std::vector<Label> idLabels(g.commits.size());
+    for (size_t index = 0; index < g.commits.size(); index++) {
+        GitCommit& c = g.commits[index];
         const size_t lane = g.branches[static_cast<size_t>(c.branch)].lane;
-        if (!SetLabel(c.id, kEdgeFontSize, host, c.idLabel)) return false;
+        Label& id = idLabels[index];
+        if (!SetLabel(c.id, kEdgeFontSize, host, id)) return false;
         c.idSide = c.uses == 2 ? 0 : 1;
         c.tagSide = c.uses == 1 ? 1 : 0;
         auto add = [&](int side, double w, double h) {
             c.sideAlong[side] = std::max(c.sideAlong[side], along(w, h));
             c.sideAcross[side] += across(w, h) + (c.sideAcross[side] > 0.0 ? kGitLabelGap : 0.0);
         };
-        if (!c.idLabel.text.empty()) add(c.idSide, c.idLabel.width + 4.0, c.idLabel.height + 4.0);
+        if (!id.text.empty()) add(c.idSide, id.width + 4.0, id.height + 4.0);
         for (size_t k = 0; k < c.tagCount; k++) {
             const Label& tag = tags[c.firstTag + k];
             add(c.tagSide, tag.width + 8.0 + (tag.height + 4.0) / 2.0, tag.height + 4.0);
@@ -526,7 +534,8 @@ bool DrawGitGraph(Canvas& canvas, Cursor cursor, double& width, double& height) 
         }
     }
     // Ids and tags on their sides, nearest first.
-    for (const GitCommit& c : g.commits) {
+    for (size_t index = 0; index < g.commits.size(); index++) {
+        const GitCommit& c = g.commits[index];
         const size_t lane = g.branches[static_cast<size_t>(c.branch)].lane;
         double offset[2] = { r + kGitLabelGap, r + kGitLabelGap };
         auto place = [&](int side, double w, double h) {
@@ -535,7 +544,7 @@ bool DrawGitGraph(Canvas& canvas, Cursor cursor, double& width, double& height) 
             offset[side] += extent + kGitLabelGap;
             return map(c.along, centre);
         };
-        const Label& id = c.idLabel;
+        const Label& id = idLabels[index];
         if (!id.text.empty()) {
             const double w = id.width + 4.0, h = id.height + 4.0;
             const Point centre = place(c.idSide, w, h);
@@ -575,14 +584,15 @@ bool DrawGitGraph(Canvas& canvas, Cursor cursor, double& width, double& height) 
     }
     // Branch names in boxes of their colour, at the lanes' start.
     for (const GitBranch& branch : g.branches) {
-        const double w = branch.label.width + 18.0, h = std::max(branch.label.height, LineHeight(kFontSize)) + 4.0;
+        const Label& label = branchLabels[branch.lane];
+        const double w = label.width + 18.0, h = std::max(label.height, LineHeight(kFontSize)) + 4.0;
         const Point centre = map(nameEnd - along(w, h) / 2.0, cross[branch.lane]);
         const uint32_t colour = SeriesColour(pal, branch.lane);
         Rect(out, centre.x - w / 2.0, centre.y - h / 2.0, w, h);
         NumAttr(out, "rx", 4.0);
         PaintAttr(out, "fill", colour);
         out += "/>\n";
-        CentredLabel(canvas, branch.label, centre.x, centre.y, TextOn(pal, colour));
+        CentredLabel(canvas, label, centre.x, centre.y, TextOn(pal, colour));
         if (canvas.geometry) canvas.geometry->clusters.push_back({ centre.x - w / 2.0, centre.y - h / 2.0, w, h, -1 });
     }
     return true;

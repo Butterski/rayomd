@@ -9,19 +9,6 @@ constexpr double kTimelineColumn = 150.0;   // a period's box and its events', w
 constexpr double kTimelineGap = 20.0;       // between columns, and between stacked boxes
 constexpr double kTimelinePad = 10.0;       // inside a box
 
-struct TimelinePeriod {
-    std::string_view text;
-    size_t section = 0;
-    size_t firstEvent = 0, events = 0;
-    Label label;
-};
-
-struct TimelineSection {
-    std::string_view name;
-    size_t first = 0, periods = 0;
-    Label label;
-};
-
 // The events of a line from its first ':': each after a ':' and a blank, to the next such ':'
 // (a ':' that text follows stays in the event), none empty.
 bool TimelineEvents(std::string_view rest, std::vector<std::string_view>& events) {
@@ -45,8 +32,7 @@ bool DrawTimeline(Canvas& canvas, Cursor cursor, double& width, double& height) 
     TakeKeyword(cursor, "LR", false);
     if (!cursor.AtStatementEnd(false)) return false;
     std::string_view titleText;
-    std::vector<TimelineSection> sections;
-    std::vector<TimelinePeriod> periods;
+    std::vector<ChartGroup> sections, periods;
     std::vector<std::string_view> events;
     while (!cursor.Done()) {
         const std::string_view line = Trim(cursor.Line());
@@ -69,16 +55,16 @@ bool DrawTimeline(Canvas& canvas, Cursor cursor, double& width, double& height) 
         if (colon > 0) {
             if (periods.size() >= kMaxTimelinePeriods || line.substr(0, colon).find('#') != std::string_view::npos) return false;
             periods.emplace_back();
-            TimelinePeriod& period = periods.back();
-            period.text = Trim(line.substr(0, colon));
+            ChartGroup& period = periods.back();
+            period.name = Trim(line.substr(0, colon));
             period.section = sections.empty() ? 0 : sections.size() - 1;
-            period.firstEvent = events.size();
-            if (!sections.empty()) sections.back().periods++;
+            period.first = events.size();
+            if (!sections.empty()) sections.back().count++;
         }
         if (periods.empty()) return false;
         const size_t before = events.size();
         if (!TimelineEvents(line.substr(colon), events)) return false;
-        periods.back().events += events.size() - before;
+        periods.back().count += events.size() - before;
     }
     if (periods.empty()) return false;
 
@@ -91,10 +77,10 @@ bool DrawTimeline(Canvas& canvas, Cursor cursor, double& width, double& height) 
     std::vector<double> lefts(periods.size() + 1, kMargin);
     double periodHeight = 0.0, sectionHeight = 0.0;
     for (size_t k = 0; k < periods.size(); k++) {
-        TimelinePeriod& period = periods[k];
-        if (!WrapLabel(period.text, kFontSize, wrap, host, period.label)) return false;
+        ChartGroup& period = periods[k];
+        if (!WrapLabel(period.name, kFontSize, wrap, host, period.label)) return false;
         double column = std::max(kTimelineColumn, period.label.width + 2.0 * kTimelinePad);
-        for (size_t e = period.firstEvent; e < period.firstEvent + period.events; e++) {
+        for (size_t e = period.first; e < period.first + period.count; e++) {
             if (!WrapLabel(events[e], kEdgeFontSize, wrap, host, eventLabels[e])) return false;
             column = std::max(column, eventLabels[e].width + 2.0 * kTimelinePad);
         }
@@ -102,9 +88,9 @@ bool DrawTimeline(Canvas& canvas, Cursor cursor, double& width, double& height) 
         lefts[k + 1] = lefts[k] + column + kTimelineGap;
     }
     const auto left = [&](size_t k) { return lefts[k]; };
-    for (TimelineSection& section : sections) {
-        if (section.periods == 0) continue;
-        const double span = left(section.first + section.periods) - kTimelineGap - left(section.first);
+    for (ChartGroup& section : sections) {
+        if (section.count == 0) continue;
+        const double span = left(section.first + section.count) - kTimelineGap - left(section.first);
         if (!WrapLabel(section.name, kFontSize, span - 2.0 * kTimelinePad, host, section.label)) return false;
         sectionHeight = std::max(sectionHeight, section.label.height + 2.0 * kTimelinePad);
     }
@@ -130,30 +116,30 @@ bool DrawTimeline(Canvas& canvas, Cursor cursor, double& width, double& height) 
         if (geometry) (node ? geometry->nodes : geometry->clusters).push_back({ x, y, boxWidth, boxHeight, node ? Geometry::kRect : -1 });
     };
     for (size_t s = 0; s < sections.size(); s++) {
-        const TimelineSection& section = sections[s];
-        if (section.periods == 0) continue;
-        box(section.label, left(section.first), sectionTop, left(section.first + section.periods) - kTimelineGap - left(section.first),
+        const ChartGroup& section = sections[s];
+        if (section.count == 0) continue;
+        box(section.label, left(section.first), sectionTop, left(section.first + section.count) - kTimelineGap - left(section.first),
             sectionHeight, SeriesColour(pal, s), false);
     }
     // A column a period: a line from its box down through its events, drawn under them.
     for (size_t k = 0; k < periods.size(); k++) {
-        const TimelinePeriod& period = periods[k];
+        const ChartGroup& period = periods[k];
         double y = eventTop;
-        for (size_t e = period.firstEvent; e < period.firstEvent + period.events; e++) y += eventLabels[e].height + 2.0 * kTimelinePad + kTimelineGap / 2.0;
-        if (period.events > 0) y -= kTimelineGap / 2.0;
+        for (size_t e = period.first; e < period.first + period.count; e++) y += eventLabels[e].height + 2.0 * kTimelinePad + kTimelineGap / 2.0;
+        if (period.count > 0) y -= kTimelineGap / 2.0;
         height = std::max(height, y + kMargin);
         const double cx = (left(k) + left(k + 1) - kTimelineGap) / 2.0;
-        Line(out, { cx, periodTop + periodHeight }, { cx, period.events > 0 ? y : lineY }, pal.line, 1.0, "4 3");
+        Line(out, { cx, periodTop + periodHeight }, { cx, period.count > 0 ? y : lineY }, pal.line, 1.0, "4 3");
     }
     Line(out, { kMargin, lineY }, { right + kTimelineGap - kArrowLength + 1.0, lineY }, pal.line, 2.0);
     ArrowHead(out, { right + kTimelineGap, lineY }, 1.0, 0.0, pal.line);
     for (size_t k = 0; k < periods.size(); k++) {
-        const TimelinePeriod& period = periods[k];
+        const ChartGroup& period = periods[k];
         const uint32_t colour = SeriesColour(pal, sections.empty() ? k : period.section);
         const double column = left(k + 1) - kTimelineGap - left(k);
         box(period.label, left(k), periodTop, column, periodHeight, colour, true);
         double y = eventTop;
-        for (size_t e = period.firstEvent; e < period.firstEvent + period.events; e++) {
+        for (size_t e = period.first; e < period.first + period.count; e++) {
             const double boxHeight = eventLabels[e].height + 2.0 * kTimelinePad;
             box(eventLabels[e], left(k), y, column, boxHeight, Mix(colour, 0xFFFFFF, 0.6), true);
             y += boxHeight + kTimelineGap / 2.0;

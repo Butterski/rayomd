@@ -101,8 +101,8 @@ bool DrawXyChart(Canvas& canvas, Cursor cursor, double& width, double& height) {
     if (!cursor.AtStatementEnd(false)) return false;
     std::string_view titleText;
     XyAxis xAxis, yAxis;
-    std::vector<XySeries> series;
-    size_t values = 0, bars = 0;
+    XySeries series[kMaxXySeries];
+    size_t seriesCount = 0, values = 0, bars = 0;
     while (!cursor.Done()) {
         const std::string_view line = Trim(cursor.Line());
         if (line.empty() || line.substr(0, 2) == "%%" || IsAccessibilityLine(line)) continue;
@@ -113,11 +113,12 @@ bool DrawXyChart(Canvas& canvas, Cursor cursor, double& width, double& height) {
         } else if ((x = TakeKeyword(c, "x-axis", false)) || TakeKeyword(c, "y-axis", false)) {
             if (!ReadXyAxis(c, x ? xAxis : yAxis, x)) return false;
         } else {
-            XySeries s;
+            if (seriesCount >= kMaxXySeries) return false;
+            XySeries& s = series[seriesCount];
             s.line = TakeKeyword(c, "line", false);
             std::vector<std::string_view> items;
             if ((!s.line && !TakeKeyword(c, "bar", false)) || (c.Peek() != '[' && !ChartWord(c, s.name)) ||
-                series.size() >= kMaxXySeries || !ChartList(c, items, false, kMaxXyValues - values)) {
+                !ChartList(c, items, false, kMaxXyValues - values)) {
                 return false;
             }
             values += items.size();
@@ -126,10 +127,10 @@ bool DrawXyChart(Canvas& canvas, Cursor cursor, double& width, double& height) {
                 if (!ParseChartNumber(items[k], s.values[k])) return false;
             }
             bars += !s.line;
-            series.push_back(std::move(s));
+            seriesCount++;
         }
     }
-    if (series.empty()) return false;
+    if (seriesCount == 0) return false;
     // Without an x-axis, the values are numbered from 1.
     const size_t slots = series[0].values.size();
     std::vector<std::string> numbers;
@@ -142,7 +143,8 @@ bool DrawXyChart(Canvas& canvas, Cursor cursor, double& width, double& height) {
         }
     }
     double lo = 1e300, hi = -1e300;
-    for (const XySeries& s : series) {
+    for (size_t k = 0; k < seriesCount; k++) {
+        const XySeries& s = series[k];
         if (s.values.size() != (xAxis.range ? slots : xAxis.categories.size())) return false;
         for (double v : s.values) {
             lo = std::min(lo, v);
@@ -217,7 +219,8 @@ bool DrawXyChart(Canvas& canvas, Cursor cursor, double& width, double& height) {
         return false;
     }
     double legendWidth = 0.0;
-    for (XySeries& s : series) {
+    for (size_t k = 0; k < seriesCount; k++) {
+        XySeries& s = series[k];
         if (s.name.empty()) continue;
         if (!SetLabel(s.name, kAxisFontSize, host, s.legend)) return false;
         legendWidth += 16.0 + s.legend.width + 16.0;
@@ -246,7 +249,7 @@ bool DrawXyChart(Canvas& canvas, Cursor cursor, double& width, double& height) {
     canvas.painted = true;   // axes, bars and lines in palette colours
     LabelLines(canvas, title, width / 2.0, kMargin, kMiddle, pal.text);
     double legendX = px;
-    for (size_t k = 0; k < series.size(); k++) {
+    for (size_t k = 0; k < seriesCount; k++) {
         const XySeries& s = series[k];
         if (s.name.empty()) continue;
         Rect(out, legendX, legendTop + 3.0, 12.0, 12.0);
@@ -266,7 +269,7 @@ bool DrawXyChart(Canvas& canvas, Cursor cursor, double& width, double& height) {
     const double barWidth = bars > 0 ? kXyGroup * slot / static_cast<double>(bars) : 0.0;
     const double base = valueAt(0.0);
     size_t bar = 0;
-    for (size_t k = 0; k < series.size(); k++) {
+    for (size_t k = 0; k < seriesCount; k++) {
         const XySeries& s = series[k];
         const uint32_t colour = SeriesColour(pal, k);
         if (!s.line) {

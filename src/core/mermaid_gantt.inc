@@ -13,17 +13,8 @@ constexpr double kGanttRoom = 75.0;            // past the axis, where labels af
 
 struct GanttTask {
     std::string_view name, id, start, end;   // no start: from the previous task's end
-    size_t section = 0;
-    bool done = false, active = false, crit = false, milestone = false, after = false;
-    std::vector<int> deps;                   // the tasks its start waits for
-    long long from = 0, to = 0, drawnTo = 0;
-    Label label;
-};
-
-struct GanttSection {
-    std::string_view name;
-    size_t tasks = 0;
-    Label label;
+    bool done = false, active = false, crit = false, milestone = false;
+    long long from = kFirstTime, to = 0, drawnTo = 0;   // a waiting task: the latest end so far
 };
 
 // How dates are read and which days are excluded.
@@ -172,7 +163,8 @@ bool DrawGantt(Canvas& canvas, Cursor cursor, double& width, double& height) {
     std::string_view titleText, axisFormat = "%Y-%m-%d", tickInterval;
     bool inclusive = false;
     int weekStart = 0, weekend = 6;
-    std::vector<GanttSection> sections(1);   // the tasks before any section
+    std::vector<ChartGroup> sections;
+    sections.emplace_back();   // the tasks before any section
     std::vector<GanttTask> tasks;
     std::vector<std::string_view> excludeLines;
     while (!cursor.Done()) {
@@ -240,8 +232,7 @@ bool DrawGantt(Canvas& canvas, Cursor cursor, double& width, double& height) {
             if (rest >= 2) task.start = items[items.size() - 2];
             task.end = items.back();
             if ((rest == 3 && task.id.empty()) || (rest >= 2 && task.start.empty()) || task.end.empty()) return false;
-            task.section = sections.size() - 1;
-            sections.back().tasks++;
+            sections.back().count++;
             tasks.push_back(std::move(task));
         }
     }
@@ -299,52 +290,43 @@ bool DrawGantt(Canvas& canvas, Cursor cursor, double& width, double& height) {
     if (calendar.dateFormat.find('Y') == std::string_view::npos && showsDay) return false;
 
     // Starts wait for the previous task or the tasks `after` names: computed in an order that
-    // has each after them (Kahn's), a cycle refused.
+    // has each after them (Kahn's), a cycle refused; a task's `from` takes their ends as they come.
     const size_t n = tasks.size();
     std::unordered_map<std::string_view, int> ids;
     for (size_t k = n; k-- > 0;) {   // an id names its last task: the first one met walking back
         int index = static_cast<int>(k);
         if (!tasks[k].id.empty()) ids.emplace(tasks[k].id, index);
     }
-    std::vector<int> offsets(n + 1, 0), pending(n), order;
+    std::vector<std::vector<int>> users;   // per task, the tasks waiting for it
+    users.assign(n, {});
+    std::vector<int> pending(n), order;
     for (size_t k = 0; k < n; k++) {
         GanttTask& task = tasks[k];
+        int index = static_cast<int>(k);
         if (task.start.empty()) {
-            task.deps.push_back(static_cast<int>(k) - 1);
+            users[k - 1].push_back(index);
+            pending[k] = 1;
         } else if (task.start.substr(0, 5) == "after" && task.start.size() > 5 && IsBlank(task.start[5])) {
-            task.after = true;
             for (size_t at = 6; at < task.start.size();) {
                 size_t end = at;
                 while (end < task.start.size() && !IsBlank(task.start[end])) end++;
                 if (end > at) {
                     const auto found = ids.find(task.start.substr(at, end - at));
                     if (found == ids.end()) return false;
-                    task.deps.push_back(found->second);
+                    users[static_cast<size_t>(found->second)].push_back(index);
+                    pending[k]++;
                 }
                 at = end + 1;
             }
+            task.start = {};
         }
-        pending[k] = static_cast<int>(task.deps.size());
-        for (int dep : task.deps) offsets[static_cast<size_t>(dep) + 1]++;
-        if (task.deps.empty()) order.push_back(static_cast<int>(k));
-    }
-    for (size_t k = 0; k < n; k++) offsets[k + 1] += offsets[k];
-    std::vector<int> users(static_cast<size_t>(offsets[n])), slot(offsets.begin(), offsets.end() - 1);
-    for (size_t k = 0; k < n; k++) {
-        for (int dep : tasks[k].deps) users[static_cast<size_t>(slot[static_cast<size_t>(dep)]++)] = static_cast<int>(k);
+        if (pending[k] == 0) order.push_back(index);
     }
     long long lo = kEndTime, hi = kFirstTime;
     for (size_t head = 0; head < order.size(); head++) {
         const size_t k = static_cast<size_t>(order[head]);
         GanttTask& task = tasks[k];
-        if (task.after) {
-            task.from = kFirstTime;
-            for (int dep : task.deps) task.from = std::max(task.from, tasks[static_cast<size_t>(dep)].to);
-        } else if (task.start.empty()) {
-            task.from = tasks[k - 1].to;
-        } else if (!ParseDate(calendar.dateFormat, task.start, task.from)) {
-            return false;
-        }
+        if (!task.start.empty() && !ParseDate(calendar.dateFormat, task.start, task.from)) return false;
         // An end written as a date stays; a duration's end moves past the excluded days it
         // covers, as Mermaid's does (the bar drawn to before the last excluded run).
         bool written = false;
@@ -367,8 +349,9 @@ bool DrawGantt(Canvas& canvas, Cursor cursor, double& width, double& height) {
         }
         lo = std::min(lo, task.from);
         hi = std::max(hi, task.to);
-        for (int at = offsets[k]; at < offsets[k + 1]; at++) {
-            const int user = users[static_cast<size_t>(at)];
+        for (int user : users[k]) {
+            GanttTask& waiting = tasks[static_cast<size_t>(user)];
+            waiting.from = std::max(waiting.from, task.to);
             if (--pending[static_cast<size_t>(user)] == 0) order.push_back(user);
         }
         if (host.Cancelled()) return false;
@@ -405,12 +388,13 @@ bool DrawGantt(Canvas& canvas, Cursor cursor, double& width, double& height) {
     Label title;
     if (!SetLabel(titleText, kTitleSize, host, title)) return false;
     double sectionWidth = 0.0;
-    for (GanttSection& section : sections) {
+    for (ChartGroup& section : sections) {
         if (!WrapLabel(section.name, kAxisFontSize, kGanttSectionWidth, host, section.label)) return false;
         sectionWidth = std::max(sectionWidth, section.label.width);
     }
-    for (GanttTask& task : tasks) {
-        if (!SetLabel(task.name, kAxisFontSize, host, task.label)) return false;
+    std::vector<Label> taskLabels(n);
+    for (size_t k = 0; k < n; k++) {
+        if (!SetLabel(tasks[k].name, kAxisFontSize, host, taskLabels[k])) return false;
     }
     double x0 = kMargin + (sectionWidth > 0.0 ? sectionWidth + 24.0 : 0.0);
     double right = 0.0, labelsHeight = 0.0;
@@ -432,9 +416,9 @@ bool DrawGantt(Canvas& canvas, Cursor cursor, double& width, double& height) {
     double y = top;
     for (size_t s = 0, k = 0; s < sections.size(); s++) {
         const double sectionTop = y;
-        for (size_t last = k + sections[s].tasks; k < last; k++) {
+        for (size_t last = k + sections[s].count; k < last; k++) {
             const GanttTask& task = tasks[k];
-            const Label& label = task.label;
+            const Label& label = taskLabels[k];
             Placed& at = placedLabels[k];
             at.rowTop = y;
             at.rowHeight = std::max(kGanttRow, label.height + 6.0);
@@ -452,7 +436,7 @@ bool DrawGantt(Canvas& canvas, Cursor cursor, double& width, double& height) {
             }
             if (at.anchor == kStart) right = std::max(right, at.x + label.width);
         }
-        if (sections[s].tasks > 0) y = std::max(y, sectionTop + sections[s].label.height + 8.0);
+        if (sections[s].count > 0) y = std::max(y, sectionTop + sections[s].label.height + 8.0);
     }
     const double rowsBottom = y, labelsTop = rowsBottom + kTickLength + 4.0;
     width = right + 8.0 + kMargin;
@@ -464,9 +448,9 @@ bool DrawGantt(Canvas& canvas, Cursor cursor, double& width, double& height) {
     // Sections as bands, alternately a tint of a series colour and of the subgraph fill.
     y = top;
     for (size_t s = 0, k = 0, drawn = 0; s < sections.size(); s++) {
-        const GanttSection& section = sections[s];
-        if (section.tasks == 0) continue;
-        k += section.tasks;
+        const ChartGroup& section = sections[s];
+        if (section.count == 0) continue;
+        k += section.count;
         const double bandHeight = std::max(placedLabels[k - 1].rowTop + placedLabels[k - 1].rowHeight, y + section.label.height + 8.0) - y;
         Rect(out, kMargin, y, width - 2.0 * kMargin, bandHeight);
         PaintAttr(out, "fill", drawn % 2 == 0 ? Mix(SeriesColour(pal, drawn / 2), 0xFFFFFF, 0.85) : Mix(pal.clusterFill, 0xFFFFFF, 0.5));
@@ -530,7 +514,7 @@ bool DrawGantt(Canvas& canvas, Cursor cursor, double& width, double& height) {
         PaintAttr(out, "fill", fill);
         PaintAttr(out, "stroke", stroke);
         out += "/>\n";
-        LabelLines(canvas, task.label, at.x, cy - task.label.height / 2.0, at.anchor, at.inside ? TextOn(pal, fill) : pal.text, {},
+        LabelLines(canvas, taskLabels[k], at.x, cy - taskLabels[k].height / 2.0, at.anchor, at.inside ? TextOn(pal, fill) : pal.text, {},
                    at.inside ? static_cast<int>(k) : -1);
         if (canvas.geometry) canvas.geometry->nodes.push_back(std::move(box));
     }

@@ -161,6 +161,15 @@ std::string_view ChartTitle(Cursor c) {
     return text;
 }
 
+// A run of a chart's items under a name: a gantt or timeline section (its tasks or periods), a
+// timeline period (its events, `section` the section it is in).
+struct ChartGroup {
+    std::string_view name;
+    size_t first = 0, count = 0;
+    size_t section = 0;
+    Label label;
+};
+
 // ---- Time: milliseconds from 1970-01-01 00:00 by the proleptic Gregorian calendar, years 1 to
 // 9999, no time zone and never the clock.
 
