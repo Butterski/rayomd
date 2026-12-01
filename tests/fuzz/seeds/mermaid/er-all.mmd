@@ -1,0 +1,34 @@
+erDiagram
+    direction TB
+    %% every form the reader takes
+    accTitle: Library
+    accDescr: Members borrow copies
+    MEMBER ||--o{ LOAN : takes
+    COPY |o--o{ LOAN : "lent in"
+    BOOK ||--|{ COPY : has
+    AUTHOR }|..|{ BOOK : writes
+    BOOK o|--|| SHELF : "stands on"
+    MEMBER }o--o| MEMBER : refers
+    b[Branch] |{..}| SHELF : holds
+    s["Staff member"]:::busy ||--o{ LOAN : approves
+    MEMBER {
+        int id PK
+        string name "Full name"
+        string? phone UK
+    }
+    LOAN {
+        int memberId PK, FK
+        int copyId PK,FK "the copy lent"
+        date due
+        string[] notes
+    }
+    BOOK {
+        varchar(13) isbn PK
+        string *title
+    }
+    SHELF {}
+    classDef busy fill:#fee,stroke:#a44
+    classDef quiet color:#555
+    class AUTHOR,SHELF quiet
+    COPY:::busy,quiet
+    style BOOK stroke-width:2px

@@ -593,7 +593,8 @@ struct Piece {
 
 struct Flow {
     Dir dir = kTB;
-    double rankGap = kRankGap;   // between two layers
+    double rankGap = kRankGap;       // between two layers
+    double loopReach = kLoopReach;   // how far a node's first self loop reaches out of it
     std::vector<Vertex> vertices;
     std::vector<Edge> edges;
     std::vector<Piece> pieces;
@@ -1692,7 +1693,7 @@ bool FlowLayout::Level(int level) {
         node.gap = kNodeGap;
         node.bend = false;
         if (v.loops > 0) {
-            node.extra = kLoopReach + 12.0 * (v.loops - 1) +
+            node.extra = f_.loopReach + 12.0 * (v.loops - 1) +
                 (Horizontal(dir) ? v.loopLabelHeight : (v.loopLabelWidth > 0.0 ? v.loopLabelWidth + 8.0 : 0.0));
         }
         for (int s = 0; s < 2; s++) {
@@ -2198,12 +2199,17 @@ void EdgeLabel(Canvas& canvas, const Label& label, Point centre) {
     CentredLabel(canvas, label, centre.x, centre.y, canvas.palette.text);
 }
 
+// Whether a vertex's level runs horizontally.
+bool FlowsAcross(const Flow& f, const Vertex& v) {
+    return Horizontal(v.parent < 0 ? f.dir : f.vertices[static_cast<size_t>(v.parent)].flow);
+}
+
 // The cubic of a node's self loop `nth` (0 the innermost): on the side after it on its level's
 // order axis, below it where the level runs horizontally.
-void LoopCurve(const Vertex& v, bool below, int nth, Point& start, Point& c1, Point& c2, Point& end) {
-    const double reach = kLoopReach + 12.0 * nth;
+void LoopCurve(const Flow& f, const Vertex& v, int nth, Point& start, Point& c1, Point& c2, Point& end) {
+    const double reach = f.loopReach + 12.0 * nth;
     const double cx = v.ax + v.width / 2.0, cy = v.ay + v.height / 2.0;
-    if (below) {
+    if (FlowsAcross(f, v)) {
         start = Border(v.shape, v.ax, v.ay, v.width, v.height, { cx - v.width / 4.0, cy + v.height });
         end = Border(v.shape, v.ax, v.ay, v.width, v.height, { cx + v.width / 4.0, cy + v.height });
         const double far = v.ay + v.height + reach / 0.75;
@@ -2218,27 +2224,22 @@ void LoopCurve(const Vertex& v, bool below, int nth, Point& start, Point& c1, Po
     }
 }
 
-// Whether a vertex's level runs horizontally.
-bool FlowsAcross(const Flow& f, const Vertex& v) {
-    return Horizontal(v.parent < 0 ? f.dir : f.vertices[static_cast<size_t>(v.parent)].flow);
+// Where the labels of a node's self loops start.
+double LoopLabelTop(const Flow& f, const Vertex& v) {
+    return FlowsAcross(f, v) ? v.ay + v.height + f.loopReach + 12.0 * (v.loops - 1) + 2.0 : v.ay + v.height / 2.0 - v.loopLabelHeight / 2.0;
 }
 
 // The label of a node's self loop: below the loops where its level runs horizontally, else
 // beside them; `cursor` the top of the next one.
-void LoopLabel(Canvas& canvas, const Vertex& v, bool below, const Label& label, double& cursor) {
+void LoopLabel(Canvas& canvas, const Flow& f, const Vertex& v, const Label& label, double& cursor) {
     if (label.text.empty()) return;
-    if (below) {
+    if (FlowsAcross(f, v)) {
         EdgeLabel(canvas, label, { v.ax + v.width / 2.0, cursor + label.height / 2.0 + 2.0 });
     } else {
-        const double x = v.ax + v.width + kLoopReach + 12.0 * (v.loops - 1) + 4.0 + label.width / 2.0;
+        const double x = v.ax + v.width + f.loopReach + 12.0 * (v.loops - 1) + 4.0 + label.width / 2.0;
         EdgeLabel(canvas, label, { x, cursor + label.height / 2.0 + 2.0 });
     }
     cursor += label.height + 4.0;
-}
-
-// Where the labels of a node's self loops start.
-double LoopLabelTop(const Vertex& v, bool below) {
-    return below ? v.ay + v.height + kLoopReach + 12.0 * (v.loops - 1) + 2.0 : v.ay + v.height / 2.0 - v.loopLabelHeight / 2.0;
 }
 
 // A laid out flow's edges with their heads, its self loops, then the labels over them.
@@ -2267,13 +2268,12 @@ void DrawFlowEdges(Canvas& canvas, const Flow& f) {
     for (size_t index = 0; index < f.vertices.size(); index++) {
         const Vertex& v = f.vertices[index];
         if (v.loops == 0) continue;
-        const bool below = FlowsAcross(f, v);
         int nth = 0;
-        double labelCursor = LoopLabelTop(v, below);
+        double labelCursor = LoopLabelTop(f, v);
         for (const Edge& edge : f.edges) {
             if (edge.from != static_cast<int>(index) || edge.to != edge.from) continue;
             Point start, end, c1, c2;
-            LoopCurve(v, below, nth++, start, c1, c2, end);
+            LoopCurve(f, v, nth++, start, c1, c2, end);
             if (edge.line != kInvisible) {
                 double ux, uy;
                 Direction(c2, end, ux, uy);
@@ -2297,7 +2297,7 @@ void DrawFlowEdges(Canvas& canvas, const Flow& f) {
                     geometry->ends.push_back({ end.x, end.y, f.nodeIndex[index] });
                 }
             }
-            LoopLabel(canvas, v, below, edge.label, labelCursor);
+            LoopLabel(canvas, f, v, edge.label, labelCursor);
         }
     }
     for (const Edge& edge : f.edges) {
@@ -3354,6 +3354,11 @@ bool DrawPie(Canvas& canvas, Cursor cursor, double& width, double& height) {
 #include "mermaid_class.inc"
 
 // ---------------------------------------------------------------------------------------------
+// Entity relationship diagrams
+
+#include "mermaid_er.inc"
+
+// ---------------------------------------------------------------------------------------------
 // The diagram types
 
 // The first statement: after blank lines, comments and a front matter block.
@@ -3442,6 +3447,7 @@ bool ToSvg(std::string_view source, SvgHost& host, const Palette& palette, std::
     else if (keyword == "pie") drawn = DrawPie(canvas, cursor, width, height);
     else if (keyword == "stateDiagram-v2" || keyword == "stateDiagram") drawn = DrawState(canvas, cursor, width, height);
     else if (keyword == "classDiagram") drawn = DrawClassDiagram(canvas, cursor, width, height);
+    else if (keyword == "erDiagram") drawn = DrawEr(canvas, cursor, width, height);
     // Too large for a content stream's numbers: drawn smaller, the same picture, unless that
     // leaves less than a pixel across.
     const double scale = drawn && width > 0.0 && height > 0.0 && width <= 1e9 && height <= 1e9 ? std::min(1.0, std::min(kMaxExtent / width, kMaxExtent / height)) : 0.0;

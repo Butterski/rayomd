@@ -487,7 +487,7 @@ void RelationLine(Canvas& canvas, const Flow& f, const Edge& edge, int nth, cons
     if (edge.from == edge.to) {
         const Vertex& v = f.vertices[static_cast<size_t>(edge.from)];
         Point c1, c2;
-        LoopCurve(v, FlowsAcross(f, v), nth, ends.at[0], c1, c2, ends.at[1]);
+        LoopCurve(f, v, nth, ends.at[0], c1, c2, ends.at[1]);
         Direction(c1, ends.at[0], ends.ux[0], ends.uy[0]);
         Direction(c2, ends.at[1], ends.ux[1], ends.uy[1]);
         out += "<path d=\"M";
@@ -519,6 +519,19 @@ void RelationLine(Canvas& canvas, const Flow& f, const Edge& edge, int nth, cons
             const int vertex = side == 0 ? edge.from : edge.to;
             geometry->ends.push_back({ ends.at[side].x, ends.at[side].y, f.nodeIndex[static_cast<size_t>(vertex)] });
         }
+    }
+}
+
+// The relations' labels: on their middle, or below or beside their node's self loops.
+void RelationLabels(Canvas& canvas, const Flow& f) {
+    std::vector<double> loopLabels(f.vertices.size(), 0.0);
+    for (size_t index = 0; index < f.vertices.size(); index++) {
+        if (f.vertices[index].loops > 0) loopLabels[index] = LoopLabelTop(f, f.vertices[index]);
+    }
+    for (const Edge& edge : f.edges) {
+        if (!edge.hasText) continue;
+        if (edge.from != edge.to) EdgeLabel(canvas, edge.label, edge.labelAt);
+        else LoopLabel(canvas, f, f.vertices[static_cast<size_t>(edge.from)], edge.label, loopLabels[static_cast<size_t>(edge.from)]);
     }
 }
 
@@ -798,19 +811,7 @@ bool DrawClassDiagram(Canvas& canvas, Cursor cursor, double& width, double& heig
             }
         }
     }
-    std::vector<double> loopLabels(f.vertices.size(), 0.0);
-    for (size_t index = 0; index < f.vertices.size(); index++) {
-        if (f.vertices[index].loops > 0) loopLabels[index] = LoopLabelTop(f.vertices[index], FlowsAcross(f, f.vertices[index]));
-    }
-    for (const Edge& edge : f.edges) {
-        if (!edge.hasText) continue;
-        if (edge.from != edge.to) {
-            EdgeLabel(canvas, edge.label, edge.labelAt);
-        } else {
-            const Vertex& v = f.vertices[static_cast<size_t>(edge.from)];
-            LoopLabel(canvas, v, FlowsAcross(f, v), edge.label, loopLabels[static_cast<size_t>(edge.from)]);
-        }
-    }
+    RelationLabels(canvas, f);
     for (size_t index = 0; index < f.vertices.size(); index++) {
         if (!f.vertices[index].cluster) DrawClassBox(canvas, f.vertices[index], boxes[index], f.nodeIndex[index]);
     }

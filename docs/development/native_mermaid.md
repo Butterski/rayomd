@@ -1,10 +1,10 @@
 # Native Mermaid diagrams
 
 RayoMD draws a defined **subset of Mermaid** natively: flowcharts, sequence diagrams, pie charts,
-state diagrams and class diagrams, laid out by RayoMD and written as an SVG document that its own
-SVG converter (`src/core/svg.cpp`) turns into a form XObject. It is not Mermaid: there is no
-browser, no JavaScript, no theme engine and no new dependency, and the pictures follow Mermaid's
-default proportions without copying its pixels.
+state, class and entity relationship diagrams, laid out by RayoMD and written as an SVG document
+that its own SVG converter (`src/core/svg.cpp`) turns into a form XObject. It is not Mermaid:
+there is no browser, no JavaScript, no theme engine and no new dependency, and the pictures
+follow Mermaid's default proportions without copying its pixels.
 
 This file is the engineering contract for the feature. Keep it accurate when the reader, the
 layout or the drawing change.
@@ -83,7 +83,7 @@ bool ToSvg(std::string_view source, SvgHost& host, const Palette& palette, std::
   also before the header. A front matter block (`---` ... `---`) at the very start is read past;
   its title and configuration are not drawn.
 - The first statement names the type: `flowchart` or `graph`, `sequenceDiagram`, `pie`,
-  `stateDiagram-v2` or `stateDiagram`, `classDiagram`. Every other type (`erDiagram`, `gantt`,
+  `stateDiagram-v2` or `stateDiagram`, `classDiagram`, `erDiagram`. Every other type (`gantt`,
   `xychart-beta`, `mindmap`, `timeline`, `flowchart-elk`, `classDiagram-v2`, ...) is refused.
 - Labels: runs of white space become one space; `<br>`, `<br/>` and `<br />` (any case) break
   lines; other HTML and Markdown in labels is shown as written. Quoted labels (`"..."`) may hold
@@ -265,6 +265,40 @@ line and 14 px across (arrows as flowchart arrowheads); relation lines 1.5 px, d
 Colours: classes in `nodeFill`/`nodeStroke`, namespaces in `clusterFill`/`clusterStroke`, notes
 in `noteFill`/`clusterStroke`, lines and marks in `line`.
 
+## ER diagrams
+
+Header: `erDiagram`. Statements end at a line feed. Entity names: letters, digits, `-`, `_`,
+bytes past ASCII.
+
+| Form | Meaning |
+|---|---|
+| `NAME` | An entity. |
+| `name[Label]` `name["Label"]` | The label drawn instead of the name (here or in a relationship). |
+| `NAME {` attributes `}` `NAME {}` | Attributes, one a line: `type name`, then optionally keys `PK`, `FK`, `UK` (separated by commas) and a `"comment"`. Types start with a letter and may hold digits, `-`, `_`, brackets and parentheses (`varchar(255)`, `string[]`) and end with `?`; names may start with `*`. |
+| `A \|\|--o{ B : label` | A relationship: a cardinality at each end, `--` identifying (solid) or `..` not (dashed), and a label, one word or quoted (`""` for none). |
+| `\|o` `o\|` · `\|\|` · `}o` `o{` · `}\|` `\|{` | Zero or one · exactly one · zero or more · one or more, at either end. |
+| `direction TB` (and `BT`, `LR`, `RL`) | The diagram's direction. |
+| `style a,b props` `classDef name props` `class a,b c1,c2` `NAME:::c1,c2` | Styles, as in flowcharts (`:::` also in relationships). |
+| `accTitle: ...` `accDescr ...` `%% ...` | Read past. |
+
+- Refused: the word forms of cardinalities (`one or more`, `only one`, `1+`, `to`,
+  `optionally to`, ...), a relationship without a label or with unquoted words, quoted entity
+  names, subgraphs, an attribute without a type or a name or with other keys, an unclosed
+  block, alias or text, and any other statement.
+
+**Layout.** The flowchart's layered layout, relationships as its edges from the entity written
+first, with 36 px between the layers (room for the marks at both ends) and self relationships
+as loops reaching 54 px. At each end, next to the entity, the maximum (a bar for one, a crow's
+foot 16 px long and 16 px wide for many), further out the minimum (a bar for one, a ring of
+5 px radius for zero, the line stopping at the ring).
+
+Proportions: an entity is a table: its name in a row of 8 px of padding down and 15 across,
+then a row per attribute, its cells (12 px text) 8 px of padding across and 4 down, the columns
+as wide as their widest cell and left out where no row fills them, the last widened to the box.
+An entity without attributes is at least 100 × 75 px. Colours: entities in
+`nodeFill`/`nodeStroke`, attribute rows alternating `nodeFill` tinted 0.6 and 0.85 towards
+white, lines and marks in `line`.
+
 ## Limits
 
 One diagram: 128 KiB of source, labels of 2,048 bytes and 32 lines; flowcharts of 1,000 nodes,
@@ -275,6 +309,7 @@ participants, 2,000 statements and frames nested 16 deep; pies of 64 slices; sta
 nested 12 deep, 2,000 transitions and 1,000 notes; class diagrams of 1,000 classes and notes,
 256 namespaces, 2,000 relations (note links included) and 4,000 members and annotations; 768 KiB
 of text drawn (a label repeats on every link `&` makes) and 4 MiB of SVG.
+ER diagrams have at most 1,000 entities, 2,000 relationships and 4,000 attributes.
 Past any limit the diagram is refused and shown as code. A 200-node flowchart with 299 edges
 lays out in about 3 ms (2.8 ms at `-Os`, and 1.5 ms more for `ConvertSvg`; 186 KB of SVG).
 
@@ -288,10 +323,12 @@ These keep the SVG within the converter's limits: 1 MiB of text, 64 KiB a text e
 | `src/core/mermaid.{h,cpp}` | Reading, layout and SVG writing: the shared helpers, the layered layout (`FlowLayout`), flowcharts, sequence diagrams and pie charts. Built at `-Os`. |
 | `src/core/mermaid_state.inc` | State diagrams, included by `mermaid.cpp`. |
 | `src/core/mermaid_class.inc` | Class diagrams and the relation drawing ER diagrams share, included after it. |
+| `src/core/mermaid_er.inc` | ER diagrams, included after `mermaid_class.inc`. |
 | `src/core/svg.{h,cpp}` | Converts the SVG into a form (`ConvertSvg`). |
 | `tests/mermaid_tests.inc` | Syntax, refusals, layout invariants, golden SVG digests, conversion and limits; core check 125. |
 | `tests/mermaid_state_tests.inc` | The same for state diagrams, included by `mermaid_tests.inc`. |
 | `tests/mermaid_class_tests.inc` | The same for class diagrams. |
+| `tests/mermaid_er_tests.inc` | The same for ER diagrams. |
 | `tests/fuzz/` | The `mermaid` target: a fixed-width host, then `ConvertSvg` on what it drew. |
 
 ## Verifying a change
