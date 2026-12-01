@@ -482,12 +482,15 @@ Paths are relative to the theme file, and theme fonts and logos are local files:
 network (UNC, WebDAV, mapped network drive) and device paths are refused. See
 [Themes](https://github.com/Butterski/rayomd/wiki/Themes).
 
-Diagrams take the theme's Rayo palette, `--rayo-*` keys whose names other Rayo tools share:
-`--rayo-fg` (text), `--rayo-muted` (secondary text), `--rayo-line` (edges and axes),
-`--rayo-surface` and `--rayo-surface-alt` (node and group fills), `--rayo-border`, `--rayo-note`,
-`--rayo-accent`, `--rayo-critical` and `--rayo-series-1` to `--rayo-series-8` (pie slices and
-other series). The palette was inspired by Obsidian's [Pele](https://github.com/obsidianmd/pele),
-which themes Mermaid diagrams with CSS variables.
+The theme's Rayo palette colours diagrams and the document's own parts: `--rayo-*` keys whose
+names other Rayo tools share. `--rayo-fg` (body text, list bullets, table cells, diagram labels),
+`--rayo-muted` (the header and footer, the cover's subject and date, the contents' dots, secondary
+diagram text), `--rayo-surface` (code blocks, inline code, table headers, diagram nodes),
+`--rayo-border` (table borders, node borders), `--rayo-line`, `--rayo-surface-alt`, `--rayo-note`,
+`--rayo-accent`, `--rayo-critical` and `--rayo-series-1` to `--rayo-series-8` (diagrams: edges,
+groups, notes, highlights, critical tasks, pie slices and other series). Quotes, alerts and
+highlighted code keep their colours. The palette was inspired by Obsidian's
+[Pele](https://github.com/obsidianmd/pele), which themes Mermaid diagrams with CSS variables.
 
 <details>
 <summary>Example theme file</summary>

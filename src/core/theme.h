@@ -55,19 +55,21 @@ inline bool HasThemeBands(const PdfTheme& theme) {
         !theme.footerLeft.empty() || !theme.footerCenter.empty() || !theme.footerRight.empty();
 }
 
-// The header and footer of every page, one content stream each: grey text in the middle of the
-// top and bottom margin, at its left, centre and right, shortened with an ellipsis to fit its
-// share of the line; {title}, {author}, {subject}, {date}, {page} and {pages} replaced (a field's
-// text up to about 4.4 bytes a point of the line, more than any normal text can show there), and
-// a field that is just {logo} showing the logo. With `pageNumbers` an empty footer centre shows
-// "{page}".
+// The header and footer of every page, one content stream each: text in `mutedColor` (the theme
+// palette's, PDF colour operands; empty for grey) in the middle of the top and bottom margin, at its
+// left, centre and right, shortened with an ellipsis to fit its share of the line; {title},
+// {author}, {subject}, {date}, {page} and {pages} replaced (a field's text up to about 4.4 bytes a
+// point of the line, more than any normal text can show there), and a field that is just {logo}
+// showing the logo. With `pageNumbers` an empty footer centre shows "{page}".
 std::vector<std::string> ThemeBandStreams(const PdfTheme& theme, bool pageNumbers, const ThemeDocument& document,
-    size_t pages, const ThemePage& page, const ThemeLogoImage& logo, const ThemeTextFont& font);
+    size_t pages, const ThemePage& page, const ThemeLogoImage& logo, const ThemeTextFont& font, std::string_view mutedColor);
 
 // The cover page's content stream, centred: the logo, the title in `headingColor` over a short
 // rule in `ruleColor` (PDF colour operands), the subject, and the author and the date near the
-// foot. What the document does not give is left out.
+// foot, the subject and the date in `mutedColor` and the author in `textColor` (the theme palette's;
+// empty for their greys). What the document does not give is left out.
 std::string ThemeCoverStream(const ThemeDocument& document, const ThemePage& page, const ThemeLogoImage& logo,
-    const ThemeTextFont& font, std::string_view headingColor, std::string_view ruleColor);
+    const ThemeTextFont& font, std::string_view headingColor, std::string_view ruleColor, std::string_view textColor,
+    std::string_view mutedColor);
 
 } // namespace TinyPdf::Internal

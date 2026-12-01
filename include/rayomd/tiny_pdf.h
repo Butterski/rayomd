@@ -73,16 +73,16 @@ struct PdfTheme {
     int32_t linkColor = kStyleColor;
     int32_t accentColor = kStyleColor;   // rules and the bar beside block quotes
     // The Rayo palette, the theme keys --rayo-fg ... --rayo-series-8 that other Rayo tools read
-    // too: the colours diagrams are drawn in, as 0xRRGGBB or kStyleColor for the diagram's own.
+    // too, as 0xRRGGBB or kStyleColor for the style's and the diagram's own colour.
     struct Palette {
-        int32_t fg = kStyleColor;           // labels and titles
-        int32_t muted = kStyleColor;        // secondary text: axis ticks, dates
-        int32_t line = kStyleColor;         // edges, arrows, axes
-        int32_t surface = kStyleColor;      // node fill
-        int32_t surfaceAlt = kStyleColor;   // subgraphs, edge label backgrounds
-        int32_t border = kStyleColor;       // node and subgraph borders
-        int32_t note = kStyleColor;         // notes
-        int32_t accent = kStyleColor;       // highlights, derived series colours
+        int32_t fg = kStyleColor;           // body text, list bullets, table cells; diagram labels
+        int32_t muted = kStyleColor;        // header, footer, cover subject and date; axis ticks
+        int32_t line = kStyleColor;         // diagram edges, arrows, axes
+        int32_t surface = kStyleColor;      // code blocks, inline code, table headers; diagram nodes
+        int32_t surfaceAlt = kStyleColor;   // diagram subgraphs, edge label backgrounds
+        int32_t border = kStyleColor;       // table borders; node and subgraph borders
+        int32_t note = kStyleColor;         // diagram notes
+        int32_t accent = kStyleColor;       // diagram highlights, derived series colours
         int32_t critical = kStyleColor;     // critical gantt tasks
         int32_t series[8] = { kStyleColor, kStyleColor, kStyleColor, kStyleColor,
                               kStyleColor, kStyleColor, kStyleColor, kStyleColor };   // charts and categories

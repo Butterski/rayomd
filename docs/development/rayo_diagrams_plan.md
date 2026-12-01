@@ -56,7 +56,7 @@ The rules of `markdown_features_plan.md` (*Rules every item follows*) hold, and 
 
 | Step | Item | Size | Status (2026-12-01) |
 |---:|---|---|---|
-| 1 | The Rayo palette for diagrams | S | |
+| 1 | The Rayo palette for diagrams | S | done, 721249f |
 | 2 | State diagrams | M | |
 | 3 | Class diagrams | M | |
 | 4 | ER diagrams | M | |
@@ -65,7 +65,7 @@ The rules of `markdown_features_plan.md` (*Rules every item follows*) hold, and 
 | 7 | Timelines | S | |
 | 8 | Mind maps | M | |
 | 9 | Git graphs | M | |
-| 10 | The palette for the document's colours | M | |
+| 10 | The palette for the document's colours | M | done |
 
 Step 1 first: every type draws in the palette. Steps 2-4 reuse the flowchart's layered layout
 (`FlowLayout`, `mermaid.cpp:1246-1946`) and run in that order; steps 5-7 share an axis and a
@@ -212,3 +212,15 @@ code tiles (9683, 13021), `kMarkFill` (5718).
 headers, `--rayo-border` for table rules, `--rayo-muted` for a theme's header and footer; unset,
 the bytes of today. Gate: warm A/B (`rayomd-lab/harness/ab.sh --instructions`) at most +0.3 %
 instructions on every fixture without a theme.
+
+**As built.** The renderers read their colours from `DocumentColors` (`tiny_pdf.cpp`), which
+`ThemePalette` gives: `kStyleDocumentColors`, the literals of before, unless the theme sets
+`--rayo-fg`, `--rayo-surface`, `--rayo-border` or `--rayo-muted`, then a copy made once an export
+(`Themed`). Beyond the plan, for one colour of text throughout: list bullets (the colour now
+written by `AppendBulletMarker`, no longer kept in the bullet's path), table cells and inline code
+take `--rayo-fg`; the cover's author too, its subject and date and the contents' dots
+`--rayo-muted`; formula source tiles `--rayo-surface`. Quotes, alerts, callouts, checkboxes,
+`<mark>` and highlighted code keep their colours. A cell border's stroke travels with its row
+(`CellBorderText::stroke`, 32 bytes copied as the literal was), so a cell tests nothing. Warm
+instructions against master (with step 1): +0.05 to +0.25 %, notes.md the most; the corpus
+(2,875 PDFs) is byte-identical.

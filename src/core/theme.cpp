@@ -203,7 +203,7 @@ std::vector<std::string> WrapText(const ThemeTextFont& font, std::string_view te
 } // namespace
 
 std::vector<std::string> ThemeBandStreams(const PdfTheme& theme, bool pageNumbers, const ThemeDocument& document,
-    size_t pages, const ThemePage& page, const ThemeLogoImage& logo, const ThemeTextFont& font) {
+    size_t pages, const ThemePage& page, const ThemeLogoImage& logo, const ThemeTextFont& font, std::string_view mutedColor) {
     const std::string_view fields[6] = { theme.headerLeft, theme.headerCenter, theme.headerRight, theme.footerLeft,
         theme.footerCenter.empty() && pageNumbers ? std::string_view("{page}") : theme.footerCenter,
         theme.footerRight };
@@ -219,7 +219,9 @@ std::vector<std::string> ThemeBandStreams(const PdfTheme& theme, bool pageNumber
             footer[index] = FieldText(templates[index + 3], number, pages, limit);
         }
         std::string& stream = streams[number - 1];
-        stream = "q 0.45 0.45 0.45 rg\n";
+        stream = "q ";
+        stream += mutedColor.empty() ? std::string_view("0.45 0.45 0.45") : mutedColor;
+        stream += " rg\n";
         AppendBand(stream, font, header, page, page.height - page.margin * 0.5, logo);
         AppendBand(stream, font, footer, page, (page.bottoms != nullptr ? page.bottoms[number - 1] : 0.0) + page.margin * 0.5, logo);
         stream += "Q";
@@ -228,7 +230,8 @@ std::vector<std::string> ThemeBandStreams(const PdfTheme& theme, bool pageNumber
 }
 
 std::string ThemeCoverStream(const ThemeDocument& document, const ThemePage& page, const ThemeLogoImage& logo,
-    const ThemeTextFont& font, std::string_view headingColor, std::string_view ruleColor) {
+    const ThemeTextFont& font, std::string_view headingColor, std::string_view ruleColor, std::string_view textColor,
+    std::string_view mutedColor) {
     const double content = page.width - page.margin * 2.0;
     std::string out;
     // Centred lines of `text` from the baseline `y` down, which moves past them.
@@ -270,18 +273,18 @@ std::string ThemeCoverStream(const ThemeDocument& document, const ThemePage& pag
         out += " l S Q\n";
         y = ruleY - 32.0;
     }
-    lines(document.subject, y, 15.0, 20.0, false, "0.30 0.30 0.30");
+    lines(document.subject, y, 15.0, 20.0, false, mutedColor.empty() ? std::string_view("0.30 0.30 0.30") : mutedColor);
     double foot = page.margin + 36.0;
     if (!document.date.empty()) {
         double dateY = foot;
-        lines(document.date, dateY, 11.0, 15.0, false, "0.40 0.40 0.40");
+        lines(document.date, dateY, 11.0, 15.0, false, mutedColor.empty() ? std::string_view("0.40 0.40 0.40") : mutedColor);
         foot += 18.0;
     }
     if (!document.author.empty()) {
         // From the top of its lines, so that the last one ends at the foot.
         const size_t count = WrapText(font, document.author, content, 12.0, false).size();
         double authorY = foot + (double)(count > 0 ? count - 1 : 0) * 16.0;
-        lines(document.author, authorY, 12.0, 16.0, false, "0.15 0.15 0.15");
+        lines(document.author, authorY, 12.0, 16.0, false, textColor.empty() ? std::string_view("0.15 0.15 0.15") : textColor);
     }
     return out;
 }

@@ -1604,18 +1604,25 @@ struct CodeBlockText {
     double xValue;
 };
 
+// The operators a table cell's border starts with, 0.45 wide in the style's grey: 32 bytes, so
+// AppendCellBorder copies them in one move of a known size, as it did the literal.
+constexpr char kCellStroke[32] = "q 0.72 0.72 0.72 RG 0.45 w ";
+
 // The operands the cell borders of a table row repeat, formatted once a row (the column width once
-// a table): their bottom, width and height. A cell then formats only its left edge.
+// a table): their bottom, width and height, and the stroke that starts each (kCellStroke, or the
+// theme's: 32 bytes readable). A cell then formats only its left edge.
 struct CellBorderText {
-    CellBorderText(double top, const RayoMd::Text::Fixed2Text& columnWidth, double h)
-        : bottom(top - h), width(columnWidth), height(h) {}
+    CellBorderText(double top, const RayoMd::Text::Fixed2Text& columnWidth, double h, std::string_view strokeText)
+        : bottom(top - h), width(columnWidth), height(h), stroke(strokeText) {}
     RayoMd::Text::Fixed2Text bottom, width, height;
+    std::string_view stroke;
 };
 
-// A table cell's border from x in its row, grey and 0.45 wide, as both renderers stroke it.
+// A table cell's border from x in its row, as both renderers stroke it.
 static void AppendCellBorder(std::string& content, double x, const CellBorderText& row) {
     TailWriter out(content, 40 + kOperandBytes * 4);
-    out.Lit("q 0.72 0.72 0.72 RG 0.45 w ");
+    memcpy(out.cursor, row.stroke.data(), sizeof(kCellStroke));
+    out.cursor += row.stroke.size();
     out.Fixed(x);
     out.Lit(" ");
     out.Fixed(row.bottom);
@@ -1666,7 +1673,7 @@ struct BulletMarker {
 };
 
 // A filled disc, then a circle, then a filled square, as browsers draw them; paths, not a
-// glyph, so every font shows them. Each sets its colour inside the item's q ... Q.
+// glyph, so every font shows them. The item sets the colour (AppendBulletMarker).
 RAYOMD_COLD static void MakeBulletMarker(BulletMarker& marker, double size, int depth) {
     marker.size = size;
     marker.path.clear();
@@ -1676,7 +1683,6 @@ RAYOMD_COLD static void MakeBulletMarker(BulletMarker& marker, double size, int 
     TailWriter out(marker.path, 64 + kOperandBytes * 16);
     if (depth >= 2) {
         const double half = size * 0.13;
-        out.Lit("0.08 g ");
         out.Fixed(cx - half);
         out.Lit(" ");
         out.Fixed(cy - half);
@@ -1687,10 +1693,7 @@ RAYOMD_COLD static void MakeBulletMarker(BulletMarker& marker, double size, int 
         out.Lit(" re f");
         return;
     }
-    if (depth == 0) {
-        out.Lit("0.08 g ");
-    } else {
-        out.Lit("0.08 G ");
+    if (depth == 1) {
         out.Fixed(size * 0.07);
         out.Lit(" w ");
     }
@@ -1717,18 +1720,25 @@ RAYOMD_COLD static void MakeBulletMarker(BulletMarker& marker, double size, int 
     else out.Lit(" h S");
 }
 
-// The marker of a bullet list item at nesting `depth`, beside text of `size` on `baseline` from x.
-static void AppendBulletMarker(std::string& content, double x, double baseline, double size, int depth) {
+// The marker of a bullet list item at nesting `depth`, beside text of `size` on `baseline` from x,
+// near-black or in `rgb`, the theme's text colour.
+static void AppendBulletMarker(std::string& content, double x, double baseline, double size, int depth, std::string_view rgb) {
     RAYOMD_THREAD_OBJECT(BulletMarker[3], markers);
     if (depth > 2) depth = 2;
     BulletMarker& marker = markers[depth];
     if (marker.size != size) MakeBulletMarker(marker, size, depth);
-    TailWriter out(content, 24 + kOperandBytes * 2 + marker.path.size());
+    TailWriter out(content, 32 + kOperandBytes * 2 + rgb.size() + marker.path.size());
     out.Lit("q 1 0 0 1 ");
     out.Fixed(x);
     out.Lit(" ");
     out.Fixed(baseline);
     out.Lit(" cm ");
+    if (rgb.empty()) {
+        out.Lit(depth == 1 ? "0.08 G " : "0.08 g ");
+    } else {
+        out.Bytes(rgb.data(), rgb.size());
+        out.Lit(depth == 1 ? " RG " : " rg ");
+    }
     out.Bytes(marker.path.data(), marker.path.size());
     out.Lit(" Q\n");
 }
@@ -6475,6 +6485,9 @@ RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& b
     auto extentOf = [&](const auto& cell, size_t li) {
         return cell.formula ? MeasureMathLine(renderer.math, cell.formulaLines[li], size, lh) : MathLineExtent{};
     };
+    // The text colours of header and other cells, as the renderer gives them.
+    const std::string_view headerColor = renderer.TableTextColor(true);
+    const std::string_view cellColor = renderer.TableTextColor(false);
     // Paints lines [from, to) of one cell into the cell box whose top is `top`.
     auto paintLines = [&](const auto& cell, size_t from, size_t to, double cellX, double top, int align, bool header) {
         double lineTop = top - pad;
@@ -6484,8 +6497,8 @@ RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& b
             double tx = cellX + pad;
             if (align == 0) tx = cellX + (colWidth - renderer.MathCellLineWidth(cell, li, size, header)) * 0.5;
             else if (align == 1) tx = cellX + colWidth - pad - renderer.MathCellLineWidth(cell, li, size, header);
-            renderer.PaintMathCellLine(cell, li, tx, lineTop - extent.above - size, size,
-                renderer.TableTextColor(header), header);
+            renderer.PaintMathCellLine(cell, li, tx, lineTop - extent.above - size, size, header ? headerColor : cellColor,
+                header);
             lineTop -= lh + extent.above + extent.below;
         }
     };
@@ -6547,7 +6560,7 @@ RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& b
                 const double top = renderer.y;
                 const double boxHeight = sliceHeight + pad * 2.0;
                 if (r == 0) renderer.TableFill(renderer.margin, top, tableWidth, boxHeight);
-                const CellBorderText border(top, columnWidth, boxHeight);
+                const CellBorderText border(top, columnWidth, boxHeight, renderer.documentColors.cellStroke);
                 bool remaining = false;
                 for (size_t c = 0; c < columns; c++) {
                     double cellX = renderer.margin + c * colWidth;
@@ -6590,7 +6603,7 @@ RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& b
         renderer.TagTableRowStart(r, columns, r == 0 && resumeRow != 0);
         double top = renderer.y;
         if (r == 0) renderer.TableFill(renderer.margin, top, tableWidth, rowHeight);
-        const CellBorderText border(top, columnWidth, rowHeight);
+        const CellBorderText border(top, columnWidth, rowHeight, renderer.documentColors.cellStroke);
         for (size_t c = 0; c < columns; c++) {
             double cellX = renderer.margin + c * colWidth;
             renderer.TableStroke(cellX, border);
@@ -7212,6 +7225,38 @@ static bool Highlighted(uint8_t language) {
     return language != 0 && language != Internal::kMermaidCode;
 }
 
+// Colors of text runs: plain text, code and the background of code.
+struct RunColors { std::string_view text; std::string_view code; std::string_view codeFill; };
+
+// The colours of the document's own parts, as PDF colour operands: the style's
+// (kStyleDocumentColors), or those the theme's Rayo palette (PdfTheme::palette) sets.
+struct DocumentColors {
+    RunColors body;                // paragraphs, list items, the standard renderer's table cells
+    RunColors headerCell;          // the Unicode renderer's table header cells
+    RunColors cell;                // the Unicode renderer's other table cells
+    std::string_view codeTile;     // code blocks
+    std::string_view sourceTile;   // formulas shown as their source
+    std::string_view tableFill;    // a table's header row
+    std::string_view leaders;      // the dots of the table of contents
+    std::string_view cellStroke;   // what starts a cell's border, with 32 bytes readable (kCellStroke)
+    std::string_view bullet;       // list bullets; empty for the style's (AppendBulletMarker)
+};
+
+constexpr DocumentColors kStyleDocumentColors = {
+    { "0.08 0.08 0.08", "0.18 0.18 0.17", "0.94 0.94 0.92" },
+    { "0.04 0.04 0.04", "0.18 0.18 0.17", "0.94 0.94 0.92" },
+    { "0.10 0.10 0.10", "0.18 0.18 0.17", "0.94 0.94 0.92" },
+    "0.95 0.95 0.93", "0.97 0.97 0.95", "0.91 0.93 0.95", "0.45 0.45 0.45",
+    std::string_view(kCellStroke, sizeof("q 0.72 0.72 0.72 RG 0.45 w ") - 1), {} };
+
+// The document colours a theme's palette sets, with the operands they view.
+struct ThemedDocumentColors {
+    DocumentColors colors;
+    char surface[24];
+    char border[24];
+    char stroke[sizeof(kCellStroke)];
+};
+
 // The colours a theme can change, as PDF colour operands: the style's own where the theme sets
 // none. Built for one export, which the renderer holding its strings must not outlive.
 class ThemePalette {
@@ -7220,12 +7265,16 @@ public:
         : heading(Pick(theme.headingColor, "0.02 0.02 0.02", storage[0])),
           link(Pick(theme.linkColor, "0.05 0.30 0.68", storage[1])),
           rule(Pick(theme.accentColor, "0.68 0.68 0.68", storage[2])),
-          quoteBar(Pick(theme.accentColor, QuoteBar(0), storage[3])) {}
+          quoteBar(Pick(theme.accentColor, QuoteBar(0), storage[3])),
+          text(Pick(theme.palette.fg, {}, storage[4])),
+          muted(Pick(theme.palette.muted, {}, storage[5])),
+          document(text.empty() && muted.empty() && theme.palette.surface < 0 && theme.palette.border < 0
+                       ? kStyleDocumentColors : Themed(theme.palette)) {}
     ThemePalette(const ThemePalette&) = delete;
     ThemePalette& operator=(const ThemePalette&) = delete;
 
 private:
-    char storage[4][24] = {};   // first: the pointers below are made from it
+    char storage[6][24] = {};   // first: the pointers below are made from it
 
     static std::string_view Pick(int32_t rgb, std::string_view styleColor, char* buffer) {
         if (rgb < 0) return styleColor;
@@ -7237,12 +7286,52 @@ private:
         *out = '\0';
         return std::string_view(buffer, (size_t)(out - buffer));
     }
+    static std::string_view Or(std::string_view own, std::string_view styleColor) { return own.empty() ? styleColor : own; }
+
+    // The document's colours where the palette sets some: made once an export, on the heap.
+    RAYOMD_COLD const DocumentColors& Themed(const PdfTheme::Palette& palette) {
+        themed.reset(new ThemedDocumentColors());
+        ThemedDocumentColors& own = *themed;
+        const std::string_view surface = Pick(palette.surface, {}, own.surface);
+        const std::string_view code = Or(text, "0.18 0.18 0.17");
+        const std::string_view codeFill = Or(surface, "0.94 0.94 0.92");
+        DocumentColors& colors = own.colors;
+        colors = kStyleDocumentColors;
+        colors.body = { Or(text, "0.08 0.08 0.08"), code, codeFill };
+        colors.headerCell = { Or(text, "0.04 0.04 0.04"), code, codeFill };
+        colors.cell = { Or(text, "0.10 0.10 0.10"), code, codeFill };
+        colors.codeTile = Or(surface, "0.95 0.95 0.93");
+        colors.sourceTile = Or(surface, "0.97 0.97 0.95");
+        colors.tableFill = Or(surface, "0.91 0.93 0.95");
+        colors.leaders = Or(muted, "0.45 0.45 0.45");
+        colors.bullet = text;
+        const std::string_view border = Pick(palette.border, {}, own.border);
+        if (!border.empty()) {
+            // "q R G B RG 0.45 w ": at most 27 bytes, in 32 that start zeroed.
+            char* out = own.stroke;
+            memcpy(out, "q ", 2);
+            memcpy(out + 2, border.data(), border.size());
+            memcpy(out + 2 + border.size(), " RG 0.45 w ", 11);
+            colors.cellStroke = std::string_view(own.stroke, 2 + border.size() + 11);
+        }
+        return colors;
+    }
 
 public:
     const std::string_view heading;
     const std::string_view link;
     const std::string_view rule;       // rules, in the accent colour
     const std::string_view quoteBar;   // the bar beside a plain quote, in the accent colour
+    // The palette's text and secondary text colours, empty where the theme sets none: a theme's
+    // header, footer and cover (theme.cpp) keep their own greys then.
+    const std::string_view text;
+    const std::string_view muted;
+
+private:
+    std::unique_ptr<ThemedDocumentColors> themed;   // before `document`, which Themed makes it for
+
+public:
+    const DocumentColors& document;
 };
 
 // Defined with the builders.
@@ -7255,7 +7344,7 @@ public:
         const PdfPageSize& pageSize, ImageRegistry* imageRegistry, const ThemePalette& palette)
         : font(f), fontId(fontObject), images(imageRegistry), style(styleValue), content(output),
           headingColor(palette.heading), linkColor(palette.link), ruleColor(palette.rule), plainQuoteBar(palette.quoteBar),
-          quoteBar(palette.quoteBar) {
+          quoteBar(palette.quoteBar), documentColors(palette.document) {
         const PdfPageSize page = ResolvePageSize(pageSize);
         pageW = page.width;
         pageH = page.height;
@@ -7344,9 +7433,9 @@ public:
             const double limit = numberLeft - em * 0.3 - dotWidth;
             if (!top && first <= limit) {
                 const std::wstring dots((size_t)((limit - first) / pitch) + 1, L'.');
-                AppendOverlayText(out, first, line.baseline, dots, "0.45 0.45 0.45", false, pitch - dotWidth);
+                AppendOverlayText(out, first, line.baseline, dots, documentColors.leaders, false, pitch - dotWidth);
             }
-            AppendOverlayText(out, numberLeft, line.baseline, number, "0.08 0.08 0.08", top, 0.0);
+            AppendOverlayText(out, numberLeft, line.baseline, number, documentColors.body.text, top, 0.0);
         }
     }
 
@@ -7440,6 +7529,7 @@ private:
     const std::string_view ruleColor;
     const std::string_view plainQuoteBar;
     std::string_view quoteBar;
+    const DocumentColors& documentColors;   // the theme palette's, or the style's own
 
     // Notes where a heading's first line is drawn, for its outline entry and the links to it.
     // A line `firstLine` high that does not fit moves to the next page first, as drawing it
@@ -7551,7 +7641,7 @@ private:
         const int depth = listDepth + block.level;
         Ensure(bodySize * 1.35);
         if (tags != nullptr) tags->LabelContent(depth == 0 ? u"\u2022" : depth == 1 ? u"\u25E6" : u"\u25AA");
-        AppendBulletMarker(content, x, y - bodySize, bodySize, depth);
+        AppendBulletMarker(content, x, y - bodySize, bodySize, depth, documentColors.bullet);
         RenderParagraph(block.text, x + bodySize * 0.75, width - bodySize * 0.75);
         y -= 2.0;
         if (!block.children.empty()) RenderIndentedBlocks(block.children, 16.0 + block.level * 18.0);
@@ -7997,13 +8087,13 @@ private:
         }
     }
 
-    void TableFill(double x, double top, double w, double h) { DrawRect(x, top, w, h, "0.91 0.93 0.95"); }
+    void TableFill(double x, double top, double w, double h) { DrawRect(x, top, w, h, documentColors.tableFill); }
     // A table cell's border, an artifact when tagged.
     void TableStroke(double x, const CellBorderText& row) {
         if (tags != nullptr) tags->Artifact();
         AppendCellBorder(content, x, row);
     }
-    std::string_view TableTextColor(bool header) const { return header ? "0.04 0.04 0.04" : "0.10 0.10 0.10"; }
+    std::string_view TableTextColor(bool header) const { return header ? documentColors.headerCell.text : documentColors.cell.text; }
 
     // One piece of a wrapped line: text[begin, end) of the paragraph's run buffer in one style.
     struct StyledRun {
@@ -8051,12 +8141,7 @@ private:
     StyledRuns paragraphRuns;
     std::vector<StyledRuns> tableCells;     // the wrapped cells of a table row, by column
 
-    // Colors of text runs: plain text, code and the background of code.
-    struct RunColors { std::string_view text; std::string_view code; std::string_view codeFill; };
-    static constexpr RunColors kBodyRunColors{ "0.08 0.08 0.08", "0.18 0.18 0.17", "0.94 0.94 0.92" };
     static constexpr RunColors kQuoteRunColors{ "0.18 0.22 0.25", "0.16 0.16 0.15", "0.88 0.89 0.88" };
-    static constexpr RunColors kHeaderCellRunColors{ "0.04 0.04 0.04", "0.18 0.18 0.17", "0.94 0.94 0.92" };
-    static constexpr RunColors kCellRunColors{ "0.10 0.10 0.10", "0.18 0.18 0.17", "0.94 0.94 0.92" };
 
     // The background of code `text`, which starts at x and is `width` wide, from its first
     // glyph on: the space shown before a code word stays clear, and so does the word before.
@@ -9292,9 +9377,9 @@ private:
     // baseline, code backgrounds and link rectangles keep their usual offsets.
     RAYOMD_MATH_COLD void RenderMathLines(const std::vector<std::vector<StyledSpan>>& lines, double x, double width, bool quote,
         uint8_t align = 0) {
-        const std::string_view textColor = quote ? "0.18 0.22 0.25" : "0.08 0.08 0.08";
-        const std::string_view codeColor = quote ? "0.16 0.16 0.15" : "0.18 0.18 0.17";
-        const std::string_view codeFill = quote ? "0.88 0.89 0.88" : "0.94 0.94 0.92";
+        const std::string_view textColor = quote ? "0.18 0.22 0.25" : documentColors.body.text;
+        const std::string_view codeColor = quote ? "0.16 0.16 0.15" : documentColors.body.code;
+        const std::string_view codeFill = quote ? "0.88 0.89 0.88" : documentColors.body.codeFill;
         for (const auto& line : lines) {
             MathLineExtent extent = MeasureMathLine(math, line, bodySize, lineHeight);
             double extra = extent.above + extent.below;
@@ -9347,7 +9432,7 @@ private:
             size_t index = 0;
             for (const uint32_t lineEnd : paragraphRuns.lineEnds) {
                 Ensure(lh);
-                PaintStyledRuns(paragraphRuns, index, lineEnd, x, y, y - bodySize, bodySize, lineHeight, kBodyRunColors);
+                PaintStyledRuns(paragraphRuns, index, lineEnd, x, y, y - bodySize, bodySize, lineHeight, documentColors.body);
                 index = lineEnd;
                 y -= lh;
             }
@@ -9369,8 +9454,9 @@ private:
             for (const auto& span : line) {
                 TagLinkRun(span.url);
                 double spanWidth = TextWidth(SpanFont(span.bold, span.italic), span.text, bodySize);
-                if (span.code) CodeBackground(cursor, y, spanWidth, lineHeight, span.text, bodySize, "0.94 0.94 0.92");
-                const std::string_view color = span.url.empty() ? (span.code ? "0.18 0.18 0.17" : "0.08 0.08 0.08") : linkColor;
+                if (span.code) CodeBackground(cursor, y, spanWidth, lineHeight, span.text, bodySize, documentColors.body.codeFill);
+                const std::string_view color =
+                    span.url.empty() ? (span.code ? documentColors.body.code : documentColors.body.text) : linkColor;
                 if (span.decor & Internal::kDecorMark) PaintDecor(cursor, baseline, spanWidth, bodySize, span.text, true, color);
                 PaintSpanText(cursor, baseline, bodySize, span.text, color, span.bold, span.italic, span.strike);
                 if (span.decor & Internal::kDecorUnderline) {
@@ -9403,7 +9489,7 @@ private:
                 }
                 Ensure(lh);
                 PaintStyledRuns(paragraphRuns, index, lineEnd, x + AlignShift(width, used, align), y, y - bodySize, bodySize,
-                    lineHeight, kBodyRunColors);
+                    lineHeight, documentColors.body);
                 index = lineEnd;
                 y -= lh;
             }
@@ -9422,8 +9508,9 @@ private:
                 for (const StyledSpan& span : line) {
                     TagLinkRun(span.url);
                     const double spanWidth = TextWidth(SpanFont(span.bold, span.italic), span.text, bodySize);
-                    if (span.code) CodeBackground(cursor, y, spanWidth, lineHeight, span.text, bodySize, kBodyRunColors.codeFill);
-                    const std::string_view color = span.url.empty() ? (span.code ? kBodyRunColors.code : kBodyRunColors.text) : linkColor;
+                    if (span.code) CodeBackground(cursor, y, spanWidth, lineHeight, span.text, bodySize, documentColors.body.codeFill);
+                    const std::string_view color =
+                        span.url.empty() ? (span.code ? documentColors.body.code : documentColors.body.text) : linkColor;
                     if (span.decor & Internal::kDecorMark) PaintDecor(cursor, baseline, spanWidth, bodySize, span.text, true, color);
                     PaintSpanText(cursor, baseline, bodySize, span.text, color, span.bold, span.italic, span.strike);
                     if (span.decor & Internal::kDecorUnderline) {
@@ -9677,7 +9764,7 @@ private:
             if (last) end = wide.size();
             const size_t lineEnd = end > start && wide[end - 1] == L'\r' ? end - 1 : end;
             const auto draw = [&](size_t from, size_t to) {
-                CodeTile(lh, first, "0.95 0.95 0.93", blockText);
+                CodeTile(lh, first, documentColors.codeTile, blockText);
                 // DrawTextLine's line in the colour of plain code, one run.
                 Ensure(lh);
                 const CodeRun plain{ static_cast<uint32_t>(to - from), 0 };
@@ -9789,7 +9876,7 @@ private:
             const size_t lineEnd = end > start && wide[end - 1] == L'\r' ? end - 1 : end;   // as SplitLines
             const std::string_view tile = Internal::CodeLineTile(lineEnd > start ? codeClasses[start] : (uint8_t)Internal::kCodePlain);
             auto draw = [&](size_t from, size_t to) {
-                CodeTile(lh, first, !tile.empty() ? tile : "0.95 0.95 0.93", blockText);
+                CodeTile(lh, first, !tile.empty() ? tile : documentColors.codeTile, blockText);
                 const std::wstring_view shown(wide.data() + from, to - from);
                 const size_t runCount = SplitCodeRuns(shown.data(), shown.size(), codeClasses.data() + from, codeRuns);
                 PaintCodeLine(blockText, y - size, size, shown, codeRuns.data(), runCount);
@@ -9925,7 +10012,7 @@ private:
                 Ensure(lh);
                 const double baseline = y - bodySize;
                 const double width = TextWidth(entryFont, line, bodySize);
-                PaintSpanText(x, baseline, bodySize, line, "0.08 0.08 0.08", top, false, false);
+                PaintSpanText(x, baseline, bodySize, line, documentColors.body.text, top, false, false);
                 AddLink(x, baseline, width, bodySize, link);
                 last = { index, pageStarts.size() - 1, baseline, x + width };
                 y -= lh;
@@ -10006,7 +10093,7 @@ private:
         }
         if (tags != nullptr) tags->Content();
         formula.Emit(content, left + (available - formula.Width()) * 0.5, y - padTop - formula.Ascent(),
-            quoted ? "0.18 0.22 0.25" : "0.08 0.08 0.08", math.GlyphUse());
+            quoted ? "0.18 0.22 0.25" : documentColors.body.text, math.GlyphUse());
         math.MarkUsed();
         y -= total;
         y -= quoted ? 7.0 : kDisplayMathBelow;
@@ -10029,12 +10116,12 @@ private:
                 if (pageStarts.size() != pageCount) first = true;
                 // One tile per line, flush with its neighbours, so the tint never covers text.
                 double pad = first ? 4.0 : 0.0;
-                DrawRect(margin, y + pad, pageW - margin * 2.0, pitch + pad, "0.97 0.97 0.95");
+                DrawRect(margin, y + pad, pageW - margin * 2.0, pitch + pad, documentColors.sourceTile);
                 DrawTextLine(x, size, line, "0.10 0.10 0.10");
                 first = false;
             }
         }
-        DrawRect(margin, y, pageW - margin * 2.0, 4.0, "0.97 0.97 0.95");
+        DrawRect(margin, y, pageW - margin * 2.0, 4.0, documentColors.sourceTile);
         y -= 12.0;
     }
 
@@ -10094,8 +10181,8 @@ private:
             for (;;) {
                 rowHeight = count * lh + pad * 2.0;
                 double top = y;
-                if (r == 0) DrawRect(margin, top, tableWidth, rowHeight, "0.91 0.93 0.95");
-                const CellBorderText border(top, columnWidth, rowHeight);
+                if (r == 0) DrawRect(margin, top, tableWidth, rowHeight, documentColors.tableFill);
+                const CellBorderText border(top, columnWidth, rowHeight, documentColors.cellStroke);
                 for (size_t c = 0; c < columns; c++) {
                     double cellX = margin + c * colWidth;
                     TableStroke(cellX, border);
@@ -10120,7 +10207,7 @@ private:
 
                         double baseline = top - pad - size - (lineIdx - first) * lh;
                         PaintStyledRuns(cellRuns, runBegin, runEnd, tx, top - pad - (lineIdx - first) * lh, baseline, size,
-                            lh, r == 0 ? kHeaderCellRunColors : kCellRunColors, r == 0);
+                            lh, r == 0 ? documentColors.headerCell : documentColors.cell, r == 0);
                     }
                     TagCell(c, false);
                 }
@@ -11103,7 +11190,8 @@ public:
     StandardRenderer(std::string& output, PdfStyle styleValue, const PdfMargin& marginValue, const PdfPageSize& pageSize,
         ImageRegistry* imageRegistry, bool winAnsi, const ThemePalette& palette)
         : images(imageRegistry), style(styleValue), winAnsiText(winAnsi), content(output), headingColor(palette.heading),
-          linkColor(palette.link), ruleColor(palette.rule), plainQuoteBar(palette.quoteBar), quoteBar(palette.quoteBar) {
+          linkColor(palette.link), ruleColor(palette.rule), plainQuoteBar(palette.quoteBar), quoteBar(palette.quoteBar),
+          documentColors(palette.document) {
         const PdfPageSize page = ResolvePageSize(pageSize);
         pageW = page.width;
         pageH = page.height;
@@ -11179,9 +11267,9 @@ public:
             const double limit = numberLeft - em * 0.3 - dotWidth;
             if (!top && first <= limit) {
                 const std::string dots((size_t)((limit - first) / pitch) + 1, '.');
-                AppendOverlayText(out, first, line.baseline, dots, "F1", "0.45 0.45 0.45", pitch - dotWidth);
+                AppendOverlayText(out, first, line.baseline, dots, "F1", documentColors.leaders, pitch - dotWidth);
             }
-            AppendOverlayText(out, numberLeft, line.baseline, number, top ? "F2" : "F1", "0.08 0.08 0.08", 0.0);
+            AppendOverlayText(out, numberLeft, line.baseline, number, top ? "F2" : "F1", documentColors.body.text, 0.0);
         }
     }
 
@@ -11250,6 +11338,7 @@ private:
     const std::string_view ruleColor;
     const std::string_view plainQuoteBar;
     std::string_view quoteBar;
+    const DocumentColors& documentColors;   // the theme palette's, or the style's own
 
     // Notes where a heading's first line is drawn, for its outline entry and the links to it.
     // A line `firstLine` high that does not fit moves to the next page first, as drawing it
@@ -11331,7 +11420,7 @@ private:
         const double x = margin + 16.0 + block.level * 18.0;
         const double width = pageW - margin * 2.0 - 16.0 - block.level * 18.0;
         Ensure(bodySize * 1.35);
-        AppendBulletMarker(content, x, y - bodySize, bodySize, listDepth + block.level);
+        AppendBulletMarker(content, x, y - bodySize, bodySize, listDepth + block.level, documentColors.bullet);
         RenderParagraph(block.text, x + bodySize * 0.75, width - bodySize * 0.75);
         y -= 2.0;
         if (!block.children.empty()) RenderIndentedBlocks(block.children, 16.0 + block.level * 18.0);
@@ -11899,9 +11988,9 @@ private:
         }
     }
 
-    void TableFill(double x, double top, double w, double h) { Rect(x, top, w, h, "0.91 0.93 0.95"); }
+    void TableFill(double x, double top, double w, double h) { Rect(x, top, w, h, documentColors.tableFill); }
     void TableStroke(double x, const CellBorderText& row) { AppendCellBorder(content, x, row); }
-    std::string_view TableTextColor(bool) const { return "0.08 0.08 0.08"; }
+    std::string_view TableTextColor(bool) const { return documentColors.body.text; }
 
     // One piece of a wrapped line: text[begin, end) of the paragraph's run buffer, in the
     // link, code and emphasis state of the span it came from.
@@ -11959,9 +12048,6 @@ private:
     std::vector<AsciiRuns> tableCells;      // the cells with inline Markdown of a table row, by column
     std::vector<AsciiLines> tableLines;     // the other cells of a table row, by column
 
-    // Colors of text runs: plain text, code and the background of code.
-    struct RunColors { std::string_view text; std::string_view code; std::string_view codeFill; };
-    static constexpr RunColors kBodyRunColors{ "0.08 0.08 0.08", "0.18 0.18 0.17", "0.94 0.94 0.92" };
     static constexpr RunColors kQuoteRunColors{ "0.18 0.22 0.25", "0.16 0.16 0.15", "0.88 0.89 0.88" };
 
     // Paints runs [begin, end) of `runs` as one line from x: code backgrounds `lh` high from
@@ -12612,9 +12698,9 @@ private:
     // baseline, code backgrounds and link rectangles keep their usual offsets.
     RAYOMD_MATH_COLD void RenderMathLines(const std::vector<std::vector<AsciiSpan>>& lines, double x, double width, bool quote,
         uint8_t align = 0) {
-        const std::string_view textColor = quote ? "0.18 0.22 0.25" : "0.08 0.08 0.08";
-        const std::string_view codeColor = quote ? "0.16 0.16 0.15" : "0.18 0.18 0.17";
-        const std::string_view codeFill = quote ? "0.88 0.89 0.88" : "0.94 0.94 0.92";
+        const std::string_view textColor = quote ? "0.18 0.22 0.25" : documentColors.body.text;
+        const std::string_view codeColor = quote ? "0.16 0.16 0.15" : documentColors.body.code;
+        const std::string_view codeFill = quote ? "0.88 0.89 0.88" : documentColors.body.codeFill;
         for (const auto& line : lines) {
             MathLineExtent extent = MeasureMathLine(math, line, bodySize, lineHeight);
             double extra = extent.above + extent.below;
@@ -12674,7 +12760,7 @@ private:
                 size_t index = 0;
                 for (const uint32_t lineEnd : paragraphRuns.lineEnds) {
                     Ensure(lh);
-                    PaintAsciiRuns(paragraphRuns, index, lineEnd, x, y, y - bodySize, bodySize, lh, kBodyRunColors);
+                    PaintAsciiRuns(paragraphRuns, index, lineEnd, x, y, y - bodySize, bodySize, lh, documentColors.body);
                     index = lineEnd;
                     y -= lh;
                 }
@@ -12695,8 +12781,9 @@ private:
                 for (const AsciiSpan& span : line) {
                     const bool code = (span.style & kStyleCode) != 0;
                     double spanWidth = AsciiTextWidth(span.text, bodySize, StyleFont(span.style));
-                    if (code) CodeBackground(cursor, y, spanWidth, lh, span.text, bodySize, "0.94 0.94 0.92");
-                    const std::string_view color = span.url.empty() ? (code ? "0.18 0.18 0.17" : "0.08 0.08 0.08") : linkColor;
+                    if (code) CodeBackground(cursor, y, spanWidth, lh, span.text, bodySize, documentColors.body.codeFill);
+                    const std::string_view color =
+                        span.url.empty() ? (code ? documentColors.body.code : documentColors.body.text) : linkColor;
                     if (span.style & kStyleMark) {
                         PaintDecor(cursor, baseline, spanWidth, bodySize, span.text, span.style, true, color);
                     }
@@ -12721,7 +12808,7 @@ private:
         const auto emitLine = [&](std::string_view line, double) {
             const double lh = bodySize * 1.35;
             Ensure(lh);
-            Text(x, y - bodySize, bodySize, line, "F1", "0.08 0.08 0.08", plain);
+            Text(x, y - bodySize, bodySize, line, "F1", documentColors.body.text, plain);
             y -= lh;
         };
         if (seen & RayoMd::Text::kByteSymbolLead) {
@@ -12747,7 +12834,7 @@ private:
                 for (size_t run = index; run < lineEnd; run++) units += paragraphRuns.runs[run].widthUnits;
                 Ensure(lh);
                 PaintAsciiRuns(paragraphRuns, index, lineEnd, x + AlignShift(width, UnitsToPoints(units, bodySize), align), y,
-                    y - bodySize, bodySize, lh, kBodyRunColors);
+                    y - bodySize, bodySize, lh, documentColors.body);
                 index = lineEnd;
                 y -= lh;
             }
@@ -12769,8 +12856,9 @@ private:
             for (const AsciiSpan& span : line) {
                 const bool code = (span.style & kStyleCode) != 0;
                 const double spanWidth = AsciiTextWidth(span.text, bodySize, StyleFont(span.style));
-                if (code) CodeBackground(cursor, y, spanWidth, lh, span.text, bodySize, kBodyRunColors.codeFill);
-                const std::string_view color = span.url.empty() ? (code ? kBodyRunColors.code : kBodyRunColors.text) : linkColor;
+                if (code) CodeBackground(cursor, y, spanWidth, lh, span.text, bodySize, documentColors.body.codeFill);
+                const std::string_view color =
+                    span.url.empty() ? (code ? documentColors.body.code : documentColors.body.text) : linkColor;
                 if (span.style & kStyleMark) PaintDecor(cursor, baseline, spanWidth, bodySize, span.text, span.style, true, color);
                 Text(cursor, baseline, bodySize, span.text, StyleFontName(span.style), color);
                 if (span.style & kStyleStrike) StrikeThrough(cursor, baseline, spanWidth, bodySize, span.text, span.style, color);
@@ -13015,7 +13103,7 @@ private:
             size_t piece = 0;
             do {
                 const size_t count = std::min(perLine, line.size() - piece);
-                CodeTile(lh, first, "0.95 0.95 0.93", blockText);
+                CodeTile(lh, first, documentColors.codeTile, blockText);
                 // DrawTextLine's line in the colour of plain code, one run; an empty one draws nothing.
                 Ensure(lh);
                 if (count != 0) {
@@ -13100,7 +13188,7 @@ private:
             size_t piece = 0;
             do {
                 const size_t count = std::min(perLine, line.size() - piece);
-                CodeTile(lh, first, !tile.empty() ? tile : "0.95 0.95 0.93", blockText);
+                CodeTile(lh, first, !tile.empty() ? tile : documentColors.codeTile, blockText);
                 if (count != 0) {
                     const size_t runCount = SplitCodeRuns(line.data() + piece, count, lineClasses + piece, codeRuns);
                     PaintCodeLine(blockText, y - size, size, line.substr(piece, count), codeRuns.data(), runCount);
@@ -13190,7 +13278,7 @@ private:
             for (size_t i = 0; i < lines.Count(); i++) {
                 Ensure(lh);
                 const double baseline = y - bodySize;
-                Text(x, baseline, bodySize, lines.Text(i), top ? "F2" : "F1", "0.08 0.08 0.08");
+                Text(x, baseline, bodySize, lines.Text(i), top ? "F2" : "F1", documentColors.body.text);
                 AddLink(x, baseline, lines.Width(i), bodySize, link);
                 last = { index, pageStarts.size() - 1, baseline, x + lines.Width(i) };
                 y -= lh;
@@ -13253,7 +13341,7 @@ private:
             QuoteStrip(total + 3.0);
         }
         formula.Emit(content, left + (available - formula.Width()) * 0.5, y - padTop - formula.Ascent(),
-            quoted ? "0.18 0.22 0.25" : "0.08 0.08 0.08", math.GlyphUse());
+            quoted ? "0.18 0.22 0.25" : documentColors.body.text, math.GlyphUse());
         math.MarkUsed();
         y -= total;
         y -= quoted ? 7.0 : kDisplayMathBelow;
@@ -13271,12 +13359,12 @@ private:
                 if (pageStarts.size() != pageCount) first = true;
                 // One tile per line, flush with its neighbours, so the tint never covers text.
                 double pad = first ? 4.0 : 0.0;
-                Rect(margin, y + pad, pageW - margin * 2.0, pitch + pad, "0.97 0.97 0.95");
+                Rect(margin, y + pad, pageW - margin * 2.0, pitch + pad, documentColors.sourceTile);
                 DrawTextLine(margin + 12.0, size, line, "F3", "0.10 0.10 0.10", true);
                 first = false;
             }
         }
-        Rect(margin, y, pageW - margin * 2.0, 4.0, "0.97 0.97 0.95");
+        Rect(margin, y, pageW - margin * 2.0, 4.0, documentColors.sourceTile);
         y -= 12.0;
     }
 
@@ -13340,8 +13428,8 @@ private:
             for (;;) {
                 rowHeight = count * lh + pad * 2.0;
                 double top = y;
-                if (r == 0) Rect(margin, top, tableWidth, rowHeight, "0.91 0.93 0.95");
-                const CellBorderText border(top, columnWidth, rowHeight);
+                if (r == 0) Rect(margin, top, tableWidth, rowHeight, documentColors.tableFill);
+                const CellBorderText border(top, columnWidth, rowHeight, documentColors.cellStroke);
                 for (size_t c = 0; c < columns; c++) {
                     double cellX = margin + c * colWidth;
                     TableStroke(cellX, border);
@@ -13360,7 +13448,7 @@ private:
                                 tx = align == 0 ? cellX + (colWidth - lw) * 0.5 : cellX + colWidth - pad - lw;
                             }
                             PaintAsciiRuns(cellRuns, runBegin, runEnd, tx, top - pad - (li - first) * lh,
-                                top - pad - size - (li - first) * lh, size, lh, kBodyRunColors);
+                                top - pad - size - (li - first) * lh, size, lh, documentColors.body);
                         }
                         continue;
                     }
@@ -13371,7 +13459,8 @@ private:
                         double lw = cellLines.Width(li);
                         if (align == 0) tx = cellX + (colWidth - lw) * 0.5;
                         else if (align == 1) tx = cellX + colWidth - pad - lw;
-                        Text(tx, top - pad - size - (li - first) * lh, size, cellLines.Text(li), r == 0 ? "F2" : "F1", "0.08 0.08 0.08");
+                        Text(tx, top - pad - size - (li - first) * lh, size, cellLines.Text(li), r == 0 ? "F2" : "F1",
+                            documentColors.body.text);
                     }
                 }
                 y -= rowHeight;
@@ -13580,11 +13669,12 @@ RAYOMD_COLD static void LayOutTheme(const PdfOptions& options, const Internal::T
     // PDF/A's and PDF/UA's page numbers too: a footer in the document's font, as Helvetica is not
     // embedded.
     if (Internal::HasThemeBands(options.theme) || ((options.pdfa || options.pdfua) && options.pageNumbers)) {
-        bands = Internal::ThemeBandStreams(options.theme, options.pageNumbers, document, pages, page, logo, font);
+        bands = Internal::ThemeBandStreams(options.theme, options.pageNumbers, document, pages, page, logo, font, palette.muted);
     }
     if (options.theme.cover) {
         const Internal::ThemePage coverPage{ page.width, coverHeight, page.margin };
-        cover = Internal::ThemeCoverStream(document, coverPage, logo, font, palette.heading, palette.rule);
+        cover = Internal::ThemeCoverStream(document, coverPage, logo, font, palette.heading, palette.rule, palette.text,
+            palette.muted);
     }
 }
 

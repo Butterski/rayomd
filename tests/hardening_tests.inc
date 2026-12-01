@@ -616,16 +616,16 @@ bool CheckThemeFields() {
     const TinyPdf::Internal::ThemeDocument longTitle{ wide, "", "", "" };
     const BandFont zero(0);
     if (!parse_limits_tests::Bounded("4,096 {title} of 256 KiB in a header", 10.0, 64, [&]() {
-            const std::vector<std::string> streams = ThemeBandStreams(theme, false, longTitle, 2, page, logo, zero);
+            const std::vector<std::string> streams = ThemeBandStreams(theme, false, longTitle, 2, page, logo, zero, {});
             return streams.size() == 2 && streams[0].size() < 4096 && streams[0].find("[xxxx") != std::string::npos;
         })) {
         return false;
     }
 
     const TinyPdf::Internal::ThemeDocument document{ title, "Ann", "", "" };
-    const std::vector<std::string> many4096 = ThemeBandStreams(theme, true, document, 3, page, logo, font);
+    const std::vector<std::string> many4096 = ThemeBandStreams(theme, true, document, 3, page, logo, font, {});
     theme.headerLeft = "{title}";
-    const std::vector<std::string> once = ThemeBandStreams(theme, true, document, 3, page, logo, font);
+    const std::vector<std::string> once = ThemeBandStreams(theme, true, document, 3, page, logo, font, {});
     const std::string expected = "q 0.45 0.45 0.45 rg\n[" + shortened(title, (612.0 - 144.0) / 3.0) + "]\n[Ann 2]\n[2]\nQ";
     if (once.size() != 3 || once[1] != expected || many4096 != once) {
         std::cerr << "a theme's long header is shortened otherwise than before" << std::endl;

@@ -2475,6 +2475,38 @@ bool CheckTheme() {
             return false;
         }
     }
+    // The Rayo palette's document colours, in both renderers: body text, list bullets, table cells
+    // and inline code in --rayo-fg; code tiles, inline code backgrounds and table headers in
+    // --rayo-surface; cell borders in --rayo-border; the contents' leaders, a theme's header and
+    // footer in --rayo-muted. Quotes keep their own colours.
+    {
+        const auto npos = std::string::npos;
+        TinyPdf::PdfOptions paletted;
+        paletted.theme.palette.fg = 0x102030;
+        paletted.theme.palette.surface = 0xF0E0D0;
+        paletted.theme.palette.border = 0x336699;
+        paletted.theme.palette.muted = 0x808080;
+        paletted.theme.headerLeft = "Acme";
+        const std::string parts = "# Head\n\n[TOC]\n\n## Sub\n\n### Deeper\n\nText with `code`.\n\n- item\n  - nested\n\n"
+            "| a | b |\n|---|---|\n| c | d |\n\n```\ncode block\n```\n\n> Quoted `code`.\n";
+        for (const std::string& text : { parts, parts + "\nZa\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87\n" }) {
+            std::string themed;
+            std::string plain;
+            if (!TinyPdf::BuildPdf(text, paletted, themed).Ok() || !TinyPdf::BuildPdf(text, TinyPdf::PdfOptions(), plain).Ok() ||
+                themed.find("0.06 0.13 0.19 rg") == npos || themed.find(" cm 0.06 0.13 0.19 rg ") == npos ||
+                themed.find(" cm 0.06 0.13 0.19 RG ") == npos || themed.find("0.94 0.88 0.82 rg") == npos ||
+                themed.find("q 0.2 0.4 0.6 RG 0.45 w ") == npos || themed.find("0.5 0.5 0.5 rg") == npos ||
+                themed.find("0.18 0.22 0.25 rg") == npos || themed.find("q 0.72 0.72 0.72 RG") != npos ||
+                themed.find(" cm 0.08 g ") != npos || themed.find("0.91 0.93 0.95") != npos ||
+                themed.find("0.95 0.95 0.93") != npos || themed.find("0.94 0.94 0.92") != npos ||
+                themed.find("0.45 0.45 0.45") != npos || plain.find("q 0.72 0.72 0.72 RG") == npos ||
+                plain.find(" cm 0.08 g ") == npos || plain.find("0.95 0.95 0.93") == npos) {
+                std::cerr << "theme palette document colours mismatch (" << (text == parts ? "standard" : "Unicode")
+                          << " renderer)" << std::endl;
+                return false;
+            }
+        }
+    }
     TinyPdf::PdfOptions options;
     options.theme.fontPath = "no such font.ttf";
     std::string pdf;
