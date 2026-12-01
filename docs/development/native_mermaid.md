@@ -73,6 +73,9 @@ bool ToSvg(std::string_view source, SvgHost& host, const Palette& palette, std::
   `clusterStroke` (their channels rotated, then mixed towards `nodeFill`), as pie slices always
   were. `TextOn(palette, fill)` is the colour of text on a coloured fill: `text` where its
   luminance is at least as far from the fill's as the opposite extreme's, else white or black.
+  `kPrintPalette`'s series are eight greys of luminance 0.5 to 0.85, each at least 0.1 from the
+  next, so `--black-text` (which blackens a luminance below 0.5) keeps neighbouring slices, bars
+  and lines apart and the black labels on them readable.
 - `ToSvg(source, host, palette, svg, &geometry)` also reports where the layout put nodes, texts
   and edge ends, for the tests' layout checks.
 

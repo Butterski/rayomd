@@ -390,6 +390,31 @@ bool CheckBlackDiagram() {
     return true;
 }
 
+// A pie's slices under --black-text: a grey of its own for each, none black, so neighbouring
+// slices stay apart and the black percentages on them show.
+bool CheckBlackSeries() {
+    const std::string document = "```mermaid\npie\n    \"A\" : 1\n    \"B\" : 1\n    \"C\" : 1\n    \"D\" : 1\n```\n";
+    TinyPdf::PdfOptions options;
+    options.blackText = true;
+    std::string pdf;
+    if (!TinyPdf::BuildPdf(document, options, pdf).Ok()) {
+        std::cerr << "black series: the build failed" << std::endl;
+        return false;
+    }
+    std::vector<ColorOp> ops;
+    StripContent(FormStreams(pdf), ops);
+    std::vector<double> greys;
+    for (const ColorOp& op : ops) {
+        const double grey = op.values[0];
+        if (op.op == "g" && grey > 0.0 && grey < 1.0 && std::find(greys.begin(), greys.end(), grey) == greys.end()) greys.push_back(grey);
+    }
+    if (greys.size() < 4) {
+        std::cerr << "black series: " << greys.size() << " greys for four slices" << std::endl;
+        return false;
+    }
+    return true;
+}
+
 bool CheckHideTags() {
     const std::pair<std::string, std::string> cases[] = {
         { "a #tag b", "a b" },
@@ -460,8 +485,8 @@ bool CheckHideTagsBounded() {
 }
 
 bool CheckPrint() {
-    return CheckRewrite() && CheckRewriteScans() && CheckBlackText() && CheckBlackDiagram() && CheckHideTags() &&
-        CheckHideTagsBounded();
+    return CheckRewrite() && CheckRewriteScans() && CheckBlackText() && CheckBlackDiagram() && CheckBlackSeries() &&
+        CheckHideTags() && CheckHideTagsBounded();
 }
 
 } // namespace print_tests

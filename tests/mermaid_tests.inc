@@ -592,14 +592,11 @@ std::vector<std::pair<const char*, std::string>> RefusedPies() {
 
 bool CheckPalette() {
     using namespace TinyPdf::Internal::Mermaid;
-    // Pie slices as they were before series colours: 18 before they repeat, for the default, the
-    // print and an accent-color palette.
+    // Pie slices as they were before series colours: 18 before they repeat, for the default and
+    // an accent-color palette.
     static const uint32_t kDerivedDefault[] = { 0x9370DB, 0xAAAA33, 0x70DB93, 0xAA33AA, 0xDB9370, 0x33AAAA, 0xBBA8EB,
         0xC8C88F, 0xA8E3C4, 0xC886D0, 0xE3BBB0, 0x86C8D0, 0xD1C7F4, 0xD8D8C2, 0xC7E7DF, 0xD8B5E6, 0xE7D1D4, 0xB5D8E6,
         0x9370DB, 0xAAAA33 };
-    static const uint32_t kDerivedPrint[] = { 0x777777, 0xAAAAAA, 0x777777, 0xAAAAAA, 0x777777, 0xAAAAAA, 0xADADAD,
-        0xC9C9C9, 0xADADAD, 0xC9C9C9, 0xADADAD, 0xC9C9C9, 0xCACACA, 0xDADADA, 0xCACACA, 0xDADADA, 0xCACACA, 0xDADADA,
-        0x777777, 0xAAAAAA };
     static const uint32_t kDerivedAccent[] = { 0xF2A900, 0xAAAA33, 0xA900F2, 0xAA33AA, 0x00F2A9, 0x33AAAA, 0xEFC773,
         0xC8C88F, 0xC76AF8, 0xC886D0, 0x6AEFD0, 0x86C8D0, 0xEED8B3, 0xD8D8C2, 0xD8A5FB, 0xD8B5E6, 0xA5EEE5, 0xB5D8E6,
         0xF2A900, 0xAAAA33 };
@@ -607,9 +604,24 @@ bool CheckPalette() {
     accented.accentColor = 0xF2A900;
     const Palette accent = PaletteFor(accented, false);
     for (size_t k = 0; k < 20; k++) {
-        if (SeriesColour(kDefaultPalette, k) != kDerivedDefault[k] || SeriesColour(kPrintPalette, k) != kDerivedPrint[k] ||
-            SeriesColour(accent, k) != kDerivedAccent[k]) {
+        if (SeriesColour(kDefaultPalette, k) != kDerivedDefault[k] || SeriesColour(accent, k) != kDerivedAccent[k]) {
             std::cerr << "Mermaid derived series colour " << k << " changed" << std::endl;
+            return false;
+        }
+    }
+    // The print series: eight distinct greys that --black-text keeps grey (print_colors.cpp
+    // blackens a luminance below 0.5), each at least 0.1 from the next, then lighter ones.
+    const auto luminance = [](uint32_t rgb) {
+        return (0.299 * ((rgb >> 16) & 255u) + 0.587 * ((rgb >> 8) & 255u) + 0.114 * (rgb & 255u)) / 255.0;
+    };
+    for (size_t k = 0; k < 8; k++) {
+        const uint32_t grey = SeriesColour(kPrintPalette, k);
+        const double step = luminance(grey) - luminance(kPrintPalette.series[(k + 1) % 8]);
+        bool distinct = true;
+        for (size_t other = 0; other < k; other++) distinct = distinct && kPrintPalette.series[other] != grey;
+        if (grey != kPrintPalette.series[k] || luminance(grey) < 0.5 || !distinct || (step < 0.1 && step > -0.1) ||
+            !(luminance(SeriesColour(kPrintPalette, k + 8)) > luminance(grey))) {
+            std::cerr << "Mermaid print series colour " << k << " mismatch" << std::endl;
             return false;
         }
     }

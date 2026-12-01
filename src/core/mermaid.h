@@ -41,9 +41,11 @@ constexpr uint32_t kDerived = 0xFF000000u;
 constexpr Palette kDefaultPalette = { 0x333333, 0x333333, 0xECECFF, 0x9370DB, 0xFFFFDE, 0xAAAA33, 0xFFF5AD, 0x9370DB,
     0x666666, 0xFF8888, { kDerived, kDerived, kDerived, kDerived, kDerived, kDerived, kDerived, kDerived } };
 // PdfOptions::blackText: black text and lines on light grey fills; the accent is mid grey, as
-// autonumber marks show their numbers on it in the node fill and pie slices black labels.
+// autonumber marks show their numbers on it in the node fill. The series are eight greys of
+// luminance 0.5 to 0.85, each at least 0.1 from the next: print_colors.cpp keeps them grey (it
+// blackens below 0.5), so neighbouring pie slices and bars stay apart and black labels show on all.
 constexpr Palette kPrintPalette = { 0x000000, 0x000000, 0xEEEEEE, 0x000000, 0xF7F7F7, 0xAAAAAA, 0xE0E0E0, 0x777777,
-    0x555555, 0x999999, { kDerived, kDerived, kDerived, kDerived, kDerived, kDerived, kDerived, kDerived } };
+    0x555555, 0x999999, { 0x808080, 0xD9D9D9, 0xA6A6A6, 0xCCCCCC, 0x8C8C8C, 0xBFBFBF, 0x999999, 0xB3B3B3 } };
 
 // The palette a build draws its diagrams in: kDefaultPalette, a theme's accent-color in the node
 // borders and the accent, then the theme's --rayo-* colours (PdfTheme::palette); with blackText,
