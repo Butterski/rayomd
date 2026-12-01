@@ -41,6 +41,51 @@ said; a fresh export is a new `rayomd --export` process, start to exit.
   (4.0: digit-pair numbers, one-lookup widths, formulas without a string per
   word, the static runtime).
 
+## Diagrams: the SVG writer, the layered layout and the converter (2026-12-01)
+
+A Mermaid fence is drawn in two stages: `Mermaid::ToSvg` lays it out and writes an SVG, which
+`ConvertSvg` parses into a form. In a document of 31 typical diagrams (the `mermaid` fuzz seeds,
+22 of them drawn) the converter took 56 % of a fresh export's instructions, layout and SVG writing
+39 %, the rest of the build 5 %. Warm `--bench` replays diagrams from the process's cache after its
+first build, so diagrams are measured in fresh exports: callgrind of one `--export`, and the
+median wall time of 40 runs on one pinned CPU.
+
+- Each SVG element (`Rect`, `Circle`, `TextLine`, `Line`, `CubicTo`, the number and colour
+  attributes) is written into a buffer on the stack and appended once, its numbers by
+  `WriteFixed2` (its "-0" written "0"); before, an append a piece and `push_back` a byte.
+- The layered layout counts crossings without copying each node's links into a vector, copies two
+  sorted runs that are in order at their seam instead of merging them, and fills the sweeps' keys
+  and targets in place.
+- The converter finds the end of an attribute value 16 bytes a step (SSE2) and a property by its
+  name without lowering a copy first.
+
+Every SVG and PDF is the same: 11,700 SVGs (seeds, generated, fuzz-grown; three palettes),
+`ConvertSvg` of 4,600 SVGs, the 2,875-PDF corpus and 260 diagram PDFs (default, theme, print,
+PDF/UA). GCC 13.3, Ryzen 5 PRO 4650GE:
+
+| Document | instructions before | after | change | ms before | ms after |
+|---|---:|---:|---:|---:|---:|
+| 31 seeds (22 drawn) | 16,513,637 | 13,997,712 | -15.2 % | 3.35 | 3.04 |
+| one of each type (the watcher's) | 3,995,078 | 3,425,765 | -14.2 % | 1.50 | 1.40 |
+| flowchart, 200 nodes | 128,613,155 | 106,126,614 | -17.5 % | 18.38 | 15.69 |
+| XY chart, 10 series of 1,000 | 76,934,923 | 61,715,143 | -19.8 % | 12.18 | 10.40 |
+| git graph, 2,000 commits | 61,201,770 | 53,476,386 | -12.6 % | 10.44 | 9.48 |
+
+`mermaid.o` 154,592 -> 155,684 bytes, `svg.o` 78,045 -> 78,146. The slowest diagrams found within
+the limits (2,000 commits on 64 branches; 1,000 flowchart nodes with 2,000 short edges) export in
+19 to 23 ms, at most 16 MB resident. Measured, not taken:
+
+- `mermaid.cpp` and `svg.cpp` at the math units' `small_step_options`: -4 to -9 % instructions for
+  26 KB more `mermaid.o` and 14 KB more `svg.o` (19.6 KB of binary); their vector loops alone -0.5
+  to -1.1 % for 8 KB.
+- Digit pairs in place of `std::to_chars` in `WriteFixed2Wide`, with Mermaid's numbers of 10,000
+  px and more through it: +2 to +3 % on the widest diagrams (the helper's copies of a variable
+  size are calls).
+- `EdgePath` reading an edge's points in place instead of copying them: +0.3 to +0.6 % on the
+  layered types; a lookup a segment costs more than the allocation saved.
+- Crossings recounted only between layers whose order changed: +0.5 to +0.7 % on flow-200,
+  state-300 and class-200; layers rarely keep their order from one sweep to the next.
+
 ## Object numbers and cross-reference offsets in digit pairs (2026-11-17)
 
 `PdfObjects::WriteTail` wrote each cross-reference entry's ten offset digits with ten divisions by
@@ -1304,6 +1349,10 @@ python tools/benchmark.py competitors -- --rayomd build/windows/rayomd.exe --nod
 The standard `run` workflow covers cold export, warm `--bench`, folder batch,
 stdin batch, warm serve, ASCII, Unicode, tables, explicit rules/page breaks,
 comments, and optional local images. Use it to protect the default fast path.
+It also exports a document with one diagram of each native Mermaid type in fresh
+processes (`diagrams_cold_ms_median`; warm `--bench` would replay the diagrams
+from the process's cache), and `diagrams_drawn` counts the diagrams the binary
+drew, as earlier versions show the newer types as code.
 
 The `ab` workflow measures what one engine change costs. It runs `--bench` for
 the baseline, an identical copy of the baseline, and the candidate in rotated

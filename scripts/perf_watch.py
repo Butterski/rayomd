@@ -77,6 +77,28 @@ STYLES = ("elegant", "modern", "tech")
 MARGINS = ("compact", "normal", "wide", "margin=0.75in")
 FEATURE_MODES = ("baseline", "rules", "pagebreaks", "comments")
 SIZED_KINDS = ("ascii", "unicode", "table")
+# One small diagram of each type drawn natively: exported in fresh processes (`--bench` would
+# replay the diagrams from the process's cache after its first build).
+DIAGRAM_SOURCES = (
+    "flowchart LR\n    A[Write Markdown] --> B{Diagrams?}\n    B -->|yes| C[Drawn natively]\n"
+    "    B -->|no| D[Code block]\n    C --> E((PDF))\n    D --> E",
+    "sequenceDiagram\n    participant U as User\n    participant R as RayoMD\n    U->>R: Markdown\n"
+    "    activate R\n    R-->>U: PDF\n    deactivate R\n    Note over U,R: one process",
+    'pie title Time\n    "Layout" : 40\n    "Conversion" : 35\n    "Output" : 25',
+    "stateDiagram-v2\n    [*] --> Draft\n    Draft --> Review : submit\n    Review --> Draft : changes\n"
+    "    Review --> Published : approve\n    Published --> [*]",
+    "classDiagram\n    class Document {\n        +String title\n        +render() Pdf\n    }\n    class Pdf\n"
+    "    Document --> Pdf : makes",
+    "erDiagram\n    BOOK ||--o{ CHAPTER : has\n    BOOK {\n        string title PK\n        int pages\n    }\n"
+    "    CHAPTER {\n        int number PK\n        string name\n    }",
+    'xychart-beta\n    title "Exports"\n    x-axis [mon, tue, wed, thu, fri]\n    y-axis "PDFs" 0 --> 100\n'
+    "    bar [20, 45, 60, 80, 95]\n    line [15, 40, 55, 70, 90]",
+    "gantt\n    dateFormat YYYY-MM-DD\n    section Build\n    Parser :a1, 2024-01-01, 5d\n    Layout :after a1, 4d\n"
+    "    section Ship\n    Release :milestone, 2024-01-12, 0d",
+    "timeline\n    title Releases\n    2024 : 4.0 : 4.6\n    2025 : 5.0 : 5.3\n    2026 : 5.4",
+    "mindmap\n  root((RayoMD))\n    Markdown\n      Tables\n      Math\n    PDF\n      Fonts\n      Images",
+    "gitGraph\n    commit\n    branch feature\n    commit\n    checkout main\n    merge feature\n    commit",
+)
 KIB = 1024
 WATCH_VERSION = 3
 COMPARISON_KEY_FIELDS = ("platform", "suite", "seed", "style", "margin", "image_mode", "workers", "watch_version")
@@ -134,6 +156,8 @@ TIME_METRICS = [
     "warm_avg_ms_p95",
     "cold_export_ms_median",
     "cold_export_ms_p95",
+    "diagrams_cold_ms_median",
+    "diagrams_cold_ms_p95",
     "batch_ms_total",
     "batch_ms_per_file",
     "stdin_batch_ms_total",
@@ -349,6 +373,13 @@ def make_feature_doc(sections: int, mode: str) -> str:
     return "\n".join(parts)
 
 
+def make_diagram_doc() -> str:
+    parts = ["# Diagram Watch", ""]
+    for source in DIAGRAM_SOURCES:
+        parts.extend(["```mermaid", source, "```", ""])
+    return "\n".join(parts)
+
+
 def sized_block(kind: str, idx: int) -> str:
     if kind == "unicode":
         return f"""
@@ -476,12 +507,16 @@ def generate_corpus(root: Path, suite: str, seed: int, image_mode: str) -> dict[
         write_text(path, make_sized_doc(cfg["sized_doc_bytes"], kind))
         sized_paths[kind] = path
 
-    all_paths = single_paths + batch_paths + list(feature_paths.values()) + list(sized_paths.values())
+    diagram_path = corpus / "diagrams" / "diagrams.md"
+    write_text(diagram_path, make_diagram_doc())
+
+    all_paths = single_paths + batch_paths + list(feature_paths.values()) + list(sized_paths.values()) + [diagram_path]
     return {
         "single_paths": single_paths,
         "batch_paths": batch_paths,
         "feature_paths": feature_paths,
         "sized_paths": sized_paths,
+        "diagram_path": diagram_path,
         "bytes": sum(path.stat().st_size for path in all_paths),
     }
 
@@ -832,6 +867,20 @@ def run_watch(
         cold_values.append(wall_ms)
         cold_rss_values.append(peak_rss)
 
+    # Diagrams in fresh processes; how many the binary drew (Form XObjects) is reported, as
+    # earlier versions draw fewer types and show the others as code.
+    diagram_values: list[float] = []
+    diagram_pdf = results_root / "diagrams" / "diagrams.pdf"
+    diagram_pdf.parent.mkdir(parents=True, exist_ok=True)
+    for _ in range(cfg["cold_runs"]):
+        cmd = [str(binary), "--export", str(corpus["diagram_path"]), str(diagram_pdf), "native", style, margin]
+        rc, wall_ms, stdout, stderr, _peak = run_command(cmd)
+        if rc != 0:
+            raise command_failure("diagram export", rc, stdout, stderr)
+        check_pdf(diagram_pdf)
+        diagram_values.append(wall_ms)
+    diagrams_drawn = diagram_pdf.read_bytes().count(b"/Subtype /Form")
+
     batch_dir = results_root / "batch_pdf"
     batch_cmd = [
         str(binary),
@@ -898,6 +947,9 @@ def run_watch(
         "cold_export_ms_median": f2(statistics.median(cold_values)),
         "cold_export_ms_p95": f2(percentile(cold_values, 0.95)),
         "cold_peak_rss_bytes": max(cold_rss_values),
+        "diagrams_cold_ms_median": f2(statistics.median(diagram_values)),
+        "diagrams_cold_ms_p95": f2(percentile(diagram_values, 0.95)),
+        "diagrams_drawn": diagrams_drawn,
         "batch_peak_rss_bytes": batch_peak_rss,
         "stdin_batch_peak_rss_bytes": stdin_peak_rss,
         "serve_peak_rss_bytes": serve_peak_rss,
@@ -1145,6 +1197,7 @@ def print_console_summary(
     for metric in (
         "warm_avg_ms_median",
         "cold_export_ms_median",
+        "diagrams_cold_ms_median",
         "batch_ms_per_file",
         "stdin_batch_ms_per_file",
         "serve_reported_ms_median",
