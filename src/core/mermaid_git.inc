@@ -285,14 +285,15 @@ bool DrawGitGraph(Canvas& canvas, Cursor cursor, double& width, double& height) 
     auto across = [&](double w, double h) { return lr ? h : w; };
     const double r = kCommitRadius;
 
-    // Lanes: main first, then by order, branches of one order as they were made.
+    // Lanes: main first, then by order, branches of one order as they were made: a branch's lane
+    // is the number of branches before it so (at most 64 x 64 comparisons).
     const size_t lanes = g.branches.size();
-    std::vector<int> byLane(lanes);
-    for (size_t k = 0; k < lanes; k++) byLane[k] = static_cast<int>(k);
-    std::stable_sort(byLane.begin(), byLane.end(), [&](int a, int b) {
-        return g.branches[static_cast<size_t>(a)].order < g.branches[static_cast<size_t>(b)].order;
-    });
-    for (size_t k = 0; k < lanes; k++) g.branches[static_cast<size_t>(byLane[k])].lane = k;
+    for (size_t a = 0; a < lanes; a++) {
+        const long long order = g.branches[a].order;
+        for (size_t b = 0; b < lanes; b++) {
+            if (g.branches[b].order < order || (g.branches[b].order == order && b < a)) g.branches[a].lane++;
+        }
+    }
 
     // Labels: branch names in boxes, ids under a background, tags in tag shapes.
     std::vector<double> before(lanes, r), after(lanes, r), cross(lanes, 0.0), names(lanes, 0.0);
