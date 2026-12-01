@@ -1469,7 +1469,9 @@ Point Border(int shape, double x, double y, double w, double h, Point toward) {
 }
 
 // Orders `items` by their key, keys equal in their order: runs of 8 by insertion, then merged in
-// pairs through `buffer`. What std::stable_sort gives (as fast), without its instantiations.
+// pairs through `buffer`. What std::stable_sort gives (as fast), without its instantiations. Two
+// runs in order at their seam are copied as they are, as their merge would leave them, and none
+// is merged when every seam is in order (keys are never NaN).
 void StableSortByKey(std::vector<std::pair<double, int>>& items, std::vector<std::pair<double, int>>& buffer) {
     const size_t n = items.size(), run = 8;
     for (size_t k = 1; k < n; k++) {
@@ -1478,13 +1480,17 @@ void StableSortByKey(std::vector<std::pair<double, int>>& items, std::vector<std
         for (; at % run != 0 && item.first < items[at - 1].first; at--) items[at] = items[at - 1];
         items[at] = item;
     }
-    if (n <= run) return;
+    size_t seam = run;
+    while (seam < n && !(items[seam].first < items[seam - 1].first)) seam += run;
+    if (seam >= n) return;
     buffer.resize(n);
     for (size_t width = run; width < n; width *= 2) {
         for (size_t lo = 0; lo < n; lo += 2 * width) {
             const size_t mid = std::min(lo + width, n), hi = std::min(lo + 2 * width, n);
             size_t a = lo, b = mid, out = lo;
-            while (a < mid && b < hi) buffer[out++] = items[b].first < items[a].first ? items[b++] : items[a++];
+            if (mid < hi && items[mid].first < items[mid - 1].first) {
+                while (a < mid && b < hi) buffer[out++] = items[b].first < items[a].first ? items[b++] : items[a++];
+            }
             while (a < mid) buffer[out++] = items[a++];
             while (b < hi) buffer[out++] = items[b++];
         }
@@ -1722,17 +1728,16 @@ private:
             tree_.assign(size + 1, 0);
             long long inserted = 0;
             for (int x : layers_[l]) {
-                scratch_.clear();
-                for (int k = downStart_[static_cast<size_t>(x)]; k < downStart_[static_cast<size_t>(x) + 1]; k++) {
-                    scratch_.push_back(nodes_[static_cast<size_t>(down_[static_cast<size_t>(k)])].index);
-                }
-                for (int index : scratch_) {
+                const int first = downStart_[static_cast<size_t>(x)], last = downStart_[static_cast<size_t>(x) + 1];
+                for (int k = first; k < last; k++) {
+                    const size_t index = static_cast<size_t>(nodes_[static_cast<size_t>(down_[static_cast<size_t>(k)])].index);
                     long long below = 0;
-                    for (size_t i = static_cast<size_t>(index) + 1; i > 0; i -= i & (~i + 1)) below += tree_[i];
+                    for (size_t i = index + 1; i > 0; i -= i & (~i + 1)) below += tree_[i];
                     total += inserted - below;
                 }
-                for (int index : scratch_) {
-                    for (size_t i = static_cast<size_t>(index) + 1; i <= size; i += i & (~i + 1)) tree_[i]++;
+                for (int k = first; k < last; k++) {
+                    const size_t index = static_cast<size_t>(nodes_[static_cast<size_t>(down_[static_cast<size_t>(k)])].index);
+                    for (size_t i = index + 1; i <= size; i += i & (~i + 1)) tree_[i]++;
                     inserted++;
                 }
             }
@@ -1754,7 +1759,6 @@ private:
     std::vector<double> offsets_;
     std::vector<Block> blocks_;
     std::vector<long long> tree_;
-    std::vector<int> scratch_;
 };
 
 bool FlowLayout::Level(int level) {
@@ -2028,8 +2032,9 @@ bool FlowLayout::Level(int level) {
         for (int step = 1; step < layerCount; step++) {
             const int l = downward ? step : layerCount - 1 - step;
             std::vector<int>& row = layers_[static_cast<size_t>(l)];
-            keyed.clear();
-            for (int x : row) {
+            keyed.resize(row.size());
+            for (size_t at = 0; at < row.size(); at++) {
+                const int x = row[at];
                 const std::vector<int>& list = downward ? up_ : down_;
                 const std::vector<int>& start = downward ? upStart_ : downStart_;
                 double sum = 0.0;
@@ -2038,7 +2043,7 @@ bool FlowLayout::Level(int level) {
                     sum += nodes_[static_cast<size_t>(list[static_cast<size_t>(k)])].index;
                     n++;
                 }
-                keyed.emplace_back(n > 0 ? sum / n : nodes_[static_cast<size_t>(x)].index, x);
+                keyed[at] = { n > 0 ? sum / n : nodes_[static_cast<size_t>(x)].index, x };
             }
             StableSortByKey(keyed, buffer);
             for (size_t k = 0; k < keyed.size(); k++) {
@@ -2074,8 +2079,8 @@ bool FlowLayout::Level(int level) {
             const int l = fromUp && !fromDown ? step : fromDown && !fromUp ? layerCount - 1 - step : step;
             const std::vector<int>& row = layers_[static_cast<size_t>(l)];
             if (row.empty()) continue;
-            target.assign(row.size(), 0.0);
-            weight.assign(row.size(), 0.0);
+            target.resize(row.size());
+            weight.resize(row.size());
             for (size_t k = 0; k < row.size(); k++) {
                 const int x = row[k];
                 double sum = 0.0, mass = 0.0;
