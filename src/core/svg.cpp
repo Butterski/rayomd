@@ -157,6 +157,27 @@ RAYOMD_HOT_INLINE bool Equal(const char* a, const char* b, size_t size) {
     return true;
 }
 
+// The first byte from `p` on that ends an attribute value (`quote`) or needs decoding (the
+// kByteDecode bytes: '&', '<', tab, line feed, carriage return), else `end`. In SSE2 16 bytes a
+// step: a path's data is most of a drawing's bytes.
+const char* AttributeValueStop(const char* p, const char* end, char quote) {
+#if RAYOMD_TEXT_SSE2
+    const __m128i quotes = _mm_set1_epi8(quote), amp = _mm_set1_epi8('&'), lt = _mm_set1_epi8('<');
+    const __m128i tab = _mm_set1_epi8('\t'), lf = _mm_set1_epi8('\n'), cr = _mm_set1_epi8('\r');
+    for (; end - p >= 16; p += 16) {
+        const __m128i chunk = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+        const __m128i hit = _mm_or_si128(
+            _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(chunk, quotes), _mm_cmpeq_epi8(chunk, amp)),
+                         _mm_or_si128(_mm_cmpeq_epi8(chunk, lt), _mm_cmpeq_epi8(chunk, tab))),
+            _mm_or_si128(_mm_cmpeq_epi8(chunk, lf), _mm_cmpeq_epi8(chunk, cr)));
+        const unsigned bits = static_cast<unsigned>(_mm_movemask_epi8(hit));
+        if (bits != 0) return p + RayoMd::Text::Detail::LowestBit(bits);
+    }
+#endif
+    while (p < end && *p != quote && !HasClass(*p, kByteDecode)) p++;
+    return p;
+}
+
 // `text` equals a literal: its length known when compiled, without strlen or a call.
 template <size_t N>
 RAYOMD_HOT_INLINE bool operator==(std::string_view text, const char (&literal)[N]) {
@@ -753,9 +774,10 @@ constexpr char kPropertyNames[] =
 constexpr std::array<Word, kPropOverflow> kPropertyWords = MakeWords<kPropOverflow>(kPropertyNames);
 static_assert(kPropertyWords[kPropOverflow - 1].size == 8, "a name per property");
 
-// A hash of a property name, its length and two of its letters, that no two properties share.
-constexpr size_t PropertyHash(const char* name, size_t size) {
-    return (size + 2u * static_cast<unsigned char>(name[0]) + 3u * static_cast<unsigned char>(name[size < 8 ? size - 1 : 7])) & 63u;
+// A hash of a property name, its length and two of its letters (the first and the last, or the
+// eighth), lower case, that no two properties share.
+constexpr size_t PropertyHash(size_t size, char first, char other) {
+    return (size + 2u * static_cast<unsigned char>(first) + 3u * static_cast<unsigned char>(other)) & 63u;
 }
 
 // The properties by hash: each slot the property plus one, or 0.
@@ -763,7 +785,8 @@ constexpr std::array<uint8_t, 64> MakePropertyHashes() {
     std::array<uint8_t, 64> slots{};
     for (size_t index = 0; index < kPropertyWords.size(); index++) {
         const Word word = kPropertyWords[index];
-        uint8_t& slot = slots[PropertyHash(kPropertyNames + word.offset, word.size)];
+        const char* const name = kPropertyNames + word.offset;
+        uint8_t& slot = slots[PropertyHash(word.size, name[0], name[word.size < 8 ? word.size - 1 : 7])];
         slot = slot == 0 ? static_cast<uint8_t>(index + 1) : 0xFF;
     }
     return slots;
@@ -782,13 +805,17 @@ static_assert(PropertyHashesDistinct(), "no two properties hash alike");
 
 // A property by its name, in any case: one hash, one comparison.
 Property PropertyOf(std::string_view name) {
-    char key[18];
-    if (name.empty() || name.size() >= sizeof key) return kPropNone;
-    for (size_t index = 0; index < name.size(); index++) key[index] = Lower(name[index]);
-    const uint8_t slot = kPropertyHashes[PropertyHash(key, name.size())];
+    const size_t size = name.size();
+    if (size == 0 || size >= 18) return kPropNone;
+    const uint8_t slot = kPropertyHashes[PropertyHash(size, Lower(name[0]), Lower(name[size < 8 ? size - 1 : 7]))];
     if (slot == 0) return kPropNone;
     const Word word = kPropertyWords[slot - 1u];
-    return word.size == name.size() && Equal(kPropertyNames + word.offset, key, word.size) ? static_cast<Property>(slot) : kPropNone;
+    if (word.size != size) return kPropNone;
+    const char* const expected = kPropertyNames + word.offset;
+    for (size_t index = 0; index < size; index++) {
+        if (Lower(name[index]) != expected[index]) return kPropNone;
+    }
+    return static_cast<Property>(slot);
 }
 
 // Turns CSS comments into spaces; an unclosed comment runs to the end.
@@ -1117,8 +1144,7 @@ private:
             const char quote = src[at];
             const char* const valueBegin = src.data() + at + 1;
             const char* const srcEnd = src.data() + src.size();
-            const char* p = valueBegin;
-            while (p < srcEnd && *p != quote && !HasClass(*p, kByteDecode)) p++;
+            const char* const p = AttributeValueStop(valueBegin, srcEnd, quote);
             size_t close = static_cast<size_t>(p - src.data());
             if (p < srcEnd && *p != quote) close = src.find(quote, close);
             if (close >= src.size()) return false;
