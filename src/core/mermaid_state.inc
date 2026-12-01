@@ -191,7 +191,7 @@ private:
         c_.SkipBlanks();
         Vertex& v = f_.vertices[static_cast<size_t>(vertex)];
         if (c_.StartsWith("<<")) {
-            static const char* const kKinds[] = { "<<fork>>", "<<join>>", "<<choice>>" };
+            static const char kKinds[][11] = { "<<fork>>", "<<join>>", "<<choice>>" };
             for (int k = 0; k < 3; k++) {
                 if (!c_.StartsWith(kKinds[k])) continue;
                 if (v.cluster) return false;

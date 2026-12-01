@@ -81,8 +81,8 @@ bool ReadMindNode(std::string_view line, MindNode& node) {
         return true;
     }
     struct Form {
-        const char* open;
-        const char* close;
+        char open[3];
+        char close[3];
         MindShape shape;
     };
     static const Form kForms[] = { { "((", "))", kMindCircle }, { "))", "((", kMindBang },  { "{{", "}}", kMindHexagon },
