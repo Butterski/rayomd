@@ -1,7 +1,7 @@
 # Native Mermaid diagrams
 
-RayoMD draws a defined **subset of Mermaid** natively: flowcharts, sequence diagrams and pie
-charts, laid out by RayoMD and written as an SVG document that its own SVG converter
+RayoMD draws a defined **subset of Mermaid** natively: flowcharts, sequence diagrams, pie
+charts and XY charts, laid out by RayoMD and written as an SVG document that its own SVG converter
 (`src/core/svg.cpp`) turns into a form XObject. It is not Mermaid: there is no browser, no
 JavaScript, no theme engine and no new dependency, and the pictures follow Mermaid's default
 proportions without copying its pixels.
@@ -82,9 +82,9 @@ bool ToSvg(std::string_view source, SvgHost& host, const Palette& palette, std::
 - Blank lines and lines starting with `%%` (comments, `%%{init: ...}%%` directives) are skipped,
   also before the header. A front matter block (`---` ... `---`) at the very start is read past;
   its title and configuration are not drawn.
-- The first statement names the type: `flowchart` or `graph`, `sequenceDiagram`, `pie`. Every
-  other type (`classDiagram`, `stateDiagram-v2`, `erDiagram`, `gantt`, `xychart-beta`,
-  `mindmap`, `timeline`, `flowchart-elk`, ...) is refused.
+- The first statement names the type: `flowchart` or `graph`, `sequenceDiagram`, `pie`,
+  `xychart-beta` or `xychart`. Every other type (`classDiagram`, `stateDiagram-v2`, `erDiagram`,
+  `gantt`, `mindmap`, `timeline`, `flowchart-elk`, ...) is refused.
 - Labels: runs of white space become one space; `<br>`, `<br/>` and `<br />` (any case) break
   lines; other HTML and Markdown in labels is shown as written. Quoted labels (`"..."`) may hold
   the brackets and characters that would end an unquoted one; neither may span lines.
@@ -191,13 +191,53 @@ wrap what they hold.
   where the slice is wide enough for it. A slice of 0 has no wedge and keeps its legend entry.
 - Refused: a negative or malformed value, no slice above 0, more than 64 slices.
 
+## XY charts
+
+Header: `xychart-beta` or `xychart`, optionally `horizontal` (the categories down the left side,
+bars growing to the right) or `vertical` (the default). A statement a line.
+
+| Form | Meaning |
+|---|---|
+| `title "Text"` `title Text` | The title, above the chart. |
+| `x-axis [a, "b c", d]` `x-axis "Title" [a, b]` `x-axis Title [a, b]` | Categories, quoted where they hold `,`, `]` or `"`; a title before them, quoted or one word. |
+| `x-axis "Title" 0 --> 100` `x-axis 0 --> 100` | A number range: each series' values spread evenly from its start to its end. |
+| `x-axis Title` `y-axis Title` | A title alone. |
+| `y-axis "Title" 0 --> 100` `y-axis 0 --> 100` | The value axis's range, with or without a title. |
+| `bar [1, 2.5, -3]` `bar "Name" [...]` | A bar series; a named one gets a legend entry. |
+| `line [...]` `line "Name" [...]` | A line series. |
+| `accTitle: ...` `accDescr: ...` | Read past. |
+
+- Numbers: an optional sign, digits and a fraction (`-.5`, `+3`, `12.25`), at most 12 digits
+  before the point and 6 after.
+- Without an x-axis the values are numbered from 1, one category each (Mermaid draws a number
+  axis from 1 to their count).
+- Without a y range the value axis spans the data, and 0 where there are bars, out to the ticks
+  next to it (Mermaid spans the data alone, so its smallest bar has no height). A given range is
+  kept; values beyond it are drawn at its end. Bars grow from 0, or from the axis's end nearer
+  to it.
+- Series take `SeriesColour` in source order across bars and lines. The bars of several series
+  stand side by side in their category (Mermaid draws them over each other).
+- Refused: no series, a series whose length differs from the categories (along a number range or
+  without an x-axis: from the first series), a value that is not such a number (also Mermaid's
+  point labels, `[540 "PaLM"]`), categories on the y-axis, a range whose start is not below its
+  end, an unknown header option, any other statement.
+
+**Layout.** A plot of 560 by 320 px (320 by 560 on its side), the category axis longer where its
+labels need it: equal slots, each at least as wide as its label wrapped at spaces to the slot (to
+160 px beside the plot), bars taking 70 % of a slot. Number axes tick at 1, 2 or 5 × 10^n, at
+most 10 intervals and as many as keep their labels 12 px apart (8 px between stacked ones),
+labelled in `muted`, with gridlines in a tint of `line`. Text stays horizontal: the left axis's
+title above it, the bottom axis's under its labels, the legend under the chart's title. Labels
+12 px, axis titles 14 px, the title 16 px.
+
 ## Limits
 
 One diagram: 128 KiB of source, labels of 2,048 bytes and 32 lines; flowcharts of 1,000 nodes,
 256 subgraphs nested 12 deep, 2,000 edges (after chains and `&` are expanded), 256 class names,
 20,000 nodes of all levels' layered graphs (items, ports and bends); sequence diagrams of 64
-participants, 2,000 statements and frames nested 16 deep; pies of 64 slices; 768 KiB of text
-drawn (a label repeats on every link `&` makes) and 4 MiB of SVG.
+participants, 2,000 statements and frames nested 16 deep; pies of 64 slices; XY charts of 16
+series, 1,000 categories and 10,000 values; 768 KiB of text drawn (a label repeats on every link
+`&` makes) and 4 MiB of SVG.
 Past any limit the diagram is refused and shown as code. A 200-node flowchart with 299 edges
 lays out in about 3 ms (2.8 ms at `-Os`, and 1.5 ms more for `ConvertSvg`; 186 KB of SVG).
 
@@ -208,9 +248,12 @@ These keep the SVG within the converter's limits: 1 MiB of text, 64 KiB a text e
 
 | File | Role |
 |---|---|
-| `src/core/mermaid.{h,cpp}` | Reading, layout and SVG writing for the three types. Built at `-Os`. |
+| `src/core/mermaid.{h,cpp}` | Reading, layout and SVG writing for flowcharts, sequence diagrams and pie charts, the other types' files included. Built at `-Os`. |
+| `src/core/mermaid_axis.inc` | What charts share: chart numbers, nice ticks, wrapped labels. |
+| `src/core/mermaid_xychart.inc` | XY charts. |
 | `src/core/svg.{h,cpp}` | Converts the SVG into a form (`ConvertSvg`). |
 | `tests/mermaid_tests.inc` | Syntax, refusals, layout invariants, golden SVG digests, conversion and limits; core check 125. |
+| `tests/mermaid_xychart_tests.inc` | The same for XY charts, included by `mermaid_tests.inc`. |
 | `tests/fuzz/` | The `mermaid` target: a fixed-width host, then `ConvertSvg` on what it drew. |
 
 ## Verifying a change

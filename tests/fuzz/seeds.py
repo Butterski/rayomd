@@ -782,12 +782,35 @@ flowchart LR
     title Single source
     "Everything" : 1
 """,
+    "xy-bars.mmd": """%%{init: {"theme": "base"}}%%
+xychart-beta
+    title "Daily visitors by site"
+    %% two bar series, a line and a range
+    accTitle: Visitors
+    x-axis "Site" [north, "South park", east, "far west"]
+    y-axis "Visitors" -50 --> 1200
+    bar "Week one" [310, 845.5, -20, 1105]
+    bar [+290, .5, 410, 1260]
+    line "Average" [300, 423, 195, 1182.75]
+""",
+    "xy-sideways.mmd": """xychart horizontal
+    title Scores
+    x-axis Round 1 --> 9
+    y-axis Points
+    line [3, 1, 4, 1, 5, 9, 2, 6, 5]
+    bar spread [-.25, 0, 1.75, 2, 2.5, 0.125, 3, 3, 3]
+""",
     "refused-class.mmd": """classDiagram
     class Widget
 """,
     "refused-open.mmd": """flowchart TD
     subgraph never closed
     a --> b
+""",
+    "refused-xy.mmd": """xychart-beta
+    x-axis [one, two, three]
+    bar [1, 2]
+    line [4, "x", 6
 """,
 }
 

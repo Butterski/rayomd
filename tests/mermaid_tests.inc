@@ -885,10 +885,13 @@ bool CheckDiagramBlocks() {
     return true;
 }
 
+#include "mermaid_xychart_tests.inc"
+
 bool CheckMermaid() {
     return CheckFlowchartSyntax() && CheckRefused(RefusedFlowcharts()) && CheckFlowchartLayout() && CheckSequenceSyntax() &&
            CheckRefused(RefusedSequences()) && CheckSequenceLayout() && CheckPieSyntax() && CheckRefused(RefusedPies()) &&
-           CheckPalette() && CheckGoldens() && CheckBounds() && CheckDiagramBlocks();
+           CheckPalette() && CheckGoldens() && CheckBounds() && CheckDiagramBlocks() &&
+           CheckXyCharts();
 }
 
 } // namespace mermaid_tests
