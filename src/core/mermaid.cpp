@@ -3,6 +3,7 @@
 #include "mermaid.h"
 
 #include "../common/exact_math.h"
+#include "../common/text_utils.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -204,11 +205,22 @@ bool SetLabel(std::string_view raw, double size, SvgHost& host, Label& label) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// SVG output
+// SVG output: an element's fixed text and numbers go into a buffer on the stack and into the SVG
+// with one append, not an append a piece or a byte.
 
-// A number with at most two decimals, trailing zeros dropped; written backwards into a buffer and
-// appended once.
-void Num(std::string& out, double value) {
+// The room a number takes in such a buffer: WriteFixed2 may write kFixed2MaxChars bytes.
+constexpr size_t kNumRoom = RayoMd::Text::kFixed2MaxChars;
+
+// Copies a literal, without its terminator, to `at`; returns the end.
+template <size_t N>
+RAYOMD_HOT_INLINE char* Put(char* at, const char (&text)[N]) {
+    std::memcpy(at, text, N - 1);
+    return at + (N - 1);
+}
+
+// A number of 10,000 or more (or NaN): written backwards, as every number was before WriteNum
+// took WriteFixed2's path for the others.
+RAYOMD_COLD char* WriteWideNum(char* at, double value) {
     long long hundredths = LlRound(value * 100.0);
     const bool negative = hundredths < 0;
     if (negative) hundredths = -hundredths;
@@ -226,80 +238,143 @@ void Num(std::string& out, double value) {
         whole /= 10;
     } while (whole > 0);
     if (negative) *--start = '-';
-    out.append(start, static_cast<size_t>(buffer + sizeof(buffer) - start));
+    const size_t size = static_cast<size_t>(buffer + sizeof(buffer) - start);
+    std::memcpy(at, start, size);
+    return at + size;
 }
 
-void NumAttr(std::string& out, const char* name, double value) {
-    out += ' ';
-    out += name;
-    out += "=\"";
-    Num(out, value);
-    out += '"';
+// A number with at most two decimals, trailing zeros dropped and no sign on zero: WriteFixed2's
+// text but for its "-0". Returns the end; `at` needs kNumRoom bytes.
+char* WriteNum(char* at, double value) {
+    if (!(std::fabs(value) * 100.0 < 999999.5)) return WriteWideNum(at, value);
+    char* const end = RayoMd::Text::WriteFixed2(at, value);
+    if (end - at == 2 && at[0] == '-' && at[1] == '0') {
+        at[0] = '0';
+        return at + 1;
+    }
+    return end;
+}
+
+void Num(std::string& out, double value) {
+    char buffer[kNumRoom];
+    out.append(buffer, static_cast<size_t>(WriteNum(buffer, value) - buffer));
+}
+
+// "x y".
+char* WritePoint(char* at, Point p) {
+    at = WriteNum(at, p.x);
+    *at++ = ' ';
+    return WriteNum(at, p.y);
+}
+
+// ` name="value"`.
+template <size_t N>
+void NumAttr(std::string& out, const char (&name)[N], double value) {
+    char buffer[N + 3 + kNumRoom];
+    char* at = buffer;
+    *at++ = ' ';
+    at = Put(at, name);
+    *at++ = '=';
+    *at++ = '"';
+    at = WriteNum(at, value);
+    *at++ = '"';
+    out.append(buffer, static_cast<size_t>(at - buffer));
 }
 
 void PointText(std::string& out, Point p) {
-    Num(out, p.x);
-    out += ' ';
-    Num(out, p.y);
+    char buffer[2 * kNumRoom];
+    out.append(buffer, static_cast<size_t>(WritePoint(buffer, p) - buffer));
 }
 
 // " C c1 c2 to": a cubic Bézier.
 void CubicTo(std::string& out, Point c1, Point c2, Point to) {
-    out += " C";
-    PointText(out, c1);
-    out += ' ';
-    PointText(out, c2);
-    out += ' ';
-    PointText(out, to);
+    char buffer[8 + 6 * kNumRoom];
+    char* at = Put(buffer, " C");
+    at = WritePoint(at, c1);
+    *at++ = ' ';
+    at = WritePoint(at, c2);
+    *at++ = ' ';
+    at = WritePoint(at, to);
+    out.append(buffer, static_cast<size_t>(at - buffer));
+}
+
+// "#rrggbb".
+char* WriteHex(char* at, uint32_t rgb) {
+    static const char kHex[] = "0123456789abcdef";
+    *at++ = '#';
+    for (int shift = 20; shift >= 0; shift -= 4) *at++ = kHex[(rgb >> shift) & 15];
+    return at;
 }
 
 // A colour of the palette, or a value a diagram's style gave (checked by StyleValue), which
 // takes its place.
-void PaintAttr(std::string& out, const char* name, uint32_t rgb, std::string_view css = {}) {
-    out += ' ';
-    out += name;
-    out += "=\"";
+template <size_t N>
+void PaintAttr(std::string& out, const char (&name)[N], uint32_t rgb, std::string_view css = {}) {
+    char buffer[N + 12];
+    char* at = buffer;
+    *at++ = ' ';
+    at = Put(at, name);
+    *at++ = '=';
+    *at++ = '"';
     if (!css.empty()) {
+        out.append(buffer, static_cast<size_t>(at - buffer));
         out += css;
-    } else {
-        static const char kHex[] = "0123456789abcdef";
-        out += '#';
-        for (int shift = 20; shift >= 0; shift -= 4) out += kHex[(rgb >> shift) & 15];
+        out += '"';
+        return;
     }
-    out += '"';
+    at = WriteHex(at, rgb);
+    *at++ = '"';
+    out.append(buffer, static_cast<size_t>(at - buffer));
 }
 
 // The paint that ends an unfilled element: no fill; the stroke (`css`, a style's value, in place
 // of `rgb` where given), its width and its dashes.
 void LinePaint(std::string& out, uint32_t rgb, double width, std::string_view css = {}, const char* dash = nullptr) {
-    PaintAttr(out, "fill", 0, "none");
-    PaintAttr(out, "stroke", rgb, css);
-    NumAttr(out, "stroke-width", width);
+    char buffer[48 + kNumRoom];
+    char* at = Put(buffer, " fill=\"none\"");
+    if (!css.empty()) {
+        out.append(buffer, static_cast<size_t>(at - buffer));
+        PaintAttr(out, "stroke", rgb, css);
+        at = buffer;
+    } else {
+        at = Put(at, " stroke=\"");
+        at = WriteHex(at, rgb);
+        *at++ = '"';
+    }
+    at = Put(at, " stroke-width=\"");
+    at = WriteNum(at, width);
+    *at++ = '"';
+    out.append(buffer, static_cast<size_t>(at - buffer));
     if (dash) {
         out += " stroke-dasharray=\"";
         out += dash;
         out += '"';
     }
-    out += "/>\n";
+    out.append("/>\n", 3);
 }
 
 void Line(std::string& out, Point a, Point b, uint32_t rgb, double width, const char* dash = nullptr, std::string_view css = {}) {
-    out += "<path d=\"M";
-    PointText(out, a);
-    out += " L";
-    PointText(out, b);
-    out += '"';
+    char buffer[16 + 4 * kNumRoom];
+    char* at = Put(buffer, "<path d=\"M");
+    at = WritePoint(at, a);
+    at = Put(at, " L");
+    at = WritePoint(at, b);
+    *at++ = '"';
+    out.append(buffer, static_cast<size_t>(at - buffer));
     LinePaint(out, rgb, width, css, dash);
 }
 
 void Escaped(std::string& out, std::string_view text) {
-    for (char ch : text) {
-        if (ch == '&') out += "&amp;";
-        else if (ch == '<') out += "&lt;";
-        else if (ch == '>') out += "&gt;";
-        else if (ch == '"') out += "&quot;";
-        else out += ch;
+    size_t start = 0;
+    for (size_t at = 0; at < text.size(); at++) {
+        const char ch = text[at];
+        const char* entity = ch == '&' ? "&amp;" : ch == '<' ? "&lt;" : ch == '>' ? "&gt;" : ch == '"' ? "&quot;" : nullptr;
+        if (entity == nullptr) continue;
+        out.append(text.data() + start, at - start);
+        out += entity;
+        start = at + 1;
     }
+    out.append(text.data() + start, text.size() - start);
 }
 
 // What a diagram draws into: the SVG's body and, for the tests, the geometry.
@@ -337,16 +412,21 @@ void TextLine(Canvas& canvas, std::string_view line, double x, double baseline, 
     canvas.textBytes += line.size();
     if (css.empty()) canvas.painted = true;
     std::string& out = canvas.body;
-    out += "<text";
-    NumAttr(out, "x", x);
-    NumAttr(out, "y", baseline);
-    NumAttr(out, "font-size", size);
-    if (anchor == kMiddle) out += " text-anchor=\"middle\"";
-    else if (anchor == kEnd) out += " text-anchor=\"end\"";
+    char buffer[64 + 3 * kNumRoom];
+    char* at = Put(buffer, "<text x=\"");
+    at = WriteNum(at, x);
+    at = Put(at, "\" y=\"");
+    at = WriteNum(at, baseline);
+    at = Put(at, "\" font-size=\"");
+    at = WriteNum(at, size);
+    *at++ = '"';
+    if (anchor == kMiddle) at = Put(at, " text-anchor=\"middle\"");
+    else if (anchor == kEnd) at = Put(at, " text-anchor=\"end\"");
+    out.append(buffer, static_cast<size_t>(at - buffer));
     PaintAttr(out, "fill", rgb, css);
     out += '>';
     Escaped(out, line);
-    out += "</text>\n";
+    out.append("</text>\n", 8);
     if (Geometry* geometry = canvas.geometry) {
         const double width = canvas.host.TextWidth(line, size, false);
         const double left = anchor == kMiddle ? x - width / 2.0 : anchor == kEnd ? x - width : x;
@@ -377,32 +457,45 @@ void CentredLabel(Canvas& canvas, const Label& label, double cx, double cy, uint
 }
 
 void Rect(std::string& out, double x, double y, double width, double height) {
-    out += "<rect";
-    NumAttr(out, "x", x);
-    NumAttr(out, "y", y);
-    NumAttr(out, "width", width);
-    NumAttr(out, "height", height);
+    char buffer[48 + 4 * kNumRoom];
+    char* at = Put(buffer, "<rect x=\"");
+    at = WriteNum(at, x);
+    at = Put(at, "\" y=\"");
+    at = WriteNum(at, y);
+    at = Put(at, "\" width=\"");
+    at = WriteNum(at, width);
+    at = Put(at, "\" height=\"");
+    at = WriteNum(at, height);
+    *at++ = '"';
+    out.append(buffer, static_cast<size_t>(at - buffer));
 }
 
 void FilledRect(std::string& out, double x, double y, double width, double height, uint32_t rgb) {
     Rect(out, x, y, width, height);
     PaintAttr(out, "fill", rgb);
-    out += "/>\n";
+    out.append("/>\n", 3);
 }
 
 void Circle(std::string& out, double cx, double cy, double r) {
-    out += "<circle";
-    NumAttr(out, "cx", cx);
-    NumAttr(out, "cy", cy);
-    NumAttr(out, "r", r);
+    char buffer[32 + 3 * kNumRoom];
+    char* at = Put(buffer, "<circle cx=\"");
+    at = WriteNum(at, cx);
+    at = Put(at, "\" cy=\"");
+    at = WriteNum(at, cy);
+    at = Put(at, "\" r=\"");
+    at = WriteNum(at, r);
+    *at++ = '"';
+    out.append(buffer, static_cast<size_t>(at - buffer));
 }
 
 // A polygon through `count` points, its paint to follow.
 void Polygon(std::string& out, const Point* points, int count) {
-    out += "<polygon points=\"";
+    out.append("<polygon points=\"", 17);
     for (int k = 0; k < count; k++) {
-        if (k > 0) out += ' ';
-        PointText(out, points[k]);
+        char buffer[1 + 2 * kNumRoom];
+        char* at = buffer;
+        if (k > 0) *at++ = ' ';
+        out.append(buffer, static_cast<size_t>(WritePoint(at, points[k]) - buffer));
     }
     out += '"';
 }
