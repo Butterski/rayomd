@@ -367,9 +367,14 @@ def greet(name):
 A ` ```mermaid ` block is drawn as its diagram, laid out by RayoMD itself as vector graphics in
 the document's font, with no browser or Node.js: flowcharts (`flowchart`/`graph`, every shape and
 link, subgraphs, `classDef` and `style`), sequence diagrams (participants, messages, activations,
-notes, loops and other frames, `autonumber`) and pie charts. Other diagram types, and anything
-past the limits in [`native_mermaid.md`](docs/development/native_mermaid.md), show their source
-as a code block, as does every block with `--no-diagrams`.
+notes, loops and other frames, `autonumber`), pie charts, state diagrams (composite states,
+choices, forks and joins, notes), class diagrams (members, generics, annotations, relations with
+cardinalities, namespaces, notes), ER diagrams (attributes with keys, crow's-foot cardinalities),
+XY charts (bars and lines), gantt charts (sections, `after` dependencies, milestones, excluded
+days), timelines, mind maps and git graphs (branches, merges, cherry-picks, tags). A theme's Rayo
+palette colours them (*Themes*). Other diagram types, and anything past the limits in
+[`native_mermaid.md`](docs/development/native_mermaid.md), show their source as a code block, as
+does every block with `--no-diagrams`.
 
 ````markdown
 ```mermaid
@@ -663,7 +668,7 @@ It does not promise full CommonMark/Pandoc compatibility, complete LaTeX math (p
 macros, automatic numbering), highlighting for every language, citations, filters, templates,
 right-to-left scripts (Arabic and Hebrew are drawn left to right, unshaped), complete SVG
 (radial gradients and patterns are approximated; markers, filters and masks are not drawn), all of
-Mermaid (only flowcharts, sequence diagrams and pie charts are drawn, Mermaid's own layout is not
+Mermaid (eleven of its diagram types are drawn, a subset of each; Mermaid's own layout is not
 copied exactly), or HTML/CSS layout (inline styles, classes and style sheets are read only for
 page breaks). Under `--pdfua` a theme's cover page is tagged as decoration and an inline formula
 is text showing its TeX source. Missing or unsupported images and malformed math degrade to

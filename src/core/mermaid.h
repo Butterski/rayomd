@@ -2,11 +2,12 @@
 
 #pragma once
 
-// Mermaid diagrams without a browser: a bounded subset of Mermaid's flowchart, sequence and pie
-// syntax, laid out here and written as an SVG document that Internal::ConvertSvg draws as a form,
-// so both renderers show a diagram as they show an SVG image, its text in the document's font.
-// The contract (syntax, limits, what is drawn) is docs/development/native_mermaid.md. Built at
-// -Os: a diagram is laid out once per document.
+// Mermaid diagrams without a browser: a bounded subset of eleven of Mermaid's diagram types
+// (flowcharts, sequence diagrams, pie charts, state, class and ER diagrams, XY and gantt charts,
+// timelines, mind maps, git graphs), laid out here and written as an SVG document that
+// Internal::ConvertSvg draws as a form, so both renderers show a diagram as they show an SVG image,
+// its text in the document's font. The contract (syntax, limits, what is drawn) is
+// docs/development/native_mermaid.md. Built at -Os: a diagram is laid out once per document.
 
 #include "rayomd/tiny_pdf.h"
 #include "svg.h"

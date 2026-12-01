@@ -57,15 +57,15 @@ The rules of `markdown_features_plan.md` (*Rules every item follows*) hold, and 
 | Step | Item | Size | Status (2026-12-01) |
 |---:|---|---|---|
 | 1 | The Rayo palette for diagrams | S | done, 721249f |
-| 2 | State diagrams | M | |
-| 3 | Class diagrams | M | |
-| 4 | ER diagrams | M | |
-| 5 | XY charts, with the axes gantt charts share | M | |
-| 6 | Gantt charts | M–L | |
-| 7 | Timelines | S | |
-| 8 | Mind maps | M | |
-| 9 | Git graphs | M | |
-| 10 | The palette for the document's colours | M | done |
+| 2 | State diagrams | M | done, d4a64d3 |
+| 3 | Class diagrams | M | done, 22041f0 |
+| 4 | ER diagrams | M | done, 4487114 |
+| 5 | XY charts, with the axes gantt charts share | M | done, 072d8c6 |
+| 6 | Gantt charts | M–L | done, 397ccc5 |
+| 7 | Timelines | S | done, d730079 |
+| 8 | Mind maps | M | done, 48973b0 |
+| 9 | Git graphs | M | done, e385585 |
+| 10 | The palette for the document's colours | M | done, 6743af8 |
 
 Step 1 first: every type draws in the palette. Steps 2-4 reuse the flowchart's layered layout
 (`FlowLayout`, `mermaid.cpp:1246-1946`) and run in that order; steps 5-7 share an axis and a
@@ -201,6 +201,33 @@ NORMAL|REVERSE|HIGHLIGHT`; `branch name` with `order:`; `checkout` / `switch`; `
 **Layout and drawing.** A lane per branch in its series colour, commits in source order along the
 lanes, branch-off and merge curves, merge commits ringed, reverse ones crossed, highlighted ones
 square; ids shown only where the source gives them (Mermaid's are random), tags as labels.
+
+## As built (steps 2-9)
+
+Each type is a file `mermaid.cpp` includes, with its checks in `tests/mermaid_<type>_tests.inc`
+and its section in `native_mermaid.md`; the flowchart, sequence and pie goldens are unchanged.
+`mermaid.o` text at `-Os`: 82,944 bytes after step 1, 180,931 with all eight (+97,987; budget
+130 KB). Beyond or against the plan:
+
+- `FlowLayout` lays out boxes beside an item (state notes) and bars across the flow, with
+  spacing per diagram (`Flow::rankGap`, `loopReach`); the shared drawing left `DrawFlow` with its
+  arithmetic, so flowchart SVGs keep their bytes.
+- State diagrams: one description is drawn as the state's name, two or more under the id and a
+  rule, as Mermaid does; in a left-right level notes go above (`left of`) and below (`right of`).
+- Class diagrams: `-->` ends in a filled arrowhead, Mermaid's marker; `classDiagram-v2` stays
+  refused. ER diagrams: a relationship needs its label (`""` for none), and the cardinality
+  symbols are read at either end.
+- XY charts: the value axis spans the data and 0 where there are bars (Mermaid's spans the data
+  alone, its smallest bar empty); bar series stand side by side (Mermaid overlaps them); without
+  an `x-axis` the values are numbered as categories.
+- Gantt charts: `tickInterval`, `weekday` and `inclusiveEndDates` are read, not passed over; a
+  date format without a date counts from 1970-01-01 (Mermaid: today) and is refused where the
+  axis shows days or days are excluded. Refused where Mermaid accepts: points labelled in XY
+  lines, `accDescr { }` blocks in charts, automatic task ids, keywords in other letter case.
+- Git graphs refuse what Mermaid only warns of (a duplicate id) and merges that bring nothing.
+- Open: edges into a namespace or a composite state can kink at its border (the flowchart's
+  ports); with `--black-text` the series colours alternate two greys (`kPrintPalette` derives
+  them), so a third series repeats the first's.
 
 ## 10. The palette for the document's colours
 

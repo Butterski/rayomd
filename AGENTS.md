@@ -591,13 +591,20 @@ Important image/link details:
   host (`SvgHost`, implemented by `tiny_pdf.cpp` for each renderer). Built at `-Os`;
   every input-size, depth, work and output limit makes `ConvertSvg` return false.
 
-- `src/core/mermaid.h` and `src/core/mermaid.cpp`
-  Mermaid diagrams (flowcharts with subgraphs and styles, sequence diagrams, pie charts; contract:
+- `src/core/mermaid.h`, `src/core/mermaid.cpp` and `src/core/mermaid_*.inc`
+  Mermaid diagrams (flowcharts with subgraphs and styles, sequence diagrams, pie charts, state,
+  class and ER diagrams, XY and gantt charts, timelines, mind maps, git graphs; contract:
   `docs/development/native_mermaid.md`): read, laid out (a layered layout per subgraph level with
-  fixed sweep counts, lanes and rows) and written as an SVG that `ConvertSvg` draws without libm,
-  labels measured with the converter's own `SvgHost::TextWidth`. Built at `-Os`; an unsupported,
-  malformed or over-limit diagram makes `Mermaid::ToSvg` return false, and the caller draws the
-  code block. Pie arcs are Béziers from the module's own sine; keep transcendental calls out.
+  fixed sweep counts, which state, class and ER diagrams share; lanes, rows, axes, a calendar of
+  integer days, tidy trees) and written as an SVG that `ConvertSvg` draws without libm, labels
+  measured with the converter's own `SvgHost::TextWidth`. Each type after the first three is a
+  file `mermaid.cpp` includes into its translation unit (`mermaid_state.inc`, ...; what charts
+  share in `mermaid_axis.inc`), its checks in `tests/mermaid_<type>_tests.inc`. Built at `-Os`;
+  an unsupported, malformed or over-limit diagram makes `Mermaid::ToSvg` return false, and the
+  caller draws the code block. Every colour comes from the `Palette` (`SeriesColour`, `TextOn`,
+  tints of its colours), so a theme's Rayo palette and `--black-text`'s greys reach every type; no
+  clock (a gantt chart never draws today), no random ids. Pie arcs are Béziers from the module's
+  own sine; keep transcendental calls out.
 
 - `src/core/diagram_cache.h` and `src/core/diagram_cache.cpp`
   The process's drawn forms for `ImageRegistry`: diagrams (`AddDiagram`) and SVG files and URLs
@@ -950,7 +957,8 @@ Important image/link details:
   are no regular files, fonts changed after loading, image containment, cache permissions, the
   decode budget and the SVG `data:` image cache); `tests/dialect_tests.inc` checks Obsidian's
   dialect, `tests/mermaid_tests.inc` the Mermaid diagrams (syntax, refusals, layout
-  invariants, golden SVG digests, conversion, limits), `tests/long_page_tests.inc` the long
+  invariants, golden SVG digests, conversion, limits; the later types in the
+  `tests/mermaid_<type>_tests.inc` it includes), `tests/long_page_tests.inc` the long
   pages of `--page-size=WIDTHxauto` (boxes, fits, page numbers and bands, books, the source map),
   `tests/page_notes_tests.inc` footnotes at the foot of the page in both renderers (each note
   on its reference's page, by the links' destinations; tables, books, PDF/UA, the source map),

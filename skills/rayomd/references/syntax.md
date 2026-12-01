@@ -112,8 +112,9 @@ Any other name, or none, prints the block in one colour.
 
 ### Mermaid diagrams (drawn natively)
 
-A ```` ```mermaid ```` block whose first statement is `flowchart`/`graph`, `sequenceDiagram` or
-`pie` is drawn as a vector diagram in the document's font.
+A ```` ```mermaid ```` block whose first statement is `flowchart`/`graph`, `sequenceDiagram`,
+`pie`, `stateDiagram-v2`, `classDiagram`, `erDiagram`, `xychart-beta`, `gantt`, `timeline`,
+`mindmap` or `gitGraph` is drawn as a vector diagram in the document's font.
 
 - Flowcharts: directions `TB`/`TD`, `BT`, `LR`, `RL`; shapes `[ ]` `( )` `([ ])` `[[ ]]` `[( )]`
   `(( ))` `{ }` `{{ }}` `[/ /]` `[\ \]` `[/ \]` `[\ /]`; quoted labels `id["text"]`; links
@@ -126,6 +127,24 @@ A ```` ```mermaid ```` block whose first statement is `flowchart`/`graph`, `sequ
   of`/`over`, `loop` `alt`/`else` `opt` `par`/`and` `critical`/`option` `break` … `end`,
   `rect COLOR`, `autonumber`, `title`.
 - Pie charts: `pie`, `showData`, `title Text`, slices `"Label" : 42.5` (up to 64).
+- State diagrams: `[*] --> a`, `a --> b : text`, `state "text" as id`, `id : text`, composites
+  `state id { … }`, `<<choice>>` `<<fork>>` `<<join>>`, `note left of id : text` (or `right of`,
+  several lines up to `end note`), `direction`, `classDef`/`class`/`:::`.
+- Class diagrams: `class A { … }`, `A : +int x`, methods with `(`, `$` static, `*` abstract,
+  generics `~T~`, `<<interface>>`, relations `<|--` `*--` `o--` `-->` `--` `..>` `..|>` `..` (either
+  way round), cardinalities `A "1" --> "*" B`, labels `: text`, `namespace N { … }`, `note`,
+  `note for A "text"`.
+- ER diagrams: `A ||--o{ B : label` (`|o` `||` `}o` `}|` at either end, `--` or `..`; a label is
+  required, `""` for none), `NAME { type name PK, FK "comment" }`, `name["Label"]`.
+- XY charts: `xychart-beta` (`horizontal`), `title`, `x-axis [a, "b c"]` or `x-axis 0 --> 10`,
+  `y-axis "Title" 0 --> 100`, `bar [..]` and `line [..]`, up to 16 series.
+- Gantt charts: `title`, `dateFormat`, `axisFormat`, `excludes weekends` (day names, dates),
+  `section`, tasks `Name : crit, done, id1, 2024-01-01, 3d` (`active`, `milestone`; starts
+  `after id1`, ends a date or `ms s m h d w M y`).
+- Timelines: `title`, `section`, `2024 : event : event` and `: event` lines.
+- Mind maps: the tree by indentation; shapes `[ ]` `( )` `(( ))` `)) ((` `) (` `{{ }}`.
+- Git graphs: `commit` (`id:`, `tag:`, `type: HIGHLIGHT`), `branch name` (`order:`),
+  `checkout`/`switch`, `merge`, `cherry-pick id:`; `gitGraph LR:`, `TB:` or `BT:`.
 
 ### Obsidian notes (`--dialect=obsidian`)
 
@@ -143,7 +162,7 @@ the vault, `--vault=DIR`), `^block ids` left out, `#tags` left out with `--hide-
 | A formula over the limits (16 KB, nesting 24, 64 rows × 24 columns) or too wide for the page at 50 % size | Its TeX source, as code. Over-wide display formulas are not broken into lines: split them with `aligned`. |
 | `\mathsf`, `\mathtt`, `\mathfrak` | The roman face. |
 | Math with `--pdfua` | The TeX source as text. |
-| Other Mermaid types: `classDiagram`, `stateDiagram-v2`, `erDiagram`, `gantt`, `xychart-beta`, `mindmap`, `timeline`, `flowchart-elk`, … | The source as a code block. So does a supported type with a statement outside the subset (`@{ }` shapes, `id>text]`, `(((…)))`, `create`/`destroy`/`box` in sequence diagrams) or over the limits (1,000 nodes, 2,000 edges, 64 participants). |
+| Other Mermaid types: `quadrantChart`, `journey`, `sankey-beta`, `C4Context`, `block-beta`, `requirementDiagram`, `flowchart-elk`, … | The source as a code block. So does a drawn type with a statement outside the subset (`@{ }` shapes, `id>text]`, `(((…)))`, `create`/`destroy`/`box` in sequence diagrams, concurrent states `--`, lollipop interfaces `()--`, word cardinalities in ER diagrams, gantt `until`) or over the limits (1,000 nodes, 2,000 edges, 64 participants, 1,000 gantt tasks). |
 | An SVG that needs scripts or HTML (an SVG exported from Mermaid) | Its alt text. Use a ```` ```mermaid ```` block instead. |
 | SVG radial gradients and patterns; markers, filters and masks | Approximated; not drawn. |
 | Code in a language not in the table | One colour. |
