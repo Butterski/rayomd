@@ -113,7 +113,8 @@ bool DrawTimeline(Canvas& canvas, Cursor cursor, double& width, double& height) 
         Geometry* geometry = canvas.geometry;
         CentredLabel(canvas, label, x + boxWidth / 2.0, y + boxHeight / 2.0, TextOn(pal, fill), {},
                      node && geometry ? static_cast<int>(geometry->nodes.size()) : -1);
-        if (geometry) (node ? geometry->nodes : geometry->clusters).push_back({ x, y, boxWidth, boxHeight, node ? Geometry::kRect : -1 });
+        if (node) AddNode(canvas, x, y, boxWidth, boxHeight, Geometry::kRect);
+        else AddCluster(canvas, x, y, boxWidth, boxHeight);
     };
     for (size_t s = 0; s < sections.size(); s++) {
         const ChartGroup& section = sections[s];

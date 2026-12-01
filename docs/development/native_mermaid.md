@@ -522,7 +522,7 @@ These keep the SVG within the converter's limits: 1 MiB of text, 64 KiB a text e
 | `src/core/mermaid_axis.inc` | What charts share: chart numbers, nice ticks, wrapped labels, the calendar, time ticks and their labels. |
 | `src/core/mermaid_xychart.inc` `mermaid_gantt.inc` `mermaid_timeline.inc` | XY charts, gantt charts, timelines, included after `mermaid_axis.inc`. |
 | `src/core/mermaid_mindmap.inc` | Mind maps. |
-| `src/core/mermaid_git.inc` | Git graphs; included after `mermaid_mindmap.inc`, whose `CubicTo` it uses. |
+| `src/core/mermaid_git.inc` | Git graphs; included after `mermaid_mindmap.inc`, whose `kKappa` it uses. |
 | `src/core/svg.{h,cpp}` | Converts the SVG into a form (`ConvertSvg`). |
 | `tests/mermaid_tests.inc` | Syntax, refusals, layout invariants, golden SVG digests, conversion and limits; core check 127. |
 | `tests/mermaid_state_tests.inc` | The same for state diagrams, included by `mermaid_tests.inc`. |

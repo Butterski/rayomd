@@ -283,19 +283,6 @@ private:
     size_t attributes_ = 0;
 };
 
-// A short line across or along a relationship, from `a` to `b`.
-void MarkLine(std::string& out, Point a, Point b, uint32_t rgb) {
-    out += "<path d=\"M";
-    PointText(out, a);
-    out += " L";
-    PointText(out, b);
-    out += '"';
-    PaintAttr(out, "fill", 0, "none");
-    PaintAttr(out, "stroke", rgb);
-    NumAttr(out, "stroke-width", kRelationWidth);
-    out += "/>\n";
-}
-
 // Where the minimum's mark is centred, measured from the entity along the line.
 double MinimumAt(int end) {
     return end & kEndZero ? (end & kEndMany ? 16.0 : 8.0) + 5.0 + kRingRadius : end & kEndMany ? 22.0 : 14.0;
@@ -311,25 +298,20 @@ void DrawErEnd(std::string& out, int end, Point tip, double ux, double uy, uint3
     const double nx = -uy, ny = ux;
     auto at = [&](double back, double side) { return Point{ tip.x - ux * back + nx * side, tip.y - uy * back + ny * side }; };
     if (end & kEndMany) {
-        MarkLine(out, at(0.0, kFootSpread), at(16.0, 0.0), rgb);
-        MarkLine(out, at(0.0, -kFootSpread), at(16.0, 0.0), rgb);
+        Line(out, at(0.0, kFootSpread), at(16.0, 0.0), rgb, kRelationWidth);
+        Line(out, at(0.0, -kFootSpread), at(16.0, 0.0), rgb, kRelationWidth);
     } else {
-        MarkLine(out, at(8.0, kFootSpread), at(8.0, -kFootSpread), rgb);
+        Line(out, at(8.0, kFootSpread), at(8.0, -kFootSpread), rgb, kRelationWidth);
     }
     const double minimum = MinimumAt(end);
     if (end & kEndZero) {
-        out += "<circle";
-        NumAttr(out, "cx", at(minimum, 0.0).x);
-        NumAttr(out, "cy", at(minimum, 0.0).y);
-        NumAttr(out, "r", kRingRadius);
-        PaintAttr(out, "fill", 0, "none");
-        PaintAttr(out, "stroke", rgb);
-        NumAttr(out, "stroke-width", kRelationWidth);
-        out += "/>\n";
+        const Point ring = at(minimum, 0.0);
+        Circle(out, ring.x, ring.y, kRingRadius);
+        LinePaint(out, rgb, kRelationWidth);
         // The line on from the ring to the entity.
-        MarkLine(out, at(minimum - kRingRadius, 0.0), tip, rgb);
+        Line(out, at(minimum - kRingRadius, 0.0), tip, rgb, kRelationWidth);
     } else {
-        MarkLine(out, at(minimum, kFootSpread), at(minimum, -kFootSpread), rgb);
+        Line(out, at(minimum, kFootSpread), at(minimum, -kFootSpread), rgb, kRelationWidth);
     }
 }
 
@@ -337,9 +319,7 @@ void DrawEntity(Canvas& canvas, const Vertex& v, const Entity& entity, const Lab
     std::string& out = canvas.body;
     const Palette& p = canvas.palette;
     const double x = v.ax, y = v.ay, w = v.width;
-    Rect(out, x, y, w, v.height);
-    ShapePaint(canvas, p.nodeFill, p.nodeStroke, 1.0, v.style);
-    out += "/>\n";
+    NodeShape(canvas, v);
     CentredLabel(canvas, v.label, x + w / 2.0, y + entity.header / 2.0, p.text, v.style.color, index);
     // Rows alternating two tints of the node fill, the cells' texts left-aligned.
     double top = y + entity.header;
@@ -362,7 +342,7 @@ void DrawEntity(Canvas& canvas, const Vertex& v, const Entity& entity, const Lab
         }
         top += entity.row;
     }
-    if (canvas.geometry) canvas.geometry->nodes.push_back({ x, y, w, v.height, Geometry::kRect });
+    AddNode(canvas, x, y, w, v.height, Geometry::kRect);
 }
 
 bool DrawEr(Canvas& canvas, Cursor cursor, double& width, double& height) {

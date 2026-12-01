@@ -452,11 +452,10 @@ bool DrawGantt(Canvas& canvas, Cursor cursor, double& width, double& height) {
         if (section.count == 0) continue;
         k += section.count;
         const double bandHeight = std::max(placedLabels[k - 1].rowTop + placedLabels[k - 1].rowHeight, y + section.label.height + 8.0) - y;
-        Rect(out, kMargin, y, width - 2.0 * kMargin, bandHeight);
-        PaintAttr(out, "fill", drawn % 2 == 0 ? Mix(SeriesColour(pal, drawn / 2), 0xFFFFFF, 0.85) : Mix(pal.clusterFill, 0xFFFFFF, 0.5));
-        out += "/>\n";
+        FilledRect(out, kMargin, y, width - 2.0 * kMargin, bandHeight,
+                   drawn % 2 == 0 ? Mix(SeriesColour(pal, drawn / 2), 0xFFFFFF, 0.85) : Mix(pal.clusterFill, 0xFFFFFF, 0.5));
         LabelLines(canvas, section.label, kMargin + 8.0, y + (bandHeight - section.label.height) / 2.0, kStart, pal.text);
-        if (canvas.geometry) canvas.geometry->clusters.push_back({ kMargin, y, width - 2.0 * kMargin, bandHeight, -1 });
+        AddCluster(canvas, kMargin, y, width - 2.0 * kMargin, bandHeight);
         y += bandHeight;
         drawn++;
     }
@@ -470,11 +469,7 @@ bool DrawGantt(Canvas& canvas, Cursor cursor, double& width, double& height) {
             const bool shut = t <= hi && ((calendar.weekdays >> Weekday(day) & 1u) || std::binary_search(excluded.begin(), excluded.end(), day));
             if (shut && !run) runStart = day;
             const double a = timeAt(std::max(lo, runStart * kDayMs)), b = timeAt(std::min(hi, day * kDayMs));
-            if (!shut && run && b > a) {
-                Rect(out, x0 + a, top, b - a, rowsBottom - top);
-                PaintAttr(out, "fill", Mix(pal.muted, 0xFFFFFF, 0.85));
-                out += "/>\n";
-            }
+            if (!shut && run && b > a) FilledRect(out, x0 + a, top, b - a, rowsBottom - top, Mix(pal.muted, 0xFFFFFF, 0.85));
             run = shut;
             if (t > hi) break;
         }
@@ -497,15 +492,8 @@ bool DrawGantt(Canvas& canvas, Cursor cursor, double& width, double& height) {
             const double cx = at.left + kGanttBar / 2.0, half = kGanttBar / 2.0;
             box.width = kGanttBar;
             box.shape = Geometry::kRhombus;
-            out += "<polygon points=\"";
-            PointText(out, { cx, cy - half });
-            out += ' ';
-            PointText(out, { cx + half, cy });
-            out += ' ';
-            PointText(out, { cx, cy + half });
-            out += ' ';
-            PointText(out, { cx - half, cy });
-            out += '"';
+            const Point rhombus[4] = { { cx, cy - half }, { cx + half, cy }, { cx, cy + half }, { cx - half, cy } };
+            Polygon(out, rhombus, 4);
         } else {
             box.width = x0 + timeAt(task.drawnTo) - at.left;
             Rect(out, box.x, box.y, box.width, box.height);
@@ -516,7 +504,7 @@ bool DrawGantt(Canvas& canvas, Cursor cursor, double& width, double& height) {
         out += "/>\n";
         LabelLines(canvas, taskLabels[k], at.x, cy - taskLabels[k].height / 2.0, at.anchor, at.inside ? TextOn(pal, fill) : pal.text, {},
                    at.inside ? static_cast<int>(k) : -1);
-        if (canvas.geometry) canvas.geometry->nodes.push_back(std::move(box));
+        AddNode(canvas, box.x, box.y, box.width, box.height, box.shape);
     }
     return true;
 }

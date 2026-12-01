@@ -32,16 +32,6 @@ struct MindNode {
     double x = 0.0, y = 0.0;                             // its centre
 };
 
-// " C c1 c2 to": a cubic Bézier.
-void CubicTo(std::string& out, Point c1, Point c2, Point to) {
-    out += " C";
-    PointText(out, c1);
-    out += ' ';
-    PointText(out, c2);
-    out += ' ';
-    PointText(out, to);
-}
-
 // Breaks the lines of a label wider than `limit` at spaces, as Mermaid wraps mind map text; a word
 // wider than the limit keeps a line of its own. A label that would pass the line limit stays whole.
 void WrapLabel(Label& label, double limit, SvgHost& host) {
@@ -317,14 +307,8 @@ bool DrawMindmap(Canvas& canvas, Cursor cursor, double& width, double& height) {
         PointText(out, from);
         CubicTo(out, { from.x + half, from.y }, { to.x - half, to.y }, to);
         out += '"';
-        PaintAttr(out, "fill", 0, "none");
-        PaintAttr(out, "stroke", SeriesColour(pal, static_cast<size_t>(n.branch)));
-        NumAttr(out, "stroke-width", n.depth == 1 ? 3.0 : n.depth == 2 ? 2.0 : 1.5);
-        out += "/>\n";
-        if (Geometry* geometry = canvas.geometry) {
-            geometry->ends.push_back({ from.x, from.y, n.parent });
-            geometry->ends.push_back({ to.x, to.y, static_cast<int>(index) });
-        }
+        LinePaint(out, SeriesColour(pal, static_cast<size_t>(n.branch)), n.depth == 1 ? 3.0 : n.depth == 2 ? 2.0 : 1.5);
+        AddEnds(canvas.geometry, from, n.parent, to, static_cast<int>(index));
     }
 
     // Nodes: the root in the node colours, a branch in its series colour, lighter further out.
@@ -338,21 +322,13 @@ bool DrawMindmap(Canvas& canvas, Cursor cursor, double& width, double& height) {
         switch (n.shape) {
         case kMindCircle:
             shape = Geometry::kCircle;
-            out += "<circle";
-            NumAttr(out, "cx", x + w / 2.0);
-            NumAttr(out, "cy", y + h / 2.0);
-            NumAttr(out, "r", w / 2.0);
+            Circle(out, x + w / 2.0, y + h / 2.0, w / 2.0);
             break;
         case kMindHexagon: {
             shape = Geometry::kHexagon;
             Point corners[6];
             Corners(Geometry::kHexagon, x, y, w, h, corners);
-            out += "<polygon points=\"";
-            for (int k = 0; k < 6; k++) {
-                if (k > 0) out += ' ';
-                PointText(out, corners[k]);
-            }
-            out += '"';
+            Polygon(out, corners, 6);
             break;
         }
         case kMindCloud: {
@@ -413,7 +389,7 @@ bool DrawMindmap(Canvas& canvas, Cursor cursor, double& width, double& height) {
             out += "/>\n";
         }
         CentredLabel(canvas, labels[index], x + w / 2.0, y + h / 2.0, n.depth == 0 ? pal.text : TextOn(pal, fill), {}, static_cast<int>(index));
-        if (Geometry* geometry = canvas.geometry) geometry->nodes.push_back({ x, y, w, h, shape });
+        AddNode(canvas, x, y, w, h, shape);
     }
     return true;
 }

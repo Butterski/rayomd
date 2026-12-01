@@ -237,6 +237,16 @@ void PointText(std::string& out, Point p) {
     Num(out, p.y);
 }
 
+// " C c1 c2 to": a cubic Bézier.
+void CubicTo(std::string& out, Point c1, Point c2, Point to) {
+    out += " C";
+    PointText(out, c1);
+    out += ' ';
+    PointText(out, c2);
+    out += ' ';
+    PointText(out, to);
+}
+
 // A colour of the palette, or a value a diagram's style gave (checked by StyleValue), which
 // takes its place.
 void PaintAttr(std::string& out, const char* name, uint32_t rgb, std::string_view css = {}) {
@@ -251,6 +261,29 @@ void PaintAttr(std::string& out, const char* name, uint32_t rgb, std::string_vie
         for (int shift = 20; shift >= 0; shift -= 4) out += kHex[(rgb >> shift) & 15];
     }
     out += '"';
+}
+
+// The paint that ends an unfilled element: no fill; the stroke (`css`, a style's value, in place
+// of `rgb` where given), its width and its dashes.
+void LinePaint(std::string& out, uint32_t rgb, double width, std::string_view css = {}, const char* dash = nullptr) {
+    PaintAttr(out, "fill", 0, "none");
+    PaintAttr(out, "stroke", rgb, css);
+    NumAttr(out, "stroke-width", width);
+    if (dash) {
+        out += " stroke-dasharray=\"";
+        out += dash;
+        out += '"';
+    }
+    out += "/>\n";
+}
+
+void Line(std::string& out, Point a, Point b, uint32_t rgb, double width, const char* dash = nullptr, std::string_view css = {}) {
+    out += "<path d=\"M";
+    PointText(out, a);
+    out += " L";
+    PointText(out, b);
+    out += '"';
+    LinePaint(out, rgb, width, css, dash);
 }
 
 void Escaped(std::string& out, std::string_view text) {
@@ -272,6 +305,22 @@ struct Canvas {
     size_t textBytes = 0;   // the text drawn: labels repeat when '&' expands a labelled link
     bool painted = false;   // something drawn in a palette colour, which ConvertSvg surely paints
 };
+
+// What the geometry records, where it is kept: a node's box, a box drawn around a part, an edge's
+// two ends.
+void AddNode(Canvas& canvas, double x, double y, double w, double h, int shape) {
+    if (canvas.geometry) canvas.geometry->nodes.push_back({ x, y, w, h, shape });
+}
+
+void AddCluster(Canvas& canvas, double x, double y, double w, double h) {
+    if (canvas.geometry) canvas.geometry->clusters.push_back({ x, y, w, h, -1 });
+}
+
+void AddEnds(Geometry* geometry, Point a, int from, Point b, int to) {
+    if (!geometry) return;
+    geometry->ends.push_back({ a.x, a.y, from });
+    geometry->ends.push_back({ b.x, b.y, to });
+}
 
 enum Anchor { kStart, kMiddle, kEnd };
 
@@ -329,16 +378,35 @@ void Rect(std::string& out, double x, double y, double width, double height) {
     NumAttr(out, "height", height);
 }
 
+void FilledRect(std::string& out, double x, double y, double width, double height, uint32_t rgb) {
+    Rect(out, x, y, width, height);
+    PaintAttr(out, "fill", rgb);
+    out += "/>\n";
+}
+
+void Circle(std::string& out, double cx, double cy, double r) {
+    out += "<circle";
+    NumAttr(out, "cx", cx);
+    NumAttr(out, "cy", cy);
+    NumAttr(out, "r", r);
+}
+
+// A polygon through `count` points, its paint to follow.
+void Polygon(std::string& out, const Point* points, int count) {
+    out += "<polygon points=\"";
+    for (int k = 0; k < count; k++) {
+        if (k > 0) out += ' ';
+        PointText(out, points[k]);
+    }
+    out += '"';
+}
+
 // A filled triangle pointing at `tip` from the direction (ux, uy), a unit vector.
 void ArrowHead(std::string& out, Point tip, double ux, double uy, uint32_t rgb) {
     const Point base{ tip.x - ux * kArrowLength, tip.y - uy * kArrowLength };
-    out += "<polygon points=\"";
-    PointText(out, tip);
-    out += ' ';
-    PointText(out, { base.x - uy * kArrowHalfWidth, base.y + ux * kArrowHalfWidth });
-    out += ' ';
-    PointText(out, { base.x + uy * kArrowHalfWidth, base.y - ux * kArrowHalfWidth });
-    out += '"';
+    const Point corners[3] = { tip, { base.x - uy * kArrowHalfWidth, base.y + ux * kArrowHalfWidth },
+                               { base.x + uy * kArrowHalfWidth, base.y - ux * kArrowHalfWidth } };
+    Polygon(out, corners, 3);
     PaintAttr(out, "fill", rgb);
     out += "/>\n";
 }
@@ -469,6 +537,11 @@ void ShapePaint(Canvas& canvas, uint32_t fill, uint32_t stroke, double width, co
         out += style.dash;
         out += '"';
     }
+}
+
+// A rule across a box at `y`, in the box's stroke.
+void Rule(std::string& out, double x0, double x1, double y, uint32_t rgb, const Style& style) {
+    Line(out, { x0, y }, { x1, y }, rgb, style.width >= 0.0 ? style.width : 1.0, nullptr, style.stroke);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2022,16 +2095,14 @@ bool FlowLayout::Level(int level) {
 // ---------------------------------------------------------------------------------------------
 // Flowcharts: drawing
 
-void DrawNode(Canvas& canvas, const Vertex& v, int index) {
+// A node's shape at its place, in the node colours or its style.
+void NodeShape(Canvas& canvas, const Vertex& v) {
     std::string& out = canvas.body;
     const Palette& p = canvas.palette;
     const double x = v.ax, y = v.ay, w = v.width, h = v.height;
     switch (v.shape) {
     case Geometry::kCircle:
-        out += "<circle";
-        NumAttr(out, "cx", x + w / 2.0);
-        NumAttr(out, "cy", y + h / 2.0);
-        NumAttr(out, "r", w / 2.0);
+        Circle(out, x + w / 2.0, y + h / 2.0, w / 2.0);
         ShapePaint(canvas, p.nodeFill, p.nodeStroke, 1.0, v.style);
         out += "/>\n";
         break;
@@ -2039,53 +2110,20 @@ void DrawNode(Canvas& canvas, const Vertex& v, int index) {
         const double ry = CylinderCap(w), k = 0.5523, cx = x + w / 2.0, rx = w / 2.0, x1 = x + w, y1 = y + h;
         out += "<path d=\"M";
         PointText(out, { x, y + ry });
-        out += " C";
-        PointText(out, { x, y + ry - k * ry });
-        out += ' ';
-        PointText(out, { cx - k * rx, y });
-        out += ' ';
-        PointText(out, { cx, y });
-        out += " C";
-        PointText(out, { cx + k * rx, y });
-        out += ' ';
-        PointText(out, { x1, y + ry - k * ry });
-        out += ' ';
-        PointText(out, { x1, y + ry });
+        CubicTo(out, { x, y + ry - k * ry }, { cx - k * rx, y }, { cx, y });
+        CubicTo(out, { cx + k * rx, y }, { x1, y + ry - k * ry }, { x1, y + ry });
         out += " L";
         PointText(out, { x1, y1 - ry });
-        out += " C";
-        PointText(out, { x1, y1 - ry + k * ry });
-        out += ' ';
-        PointText(out, { cx + k * rx, y1 });
-        out += ' ';
-        PointText(out, { cx, y1 });
-        out += " C";
-        PointText(out, { cx - k * rx, y1 });
-        out += ' ';
-        PointText(out, { x, y1 - ry + k * ry });
-        out += ' ';
-        PointText(out, { x, y1 - ry });
+        CubicTo(out, { x1, y1 - ry + k * ry }, { cx + k * rx, y1 }, { cx, y1 });
+        CubicTo(out, { cx - k * rx, y1 }, { x, y1 - ry + k * ry }, { x, y1 - ry });
         out += " Z\"";
         ShapePaint(canvas, p.nodeFill, p.nodeStroke, 1.0, v.style);
         out += "/>\n<path d=\"M";
         PointText(out, { x, y + ry });
-        out += " C";
-        PointText(out, { x, y + ry + k * ry });
-        out += ' ';
-        PointText(out, { cx - k * rx, y + 2.0 * ry });
-        out += ' ';
-        PointText(out, { cx, y + 2.0 * ry });
-        out += " C";
-        PointText(out, { cx + k * rx, y + 2.0 * ry });
-        out += ' ';
-        PointText(out, { x1, y + ry + k * ry });
-        out += ' ';
-        PointText(out, { x1, y + ry });
+        CubicTo(out, { x, y + ry + k * ry }, { cx - k * rx, y + 2.0 * ry }, { cx, y + 2.0 * ry });
+        CubicTo(out, { cx + k * rx, y + 2.0 * ry }, { x1, y + ry + k * ry }, { x1, y + ry });
         out += '"';
-        PaintAttr(out, "fill", 0, "none");
-        PaintAttr(out, "stroke", p.nodeStroke, v.style.stroke);
-        NumAttr(out, "stroke-width", v.style.width >= 0.0 ? v.style.width : 1.0);
-        out += "/>\n";
+        LinePaint(out, p.nodeStroke, v.style.width >= 0.0 ? v.style.width : 1.0, v.style.stroke);
         break;
     }
     case Geometry::kRect:
@@ -2107,33 +2145,30 @@ void DrawNode(Canvas& canvas, const Vertex& v, int index) {
             out += " L";
             PointText(out, { x + w - 8.0, y + h });
             out += '"';
-            PaintAttr(out, "fill", 0, "none");
-            PaintAttr(out, "stroke", p.nodeStroke, v.style.stroke);
-            NumAttr(out, "stroke-width", v.style.width >= 0.0 ? v.style.width : 1.0);
-            out += "/>\n";
+            LinePaint(out, p.nodeStroke, v.style.width >= 0.0 ? v.style.width : 1.0, v.style.stroke);
         }
         break;
     default: {
         Point corners[6];
         const int count = Corners(v.shape, x, y, w, h, corners);
-        out += "<polygon points=\"";
-        for (int k = 0; k < count; k++) {
-            if (k > 0) out += ' ';
-            PointText(out, corners[k]);
-        }
-        out += '"';
+        Polygon(out, corners, count);
         ShapePaint(canvas, p.nodeFill, p.nodeStroke, 1.0, v.style);
         out += "/>\n";
         break;
     }
     }
+}
+
+void DrawNode(Canvas& canvas, const Vertex& v, int index) {
+    NodeShape(canvas, v);
+    const double x = v.ax, y = v.ay, w = v.width, h = v.height;
     double centreY = y + h / 2.0;
     if (v.shape == Geometry::kCylinder) {
         const double ry = CylinderCap(w);
         centreY = (y + 2.0 * ry + y + h - ry) / 2.0;
     }
-    CentredLabel(canvas, v.label, x + w / 2.0, centreY, p.text, v.style.color, index);
-    if (Geometry* geometry = canvas.geometry) geometry->nodes.push_back({ x, y, w, h, v.shape });
+    CentredLabel(canvas, v.label, x + w / 2.0, centreY, canvas.palette.text, v.style.color, index);
+    AddNode(canvas, x, y, w, h, v.shape);
 }
 
 // A line through `points`: straight between two, else a Catmull-Rom spline as cubic Béziers.
@@ -2159,12 +2194,7 @@ void EdgePath(std::string& out, std::vector<Point> points, double startCut, doub
     } else {
         for (size_t k = 0; k + 1 < n; k++) {
             const Point p0 = points[k == 0 ? 0 : k - 1], p1 = points[k], p2 = points[k + 1], p3 = points[k + 2 < n ? k + 2 : n - 1];
-            out += " C";
-            PointText(out, { p1.x + (p2.x - p0.x) / 6.0, p1.y + (p2.y - p0.y) / 6.0 });
-            out += ' ';
-            PointText(out, { p2.x - (p3.x - p1.x) / 6.0, p2.y - (p3.y - p1.y) / 6.0 });
-            out += ' ';
-            PointText(out, p2);
+            CubicTo(out, { p1.x + (p2.x - p0.x) / 6.0, p1.y + (p2.y - p0.y) / 6.0 }, { p2.x - (p3.x - p1.x) / 6.0, p2.y - (p3.y - p1.y) / 6.0 }, p2);
         }
     }
     out += '"';
@@ -2175,10 +2205,7 @@ void DrawHead(std::string& out, Head head, Point tip, double ux, double uy, uint
     if (head == kArrowHead) {
         ArrowHead(out, tip, ux, uy, rgb);
     } else if (head == kCircleHead) {
-        out += "<circle";
-        NumAttr(out, "cx", tip.x - ux * 4.0);
-        NumAttr(out, "cy", tip.y - uy * 4.0);
-        NumAttr(out, "r", 4.0);
+        Circle(out, tip.x - ux * 4.0, tip.y - uy * 4.0, 4.0);
         PaintAttr(out, "fill", rgb);
         out += "/>\n";
     } else if (head == kCrossHead) {
@@ -2193,9 +2220,7 @@ void DrawHead(std::string& out, Head head, Point tip, double ux, double uy, uint
         out += " L";
         PointText(out, { c.x + s * (ux - uy), c.y + s * (uy + ux) });
         out += '"';
-        PaintAttr(out, "fill", 0, "none");
-        PaintAttr(out, "stroke", rgb);
-        out += " stroke-width=\"2\"/>\n";
+        LinePaint(out, rgb, 2.0);
     }
 }
 
@@ -2204,24 +2229,14 @@ double HeadCut(Head head) {
 }
 
 void LineStyle(std::string& out, LineKind line, uint32_t rgb) {
-    PaintAttr(out, "fill", 0, "none");
-    PaintAttr(out, "stroke", rgb);
-    if (line == kThick) {
-        out += " stroke-width=\"3.5\"";
-    } else {
-        out += " stroke-width=\"2\"";
-        if (line == kDotted) out += " stroke-dasharray=\"3 3\"";
-    }
-    out += "/>\n";
+    LinePaint(out, rgb, line == kThick ? 3.5 : 2.0, {}, line == kDotted ? "3 3" : nullptr);
 }
 
 void EdgeLabel(Canvas& canvas, const Label& label, Point centre) {
     if (label.text.empty()) return;
     canvas.painted = true;
-    std::string& out = canvas.body;
-    Rect(out, centre.x - label.width / 2.0 - 2.0, centre.y - label.height / 2.0 - 2.0, label.width + 4.0, label.height + 4.0);
-    PaintAttr(out, "fill", canvas.palette.clusterFill);
-    out += "/>\n";
+    FilledRect(canvas.body, centre.x - label.width / 2.0 - 2.0, centre.y - label.height / 2.0 - 2.0, label.width + 4.0, label.height + 4.0,
+               canvas.palette.clusterFill);
     CentredLabel(canvas, label, centre.x, centre.y, canvas.palette.text);
 }
 
@@ -2283,12 +2298,8 @@ void DrawFlowEdges(Canvas& canvas, const Flow& f) {
         DrawHead(out, edge.endHead, points.back(), ux, uy, p.line);
         Direction(points[1], points[0], ux, uy);
         DrawHead(out, edge.startHead, points[0], ux, uy, p.line);
-        if (Geometry* geometry = canvas.geometry) {
-            const Vertex& a = f.vertices[static_cast<size_t>(edge.from)];
-            const Vertex& b = f.vertices[static_cast<size_t>(edge.to)];
-            geometry->ends.push_back({ points.front().x, points.front().y, a.cluster ? -1 : f.nodeIndex[static_cast<size_t>(edge.from)] });
-            geometry->ends.push_back({ points.back().x, points.back().y, b.cluster ? -1 : f.nodeIndex[static_cast<size_t>(edge.to)] });
-        }
+        AddEnds(canvas.geometry, points.front(), f.vertices[static_cast<size_t>(edge.from)].cluster ? -1 : f.nodeIndex[static_cast<size_t>(edge.from)],
+                points.back(), f.vertices[static_cast<size_t>(edge.to)].cluster ? -1 : f.nodeIndex[static_cast<size_t>(edge.to)]);
     }
     // Self loops, on the side after the node on its level's order axis.
     for (size_t index = 0; index < f.vertices.size(); index++) {
@@ -2306,22 +2317,14 @@ void DrawFlowEdges(Canvas& canvas, const Flow& f) {
                 const Point cut{ end.x - ux * HeadCut(edge.endHead), end.y - uy * HeadCut(edge.endHead) };
                 out += "<path d=\"M";
                 PointText(out, start);
-                out += " C";
-                PointText(out, c1);
-                out += ' ';
-                PointText(out, c2);
-                out += ' ';
-                PointText(out, cut);
+                CubicTo(out, c1, c2, cut);
                 out += '"';
                 LineStyle(out, edge.line, p.line);
                 canvas.painted = true;
                 DrawHead(out, edge.endHead, end, ux, uy, p.line);
                 Direction(c1, start, ux, uy);
                 DrawHead(out, edge.startHead, start, ux, uy, p.line);
-                if (Geometry* geometry = canvas.geometry) {
-                    geometry->ends.push_back({ start.x, start.y, f.nodeIndex[index] });
-                    geometry->ends.push_back({ end.x, end.y, f.nodeIndex[index] });
-                }
+                AddEnds(canvas.geometry, start, f.nodeIndex[index], end, f.nodeIndex[index]);
             }
             LoopLabel(canvas, f, v, edge.label, labelCursor);
         }
@@ -2346,20 +2349,27 @@ bool LayOutFlow(Canvas& canvas, Flow& f, double& width, double& height) {
     return true;
 }
 
-bool DrawFlow(Canvas& canvas, Flow& f, double& width, double& height) {
-    if (!LayOutFlow(canvas, f, width, height)) return false;
+// Subgraphs (namespaces, composite states), outer ones first: a box with its title at the top; a
+// composite's box rounded, its title over a rule.
+void DrawClusters(Canvas& canvas, const Flow& f, bool composite) {
     const Palette& p = canvas.palette;
     std::string& out = canvas.body;
-
-    // Subgraphs, outer ones first.
     for (int index : f.clusterOrder) {
         const Vertex& v = f.vertices[static_cast<size_t>(index)];
         Rect(out, v.ax, v.ay, v.width, v.height);
+        if (composite) NumAttr(out, "rx", 5.0);
         ShapePaint(canvas, p.clusterFill, p.clusterStroke, 1.0, v.style);
         out += "/>\n";
-        LabelLines(canvas, v.label, v.ax + v.width / 2.0, v.ay + kClusterPad / 2.0 + 2.0, kMiddle, p.text, v.style.color);
-        if (canvas.geometry) canvas.geometry->clusters.push_back({ v.ax, v.ay, v.width, v.height, -1 });
+        const double top = v.ay + kClusterPad / 2.0 + 2.0;
+        LabelLines(canvas, v.label, v.ax + v.width / 2.0, top, kMiddle, p.text, v.style.color);
+        if (composite) Rule(out, v.ax, v.ax + v.width, top + v.label.height + 3.0, p.clusterStroke, v.style);
+        AddCluster(canvas, v.ax, v.ay, v.width, v.height);
     }
+}
+
+bool DrawFlow(Canvas& canvas, Flow& f, double& width, double& height) {
+    if (!LayOutFlow(canvas, f, width, height)) return false;
+    DrawClusters(canvas, f, false);
     DrawFlowEdges(canvas, f);
     for (size_t index = 0; index < f.vertices.size(); index++) {
         const Vertex& v = f.vertices[index];
@@ -2725,26 +2735,7 @@ void OpenHead(std::string& out, Point tip, double ux, uint32_t rgb) {
     out += " L";
     PointText(out, { tip.x - ux * 9.0, tip.y + 5.0 });
     out += '"';
-    PaintAttr(out, "fill", 0, "none");
-    PaintAttr(out, "stroke", rgb);
-    out += " stroke-width=\"1.5\"/>\n";
-}
-
-void Line(std::string& out, Point a, Point b, uint32_t rgb, double width, const char* dash = nullptr) {
-    out += "<path d=\"M";
-    PointText(out, a);
-    out += " L";
-    PointText(out, b);
-    out += '"';
-    PaintAttr(out, "fill", 0, "none");
-    PaintAttr(out, "stroke", rgb);
-    NumAttr(out, "stroke-width", width);
-    if (dash) {
-        out += " stroke-dasharray=\"";
-        out += dash;
-        out += '"';
-    }
-    out += "/>\n";
+    LinePaint(out, rgb, 1.5);
 }
 
 bool DrawSequence(Canvas& canvas, Cursor cursor, double& width, double& height) {
@@ -2982,10 +2973,7 @@ bool DrawSequence(Canvas& canvas, Cursor cursor, double& width, double& height) 
             const double cx = p.x + dx, left = cx - p.width / 2.0;
             const int node = row == 0 ? static_cast<int>(k) : -1;
             if (p.actor) {
-                out += "<circle";
-                NumAttr(out, "cx", cx);
-                NumAttr(out, "cy", boxTop + 9.0);
-                NumAttr(out, "r", 8.0);
+                Circle(out, cx, boxTop + 9.0, 8.0);
                 PaintAttr(out, "fill", pal.nodeFill);
                 PaintAttr(out, "stroke", pal.nodeStroke);
                 out += " stroke-width=\"1.5\"/>\n<path d=\"M";
@@ -3003,9 +2991,7 @@ bool DrawSequence(Canvas& canvas, Cursor cursor, double& width, double& height) 
                 out += " L";
                 PointText(out, { cx + 10.0, boxTop + 43.0 });
                 out += '"';
-                PaintAttr(out, "fill", 0, "none");
-                PaintAttr(out, "stroke", pal.nodeStroke);
-                out += " stroke-width=\"1.5\"/>\n";
+                LinePaint(out, pal.nodeStroke, 1.5);
                 LabelLines(canvas, p.label, cx, boxTop + 45.0, kMiddle, pal.text, {}, node);
             } else {
                 Rect(out, left, boxTop, p.width, rowHeight);
@@ -3015,7 +3001,7 @@ bool DrawSequence(Canvas& canvas, Cursor cursor, double& width, double& height) 
                 out += "/>\n";
                 CentredLabel(canvas, p.label, cx, boxTop + rowHeight / 2.0, pal.text, {}, node);
             }
-            if (row == 0 && canvas.geometry) canvas.geometry->nodes.push_back({ left, boxTop, p.width, rowHeight, Geometry::kRect });
+            if (row == 0) AddNode(canvas, left, boxTop, p.width, rowHeight, Geometry::kRect);
         }
     }
     for (const SeqActivationBox& box : activations) {
@@ -3034,17 +3020,9 @@ bool DrawSequence(Canvas& canvas, Cursor cursor, double& width, double& height) 
         const char* word = kFrameWords[frame.statement->frame];
         const double tagWidth = host.TextWidth(word, kEdgeFontSize, false) + 16.0;
         const double tagHeight = LineHeight(kEdgeFontSize) + 6.0;
-        out += "<polygon points=\"";
-        PointText(out, { x0, frame.y0 });
-        out += ' ';
-        PointText(out, { x0 + tagWidth, frame.y0 });
-        out += ' ';
-        PointText(out, { x0 + tagWidth, frame.y0 + tagHeight - 5.0 });
-        out += ' ';
-        PointText(out, { x0 + tagWidth - 5.0, frame.y0 + tagHeight });
-        out += ' ';
-        PointText(out, { x0, frame.y0 + tagHeight });
-        out += '"';
+        const Point tag[5] = { { x0, frame.y0 }, { x0 + tagWidth, frame.y0 }, { x0 + tagWidth, frame.y0 + tagHeight - 5.0 },
+                               { x0 + tagWidth - 5.0, frame.y0 + tagHeight }, { x0, frame.y0 + tagHeight } };
+        Polygon(out, tag, 5);
         PaintAttr(out, "fill", pal.clusterFill);
         PaintAttr(out, "stroke", pal.clusterStroke);
         out += "/>\n";
@@ -3056,12 +3034,10 @@ bool DrawSequence(Canvas& canvas, Cursor cursor, double& width, double& height) 
             Line(out, { x0, lineY }, { x1, lineY }, pal.clusterStroke, 1.0, "3 3");
             LabelLines(canvas, section->label, (x0 + x1) / 2.0, lineY + 3.0, kMiddle, pal.text);
         }
-        if (canvas.geometry) canvas.geometry->clusters.push_back({ x0, frame.y0, x1 - x0, frame.y1 - frame.y0, -1 });
+        AddCluster(canvas, x0, frame.y0, x1 - x0, frame.y1 - frame.y0);
     }
     for (const SeqFrameBox& frame : frames) {
-        if (frame.statement->frame == kRectFrame && canvas.geometry) {
-            canvas.geometry->clusters.push_back({ frame.x0 + dx, frame.y0, frame.x1 - frame.x0, frame.y1 - frame.y0, -1 });
-        }
+        if (frame.statement->frame == kRectFrame) AddCluster(canvas, frame.x0 + dx, frame.y0, frame.x1 - frame.x0, frame.y1 - frame.y0);
     }
     for (const SeqNoteBox& note : notes) {
         Rect(out, note.x + dx, note.y, note.width, note.height);
@@ -3069,7 +3045,7 @@ bool DrawSequence(Canvas& canvas, Cursor cursor, double& width, double& height) 
         PaintAttr(out, "stroke", pal.clusterStroke);
         out += "/>\n";
         CentredLabel(canvas, note.statement->label, note.x + dx + note.width / 2.0, note.y + note.height / 2.0, pal.text);
-        if (canvas.geometry) canvas.geometry->clusters.push_back({ note.x + dx, note.y, note.width, note.height, -1 });
+        AddCluster(canvas, note.x + dx, note.y, note.width, note.height);
     }
     for (const SeqMessageBox& box : messages) {
         const SeqStatement& item = *box.statement;
@@ -3091,11 +3067,7 @@ bool DrawSequence(Canvas& canvas, Cursor cursor, double& width, double& height) 
             out += " L";
             PointText(out, { to + cut, low });
             out += '"';
-            PaintAttr(out, "fill", 0, "none");
-            PaintAttr(out, "stroke", pal.line);
-            out += " stroke-width=\"1.5\"";
-            if (dash) out += " stroke-dasharray=\"3 3\"";
-            out += "/>\n";
+            LinePaint(out, pal.line, 1.5, {}, dash);
             LabelLines(canvas, item.label, from + 6.0, box.labelTop, kStart, pal.text);
         } else {
             tip = { to, box.line };
@@ -3108,10 +3080,7 @@ bool DrawSequence(Canvas& canvas, Cursor cursor, double& width, double& height) 
         else if (item.head == kSeqCross) DrawHead(out, kCrossHead, { tip.x + ux * 5.0, tip.y }, ux, 0.0, pal.line);
         else if (item.head == kSeqOpen) OpenHead(out, tip, ux, pal.line);
         if (item.number > 0) {
-            out += "<circle";
-            NumAttr(out, "cx", from);
-            NumAttr(out, "cy", box.line);
-            NumAttr(out, "r", numberRadius);
+            Circle(out, from, box.line, numberRadius);
             PaintAttr(out, "fill", pal.accent);
             out += "/>\n";
             char digits[12];
@@ -3122,10 +3091,7 @@ bool DrawSequence(Canvas& canvas, Cursor cursor, double& width, double& height) 
             TextLine(canvas, number, from, box.line + 0.3 * kEdgeFontSize, kEdgeFontSize * (number.size() > 2 ? 0.75 : 1.0), kMiddle,
                      pal.nodeFill, {}, -1);
         }
-        if (canvas.geometry) {
-            canvas.geometry->ends.push_back({ from, box.line, -1 });
-            canvas.geometry->ends.push_back({ box.self ? to : tip.x, box.self ? box.line + 20.0 : box.line, -1 });
-        }
+        AddEnds(canvas.geometry, { from, box.line }, -1, { box.self ? to : tip.x, box.self ? box.line + 20.0 : box.line }, -1);
     }
     return true;
 }
@@ -3307,10 +3273,7 @@ bool DrawPie(Canvas& canvas, Cursor cursor, double& width, double& height) {
         if (fraction <= 0.0) continue;
         const uint32_t colour = SeriesColour(pal, index);
         if (fraction >= 1.0 - 1e-12) {
-            out += "<circle";
-            NumAttr(out, "cx", cx);
-            NumAttr(out, "cy", cy);
-            NumAttr(out, "r", r);
+            Circle(out, cx, cy, r);
         } else {
             // The arc as cubic Béziers of at most a quarter turn: control points 4/3 tan(a/4) out
             // along the tangents.
@@ -3326,12 +3289,7 @@ bool DrawPie(Canvas& canvas, Cursor cursor, double& width, double& height) {
                 SinCosTurns(from, s0, c0);
                 SinCosTurns(to, s1, c1);
                 const double kappa = 4.0 / 3.0 * s4 / c4 * r;
-                out += " C";
-                PointText(out, { cx + r * s0 + kappa * c0, cy - r * c0 + kappa * s0 });
-                out += ' ';
-                PointText(out, { cx + r * s1 - kappa * c1, cy - r * c1 - kappa * s1 });
-                out += ' ';
-                PointText(out, point(to, r));
+                CubicTo(out, { cx + r * s0 + kappa * c0, cy - r * c0 + kappa * s0 }, { cx + r * s1 - kappa * c1, cy - r * c1 - kappa * s1 }, point(to, r));
             }
             out += " Z\"";
         }
@@ -3340,7 +3298,7 @@ bool DrawPie(Canvas& canvas, Cursor cursor, double& width, double& height) {
         out += " stroke-width=\"1\"/>\n";
         start += fraction;
     }
-    if (canvas.geometry) canvas.geometry->clusters.push_back({ cx - r, cy - r, 2.0 * r, 2.0 * r, -1 });
+    AddCluster(canvas, cx - r, cy - r, 2.0 * r, 2.0 * r);
     // Percentages inside the slices wide enough for them.
     start = 0.0;
     for (const Slice& slice : slices) {

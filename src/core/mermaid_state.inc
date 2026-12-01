@@ -38,19 +38,6 @@ void AppendLine(std::string& text, std::string_view line) {
     text += line;
 }
 
-// A rule across a box at `y`, in the box's stroke.
-void Rule(std::string& out, double x0, double x1, double y, uint32_t rgb, const Style& style) {
-    out += "<path d=\"M";
-    PointText(out, { x0, y });
-    out += " L";
-    PointText(out, { x1, y });
-    out += '"';
-    PaintAttr(out, "fill", 0, "none");
-    PaintAttr(out, "stroke", rgb, style.stroke);
-    NumAttr(out, "stroke-width", style.width >= 0.0 ? style.width : 1.0);
-    out += "/>\n";
-}
-
 class StateReader {
 public:
     StateReader(Flow& flow, std::vector<StateItem>& items, Cursor cursor) : f_(flow), items_(items), c_(cursor) {}
@@ -314,22 +301,14 @@ void DrawStateNode(Canvas& canvas, const Vertex& v, const StateItem& item, int i
     switch (item.kind) {
     case kStateStart:
     case kStateEnd:
-        out += "<circle";
-        NumAttr(out, "cx", cx);
-        NumAttr(out, "cy", cy);
         if (item.kind == kStateStart) {
-            NumAttr(out, "r", w / 2.0);
-            PaintAttr(out, "fill", p.line);
+            Circle(out, cx, cy, w / 2.0);
         } else {
-            NumAttr(out, "r", w / 2.0 - 0.75);
-            PaintAttr(out, "fill", 0, "none");
-            PaintAttr(out, "stroke", p.line);
-            out += " stroke-width=\"1.5\"/>\n<circle";
-            NumAttr(out, "cx", cx);
-            NumAttr(out, "cy", cy);
-            NumAttr(out, "r", w / 2.0 - 3.0);
-            PaintAttr(out, "fill", p.line);
+            Circle(out, cx, cy, w / 2.0 - 0.75);
+            LinePaint(out, p.line, 1.5);
+            Circle(out, cx, cy, w / 2.0 - 3.0);
         }
+        PaintAttr(out, "fill", p.line);
         out += "/>\n";
         canvas.painted = true;
         break;
@@ -339,24 +318,11 @@ void DrawStateNode(Canvas& canvas, const Vertex& v, const StateItem& item, int i
         ShapePaint(canvas, p.line, p.line, 1.0, v.style);
         out += "/>\n";
         break;
-    case kStateChoice: {
-        Point corners[6];
-        Corners(Geometry::kRhombus, x, y, w, h, corners);
-        out += "<polygon points=\"";
-        for (int k = 0; k < 4; k++) {
-            if (k > 0) out += ' ';
-            PointText(out, corners[k]);
-        }
-        out += '"';
-        ShapePaint(canvas, p.nodeFill, p.nodeStroke, 1.0, v.style);
-        out += "/>\n";
+    case kStateChoice:
+        NodeShape(canvas, v);
         break;
-    }
     default:
-        Rect(out, x, y, w, h);
-        NumAttr(out, "rx", 5.0);
-        ShapePaint(canvas, p.nodeFill, p.nodeStroke, 1.0, v.style);
-        out += "/>\n";
+        NodeShape(canvas, v);
         if (item.descriptionCount < 2) {
             CentredLabel(canvas, v.label, cx, cy, p.text, v.style.color, index);
         } else {
@@ -368,7 +334,18 @@ void DrawStateNode(Canvas& canvas, const Vertex& v, const StateItem& item, int i
         }
         break;
     }
-    if (canvas.geometry) canvas.geometry->nodes.push_back({ x, y, w, h, v.shape });
+    AddNode(canvas, x, y, w, h, v.shape);
+}
+
+// A note: a box in the note colours, its label in the middle; node `node` of the geometry.
+void DrawNote(Canvas& canvas, const Label& label, double x, double y, double w, double h, int node) {
+    std::string& out = canvas.body;
+    Rect(out, x, y, w, h);
+    PaintAttr(out, "fill", canvas.palette.noteFill);
+    PaintAttr(out, "stroke", canvas.palette.clusterStroke);
+    out += " stroke-width=\"1\"/>\n";
+    CentredLabel(canvas, label, x + w / 2.0, y + h / 2.0, canvas.palette.text, {}, node);
+    AddNode(canvas, x, y, w, h, Geometry::kRect);
 }
 
 bool DrawState(Canvas& canvas, Cursor cursor, double& width, double& height) {
@@ -427,21 +404,7 @@ bool DrawState(Canvas& canvas, Cursor cursor, double& width, double& height) {
     }
     if (!LayOutFlow(canvas, f, width, height)) return false;
 
-    // Composites, outer ones first: a rounded box, the name at the top over a rule.
-    const Palette& p = canvas.palette;
-    std::string& out = canvas.body;
-    for (int index : f.clusterOrder) {
-        const Vertex& v = f.vertices[static_cast<size_t>(index)];
-        Rect(out, v.ax, v.ay, v.width, v.height);
-        NumAttr(out, "rx", 5.0);
-        ShapePaint(canvas, p.clusterFill, p.clusterStroke, 1.0, v.style);
-        out += "/>\n";
-        const double top = v.ay + kClusterPad / 2.0 + 2.0;
-        LabelLines(canvas, v.label, v.ax + v.width / 2.0, top, kMiddle, p.text, v.style.color);
-        const double rule = top + v.label.height + 3.0;
-        Rule(out, v.ax, v.ax + v.width, rule, p.clusterStroke, v.style);
-        if (canvas.geometry) canvas.geometry->clusters.push_back({ v.ax, v.ay, v.width, v.height, -1 });
-    }
+    DrawClusters(canvas, f, true);
     DrawFlowEdges(canvas, f);
     for (size_t index = 0; index < f.vertices.size(); index++) {
         if (!f.vertices[index].cluster) DrawStateNode(canvas, f.vertices[index], items[index], f.nodeIndex[index]);
@@ -452,13 +415,7 @@ bool DrawState(Canvas& canvas, Cursor cursor, double& width, double& height) {
         const Vertex& v = f.vertices[index];
         for (int s = 0; s < 2; s++) {
             if (!(v.sideWidth[s] > 0.0)) continue;
-            const double x = v.ax - v.x + v.side[s].x, y = v.ay - v.y + v.side[s].y;
-            Rect(out, x, y, v.sideWidth[s], v.sideHeight[s]);
-            PaintAttr(out, "fill", p.noteFill);
-            PaintAttr(out, "stroke", p.clusterStroke);
-            out += " stroke-width=\"1\"/>\n";
-            CentredLabel(canvas, items[index].note[s], x + v.sideWidth[s] / 2.0, y + v.sideHeight[s] / 2.0, p.text, {}, node++);
-            if (canvas.geometry) canvas.geometry->nodes.push_back({ x, y, v.sideWidth[s], v.sideHeight[s], Geometry::kRect });
+            DrawNote(canvas, items[index].note[s], v.ax - v.x + v.side[s].x, v.ay - v.y + v.side[s].y, v.sideWidth[s], v.sideHeight[s], node++);
         }
     }
     return true;

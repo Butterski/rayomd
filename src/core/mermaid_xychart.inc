@@ -252,9 +252,7 @@ bool DrawXyChart(Canvas& canvas, Cursor cursor, double& width, double& height) {
     for (size_t k = 0; k < seriesCount; k++) {
         const XySeries& s = series[k];
         if (s.name.empty()) continue;
-        Rect(out, legendX, legendTop + 3.0, 12.0, 12.0);
-        PaintAttr(out, "fill", SeriesColour(pal, k));
-        out += "/>\n";
+        FilledRect(out, legendX, legendTop + 3.0, 12.0, 12.0, SeriesColour(pal, k));
         LabelLines(canvas, s.legend, legendX + 16.0, legendTop + 9.0 - s.legend.height / 2.0, kStart, pal.text);
         legendX += 32.0 + s.legend.width;
     }
@@ -264,7 +262,7 @@ bool DrawXyChart(Canvas& canvas, Cursor cursor, double& width, double& height) {
         if (across) Line(out, { px + mark.at, py }, { px + mark.at, py + plotHeight }, GridColour(pal), 1.0);
         else Line(out, { px, py + mark.at }, { px + plotWidth, py + mark.at }, GridColour(pal), 1.0);
     }
-    if (canvas.geometry) canvas.geometry->clusters.push_back({ px, py, plotWidth, plotHeight, -1 });
+    AddCluster(canvas, px, py, plotWidth, plotHeight);
     // Bars side by side in each slot, from 0 (or the axis's end nearer to it); then the lines.
     const double barWidth = bars > 0 ? kXyGroup * slot / static_cast<double>(bars) : 0.0;
     const double base = valueAt(0.0);
@@ -276,12 +274,10 @@ bool DrawXyChart(Canvas& canvas, Cursor cursor, double& width, double& height) {
             for (size_t i = 0; i < s.values.size(); i++) {
                 const double from = slotAt(i) - kXyGroup * slot / 2.0 + static_cast<double>(bar) * barWidth;
                 const double v = valueAt(s.values[i]), low = std::min(v, base), size = Abs(v - base);
-                Geometry::Box box = across ? Geometry::Box{ px + low, py + from, size, barWidth, Geometry::kRect }
-                                           : Geometry::Box{ px + from, py + depth - low - size, barWidth, size, Geometry::kRect };
-                Rect(out, box.x, box.y, box.width, box.height);
-                PaintAttr(out, "fill", colour);
-                out += "/>\n";
-                if (canvas.geometry) canvas.geometry->nodes.push_back(std::move(box));
+                const Geometry::Box box = across ? Geometry::Box{ px + low, py + from, size, barWidth, Geometry::kRect }
+                                                 : Geometry::Box{ px + from, py + depth - low - size, barWidth, size, Geometry::kRect };
+                FilledRect(out, box.x, box.y, box.width, box.height, colour);
+                AddNode(canvas, box.x, box.y, box.width, box.height, Geometry::kRect);
             }
             bar++;
             continue;
@@ -292,10 +288,7 @@ bool DrawXyChart(Canvas& canvas, Cursor cursor, double& width, double& height) {
             points[i] = across ? Point{ px + v, py + slotAt(i) } : Point{ px + slotAt(i), py + depth - v };
         }
         if (points.size() == 1) {
-            out += "<circle";
-            NumAttr(out, "cx", points[0].x);
-            NumAttr(out, "cy", points[0].y);
-            NumAttr(out, "r", 3.0);
+            Circle(out, points[0].x, points[0].y, 3.0);
             PaintAttr(out, "fill", colour);
             out += "/>\n";
             continue;
@@ -306,9 +299,7 @@ bool DrawXyChart(Canvas& canvas, Cursor cursor, double& width, double& height) {
             PointText(out, points[i]);
         }
         out += '"';
-        PaintAttr(out, "fill", 0, "none");
-        PaintAttr(out, "stroke", colour);
-        out += " stroke-width=\"2\"/>\n";
+        LinePaint(out, colour, 2.0);
     }
     // The axes, their ticks and labels.
     Line(out, { px, py }, { px, py + plotHeight }, pal.line, 1.0);

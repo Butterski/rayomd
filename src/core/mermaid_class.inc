@@ -491,12 +491,7 @@ void RelationLine(Canvas& canvas, const Flow& f, const Edge& edge, int nth, cons
         Direction(c2, ends.at[1], ends.ux[1], ends.uy[1]);
         out += "<path d=\"M";
         PointText(out, { ends.at[0].x - ends.ux[0] * cut[0], ends.at[0].y - ends.uy[0] * cut[0] });
-        out += " C";
-        PointText(out, c1);
-        out += ' ';
-        PointText(out, c2);
-        out += ' ';
-        PointText(out, { ends.at[1].x - ends.ux[1] * cut[1], ends.at[1].y - ends.uy[1] * cut[1] });
+        CubicTo(out, c1, c2, { ends.at[1].x - ends.ux[1] * cut[1], ends.at[1].y - ends.uy[1] * cut[1] });
         out += '"';
     } else {
         const std::vector<Point>& points = edge.points;
@@ -507,18 +502,9 @@ void RelationLine(Canvas& canvas, const Flow& f, const Edge& edge, int nth, cons
         Direction(points[n - 2], points[n - 1], ends.ux[1], ends.uy[1]);
         EdgePath(out, points, cut[0], cut[1]);
     }
-    PaintAttr(out, "fill", 0, "none");
-    PaintAttr(out, "stroke", canvas.palette.line);
-    NumAttr(out, "stroke-width", kRelationWidth);
-    if (edge.line == kDotted) out += " stroke-dasharray=\"4 3\"";
-    out += "/>\n";
+    LinePaint(out, canvas.palette.line, kRelationWidth, {}, edge.line == kDotted ? "4 3" : nullptr);
     canvas.painted = true;
-    if (Geometry* geometry = canvas.geometry) {
-        for (int side = 0; side < 2; side++) {
-            const int vertex = side == 0 ? edge.from : edge.to;
-            geometry->ends.push_back({ ends.at[side].x, ends.at[side].y, f.nodeIndex[static_cast<size_t>(vertex)] });
-        }
-    }
+    AddEnds(canvas.geometry, ends.at[0], f.nodeIndex[static_cast<size_t>(edge.from)], ends.at[1], f.nodeIndex[static_cast<size_t>(edge.to)]);
 }
 
 // The relations' labels: on their middle, or below or beside their node's self loops.
@@ -609,12 +595,7 @@ private:
 
 // A filled or hollow polygon of a mark.
 void MarkPolygon(std::string& out, const Point* points, int count, uint32_t rgb, bool filled) {
-    out += "<polygon points=\"";
-    for (int k = 0; k < count; k++) {
-        if (k > 0) out += ' ';
-        PointText(out, points[k]);
-    }
-    out += '"';
+    Polygon(out, points, count);
     if (filled) PaintAttr(out, "fill", rgb);
     else PaintAttr(out, "fill", 0, "none");
     PaintAttr(out, "stroke", rgb);
@@ -656,15 +637,7 @@ void DrawMembers(Canvas& canvas, const std::vector<Member>& members, double x, d
             for (size_t begin = 0; begin <= text.size();) {
                 const size_t end = std::min(text.find('\n', begin), text.size());
                 const double width = canvas.host.TextWidth(text.substr(begin, end - begin), member.label.size, false);
-                std::string& out = canvas.body;
-                out += "<path d=\"M";
-                PointText(out, { x, baseline });
-                out += " L";
-                PointText(out, { x + width, baseline });
-                out += '"';
-                PaintAttr(out, "fill", 0, "none");
-                PaintAttr(out, "stroke", rgb, css);
-                out += " stroke-width=\"1\"/>\n";
+                Line(canvas.body, { x, baseline }, { x + width, baseline }, rgb, 1.0, nullptr, css);
                 baseline += lineHeight;
                 begin = end + 1;
             }
@@ -674,40 +647,22 @@ void DrawMembers(Canvas& canvas, const std::vector<Member>& members, double x, d
 }
 
 void DrawClassBox(Canvas& canvas, const Vertex& v, const ClassBox& box, int index) {
+    if (box.note) {
+        DrawNote(canvas, v.label, v.ax, v.ay, v.width, v.height, index);
+        return;
+    }
     std::string& out = canvas.body;
     const Palette& p = canvas.palette;
     const double x = v.ax, y = v.ay, w = v.width, h = v.height;
-    Rect(out, x, y, w, h);
-    if (box.note) {
-        PaintAttr(out, "fill", p.noteFill);
-        PaintAttr(out, "stroke", p.clusterStroke);
-        out += " stroke-width=\"1\"/>\n";
-        CentredLabel(canvas, v.label, x + w / 2.0, y + h / 2.0, p.text, {}, index);
-    } else {
-        ShapePaint(canvas, p.nodeFill, p.nodeStroke, 1.0, v.style);
-        out += "/>\n";
-        LabelLines(canvas, v.label, x + w / 2.0, y + kClassPadY, kMiddle, p.text, v.style.color, index);
-        double top = y + 2.0 * kClassPadY + v.label.height;
-        for (int k = 0; k < 2; k++) {
-            Rule(out, x, x + w, top, p.nodeStroke, v.style);
-            DrawMembers(canvas, box.members[k], x + kClassPadX, top + kMemberPadY, p.text, v.style.color, index);
-            top += box.compartment[k];
-        }
+    NodeShape(canvas, v);
+    LabelLines(canvas, v.label, x + w / 2.0, y + kClassPadY, kMiddle, p.text, v.style.color, index);
+    double top = y + 2.0 * kClassPadY + v.label.height;
+    for (int k = 0; k < 2; k++) {
+        Rule(out, x, x + w, top, p.nodeStroke, v.style);
+        DrawMembers(canvas, box.members[k], x + kClassPadX, top + kMemberPadY, p.text, v.style.color, index);
+        top += box.compartment[k];
     }
-    if (canvas.geometry) canvas.geometry->nodes.push_back({ x, y, w, h, Geometry::kRect });
-}
-
-// Namespaces, outer ones first, as flowchart subgraphs are drawn.
-void DrawClusters(Canvas& canvas, const Flow& f) {
-    const Palette& p = canvas.palette;
-    for (int index : f.clusterOrder) {
-        const Vertex& v = f.vertices[static_cast<size_t>(index)];
-        Rect(canvas.body, v.ax, v.ay, v.width, v.height);
-        ShapePaint(canvas, p.clusterFill, p.clusterStroke, 1.0, v.style);
-        canvas.body += "/>\n";
-        LabelLines(canvas, v.label, v.ax + v.width / 2.0, v.ay + kClusterPad / 2.0 + 2.0, kMiddle, p.text, v.style.color);
-        if (canvas.geometry) canvas.geometry->clusters.push_back({ v.ax, v.ay, v.width, v.height, -1 });
-    }
+    AddNode(canvas, x, y, w, h, Geometry::kRect);
 }
 
 bool DrawClassDiagram(Canvas& canvas, Cursor cursor, double& width, double& height) {
@@ -773,7 +728,7 @@ bool DrawClassDiagram(Canvas& canvas, Cursor cursor, double& width, double& heig
     }
     if (!LayOutFlow(canvas, f, width, height)) return false;
 
-    DrawClusters(canvas, f);
+    DrawClusters(canvas, f, false);
     std::vector<int> loops(f.vertices.size(), 0);
     std::vector<RelationEnds> ends(f.edges.size());
     const uint32_t line = canvas.palette.line;

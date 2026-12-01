@@ -2,7 +2,7 @@
 
 // Git graphs (docs/development/native_mermaid.md, "Git graphs"): commits in source order along a
 // lane per branch, the links between them, ids and tags beside them. Included by mermaid.cpp
-// inside its anonymous namespace, after mermaid_mindmap.inc (CubicTo, kKappa).
+// inside its anonymous namespace, after mermaid_mindmap.inc (kKappa).
 
 constexpr size_t kMaxGitCommits = 2000;    // commits, merges and cherry-picks
 constexpr size_t kMaxGitBranches = 64;
@@ -428,6 +428,15 @@ bool DrawGitGraph(Canvas& canvas, Cursor cursor, double& width, double& height) 
             const size_t fromLane = laneOf(from);
             const double a0 = p.along, a1 = c.along, c0 = cross[fromLane], c1 = cross[lane];
             const double s = c1 > c0 ? 1.0 : -1.0, t = kGitTurn, k = 1.0 - kKappa;
+            // A quarter turn round the corner at (a, cc), from along the lanes to across them or
+            // from across to along: its start and end as offsets from the corner.
+            auto turn = [&](double a, double cc, bool acrossFirst) {
+                const double ia = acrossFirst ? 0.0 : -t, ic = acrossFirst ? -s * t : 0.0;
+                const double oa = acrossFirst ? t : 0.0, oc = acrossFirst ? 0.0 : s * t;
+                PointText(out, map(a + ia, cc + ic));
+                CubicTo(out, map(a + ia * k, cc + ic * k), map(a + oa * k, cc + oc * k), map(a + oa, cc + oc));
+                out += " L";
+            };
             Point first, last;
             out += "<path d=\"M";
             if (fromLane == lane) {
@@ -441,9 +450,7 @@ bool DrawGitGraph(Canvas& canvas, Cursor cursor, double& width, double& height) 
                 last = map(a1, c1 - s * r);
                 PointText(out, first);
                 out += " L";
-                PointText(out, map(a1 - t, c0));
-                CubicTo(out, map(a1 - t * k, c0), map(a1, c0 + s * t * k), map(a1, c0 + s * t));
-                out += " L";
+                turn(a1, c0, false);
             } else {
                 // Across from the parent, along its lane into the commit; when that lane has
                 // commits between, along the channel next to it.
@@ -458,28 +465,18 @@ bool DrawGitGraph(Canvas& canvas, Cursor cursor, double& width, double& height) 
                 first = map(a0, c0 + s * r);
                 PointText(out, first);
                 out += " L";
-                PointText(out, map(a0, channel - s * t));
-                CubicTo(out, map(a0, channel - s * t * k), map(a0 + t * k, channel), map(a0 + t, channel));
-                out += " L";
+                turn(a0, channel, true);
                 if (clear) {
                     last = map(a1 - r, c1);
                 } else {
                     last = map(a1, c1 - s * r);
-                    PointText(out, map(a1 - t, channel));
-                    CubicTo(out, map(a1 - t * k, channel), map(a1, channel + s * t * k), map(a1, channel + s * t));
-                    out += " L";
+                    turn(a1, channel, false);
                 }
             }
             PointText(out, last);
             out += '"';
-            PaintAttr(out, "fill", 0, "none");
-            PaintAttr(out, "stroke", SeriesColour(pal, link == 1 && c.merge ? fromLane : lane));
-            NumAttr(out, "stroke-width", kGitLinkWidth);
-            out += "/>\n";
-            if (Geometry* geometry = canvas.geometry) {
-                geometry->ends.push_back({ first.x, first.y, from });
-                geometry->ends.push_back({ last.x, last.y, static_cast<int>(index) });
-            }
+            LinePaint(out, SeriesColour(pal, link == 1 && c.merge ? fromLane : lane), kGitLinkWidth);
+            AddEnds(canvas.geometry, first, from, last, static_cast<int>(index));
         }
     }
     // Commits: circles in their branch's colour, merges ringed, reversed ones crossed,
@@ -489,49 +486,35 @@ bool DrawGitGraph(Canvas& canvas, Cursor cursor, double& width, double& height) 
         const uint32_t colour = SeriesColour(pal, laneOf(static_cast<int>(index)));
         const Point at = map(c.along, cross[laneOf(static_cast<int>(index))]);
         if (c.symbol == kGitHighlight) {
-            Rect(out, at.x - r, at.y - r, 2.0 * r, 2.0 * r);
-            PaintAttr(out, "fill", Mix(colour, pal.text, 0.4));
-            out += "/>\n";
+            FilledRect(out, at.x - r, at.y - r, 2.0 * r, 2.0 * r, Mix(colour, pal.text, 0.4));
             Rect(out, at.x - 6.0, at.y - 6.0, 12.0, 12.0);
         } else {
-            out += "<circle";
-            NumAttr(out, "cx", at.x);
-            NumAttr(out, "cy", at.y);
-            NumAttr(out, "r", r);
+            Circle(out, at.x, at.y, r);
         }
         PaintAttr(out, "fill", colour);
         out += "/>\n";
         if (c.symbol == kGitMerge || c.symbol == kGitCherry) {
             for (int k = c.symbol == kGitMerge ? 0 : -1; k <= (c.symbol == kGitMerge ? 0 : 1); k += 2) {
-                out += "<circle";
-                NumAttr(out, "cx", at.x + 3.0 * k);
-                NumAttr(out, "cy", at.y + (c.symbol == kGitMerge ? 0.0 : 2.0));
-                NumAttr(out, "r", c.symbol == kGitMerge ? 6.0 : 2.75);
+                Circle(out, at.x + 3.0 * k, at.y + (c.symbol == kGitMerge ? 0.0 : 2.0), c.symbol == kGitMerge ? 6.0 : 2.75);
                 PaintAttr(out, "fill", pal.nodeFill);
                 out += "/>\n";
             }
         }
         if (c.symbol == kGitReverse || c.symbol == kGitCherry) {
+            // A reversed commit's cross (M L M L) and a cherry-pick's two stems (M L L), from the centre.
+            static const signed char kMarks[2][4][2] = { { { -5, -5 }, { 5, 5 }, { -5, 5 }, { 5, -5 } },
+                                                         { { -3, 1 }, { 0, -5 }, { 3, 1 }, { 0, 0 } } };
             const bool crossed = c.symbol == kGitReverse;
-            out += "<path d=\"M";
-            PointText(out, { at.x - (crossed ? 5.0 : 3.0), at.y + (crossed ? -5.0 : 1.0) });
-            out += " L";
-            PointText(out, crossed ? Point{ at.x + 5.0, at.y + 5.0 } : Point{ at.x, at.y - 5.0 });
-            out += crossed ? " M" : " L";
-            PointText(out, { at.x + (crossed ? -5.0 : 3.0), at.y + (crossed ? 5.0 : 1.0) });
-            if (crossed) {
-                out += " L";
-                PointText(out, { at.x + 5.0, at.y - 5.0 });
+            const signed char(&mark)[4][2] = kMarks[crossed ? 0 : 1];
+            out += "<path d=\"";
+            for (int k = 0; k < (crossed ? 4 : 3); k++) {
+                out += k == 0 ? "M" : crossed && k == 2 ? " M" : " L";
+                PointText(out, { at.x + mark[k][0], at.y + mark[k][1] });
             }
             out += '"';
-            PaintAttr(out, "fill", 0, "none");
-            PaintAttr(out, "stroke", pal.nodeFill);
-            NumAttr(out, "stroke-width", crossed ? 3.0 : 1.0);
-            out += "/>\n";
+            LinePaint(out, pal.nodeFill, crossed ? 3.0 : 1.0);
         }
-        if (Geometry* geometry = canvas.geometry) {
-            geometry->nodes.push_back({ at.x - r, at.y - r, 2.0 * r, 2.0 * r, c.symbol == kGitHighlight ? Geometry::kRect : Geometry::kCircle });
-        }
+        AddNode(canvas, at.x - r, at.y - r, 2.0 * r, 2.0 * r, c.symbol == kGitHighlight ? Geometry::kRect : Geometry::kCircle);
     }
     // Ids and tags on their sides, nearest first.
     for (size_t index = 0; index < g.commits.size(); index++) {
@@ -548,38 +531,25 @@ bool DrawGitGraph(Canvas& canvas, Cursor cursor, double& width, double& height) 
         if (!id.text.empty()) {
             const double w = id.width + 4.0, h = id.height + 4.0;
             const Point centre = place(c.idSide, w, h);
-            Rect(out, centre.x - w / 2.0, centre.y - h / 2.0, w, h);
-            PaintAttr(out, "fill", pal.nodeFill);
-            out += "/>\n";
+            FilledRect(out, centre.x - w / 2.0, centre.y - h / 2.0, w, h, pal.nodeFill);
             CentredLabel(canvas, id, centre.x, centre.y, pal.muted);
-            if (canvas.geometry) canvas.geometry->clusters.push_back({ centre.x - w / 2.0, centre.y - h / 2.0, w, h, -1 });
+            AddCluster(canvas, centre.x - w / 2.0, centre.y - h / 2.0, w, h);
         }
         for (size_t k = 0; k < c.tagCount; k++) {
             const Label& tag = tags[c.firstTag + k];
             const double h = tag.height + 4.0, w = tag.width + 8.0 + h / 2.0;
             const Point centre = place(c.tagSide, w, h);
             const double x0 = centre.x - w / 2.0, y0 = centre.y - h / 2.0;
-            out += "<polygon points=\"";
-            PointText(out, { x0, centre.y });
-            out += ' ';
-            PointText(out, { x0 + h / 2.0, y0 });
-            out += ' ';
-            PointText(out, { x0 + w, y0 });
-            out += ' ';
-            PointText(out, { x0 + w, y0 + h });
-            out += ' ';
-            PointText(out, { x0 + h / 2.0, y0 + h });
-            out += '"';
+            const Point outline[5] = { { x0, centre.y }, { x0 + h / 2.0, y0 }, { x0 + w, y0 }, { x0 + w, y0 + h }, { x0 + h / 2.0, y0 + h } };
+            Polygon(out, outline, 5);
             PaintAttr(out, "fill", pal.nodeFill);
             PaintAttr(out, "stroke", pal.nodeStroke);
-            out += "/>\n<circle";
-            NumAttr(out, "cx", x0 + h / 3.0);
-            NumAttr(out, "cy", centre.y);
-            NumAttr(out, "r", 1.5);
+            out += "/>\n";
+            Circle(out, x0 + h / 3.0, centre.y, 1.5);
             PaintAttr(out, "fill", pal.text);
             out += "/>\n";
             CentredLabel(canvas, tag, centre.x + h / 4.0, centre.y, pal.text);
-            if (canvas.geometry) canvas.geometry->clusters.push_back({ x0, y0, w, h, -1 });
+            AddCluster(canvas, x0, y0, w, h);
         }
     }
     // Branch names in boxes of their colour, at the lanes' start.
@@ -593,7 +563,7 @@ bool DrawGitGraph(Canvas& canvas, Cursor cursor, double& width, double& height) 
         PaintAttr(out, "fill", colour);
         out += "/>\n";
         CentredLabel(canvas, label, centre.x, centre.y, TextOn(pal, colour));
-        if (canvas.geometry) canvas.geometry->clusters.push_back({ centre.x - w / 2.0, centre.y - h / 2.0, w, h, -1 });
+        AddCluster(canvas, centre.x - w / 2.0, centre.y - h / 2.0, w, h);
     }
     return true;
 }
