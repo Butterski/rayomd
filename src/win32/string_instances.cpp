@@ -53,6 +53,7 @@ template void S::pop_back();
 template S& S::append(const char*);
 template S& S::append(const char*, Size);
 template S& S::append(const S&);
+template S& S::assign(const char*, Size);
 template S& S::assign(Size, char);
 template S::iterator S::insert(S::const_iterator, char);
 template S& S::insert(Size, const char*);
