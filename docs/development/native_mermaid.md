@@ -33,8 +33,15 @@ layout or the drawing change.
 `src/core/mermaid.h`, namespace `TinyPdf::Internal::Mermaid`:
 
 ```cpp
-struct Palette { uint32_t text, line, nodeFill, nodeStroke, clusterFill, clusterStroke, noteFill, accent; }; // 0xRRGGBB
-constexpr Palette kDefaultPalette = { 0x333333, 0x333333, 0xECECFF, 0x9370DB, 0xFFFFDE, 0xAAAA33, 0xFFF5AD, 0x9370DB };
+struct Palette {   // 0xRRGGBB
+    uint32_t text, line, nodeFill, nodeStroke, clusterFill, clusterStroke, noteFill, accent, muted, critical;
+    uint32_t series[8];   // kDerived: SeriesColour derives it
+};
+constexpr Palette kDefaultPalette = { 0x333333, 0x333333, 0xECECFF, 0x9370DB, 0xFFFFDE, 0xAAAA33, 0xFFF5AD, 0x9370DB,
+    0x666666, 0xFF8888, { kDerived, ... } };
+Palette PaletteFor(const PdfTheme& theme, bool blackText);
+uint32_t SeriesColour(const Palette& palette, size_t index);
+uint32_t TextOn(const Palette& palette, uint32_t fill);
 bool ToSvg(std::string_view source, SvgHost& host, const Palette& palette, std::string& svg);
 ```
 
@@ -43,9 +50,28 @@ bool ToSvg(std::string_view source, SvgHost& host, const Palette& palette, std::
 - Sizes are px user units (the converter draws 1 px as 0.75 pt). A diagram larger than 32,767
   units in either direction keeps its layout and gets a smaller `width`/`height` with a
   `viewBox` of its full size, so no number of the form passes the converter's `kMaxReal`.
-- Colours come from the palette only; a theme recolours every diagram. The default palette is
-  Mermaid's default theme. Pie slices take colours derived from `accent` and `clusterStroke`
-  (their channels rotated, then mixed towards `nodeFill`).
+- Colours come from the palette only. The default palette is Mermaid's default theme;
+  `PaletteFor` gives a build's: `kPrintPalette` with `--black-text`, else the default with a
+  theme's `accent-color` in `nodeStroke` and `accent`, then the theme's Rayo palette:
+
+  | Theme key | Palette | Drawn as |
+  |---|---|---|
+  | `--rayo-fg` | `text` | labels, titles, messages |
+  | `--rayo-muted` | `muted` | secondary text: axis ticks, dates, commit ids |
+  | `--rayo-line` | `line` | edges, arrows, lifelines, slice borders |
+  | `--rayo-surface` | `nodeFill` | node and participant boxes |
+  | `--rayo-surface-alt` | `clusterFill` | subgraphs, edge label backgrounds, activations |
+  | `--rayo-border` | `nodeStroke`, `clusterStroke` | node and subgraph borders |
+  | `--rayo-note` | `noteFill` | notes |
+  | `--rayo-accent` | `accent` | autonumber marks, derived series colours |
+  | `--rayo-critical` | `critical` | critical gantt tasks |
+  | `--rayo-series-1` ... `-8` | `series` | pie slices and other series |
+
+- `SeriesColour(palette, k)` is series k's colour: `series[k % 8]` where set, from the ninth on
+  mixed towards `nodeFill` (0.45, then 0.7); where unset, derived from `accent` and
+  `clusterStroke` (their channels rotated, then mixed towards `nodeFill`), as pie slices always
+  were. `TextOn(palette, fill)` is the colour of text on a coloured fill: `text` where its
+  luminance is at least as far from the fill's as the opposite extreme's, else white or black.
 - `ToSvg(source, host, palette, svg, &geometry)` also reports where the layout put nodes, texts
   and edge ends, for the tests' layout checks.
 

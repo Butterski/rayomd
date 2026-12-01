@@ -30,6 +30,11 @@ public:
     int AddImage(std::string_view, int&, int&) override { return -1; }
 };
 
+bool DrawWith(std::string_view source, const TinyPdf::Internal::Mermaid::Palette& palette, std::string& svg) {
+    FixedHost host;
+    return TinyPdf::Internal::Mermaid::ToSvg(source, host, palette, svg);
+}
+
 bool Draw(std::string_view source, std::string& svg, Geometry* geometry = nullptr) {
     FixedHost host;
     return TinyPdf::Internal::Mermaid::ToSvg(source, host, TinyPdf::Internal::Mermaid::kDefaultPalette, svg, geometry);
@@ -213,10 +218,10 @@ std::vector<std::pair<const char*, std::string>> RefusedFlowcharts() {
         { "empty", "" },
         { "only comments", "%% nothing\n%% here\n" },
         { "a header alone", "flowchart TD\n" },
-        { "unknown type", "classDiagram\n class A\n" },
-        { "xychart", "xychart-beta\n title \"x\"\n x-axis [a, b]\n bar [1, 2]\n" },
-        { "state diagram", "stateDiagram-v2\n [*] --> A\n" },
-        { "gantt", "gantt\n title x\n" },
+        { "C4", "C4Context\n title System\n Person(a, \"A\")\n" },
+        { "quadrant chart", "quadrantChart\n title x\n quadrant-1 Grow\n" },
+        { "journey", "journey\n title x\n section s\n a: 5: me\n" },
+        { "sankey", "sankey-beta\n a,b,1\n" },
         { "unknown direction", "flowchart XY\n A --> B\n" },
         { "flowchart-elk", "flowchart-elk TD\n A --> B\n" },
         { "asymmetric shape", "flowchart TD\n A>flag] --> B\n" },
@@ -583,6 +588,113 @@ std::vector<std::pair<const char*, std::string>> RefusedPies() {
     };
 }
 
+// ---- The Rayo palette (PdfTheme::palette, PaletteFor, SeriesColour, TextOn)
+
+bool CheckPalette() {
+    using namespace TinyPdf::Internal::Mermaid;
+    // Pie slices as they were before series colours: 18 before they repeat, for the default, the
+    // print and an accent-color palette.
+    static const uint32_t kDerivedDefault[] = { 0x9370DB, 0xAAAA33, 0x70DB93, 0xAA33AA, 0xDB9370, 0x33AAAA, 0xBBA8EB,
+        0xC8C88F, 0xA8E3C4, 0xC886D0, 0xE3BBB0, 0x86C8D0, 0xD1C7F4, 0xD8D8C2, 0xC7E7DF, 0xD8B5E6, 0xE7D1D4, 0xB5D8E6,
+        0x9370DB, 0xAAAA33 };
+    static const uint32_t kDerivedPrint[] = { 0x777777, 0xAAAAAA, 0x777777, 0xAAAAAA, 0x777777, 0xAAAAAA, 0xADADAD,
+        0xC9C9C9, 0xADADAD, 0xC9C9C9, 0xADADAD, 0xC9C9C9, 0xCACACA, 0xDADADA, 0xCACACA, 0xDADADA, 0xCACACA, 0xDADADA,
+        0x777777, 0xAAAAAA };
+    static const uint32_t kDerivedAccent[] = { 0xF2A900, 0xAAAA33, 0xA900F2, 0xAA33AA, 0x00F2A9, 0x33AAAA, 0xEFC773,
+        0xC8C88F, 0xC76AF8, 0xC886D0, 0x6AEFD0, 0x86C8D0, 0xEED8B3, 0xD8D8C2, 0xD8A5FB, 0xD8B5E6, 0xA5EEE5, 0xB5D8E6,
+        0xF2A900, 0xAAAA33 };
+    TinyPdf::PdfTheme accented;
+    accented.accentColor = 0xF2A900;
+    const Palette accent = PaletteFor(accented, false);
+    for (size_t k = 0; k < 20; k++) {
+        if (SeriesColour(kDefaultPalette, k) != kDerivedDefault[k] || SeriesColour(kPrintPalette, k) != kDerivedPrint[k] ||
+            SeriesColour(accent, k) != kDerivedAccent[k]) {
+            std::cerr << "Mermaid derived series colour " << k << " changed" << std::endl;
+            return false;
+        }
+    }
+    // No theme: the default palette; accent-color in the node borders and the accent; with
+    // --black-text the print palette, whatever the theme sets.
+    TinyPdf::PdfTheme themed;
+    TinyPdf::PdfTheme::Palette& own = themed.palette;
+    own.fg = 0x101010;
+    own.line = 0x202020;
+    own.surface = 0x303030;
+    own.surfaceAlt = 0x404040;
+    own.border = 0x505050;
+    own.note = 0x606060;
+    own.accent = 0x707070;
+    own.muted = 0xA0A0A0;
+    own.critical = 0xB0B0B0;
+    own.series[0] = 0x808080;
+    own.series[1] = 0x909090;
+    themed.accentColor = 0xF2A900;
+    const Palette p = PaletteFor(themed, false);
+    const Palette none = PaletteFor(TinyPdf::PdfTheme(), false);
+    const Palette print = PaletteFor(themed, true);
+    if (std::memcmp(&none, &kDefaultPalette, sizeof(Palette)) != 0 || std::memcmp(&print, &kPrintPalette, sizeof(Palette)) != 0 ||
+        accent.nodeStroke != 0xF2A900 ||
+        accent.accent != 0xF2A900 || accent.clusterStroke != kDefaultPalette.clusterStroke || p.text != 0x101010 ||
+        p.line != 0x202020 || p.nodeFill != 0x303030 || p.clusterFill != 0x404040 || p.nodeStroke != 0x505050 ||
+        p.clusterStroke != 0x505050 || p.noteFill != 0x606060 || p.accent != 0x707070 || p.muted != 0xA0A0A0 ||
+        p.critical != 0xB0B0B0 || p.series[0] != 0x808080 || p.series[1] != 0x909090 || p.series[2] != kDerived) {
+        std::cerr << "Mermaid palette from the theme mismatch" << std::endl;
+        return false;
+    }
+    // Series the palette sets: themselves, from the ninth on tinted towards the node fill; the
+    // others still derived.
+    Palette series = kDefaultPalette;
+    series.series[0] = 0x123456;
+    if (SeriesColour(series, 0) != 0x123456 || SeriesColour(series, 8) != 0x7487A2 || SeriesColour(series, 16) != 0xABB5CC ||
+        SeriesColour(series, 1) != kDerivedDefault[1] || SeriesColour(series, 9) != kDerivedDefault[9]) {
+        std::cerr << "Mermaid set series colours mismatch" << std::endl;
+        return false;
+    }
+    // Text on a fill: the palette's text where it contrasts, else white or black.
+    Palette light = kDefaultPalette;
+    light.text = 0xEEEEEE;
+    if (TextOn(kDefaultPalette, 0xFFFFFF) != 0x333333 || TextOn(kDefaultPalette, 0x000000) != 0xFFFFFF ||
+        TextOn(kDefaultPalette, 0xAA33AA) != 0xFFFFFF || TextOn(kDefaultPalette, 0xAAAA33) != 0x333333 ||
+        TextOn(light, 0xFFFFFF) != 0x000000 || TextOn(light, 0x222222) != 0xEEEEEE) {
+        std::cerr << "Mermaid text colour on fills mismatch" << std::endl;
+        return false;
+    }
+    // Each colour where it is drawn.
+    const std::vector<std::pair<const char*, std::vector<const char*>>> drawn = {
+        { "flowchart TD\n subgraph S [Group]\n A -->|label| B\n end\n",
+          { ">Group</text>", "fill=\"#101010\">A<", "stroke=\"#202020\"", "fill=\"#303030\" stroke=\"#505050\"",
+            "fill=\"#404040\" stroke=\"#505050\"" } },
+        { "sequenceDiagram\n autonumber\n A->>B: x\n Note over A: n\n", { "fill=\"#606060\"", "fill=\"#707070\"" } },
+        { "pie\n \"a\" : 1\n \"b\" : 2\n \"c\" : 3\n", { "fill=\"#808080\"", "fill=\"#909090\"", "fill=\"#707070\"" } },
+    };
+    for (const auto& [source, pieces] : drawn) {
+        std::string svg;
+        if (!DrawWith(source, p, svg)) return false;
+        for (const char* piece : pieces) {
+            if (!Contains(svg, piece)) {
+                std::cerr << "Mermaid themed SVG lacks " << piece << "\n" << svg << std::endl;
+                return false;
+            }
+        }
+    }
+    // In a build: a theme's palette changes the diagram, and the process's cache keeps the two
+    // drawings apart.
+    TinyPdf::PdfOptions themedOptions;
+    themedOptions.theme.palette.surface = 0x123456;
+    const std::string document = "```mermaid\nflowchart LR\n  A[Palette] --> B[Cache]\n```\n";
+    std::string plain, coloured, plainAgain, colouredAgain;
+    ForgetDiagrams();
+    const uint64_t start = Layouts();
+    if (!TinyPdf::BuildPdf(document, TinyPdf::PdfOptions(), plain).Ok() || !TinyPdf::BuildPdf(document, themedOptions, coloured).Ok() ||
+        !TinyPdf::BuildPdf(document, TinyPdf::PdfOptions(), plainAgain).Ok() ||
+        !TinyPdf::BuildPdf(document, themedOptions, colouredAgain).Ok() || Layouts() - start != 2 || plain != plainAgain ||
+        coloured != colouredAgain || plain == coloured) {
+        std::cerr << "Mermaid themed build or cache mismatch" << std::endl;
+        return false;
+    }
+    return true;
+}
+
 // ---- Golden SVG digests (FixedHost): a change of the output shows here. Re-pin them only for a
 // deliberate change of what diagrams look like, and say why.
 
@@ -717,7 +829,7 @@ bool CheckDiagramBlocks() {
     TinyPdf::PdfOptions off;
     off.diagrams = false;
     const std::string flow = "flowchart LR\n  A[Start] --> B[End]\n```\n";
-    const std::string chart = "xychart-beta\n  bar [1, 2]\n```\n";
+    const std::string chart = "quadrantChart\n  quadrant-1 Grow\n```\n";
     std::string golden;
     if (!TinyPdf::BuildPdf("# D\n\n```mermaid\n" + flow + "\n```mermaid\nsequenceDiagram\n  A->>B: hi\n```\n\n"
             "```mermaid\npie\n  \"a\" : 1\n  \"b\" : 2\n```\n", TinyPdf::PdfOptions(), golden).Ok() ||
@@ -776,7 +888,7 @@ bool CheckDiagramBlocks() {
 bool CheckMermaid() {
     return CheckFlowchartSyntax() && CheckRefused(RefusedFlowcharts()) && CheckFlowchartLayout() && CheckSequenceSyntax() &&
            CheckRefused(RefusedSequences()) && CheckSequenceLayout() && CheckPieSyntax() && CheckRefused(RefusedPies()) &&
-           CheckGoldens() && CheckBounds() && CheckDiagramBlocks();
+           CheckPalette() && CheckGoldens() && CheckBounds() && CheckDiagramBlocks();
 }
 
 } // namespace mermaid_tests

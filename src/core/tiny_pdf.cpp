@@ -4848,10 +4848,7 @@ bool ImageRegistry::TakeConvertedSvg(const std::string& key, const RayoMd::File:
 
 bool ImageRegistry::AddDiagram(std::string_view source, int& index) {
     if (!options.diagrams) return false;
-    Internal::Mermaid::Palette palette = options.blackText ? Internal::Mermaid::kPrintPalette : Internal::Mermaid::kDefaultPalette;
-    if (options.theme.accentColor != PdfTheme::kStyleColor && !options.blackText) {
-        palette.nodeStroke = palette.accent = (uint32_t)options.theme.accentColor;
-    }
+    const Internal::Mermaid::Palette palette = Internal::Mermaid::PaletteFor(options.theme, options.blackText);
     const Internal::DiagramKey key{ svgFont != nullptr, svgFont != nullptr ? svgFont->loadId : 0,
         svgBoldFont != nullptr ? svgBoldFont->loadId : 0, &palette, source };
     if (const std::shared_ptr<const Internal::DrawnDiagram> cached = Internal::FindDrawnDiagram(key)) {

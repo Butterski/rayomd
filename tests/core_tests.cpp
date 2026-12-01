@@ -2436,6 +2436,28 @@ bool CheckTheme() {
         std::cerr << "theme faces parsing mismatch: " << facesError << orphan << std::endl;
         return false;
     }
+    // The Rayo palette: --rayo-* keys in any letter case, quoted values too; an unknown one or a
+    // value that is no colour is an error naming its line.
+    TinyPdf::PdfTheme rayo;
+    std::string rayoError;
+    std::string rayoUnknown;
+    std::string rayoColor;
+    if (!TinyPdf::Internal::ParseTheme("--rayo-fg = #101010\n--RAYO-Surface-Alt = \"#abc\"\n--rayo-series-1 = #0B3D91\n"
+            "--rayo-series-8=#F2A900\n--rayo-muted = #777\n--rayo-line = #202020\n--rayo-surface = #303030\n"
+            "--rayo-border = #505050\n--rayo-note = #606060\n--rayo-accent = #707070\n--rayo-critical = #FF0000\n",
+            "", rayo, rayoError) ||
+        rayo.palette.fg != 0x101010 || rayo.palette.surfaceAlt != 0xAABBCC || rayo.palette.series[0] != 0x0B3D91 ||
+        rayo.palette.series[7] != 0xF2A900 || rayo.palette.series[1] != TinyPdf::PdfTheme::kStyleColor ||
+        rayo.palette.muted != 0x777777 || rayo.palette.line != 0x202020 || rayo.palette.surface != 0x303030 ||
+        rayo.palette.border != 0x505050 || rayo.palette.note != 0x606060 || rayo.palette.accent != 0x707070 ||
+        rayo.palette.critical != 0xFF0000 || rayo.accentColor != TinyPdf::PdfTheme::kStyleColor ||
+        TinyPdf::Internal::ParseTheme("--rayo-series-9 = #000000\n", "", bad, rayoUnknown) ||
+        rayoUnknown.find("unknown key") == std::string::npos ||
+        TinyPdf::Internal::ParseTheme("cover = no\n--rayo-fg = black\n", "", bad, rayoColor) ||
+        rayoColor.find("line 2") == std::string::npos) {
+        std::cerr << "theme palette parsing mismatch: " << rayoError << rayoUnknown << rayoColor << std::endl;
+        return false;
+    }
     theme = TinyPdf::PdfTheme();
     theme.headingColor = 0x0B3D91;
     theme.linkColor = 0xCC3399;

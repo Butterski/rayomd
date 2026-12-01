@@ -482,6 +482,13 @@ Paths are relative to the theme file, and theme fonts and logos are local files:
 network (UNC, WebDAV, mapped network drive) and device paths are refused. See
 [Themes](https://github.com/Butterski/rayomd/wiki/Themes).
 
+Diagrams take the theme's Rayo palette, `--rayo-*` keys whose names other Rayo tools share:
+`--rayo-fg` (text), `--rayo-muted` (secondary text), `--rayo-line` (edges and axes),
+`--rayo-surface` and `--rayo-surface-alt` (node and group fills), `--rayo-border`, `--rayo-note`,
+`--rayo-accent`, `--rayo-critical` and `--rayo-series-1` to `--rayo-series-8` (pie slices and
+other series). The palette was inspired by Obsidian's [Pele](https://github.com/obsidianmd/pele),
+which themes Mermaid diagrams with CSS variables.
+
 <details>
 <summary>Example theme file</summary>
 
@@ -499,6 +506,10 @@ footer-left = {author}
 footer-right = {date}
 logo = acme-logo.svg
 cover = yes
+--rayo-surface = #EEF3FB
+--rayo-border = #0B3D91
+--rayo-series-1 = #0B3D91
+--rayo-series-2 = #F2A900
 ```
 
 </details>

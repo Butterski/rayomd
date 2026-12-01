@@ -1755,15 +1755,17 @@ namespace {
 bool SameTheme(const PdfTheme& a, const PdfTheme& b) {
     return a.fontPath == b.fontPath && a.fontBoldPath == b.fontBoldPath && a.fontItalicPath == b.fontItalicPath &&
         a.fontBoldItalicPath == b.fontBoldItalicPath && a.headingColor == b.headingColor && a.linkColor == b.linkColor &&
-        a.accentColor == b.accentColor && a.headerLeft == b.headerLeft && a.headerCenter == b.headerCenter &&
+        a.accentColor == b.accentColor && std::memcmp(&a.palette, &b.palette, sizeof(PdfTheme::Palette)) == 0 &&
+        a.headerLeft == b.headerLeft && a.headerCenter == b.headerCenter &&
         a.headerRight == b.headerRight && a.footerLeft == b.footerLeft && a.footerCenter == b.footerCenter &&
         a.footerRight == b.footerRight && a.logoPath == b.logoPath && a.cover == b.cover;
 }
 
 // Whether two builds take the same options: all of them but `cancel` and `sourceMap`.
 #if defined(__GLIBCXX__) && defined(__x86_64__)
-static_assert(sizeof(PdfOptions) == 584, "a new option: compare it in SameOptions");
-static_assert(sizeof(PdfTheme) == 376, "a new theme field: compare it in SameTheme");
+static_assert(sizeof(PdfOptions) == 648, "a new option: compare it in SameOptions");
+static_assert(sizeof(PdfTheme) == 440, "a new theme field: compare it in SameTheme");
+static_assert(sizeof(PdfTheme::Palette) == 17 * sizeof(int32_t), "a palette without padding: memcmp compares it");
 #endif
 bool SameOptions(const PdfOptions& a, const PdfOptions& b) {
     return a.style == b.style && a.margin.preset == b.margin.preset &&

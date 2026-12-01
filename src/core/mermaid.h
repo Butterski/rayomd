@@ -8,6 +8,7 @@
 // The contract (syntax, limits, what is drawn) is docs/development/native_mermaid.md. Built at
 // -Os: a diagram is laid out once per document.
 
+#include "rayomd/tiny_pdf.h"
 #include "svg.h"
 
 #include <cstdint>
@@ -26,14 +27,37 @@ struct Palette {
     uint32_t clusterFill;     // subgraphs, edge label backgrounds, activations, block labels
     uint32_t clusterStroke;   // subgraphs, block frames
     uint32_t noteFill;        // sequence notes
-    uint32_t accent;          // autonumber marks, the first pie colour
+    uint32_t accent;          // autonumber marks, derived series colours
+    uint32_t muted;           // secondary text: axis ticks, dates, commit ids
+    uint32_t critical;        // critical gantt tasks
+    uint32_t series[8];       // pie slices, plots, sections, branches; kDerived: see SeriesColour
 };
 
+// A series colour the palette leaves to SeriesColour's derivation.
+constexpr uint32_t kDerived = 0xFF000000u;
+
 // Mermaid's default theme, for callers without a theme of their own.
-constexpr Palette kDefaultPalette = { 0x333333, 0x333333, 0xECECFF, 0x9370DB, 0xFFFFDE, 0xAAAA33, 0xFFF5AD, 0x9370DB };
+constexpr Palette kDefaultPalette = { 0x333333, 0x333333, 0xECECFF, 0x9370DB, 0xFFFFDE, 0xAAAA33, 0xFFF5AD, 0x9370DB,
+    0x666666, 0xFF8888, { kDerived, kDerived, kDerived, kDerived, kDerived, kDerived, kDerived, kDerived } };
 // PdfOptions::blackText: black text and lines on light grey fills; the accent is mid grey, as
 // autonumber marks show their numbers on it in the node fill and pie slices black labels.
-constexpr Palette kPrintPalette = { 0x000000, 0x000000, 0xEEEEEE, 0x000000, 0xF7F7F7, 0xAAAAAA, 0xE0E0E0, 0x777777 };
+constexpr Palette kPrintPalette = { 0x000000, 0x000000, 0xEEEEEE, 0x000000, 0xF7F7F7, 0xAAAAAA, 0xE0E0E0, 0x777777,
+    0x555555, 0x999999, { kDerived, kDerived, kDerived, kDerived, kDerived, kDerived, kDerived, kDerived } };
+
+// The palette a build draws its diagrams in: kDefaultPalette, a theme's accent-color in the node
+// borders and the accent, then the theme's --rayo-* colours (PdfTheme::palette); with blackText,
+// kPrintPalette alone.
+Palette PaletteFor(const PdfTheme& theme, bool blackText);
+
+// The colour of series `index` (pie slices, plots, sections, branches): series[index % 8] where
+// the palette sets it, from the ninth on tinted towards nodeFill; else derived from accent and
+// clusterStroke, their channels rotated and tinted, as pie slices always were.
+uint32_t SeriesColour(const Palette& palette, size_t index);
+
+// The colour of text on `fill`: the palette's text colour where its luminance is at least as far
+// from the fill's as the opposite extreme's, else that extreme (white for a dark text colour,
+// black for a light one).
+uint32_t TextOn(const Palette& palette, uint32_t fill);
 
 // A Mermaid source (the fence's content) as an SVG document that Internal::ConvertSvg draws:
 // sizes in px user units, text measured with host.TextWidth (the converter's own measure),

@@ -23,7 +23,9 @@ bool ParsePageSize(std::string_view value, PdfPageSize& size);
 // "#RRGGBB" or "#RGB", as 0xRRGGBB.
 bool ParseColor(std::string_view value, int32_t& rgb);
 // A theme file: "key = value" lines (a value may be in double quotes), blank lines, and lines
-// starting with '#' or ';'. Keys: font, logo, heading-color, link-color, accent-color,
+// starting with '#' or ';'. Keys: font, logo, heading-color, link-color, accent-color, the Rayo
+// palette (--rayo-fg, --rayo-muted, --rayo-line, --rayo-surface, --rayo-surface-alt,
+// --rayo-border, --rayo-note, --rayo-accent, --rayo-critical, --rayo-series-1 to -8),
 // header-left, header-center, header-right, footer-left, footer-center, footer-right, cover
 // (yes or no). Relative font and logo paths are taken in `directory`, the theme file's folder
 // (UTF-8; empty for the current one). False, with `error` naming the line, for an unknown key or

@@ -48,6 +48,21 @@ bool InPageRange(double side) {
     return side >= kMinPageSide && side <= kMaxPageSide;
 }
 
+// The colour of the Rayo palette a theme key names ("--rayo-fg", ..., "--rayo-series-8"), else
+// nullptr.
+int32_t* PaletteColor(PdfTheme::Palette& palette, std::string_view key) {
+    constexpr std::string_view kPrefix = "--rayo-";
+    if (key.substr(0, kPrefix.size()) != kPrefix) return nullptr;
+    const std::string_view name = key.substr(kPrefix.size());
+    if (name.size() == 8 && name.substr(0, 7) == "series-" && name[7] >= '1' && name[7] <= '8') {
+        return &palette.series[name[7] - '1'];
+    }
+    return name == "fg" ? &palette.fg : name == "muted" ? &palette.muted : name == "line" ? &palette.line
+        : name == "surface" ? &palette.surface : name == "surface-alt" ? &palette.surfaceAlt
+        : name == "border" ? &palette.border : name == "note" ? &palette.note : name == "accent" ? &palette.accent
+        : name == "critical" ? &palette.critical : nullptr;
+}
+
 } // namespace
 
 bool ParsePdfStyle(std::string_view value, PdfStyle& style) {
@@ -237,7 +252,7 @@ bool ParseTheme(std::string_view text, std::string_view directory, PdfTheme& the
         std::string_view value = trim(line.substr(equals + 1));
         if (value.size() >= 2 && value.front() == '"' && value.back() == '"') value = value.substr(1, value.size() - 2);
         int32_t* color = key == "heading-color" ? &theme.headingColor : key == "link-color" ? &theme.linkColor
-            : key == "accent-color" ? &theme.accentColor : nullptr;
+            : key == "accent-color" ? &theme.accentColor : PaletteColor(theme.palette, key);
         std::string* field = key == "header-left" ? &theme.headerLeft : key == "header-center" ? &theme.headerCenter
             : key == "header-right" ? &theme.headerRight : key == "footer-left" ? &theme.footerLeft
             : key == "footer-center" ? &theme.footerCenter : key == "footer-right" ? &theme.footerRight : nullptr;

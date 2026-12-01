@@ -3077,13 +3077,19 @@ uint32_t Mix(uint32_t a, uint32_t b, double t) {
     return out;
 }
 
-// The colour of slice `index`: accent and clusterStroke in turn, their channels rotated
+constexpr double kTints[] = { 0.0, 0.45, 0.7 };
+
+// The derived colour of series `index`: accent and clusterStroke in turn, their channels rotated
 // (r, g, b to g, b, r), then mixed towards nodeFill.
-uint32_t SliceColour(const Palette& palette, size_t index) {
+uint32_t DerivedColour(const Palette& palette, size_t index) {
     uint32_t base = index % 2 == 0 ? palette.accent : palette.clusterStroke;
     for (size_t turn = 0; turn < (index / 2) % 3; turn++) base = ((base << 8) | (base >> 16)) & 0xFFFFFFu;
-    static const double kTints[] = { 0.0, 0.45, 0.7 };
     return Mix(base, palette.nodeFill, kTints[(index / 6) % 3]);
+}
+
+// The luminance of 0xRRGGBB, 0 to 1, weighed as print_colors.cpp weighs it.
+double Luminance(uint32_t rgb) {
+    return (0.299 * ((rgb >> 16) & 255u) + 0.587 * ((rgb >> 8) & 255u) + 0.114 * (rgb & 255u)) / 255.0;
 }
 
 struct Slice {
@@ -3207,7 +3213,7 @@ bool DrawPie(Canvas& canvas, Cursor cursor, double& width, double& height) {
     for (size_t index = 0; index < slices.size(); index++) {
         const double fraction = slices[index].amount / total;
         if (fraction <= 0.0) continue;
-        const uint32_t colour = SliceColour(pal, index);
+        const uint32_t colour = SeriesColour(pal, index);
         if (fraction >= 1.0 - 1e-12) {
             out += "<circle";
             NumAttr(out, "cx", cx);
@@ -3264,7 +3270,7 @@ bool DrawPie(Canvas& canvas, Cursor cursor, double& width, double& height) {
     for (size_t index = 0; index < slices.size(); index++) {
         const double rowHeight = std::max(22.0, slices[index].legend.height + 4.0);
         Rect(out, legendX, rowTop + 4.0, 14.0, 14.0);
-        PaintAttr(out, "fill", SliceColour(pal, index));
+        PaintAttr(out, "fill", SeriesColour(pal, index));
         PaintAttr(out, "stroke", pal.line);
         out += " stroke-width=\"0.5\"/>\n";
         LabelLines(canvas, slices[index].legend, legendX + 20.0, rowTop + (22.0 - LineHeight(kFontSize)) / 2.0, kStart, pal.text);
@@ -3311,6 +3317,41 @@ bool Header(Cursor& cursor, std::string_view& keyword) {
 }
 
 } // namespace
+
+Palette PaletteFor(const PdfTheme& theme, bool blackText) {
+    if (blackText) return kPrintPalette;
+    Palette palette = kDefaultPalette;
+    const auto set = [](int32_t rgb, uint32_t& to) {
+        if (rgb >= 0) to = static_cast<uint32_t>(rgb) & 0xFFFFFFu;
+    };
+    set(theme.accentColor, palette.nodeStroke);
+    set(theme.accentColor, palette.accent);
+    const PdfTheme::Palette& own = theme.palette;
+    set(own.fg, palette.text);
+    set(own.muted, palette.muted);
+    set(own.line, palette.line);
+    set(own.surface, palette.nodeFill);
+    set(own.surfaceAlt, palette.clusterFill);
+    set(own.border, palette.nodeStroke);
+    set(own.border, palette.clusterStroke);
+    set(own.note, palette.noteFill);
+    set(own.accent, palette.accent);
+    set(own.critical, palette.critical);
+    for (size_t k = 0; k < 8; k++) set(own.series[k], palette.series[k]);
+    return palette;
+}
+
+uint32_t SeriesColour(const Palette& palette, size_t index) {
+    const uint32_t own = palette.series[index % 8];
+    if (own == kDerived) return DerivedColour(palette, index);
+    return Mix(own, palette.nodeFill, kTints[(index / 8) % 3]);
+}
+
+uint32_t TextOn(const Palette& palette, uint32_t fill) {
+    const double back = Luminance(fill), text = Luminance(palette.text);
+    const uint32_t extreme = text < 0.5 ? 0xFFFFFFu : 0x000000u;
+    return Abs(back - text) >= Abs(back - Luminance(extreme)) ? palette.text : extreme;
+}
 
 bool ToSvg(std::string_view source, SvgHost& host, const Palette& palette, std::string& svg, Geometry* geometry) {
     svg.clear();
