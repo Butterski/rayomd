@@ -1,0 +1,13 @@
+packet-beta
+    title A sensor frame
+    %% every form the reader takes
+    accTitle: Frame
+    accDescr: The bits of one reading
+    0-7: "Sync"
+    8 - 11: 'Type'
+    12: "A"
+    13: "B"
+    +2: "Spare" %% two bits
+    16-47: "Reading, across a row's end"
+    + 16: "Checksum"
+    64-64: ""

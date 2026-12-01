@@ -3476,6 +3476,8 @@ bool DrawPie(Canvas& canvas, Cursor cursor, double& width, double& height) {
 #include "mermaid_timeline.inc"
 #include "mermaid_quadrant.inc"
 #include "mermaid_journey.inc"
+#include "mermaid_kanban.inc"
+#include "mermaid_packet.inc"
 
 // ---------------------------------------------------------------------------------------------
 // The diagram types
@@ -3572,6 +3574,8 @@ bool ToSvg(std::string_view source, SvgHost& host, const Palette& palette, std::
     else if (keyword == "timeline") drawn = DrawTimeline(canvas, cursor, width, height);
     else if (keyword == "quadrantChart") drawn = DrawQuadrant(canvas, cursor, width, height);
     else if (keyword == "journey") drawn = DrawJourney(canvas, cursor, width, height);
+    else if (keyword == "kanban") drawn = DrawKanban(canvas, cursor, width, height);
+    else if (keyword == "packet-beta" || keyword == "packet") drawn = DrawPacket(canvas, cursor, width, height);
     else if (keyword == "mindmap") drawn = DrawMindmap(canvas, cursor, width, height);
     else if (keyword == "gitGraph") drawn = DrawGitGraph(canvas, cursor, width, height);
     // Too large for a content stream's numbers: drawn smaller, the same picture, unless that

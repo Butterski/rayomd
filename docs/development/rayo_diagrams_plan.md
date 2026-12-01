@@ -237,6 +237,10 @@ and its section in `native_mermaid.md`; the flowchart, sequence and pie goldens 
   `mermaid_journey.inc`) and class names in bold, as Mermaid draws them: `mermaid.o` 155,684 ->
   169,110 bytes. The quadrant chart's y-axis texts are turned by `matrix(0 -1 1 0 e f)`, as
   `rotate()` would make the converter load libm.
+- Then kanban boards and packet diagrams (`mermaid_kanban.inc`, `mermaid_packet.inc`): `mermaid.o`
+  177,161 bytes. The four types and the bold names cost the stripped binaries 20,480 bytes (Linux
+  1,403,840, static 2,310,192); warm instructions without diagrams unchanged (within 0.01 %),
+  every one of the 11,700 SVGs identical but the class diagrams' 525 (`font-weight`).
 - Open: edges into a namespace or a composite state can kink at its border (the flowchart's
   ports).
 

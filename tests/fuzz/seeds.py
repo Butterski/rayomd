@@ -1120,6 +1120,49 @@ xychart-beta
     section Week
       Monday: 6: Me
 """,
+    "kanban-all.mmd": """kanban
+    %% every form the reader takes
+    accTitle: Chores
+    accDescr: What is left to do in the garden
+    todo[To do]
+      [Rake the leaves]
+      fence[Paint the fence]@{ assigned: 'Ola', priority: 'Very High' }
+      shed[Fix the shed door]@{ ticket: G-7, assigned: "Piotr, Ola", priority: High }
+    Doing
+      seeds[Sow the seeds]@{ ticket: G-9, priority: 'Low', label: "Sow carrots and beans" }
+    [Done]
+      grass@{ priority: Very Low, assigned: O'Neill, }
+""",
+    "kanban-plain.mmd": """kanban
+  Empty column
+  Another[With one card]
+    card
+""",
+    "refused-kanban.mmd": """kanban
+  todo[To do]
+    weeds[Weed the beds]@{ priority: 'Urgent' }
+""",
+    "packet-all.mmd": """packet-beta
+    title A sensor frame
+    %% every form the reader takes
+    accTitle: Frame
+    accDescr: The bits of one reading
+    0-7: "Sync"
+    8 - 11: 'Type'
+    12: "A"
+    13: "B"
+    +2: "Spare" %% two bits
+    16-47: "Reading, across a row's end"
+    + 16: "Checksum"
+    64-64: ""
+""",
+    "packet-plain.mmd": """packet
++8: "Only field"
+""",
+    "refused-packet.mmd": """packet
+0-7: "Head"
+9-15: "After a gap"
+""",
 }
 
 

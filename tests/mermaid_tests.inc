@@ -220,7 +220,7 @@ std::vector<std::pair<const char*, std::string>> RefusedFlowcharts() {
         { "a header alone", "flowchart TD\n" },
         { "C4", "C4Context\n title System\n Person(a, \"A\")\n" },
         { "requirement diagram", "requirementDiagram\n requirement r {\n id: 1\n }\n" },
-        { "kanban", "kanban\n todo\n  t1[Task]\n" },
+        { "block diagram", "block-beta\n columns 2\n a b\n" },
         { "sankey", "sankey-beta\n a,b,1\n" },
         { "unknown direction", "flowchart XY\n A --> B\n" },
         { "flowchart-elk", "flowchart-elk TD\n A --> B\n" },
@@ -905,6 +905,8 @@ bool CheckDiagramBlocks() {
 #include "mermaid_timeline_tests.inc"
 #include "mermaid_quadrant_tests.inc"
 #include "mermaid_journey_tests.inc"
+#include "mermaid_kanban_tests.inc"
+#include "mermaid_packet_tests.inc"
 #include "mermaid_mindmap_tests.inc"
 #include "mermaid_git_tests.inc"
 
@@ -912,8 +914,8 @@ bool CheckMermaid() {
     return CheckFlowchartSyntax() && CheckRefused(RefusedFlowcharts()) && CheckFlowchartLayout() && CheckSequenceSyntax() &&
            CheckRefused(RefusedSequences()) && CheckSequenceLayout() && CheckPieSyntax() && CheckRefused(RefusedPies()) &&
            CheckPalette() && CheckGoldens() && CheckBounds() && CheckDiagramBlocks() && CheckStates() && CheckClasses() &&
-           CheckErs() && CheckXyCharts() && CheckGantts() && CheckTimelines() && CheckQuadrants() && CheckJourneys() && CheckMindmaps() &&
-           CheckGitGraphs();
+           CheckErs() && CheckXyCharts() && CheckGantts() && CheckTimelines() && CheckQuadrants() && CheckJourneys() && CheckKanbans() &&
+           CheckPackets() && CheckMindmaps() && CheckGitGraphs();
 }
 
 } // namespace mermaid_tests

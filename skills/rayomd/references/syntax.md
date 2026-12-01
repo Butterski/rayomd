@@ -114,8 +114,8 @@ Any other name, or none, prints the block in one colour.
 
 A ```` ```mermaid ```` block whose first statement is `flowchart`/`graph`, `sequenceDiagram`,
 `pie`, `stateDiagram-v2`, `classDiagram`, `erDiagram`, `xychart-beta`, `gantt`, `timeline`,
-`quadrantChart`, `journey`, `mindmap` or `gitGraph` is drawn as a vector diagram in the document's
-font.
+`quadrantChart`, `journey`, `kanban`, `packet-beta`, `mindmap` or `gitGraph` is drawn as a vector
+diagram in the document's font.
 
 - Flowcharts: directions `TB`/`TD`, `BT`, `LR`, `RL`; shapes `[ ]` `( )` `([ ])` `[[ ]]` `[( )]`
   `(( ))` `{ }` `{{ }}` `[/ /]` `[\ \]` `[/ \]` `[\ /]`; quoted labels `id["text"]`; links
@@ -147,6 +147,10 @@ font.
   right) to `quadrant-4` (bottom right) texts, points `Name: [0.3, 0.7]` (0 to 1) with
   `radius: 8, color: #f80, stroke-color: #333, stroke-width: 2px`, `classDef c …` and `Name:::c`.
 - User journeys: `title`, `section`, tasks `Task: 4: Ana, Ben` (a score of 1 to 5, the actors).
+- Kanban boards: columns `todo[To do]` and, indented under them, cards `id[Text]` with
+  `@{ ticket: T-1, assigned: 'Ana', priority: 'High' }` (`Very High`, `High`, `Low`, `Very Low`).
+- Packet diagrams: `packet-beta` (or `packet`), `title`, fields `0-15: "Source Port"`,
+  `16: "Flag"`, `+8: "Next 8 bits"`, each from where the last one ended, 32 bits a row.
 - Mind maps: the tree by indentation; shapes `[ ]` `( )` `(( ))` `)) ((` `) (` `{{ }}`.
 - Git graphs: `commit` (`id:`, `tag:`, `type: HIGHLIGHT`), `branch name` (`order:`),
   `checkout`/`switch`, `merge`, `cherry-pick id:`; `gitGraph LR:`, `TB:` or `BT:`.
@@ -167,7 +171,7 @@ the vault, `--vault=DIR`), `^block ids` left out, `#tags` left out with `--hide-
 | A formula over the limits (16 KB, nesting 24, 64 rows × 24 columns) or too wide for the page at 50 % size | Its TeX source, as code. Over-wide display formulas are not broken into lines: split them with `aligned`. |
 | `\mathsf`, `\mathtt`, `\mathfrak` | The roman face. |
 | Math with `--pdfua` | The TeX source as text. |
-| Other Mermaid types: `sankey-beta`, `C4Context`, `block-beta`, `requirementDiagram`, `kanban`, `flowchart-elk`, … | The source as a code block. So does a drawn type with a statement outside the subset (`@{ }` shapes, `id>text]`, `(((…)))`, `create`/`destroy`/`box` in sequence diagrams, concurrent states `--`, lollipop interfaces `()--`, word cardinalities in ER diagrams, gantt `until`) or over the limits (1,000 nodes, 2,000 edges, 64 participants, 1,000 gantt tasks). |
+| Other Mermaid types: `sankey-beta`, `C4Context`, `block-beta`, `requirementDiagram`, `architecture-beta`, `flowchart-elk`, … | The source as a code block. So does a drawn type with a statement outside the subset (`@{ }` shapes, `id>text]`, `(((…)))`, `create`/`destroy`/`box` in sequence diagrams, concurrent states `--`, lollipop interfaces `()--`, word cardinalities in ER diagrams, gantt `until`) or over the limits (1,000 nodes, 2,000 edges, 64 participants, 1,000 gantt tasks). |
 | An SVG that needs scripts or HTML (an SVG exported from Mermaid) | Its alt text. Use a ```` ```mermaid ```` block instead. |
 | SVG radial gradients and patterns; markers, filters and masks | Approximated; not drawn. |
 | Code in a language not in the table | One colour. |

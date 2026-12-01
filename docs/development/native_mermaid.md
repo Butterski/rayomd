@@ -2,10 +2,10 @@
 
 RayoMD draws a defined **subset of Mermaid** natively: flowcharts, sequence diagrams, pie charts,
 state, class and entity relationship diagrams, XY charts, gantt charts, timelines, quadrant charts,
-user journeys, mind maps and git graphs, laid out by RayoMD and written as an SVG document that its
-own SVG converter (`src/core/svg.cpp`) turns into a form XObject. It is not Mermaid: there is no
-browser, no JavaScript, no theme engine and no new dependency, and the pictures follow Mermaid's
-default proportions without copying its pixels.
+user journeys, kanban boards, packet diagrams, mind maps and git graphs, laid out by RayoMD and
+written as an SVG document that its own SVG converter (`src/core/svg.cpp`) turns into a form
+XObject. It is not Mermaid: there is no browser, no JavaScript, no theme engine and no new
+dependency, and the pictures follow Mermaid's default proportions without copying its pixels.
 
 This file is the engineering contract for the feature. Keep it accurate when the reader, the
 layout or the drawing change.
@@ -89,8 +89,9 @@ bool ToSvg(std::string_view source, SvgHost& host, const Palette& palette, std::
   its title and configuration are not drawn.
 - The first statement names the type: `flowchart` or `graph`, `sequenceDiagram`, `pie`,
   `stateDiagram-v2` or `stateDiagram`, `classDiagram`, `erDiagram`, `xychart-beta` or `xychart`,
-  `gantt`, `timeline`, `mindmap`, `gitGraph`. Every other type (`quadrantChart`, `journey`,
-  `sankey-beta`, `flowchart-elk`, `classDiagram-v2`, ...) is refused.
+  `gantt`, `timeline`, `quadrantChart`, `journey`, `kanban`, `packet-beta` or `packet`, `mindmap`,
+  `gitGraph`. Every other type (`sankey-beta`, `block-beta`, `requirementDiagram`,
+  `flowchart-elk`, `classDiagram-v2`, ...) is refused.
 - Labels: runs of white space become one space; `<br>`, `<br/>` and `<br />` (any case) break
   lines; other HTML and Markdown in labels is shown as written. Quoted labels (`"..."`) may hold
   the brackets and characters that would end an unquoted one; neither may span lines.
@@ -556,6 +557,60 @@ Colours: sections in the series colours in order, their tasks tinted halfway tow
 (text `TextOn` the fill), actors in the series colours after the sections', faces `noteFill`
 outlined in `muted`, the line `line`.
 
+## Kanban boards
+
+Header: `kanban`, alone on its line. A column or a card a line.
+
+| Form | Meaning |
+|---|---|
+| `id[Title]` `[Title]` `Title` | A column, on a line indented no more than the first column. |
+| `id[Text]` `[Text]` `Text` | A card of the column before it, on a line indented more than the first column. |
+| `Text@{ ticket: MC-1, assigned: 'Ana', priority: 'High' }` | A card's ticket and the one it is assigned to, under its text; its priority (`Very High`, `High`, `Low`, `Very Low`), a bar on its left edge; `label` in place of its text. Values as written (up to the next comma) or in single or double quotes (up to the closing one), as YAML's flow mappings read them. |
+| `accTitle: ...` `accDescr: ...` `%% ...` | Read past. |
+
+- Ids are read past: a card shows its text, and ids need not be unique, as in Mermaid.
+- Refused: an empty text, a bracket or brace in a text, an id with a character ids cannot have,
+  metadata on a column or over several lines, a key other than the four or one given twice, a
+  priority other than the four, an empty value, an unclosed quote or text after one, a board
+  without columns, any other statement.
+
+**Layout.** Columns 200 px wide side by side, 10 px apart and as tall as the tallest: the title
+(14 px, wrapped at 180 px) at the top, the cards under it in order, 180 px wide and 10 px apart,
+their text (14 px) wrapped at 164 px. A card's ticket and the one it is assigned to (12 px) share
+a line under the text, left and right, unless they would come within 12 px of each other; then
+the ticket goes over the other, each wrapped. A long word stays whole, as in every wrapped label.
+
+Colours: columns in the series colours tinted 75 % towards white, bordered in the colour; cards
+`nodeFill` tinted 70 % towards white, bordered `nodeStroke`, their text `TextOn` that fill, ticket
+and assignee `muted`; priority bars `critical` (Very High), `critical` tinted 45 % (High), `accent`
+tinted 35 % (Low), `muted` tinted 50 % (Very Low). Tickets are no links: Mermaid's `ticketBaseUrl`
+is configuration, which RayoMD does not read.
+
+## Packet diagrams
+
+Header: `packet-beta` or `packet`, alone on its line. A field a line.
+
+| Form | Meaning |
+|---|---|
+| `title Text` | The title, under the rows, where Mermaid draws it. |
+| `0-15: "Name"` `16: "Name"` | A field of the bits from the first to the last, or of one bit. |
+| `+8: "Name"` | A field of the next 8 bits. |
+| `accTitle: ...` `accDescr: ...` `%% ...` | Read past; a `%%` comment also after a field. |
+
+- Names in double or single quotes, possibly empty; blanks allowed around the numbers, `-`, `+`
+  and `:`. Each field starts where the one before ends (the first at bit 0), as Mermaid requires.
+- Refused: a gap or an overlap, a range that ends before it starts, `+0`, a name without quotes
+  or with text after it, a bit number of ten digits, a bit past 8,191, a diagram of nothing but a
+  title, any other statement.
+
+**Layout.** Rows of 32 bits, 32 px a bit and 32 px tall, 15 px apart; a field across a row's end
+goes on at the start of the next. Each field's name (12 px) is centred in it, the numbers of its
+first and last bit (10 px) over its corners, one number over a field of one bit. Names are not
+wrapped or shrunk: one wider than its field passes its borders, as in Mermaid.
+
+Colours: fields `nodeFill` bordered `nodeStroke`, names `TextOn` that fill, bit numbers `muted`,
+the title `text`.
+
 ## Limits
 
 One diagram: 128 KiB of source, labels of 2,048 bytes and 32 lines; flowcharts of 1,000 nodes,
@@ -569,8 +624,9 @@ diagrams of 1,000 entities, 2,000 relationships, 4,000 attributes and 8,000 clas
 a `class` statement names, for each entity it names); XY charts of 16 series,
 1,000 categories and 10,000 values; gantt charts of 1,000 tasks and 1,000 excluded dates (as
 written); timelines of 256 periods and 2,000 events; quadrant charts of 1,000 points and 256
-classes; user journeys of 1,000 tasks and 64 actors; mind maps of 1,000 nodes; git graphs of
-2,000 commits and 64 branches; 768 KiB of text drawn (a label repeats on every link `&` makes)
+classes; user journeys of 1,000 tasks and 64 actors; kanban boards of 64 columns and 1,000 cards;
+packet diagrams of 1,000 fields and 8,192 bits; mind maps of 1,000 nodes; git graphs of 2,000
+commits and 64 branches; 768 KiB of text drawn (a label repeats on every link `&` makes)
 and 4 MiB of SVG.
 Past any limit the diagram is refused and shown as code. A 200-node flowchart with 299 edges
 lays out in about 3 ms (2.8 ms at `-Os`, and 1.5 ms more for `ConvertSvg`; 186 KB of SVG).
@@ -589,6 +645,7 @@ These keep the SVG within the converter's limits: 1 MiB of text, 64 KiB a text e
 | `src/core/mermaid_axis.inc` | What charts share: chart numbers, nice ticks, wrapped labels, the calendar, time ticks and their labels. |
 | `src/core/mermaid_xychart.inc` `mermaid_gantt.inc` `mermaid_timeline.inc` | XY charts, gantt charts, timelines, included after `mermaid_axis.inc`. |
 | `src/core/mermaid_quadrant.inc` `mermaid_journey.inc` | Quadrant charts and user journeys, included after `mermaid_axis.inc`, whose numbers, wrapped labels and groups they use. |
+| `src/core/mermaid_kanban.inc` `mermaid_packet.inc` | Kanban boards and packet diagrams; the board wraps its labels with `mermaid_axis.inc`'s `WrapLabel`. |
 | `src/core/mermaid_mindmap.inc` | Mind maps. |
 | `src/core/mermaid_git.inc` | Git graphs; included after `mermaid_mindmap.inc`, whose `kKappa` it uses. |
 | `src/core/svg.{h,cpp}` | Converts the SVG into a form (`ConvertSvg`). |
@@ -598,6 +655,7 @@ These keep the SVG within the converter's limits: 1 MiB of text, 64 KiB a text e
 | `tests/mermaid_er_tests.inc` | The same for ER diagrams. |
 | `tests/mermaid_xychart_tests.inc` `mermaid_gantt_tests.inc` `mermaid_timeline_tests.inc` | The same for each chart type. |
 | `tests/mermaid_quadrant_tests.inc` `mermaid_journey_tests.inc` | The same for quadrant charts and user journeys. |
+| `tests/mermaid_kanban_tests.inc` `mermaid_packet_tests.inc` | The same for kanban boards and packet diagrams. |
 | `tests/mermaid_mindmap_tests.inc` | The same for mind maps. |
 | `tests/mermaid_git_tests.inc` | The same for git graphs. |
 | `tests/fuzz/` | The `mermaid` target: a fixed-width host, then `ConvertSvg` on what it drew. |

@@ -593,19 +593,20 @@ Important image/link details:
 
 - `src/core/mermaid.h`, `src/core/mermaid.cpp` and `src/core/mermaid_*.inc`
   Mermaid diagrams (flowcharts with subgraphs and styles, sequence diagrams, pie charts, state,
-  class and ER diagrams, XY and gantt charts, timelines, quadrant charts, user journeys, mind maps,
-  git graphs; contract: `docs/development/native_mermaid.md`): read, laid out (a layered layout per
-  subgraph level with fixed sweep counts, which state, class and ER diagrams share; lanes, rows,
-  axes, a calendar of integer days, tidy trees) and written as an SVG that `ConvertSvg` draws
-  without libm, labels measured with the converter's own `SvgHost::TextWidth`. Each type after the
-  first three is a file `mermaid.cpp` includes into its translation unit (`mermaid_state.inc`, ...;
-  what charts share in `mermaid_axis.inc`), its checks in `tests/mermaid_<type>_tests.inc`. Built
-  at `-Os`; an unsupported, malformed or over-limit diagram makes `Mermaid::ToSvg` return false, and
-  the caller draws the code block. Every colour comes from the `Palette` (`SeriesColour`, `TextOn`,
-  tints of its colours), so a theme's Rayo palette and `--black-text`'s greys reach every type; no
-  clock (a gantt chart never draws today), no random ids. Pie arcs are Béziers from the module's
-  own sine, turned text a `matrix(0 -1 1 0 e f)` (a `rotate()` makes the converter load libm); keep
-  transcendental calls out.
+  class and ER diagrams, XY and gantt charts, timelines, quadrant charts, user journeys, kanban
+  boards, packet diagrams, mind maps, git graphs; contract: `docs/development/native_mermaid.md`):
+  read, laid out (a layered layout per subgraph level with fixed sweep counts, which state, class
+  and ER diagrams share; lanes, rows, axes, a calendar of integer days, tidy trees) and written as
+  an SVG that `ConvertSvg` draws without libm, labels measured with the converter's own
+  `SvgHost::TextWidth`. Each type after the first three is a file `mermaid.cpp` includes into its
+  translation unit (`mermaid_state.inc`, ...; what charts share in `mermaid_axis.inc`), its checks
+  in `tests/mermaid_<type>_tests.inc`. Built at `-Os`; an unsupported, malformed or over-limit
+  diagram makes `Mermaid::ToSvg` return false, and the caller draws the code block. Every colour
+  comes from the `Palette` (`SeriesColour`, `TextOn`, tints of its colours), so a theme's Rayo
+  palette and `--black-text`'s greys reach every type; no clock (a gantt chart never draws today),
+  no random ids. Pie arcs are Béziers from the module's own sine, turned text a
+  `matrix(0 -1 1 0 e f)` (a `rotate()` makes the converter load libm); keep transcendental calls
+  out.
 
 - `src/core/diagram_cache.h` and `src/core/diagram_cache.cpp`
   The process's drawn forms for `ImageRegistry`: diagrams (`AddDiagram`) and SVG files and URLs
