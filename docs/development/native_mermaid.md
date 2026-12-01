@@ -1,10 +1,10 @@
 # Native Mermaid diagrams
 
-RayoMD draws a defined **subset of Mermaid** natively: flowcharts, sequence diagrams, pie charts
-and state diagrams, laid out by RayoMD and written as an SVG document that its own SVG converter
-(`src/core/svg.cpp`) turns into a form XObject. It is not Mermaid: there is no browser, no
-JavaScript, no theme engine and no new dependency, and the pictures follow Mermaid's default
-proportions without copying its pixels.
+RayoMD draws a defined **subset of Mermaid** natively: flowcharts, sequence diagrams, pie charts,
+state diagrams and class diagrams, laid out by RayoMD and written as an SVG document that its own
+SVG converter (`src/core/svg.cpp`) turns into a form XObject. It is not Mermaid: there is no
+browser, no JavaScript, no theme engine and no new dependency, and the pictures follow Mermaid's
+default proportions without copying its pixels.
 
 This file is the engineering contract for the feature. Keep it accurate when the reader, the
 layout or the drawing change.
@@ -83,8 +83,8 @@ bool ToSvg(std::string_view source, SvgHost& host, const Palette& palette, std::
   also before the header. A front matter block (`---` ... `---`) at the very start is read past;
   its title and configuration are not drawn.
 - The first statement names the type: `flowchart` or `graph`, `sequenceDiagram`, `pie`,
-  `stateDiagram-v2` or `stateDiagram`. Every other type (`classDiagram`, `erDiagram`, `gantt`,
-  `xychart-beta`, `mindmap`, `timeline`, `flowchart-elk`, ...) is refused.
+  `stateDiagram-v2` or `stateDiagram`, `classDiagram`. Every other type (`erDiagram`, `gantt`,
+  `xychart-beta`, `mindmap`, `timeline`, `flowchart-elk`, `classDiagram-v2`, ...) is refused.
 - Labels: runs of white space become one space; `<br>`, `<br/>` and `<br />` (any case) break
   lines; other HTML and Markdown in labels is shown as written. Quoted labels (`"..."`) may hold
   the brackets and characters that would end an unquoted one; neither may span lines.
@@ -227,6 +227,44 @@ across and 6 down. Colours: states in `nodeFill`/`nodeStroke`, composites in
 `clusterFill`/`clusterStroke` with their name over a rule at the top, start, end, forks and joins
 in `line`, notes in `noteFill`/`clusterStroke`.
 
+## Class diagrams
+
+Header: `classDiagram`. Statements end at a line feed or `;`. Class names: letters, digits, `_`,
+bytes past ASCII, `-` between them.
+
+| Form | Meaning |
+|---|---|
+| `class A` `class A {` members `}` `class A {}` | A class; a body holds a member or `<<annotation>>` a line. |
+| `A : member` | A member. With `(` it is a method, else an attribute; members are drawn as written, left-aligned. A trailing `$` (at the end, or right after the parameters) makes it static, drawn underlined; `*` abstract, left out of the text. |
+| `class A~T~` `List~int~ ids` `List~List~int~~` | Generics, drawn `A<T>`; a leading `~` is the package visibility. |
+| `class A["label"]` | The label drawn instead of the name. |
+| `<<interface>> A` `class A <<interface>>` | Annotations, in guillemets over the name. |
+| `A <\|-- B` `A *-- B` `A o-- B` `A <-- B` `A -- B` `A <.. B` `A <\|.. B` `A .. B` | Inheritance, composition, aggregation, association, link; dotted: dependency, realization, dotted link. Each mark may stand at either end (`B --\|> A`, `B --* A`, ...) or both (`A <\|--\|> B`). |
+| `A "1" --> "*" B` | Cardinalities beside the ends. |
+| `A --> B : text` | A label on the middle of the line. |
+| `namespace N {` class statements `}` | A subgraph of its classes; written again, the same one. |
+| `note "text"` `note for A "text"` | A note; one for a class joined to it by a dashed line. `\n` and `<br>` break its lines. |
+| `direction TB` (and `BT`, `LR`, `RL`) | The diagram's direction. |
+| `style A props` `classDef name props` `cssClass "A,B" name` `class A:::name` `A:::name` | Styles, as in flowcharts; notes take none. |
+| `click ...` `link ...` `callback ...` `accTitle: ...` `accDescr ...` `%% ...` | Read past. |
+
+- Refused: lollipop interfaces (`()--`, `--()`), backtick names, `:::` in a relation, a bare
+  name, an unclosed body, generic or label, text after a body's `{`, a namespace inside another
+  or holding anything but class statements, a note without a quoted text, `cssClass` naming an
+  unknown class, an annotation without a class, an empty member, and any other statement.
+
+**Layout.** The flowchart's layered layout, relations as its edges going from the class written
+first, namespaces as its subgraphs. Cardinalities sit beside the line past the end's mark, on the
+side towards the class's middle, else the other, moved along the line until they clear the class,
+the marks and lines that end there and the cardinalities placed before (at a class with more
+than 64 ends each takes its first place); the space between the layers grows to hold them.
+
+Proportions: classes 10 px of padding across, the name 8 px from the box's top and the first
+rule, members 6 px inside their compartment, an empty compartment 12 px; marks 18 px along the
+line and 14 px across (arrows as flowchart arrowheads); relation lines 1.5 px, dotted `4 3`.
+Colours: classes in `nodeFill`/`nodeStroke`, namespaces in `clusterFill`/`clusterStroke`, notes
+in `noteFill`/`clusterStroke`, lines and marks in `line`.
+
 ## Limits
 
 One diagram: 128 KiB of source, labels of 2,048 bytes and 32 lines; flowcharts of 1,000 nodes,
@@ -234,8 +272,9 @@ One diagram: 128 KiB of source, labels of 2,048 bytes and 32 lines; flowcharts o
 20,000 nodes of all levels' layered graphs (items, ports and bends); sequence diagrams of 64
 participants, 2,000 statements and frames nested 16 deep; pies of 64 slices; state diagrams of
 1,000 states (start, end, fork, join and choice nodes and composites included), 256 composites
-nested 12 deep, 2,000 transitions and 1,000 notes; 768 KiB of text drawn (a label repeats on
-every link `&` makes) and 4 MiB of SVG.
+nested 12 deep, 2,000 transitions and 1,000 notes; class diagrams of 1,000 classes and notes,
+256 namespaces, 2,000 relations (note links included) and 4,000 members and annotations; 768 KiB
+of text drawn (a label repeats on every link `&` makes) and 4 MiB of SVG.
 Past any limit the diagram is refused and shown as code. A 200-node flowchart with 299 edges
 lays out in about 3 ms (2.8 ms at `-Os`, and 1.5 ms more for `ConvertSvg`; 186 KB of SVG).
 
@@ -248,9 +287,11 @@ These keep the SVG within the converter's limits: 1 MiB of text, 64 KiB a text e
 |---|---|
 | `src/core/mermaid.{h,cpp}` | Reading, layout and SVG writing: the shared helpers, the layered layout (`FlowLayout`), flowcharts, sequence diagrams and pie charts. Built at `-Os`. |
 | `src/core/mermaid_state.inc` | State diagrams, included by `mermaid.cpp`. |
+| `src/core/mermaid_class.inc` | Class diagrams and the relation drawing ER diagrams share, included after it. |
 | `src/core/svg.{h,cpp}` | Converts the SVG into a form (`ConvertSvg`). |
 | `tests/mermaid_tests.inc` | Syntax, refusals, layout invariants, golden SVG digests, conversion and limits; core check 125. |
 | `tests/mermaid_state_tests.inc` | The same for state diagrams, included by `mermaid_tests.inc`. |
+| `tests/mermaid_class_tests.inc` | The same for class diagrams. |
 | `tests/fuzz/` | The `mermaid` target: a fixed-width host, then `ConvertSvg` on what it drew. |
 
 ## Verifying a change
