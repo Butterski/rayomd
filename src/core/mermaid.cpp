@@ -3284,6 +3284,7 @@ bool DrawPie(Canvas& canvas, Cursor cursor, double& width, double& height) {
 
 #include "mermaid_axis.inc"
 #include "mermaid_xychart.inc"
+#include "mermaid_gantt.inc"
 
 // ---------------------------------------------------------------------------------------------
 // The diagram types
@@ -3373,6 +3374,7 @@ bool ToSvg(std::string_view source, SvgHost& host, const Palette& palette, std::
     else if (keyword == "sequenceDiagram") drawn = DrawSequence(canvas, cursor, width, height);
     else if (keyword == "pie") drawn = DrawPie(canvas, cursor, width, height);
     else if (keyword == "xychart-beta" || keyword == "xychart") drawn = DrawXyChart(canvas, cursor, width, height);
+    else if (keyword == "gantt") drawn = DrawGantt(canvas, cursor, width, height);
     // Too large for a content stream's numbers: drawn smaller, the same picture, unless that
     // leaves less than a pixel across.
     const double scale = drawn && width > 0.0 && height > 0.0 && width <= 1e9 && height <= 1e9 ? std::min(1.0, std::min(kMaxExtent / width, kMaxExtent / height)) : 0.0;

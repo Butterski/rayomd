@@ -160,3 +160,143 @@ std::string_view ChartTitle(Cursor c) {
     if (text.size() >= 2 && text.front() == '"' && text.back() == '"') text = text.substr(1, text.size() - 2);
     return text;
 }
+
+// ---- Time: milliseconds from 1970-01-01 00:00 by the proleptic Gregorian calendar, years 1 to
+// 9999, no time zone and never the clock.
+
+constexpr long long kDayMs = 86400000;
+
+long long FloorDiv(long long a, long long b) { return a / b - (a % b < 0 ? 1 : 0); }
+
+// The days from 1970-01-01 to a date (Howard Hinnant's days_from_civil).
+constexpr long long DaysFromCivil(long long y, int m, int d) {
+    y -= m <= 2 ? 1 : 0;
+    const long long era = (y >= 0 ? y : y - 399) / 400, yoe = y - era * 400;
+    const long long doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1;
+    return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+}
+
+constexpr long long kFirstTime = DaysFromCivil(1, 1, 1) * kDayMs;
+constexpr long long kEndTime = DaysFromCivil(10000, 1, 1) * kDayMs;   // just past 9999
+
+struct Civil {
+    int y, m, d;
+};
+
+// The date of a day from 1970-01-01 (Howard Hinnant's civil_from_days).
+Civil CivilFromDays(long long z) {
+    z += 719468;
+    const long long era = (z >= 0 ? z : z - 146096) / 146097, doe = z - era * 146097;
+    const long long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const long long doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
+    const int m = static_cast<int>(mp < 10 ? mp + 3 : mp - 9);
+    return { static_cast<int>(yoe + era * 400 + (m <= 2 ? 1 : 0)), m, static_cast<int>(doy - (153 * mp + 2) / 5 + 1) };
+}
+
+int DaysInMonth(int y, int m) {
+    if (m == 2) return y % 4 == 0 && (y % 100 != 0 || y % 400 == 0) ? 29 : 28;
+    return 30 + ((m + (m > 7 ? 1 : 0)) & 1);
+}
+
+// 0 for Sunday to 6 for Saturday; 1970-01-01 was a Thursday.
+int Weekday(long long day) { return static_cast<int>((day % 7 + 11) % 7); }
+
+// `t` moved by whole months, the day of the month kept where the month has it, else its last
+// (as dayjs adds months); false out of the years 1 to 9999.
+bool AddMonths(long long& t, long long months) {
+    const long long day = FloorDiv(t, kDayMs);
+    const Civil c = CivilFromDays(day);
+    const long long month = c.y * 12LL + c.m - 1 + months;
+    if (month < 12 || month >= 120000) return false;
+    const int y = static_cast<int>(month / 12), m = static_cast<int>(month % 12) + 1;
+    t += (DaysFromCivil(y, m, std::min(c.d, DaysInMonth(y, m))) - day) * kDayMs;
+    return true;
+}
+
+// Steps of a time axis: a count of a unit, its ticks where d3's time intervals put them.
+enum TimeUnit : uint8_t { kMillisecond, kSecond, kMinute, kHour, kDay, kWeek, kMonth, kYear };
+
+struct TimeStep {
+    TimeUnit unit;
+    int count;
+};
+
+// A unit's length; months and years on average, for estimates.
+constexpr long long kUnitMs[] = { 1, 1000, 60000, 3600000, kDayMs, 7 * kDayMs, 2629746000, 31556952000 };
+
+// The ladder of steps an axis chooses from, finest first, as d3's.
+constexpr TimeStep kTimeSteps[] = {
+    { kMillisecond, 1 }, { kMillisecond, 2 }, { kMillisecond, 5 }, { kMillisecond, 10 }, { kMillisecond, 20 },
+    { kMillisecond, 50 }, { kMillisecond, 100 }, { kMillisecond, 200 }, { kMillisecond, 500 }, { kSecond, 1 },
+    { kSecond, 5 }, { kSecond, 15 }, { kSecond, 30 }, { kMinute, 1 }, { kMinute, 5 }, { kMinute, 15 }, { kMinute, 30 },
+    { kHour, 1 }, { kHour, 3 }, { kHour, 6 }, { kHour, 12 }, { kDay, 1 }, { kDay, 2 }, { kWeek, 1 }, { kMonth, 1 },
+    { kMonth, 3 }, { kYear, 1 }, { kYear, 2 }, { kYear, 5 }, { kYear, 10 }, { kYear, 20 }, { kYear, 50 },
+    { kYear, 100 }, { kYear, 200 }, { kYear, 500 }, { kYear, 1000 }, { kYear, 2000 }, { kYear, 5000 },
+};
+
+// The ticks of a step from lo to hi: the multiples of its count in its unit's field (the
+// milliseconds since 1970, the seconds of the minute, ..., the hours of the day, the days of the
+// month from 1, the months of the year from January, the years), weeks from the `weekday` (0 for
+// Sunday) on or before 1970-01-01. The units up to hours need a count that divides the next
+// unit's. False past `limit` ticks, which an estimate rules out before any is made.
+bool TimeTicks(long long lo, long long hi, TimeStep step, int weekday, size_t limit, std::vector<long long>& ticks) {
+    ticks.clear();
+    const long long count = step.count, length = kUnitMs[step.unit] * count;
+    if ((hi - lo) / length > static_cast<long long>(limit)) return false;
+    const long long firstDay = -FloorDiv(-lo, kDayMs);
+    if (step.unit <= kHour) {
+        for (long long t = -FloorDiv(-lo, length) * length; t <= hi; t += length) ticks.push_back(t);
+    } else if (step.unit == kWeek) {
+        const long long base = -((4 - weekday + 7) % 7), days = 7 * count;
+        long long day = firstDay + ((base - firstDay) % days + days) % days;
+        for (; day * kDayMs <= hi; day += days) ticks.push_back(day * kDayMs);
+    } else if (step.unit == kDay) {
+        for (long long day = firstDay; day * kDayMs <= hi; day++) {
+            if ((CivilFromDays(day).d - 1) % count == 0) ticks.push_back(day * kDayMs);
+        }
+    } else {
+        const Civil c = CivilFromDays(FloorDiv(lo, kDayMs));
+        for (long long month = c.y * 12LL + c.m - 1;; month += step.unit == kYear ? 12 - month % 12 : 1) {
+            const long long t = DaysFromCivil(month / 12, static_cast<int>(month % 12) + 1, 1) * kDayMs;
+            if (t > hi) break;
+            if (t >= lo && (step.unit == kMonth ? month % 12 % count : month % 12 + month / 12 % count) == 0) ticks.push_back(t);
+        }
+    }
+    return ticks.size() <= limit;
+}
+
+// Whether an axisFormat holds only what TimeText writes: %Y %m %d %e %b %H %M %S %% and text.
+bool IsTimeFormat(std::string_view format) {
+    for (size_t at = 0; at < format.size(); at++) {
+        if (format[at] == '%' && (++at == format.size() || std::strchr("YmdebHMS%", format[at]) == nullptr)) return false;
+    }
+    return format.size() <= 64;
+}
+
+// A time as d3 formats it with an axisFormat that IsTimeFormat accepts.
+std::string TimeText(std::string_view format, long long t) {
+    static const char kMonths[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    const long long day = FloorDiv(t, kDayMs), ms = t - day * kDayMs;
+    const Civil c = CivilFromDays(day);
+    std::string out;
+    for (size_t at = 0; at < format.size(); at++) {
+        if (format[at] != '%') {
+            out += format[at];
+            continue;
+        }
+        const char code = format[++at];
+        long long value = code == 'Y' ? c.y : code == 'm' ? c.m : code == 'H' ? ms / 3600000 : code == 'M' ? ms / 60000 % 60
+                        : code == 'S' ? ms / 1000 % 60 : c.d;
+        if (code == '%') {
+            out += '%';
+        } else if (code == 'b') {
+            out.append(kMonths + 3 * (c.m - 1), 3);
+        } else {
+            char digits[4];
+            for (int k = code == 'Y' ? 3 : 1; k >= 0; k--, value /= 10) digits[k] = static_cast<char>('0' + value % 10);
+            if (code == 'e' && digits[0] == '0') digits[0] = ' ';
+            out.append(digits, code == 'Y' ? 4 : 2);
+        }
+    }
+    return out;
+}

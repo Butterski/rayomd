@@ -1,0 +1,19 @@
+gantt
+    title Office move
+    dateFormat YYYY-MM-DD
+    axisFormat %d %b
+    excludes weekends, 2025-04-18
+    weekend saturday
+    inclusiveEndDates
+    todayMarker off
+    %% the plan
+    accTitle: Move
+    section Prepare
+    Find a place        :done, find, 2025-04-01, 1.5w
+    Sign the lease      :active, crit, sign, after find, 2d
+    section Move
+    Pack                :pack, after sign, 36h
+    Carry boxes         :crit, after pack sign, 2025-04-25
+    Keys handed over    :milestone, keys, 2025-04-28, 0d
+    Unpack              :3d
+    click keys href "https://example.com"

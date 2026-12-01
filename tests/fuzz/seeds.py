@@ -800,6 +800,39 @@ xychart-beta
     line [3, 1, 4, 1, 5, 9, 2, 6, 5]
     bar spread [-.25, 0, 1.75, 2, 2.5, 0.125, 3, 3, 3]
 """,
+    "gantt-plan.mmd": """gantt
+    title Office move
+    dateFormat YYYY-MM-DD
+    axisFormat %d %b
+    excludes weekends, 2025-04-18
+    weekend saturday
+    inclusiveEndDates
+    todayMarker off
+    %% the plan
+    accTitle: Move
+    section Prepare
+    Find a place        :done, find, 2025-04-01, 1.5w
+    Sign the lease      :active, crit, sign, after find, 2d
+    section Move
+    Pack                :pack, after sign, 36h
+    Carry boxes         :crit, after pack sign, 2025-04-25
+    Keys handed over    :milestone, keys, 2025-04-28, 0d
+    Unpack              :3d
+    click keys href "https://example.com"
+""",
+    "gantt-times.mmd": """gantt
+    dateFormat D.M.YY HH:mm:ss
+    axisFormat %e %b %H:%M:%S
+    tickInterval 30minute
+    weekday monday
+    section Night shift
+    Warm up     :w, 2.1.25 22:00:00, 45m
+    Run         :r, after w, 90m
+    Cool down   :after r, 1500s
+    section Later
+    Report      :2.1.25 23:30:00, 1h
+    Review      :500ms
+""",
     "refused-class.mmd": """classDiagram
     class Widget
 """,
@@ -811,6 +844,11 @@ xychart-beta
     x-axis [one, two, three]
     bar [1, 2]
     line [4, "x", 6
+""",
+    "refused-gantt.mmd": """gantt
+    dateFormat YYYY-MM-DD
+    First  :a, after b, 2d
+    Second :b, after a, 1d
 """,
 }
 
