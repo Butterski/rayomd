@@ -54,7 +54,6 @@ struct GitGraph {
     std::vector<GitBranch> branches;
     std::vector<GitCommit> commits;
     std::vector<std::string> tagText;
-    std::vector<Label> tags;
     std::unordered_map<std::string_view, int> ids;
     int current = 0;
 };
@@ -240,7 +239,7 @@ private:
 
     // A commit on the current branch after its head, with the tags read last.
     bool Add(std::string_view id, GitSymbol symbol, int other, bool merge) {
-        const int index = static_cast<int>(g_.commits.size());
+        int index = static_cast<int>(g_.commits.size());   // not const: the ids' emplace<string_view&, int&>, as the readers'
         if (g_.commits.size() >= kMaxGitCommits || (!id.empty() && !g_.ids.emplace(id, index).second)) return false;
         GitBranch& branch = g_.branches[static_cast<size_t>(g_.current)];
         GitCommit commit;
@@ -304,9 +303,9 @@ bool DrawGitGraph(Canvas& canvas, Cursor cursor, double& width, double& height) 
         names[branch.lane] = across(w, h);
         nameEnd = std::max(nameEnd, along(w, h));
     }
-    g.tags.resize(g.tagText.size());
+    std::vector<Label> tags(g.tagText.size());
     for (size_t k = 0; k < g.tagText.size(); k++) {
-        if (!SetLabel(g.tagText[k], kEdgeFontSize, host, g.tags[k])) return false;
+        if (!SetLabel(g.tagText[k], kEdgeFontSize, host, tags[k])) return false;
     }
     auto laneOf = [&](int commit) { return g.branches[static_cast<size_t>(g.commits[static_cast<size_t>(commit)].branch)].lane; };
     // Routes: a parent on another lane is left across, then the commit's lane followed (the
@@ -355,7 +354,7 @@ bool DrawGitGraph(Canvas& canvas, Cursor cursor, double& width, double& height) 
         };
         if (!c.idLabel.text.empty()) add(c.idSide, c.idLabel.width + 4.0, c.idLabel.height + 4.0);
         for (size_t k = 0; k < c.tagCount; k++) {
-            const Label& tag = g.tags[c.firstTag + k];
+            const Label& tag = tags[c.firstTag + k];
             add(c.tagSide, tag.width + 8.0 + (tag.height + 4.0) / 2.0, tag.height + 4.0);
         }
         if (c.sideAcross[0] > 0.0) before[lane] = std::max(before[lane], r + kGitLabelGap + c.sideAcross[0]);
@@ -547,7 +546,7 @@ bool DrawGitGraph(Canvas& canvas, Cursor cursor, double& width, double& height) 
             if (canvas.geometry) canvas.geometry->clusters.push_back({ centre.x - w / 2.0, centre.y - h / 2.0, w, h, -1 });
         }
         for (size_t k = 0; k < c.tagCount; k++) {
-            const Label& tag = g.tags[c.firstTag + k];
+            const Label& tag = tags[c.firstTag + k];
             const double h = tag.height + 4.0, w = tag.width + 8.0 + h / 2.0;
             const Point centre = place(c.tagSide, w, h);
             const double x0 = centre.x - w / 2.0, y0 = centre.y - h / 2.0;

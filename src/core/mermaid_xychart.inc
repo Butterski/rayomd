@@ -137,7 +137,8 @@ bool DrawXyChart(Canvas& canvas, Cursor cursor, double& width, double& height) {
         numbers.reserve(slots);
         for (size_t k = 1; k <= slots; k++) {
             numbers.push_back(TickText(NumberTicks(), static_cast<long long>(k)));
-            xAxis.categories.push_back(numbers.back());
+            const std::string_view number = numbers.back();
+            xAxis.categories.push_back(number);
         }
     }
     double lo = 1e300, hi = -1e300;
@@ -196,15 +197,15 @@ bool DrawXyChart(Canvas& canvas, Cursor cursor, double& width, double& height) {
         double at;
         uint32_t rgb;
     };
-    std::vector<Mark> categoryMarks, valueMarks;
-    for (size_t k = 0; k < categoryLabels.size(); k++) categoryMarks.push_back({ &categoryLabels[k], slotAt(k), pal.text });
+    std::vector<Mark> categoryMarks(categoryLabels.size() + xLabels.size()), valueMarks(yLabels.size());
+    for (size_t k = 0; k < categoryLabels.size(); k++) categoryMarks[k] = { &categoryLabels[k], slotAt(k), pal.text };
     for (size_t k = 0; k < xLabels.size(); k++) {
         const double v = xTicks.At(xTicks.first + static_cast<long long>(k));
-        categoryMarks.push_back({ &xLabels[k], pad + (v - xAxis.lo) / (xAxis.hi - xAxis.lo) * (span - 2.0 * pad), pal.muted });
+        categoryMarks[categoryLabels.size() + k] = { &xLabels[k], pad + (v - xAxis.lo) / (xAxis.hi - xAxis.lo) * (span - 2.0 * pad), pal.muted };
     }
     for (size_t k = 0; k < yLabels.size(); k++) {
         const double at = valueAt(yTicks.At(yTicks.first + static_cast<long long>(k)));
-        valueMarks.push_back({ &yLabels[k], across ? at : depth - at, pal.muted });
+        valueMarks[k] = { &yLabels[k], across ? at : depth - at, pal.muted };
     }
     const std::vector<Mark>& left = across ? categoryMarks : valueMarks;
     const std::vector<Mark>& bottom = across ? valueMarks : categoryMarks;
@@ -272,12 +273,12 @@ bool DrawXyChart(Canvas& canvas, Cursor cursor, double& width, double& height) {
             for (size_t i = 0; i < s.values.size(); i++) {
                 const double from = slotAt(i) - kXyGroup * slot / 2.0 + static_cast<double>(bar) * barWidth;
                 const double v = valueAt(s.values[i]), low = std::min(v, base), size = Abs(v - base);
-                const Geometry::Box box = across ? Geometry::Box{ px + low, py + from, size, barWidth, Geometry::kRect }
-                                                 : Geometry::Box{ px + from, py + depth - low - size, barWidth, size, Geometry::kRect };
+                Geometry::Box box = across ? Geometry::Box{ px + low, py + from, size, barWidth, Geometry::kRect }
+                                           : Geometry::Box{ px + from, py + depth - low - size, barWidth, size, Geometry::kRect };
                 Rect(out, box.x, box.y, box.width, box.height);
                 PaintAttr(out, "fill", colour);
                 out += "/>\n";
-                if (canvas.geometry) canvas.geometry->nodes.push_back(box);
+                if (canvas.geometry) canvas.geometry->nodes.push_back(std::move(box));
             }
             bar++;
             continue;

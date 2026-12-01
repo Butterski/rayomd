@@ -105,7 +105,7 @@ bool AxisTicks(SvgHost& host, double& lo, double& hi, double length, bool across
         lo = from;
         hi = to;
         ticks = NiceTicks(lo, hi, count, round);
-        labels.assign(static_cast<size_t>(ticks.last - ticks.first + 1), Label());
+        std::vector<Label>(static_cast<size_t>(ticks.last - ticks.first + 1)).swap(labels);
         double widest = 0.0;
         for (long long k = ticks.first; k <= ticks.last; k++) {
             Label& label = labels[static_cast<size_t>(k - ticks.first)];
@@ -243,16 +243,13 @@ bool TimeTicks(long long lo, long long hi, TimeStep step, int weekday, size_t li
     ticks.clear();
     const long long count = step.count, length = kUnitMs[step.unit] * count;
     if ((hi - lo) / length > static_cast<long long>(limit)) return false;
-    const long long firstDay = -FloorDiv(-lo, kDayMs);
-    if (step.unit <= kHour) {
-        for (long long t = -FloorDiv(-lo, length) * length; t <= hi; t += length) ticks.push_back(t);
-    } else if (step.unit == kWeek) {
-        const long long base = -((4 - weekday + 7) % 7), days = 7 * count;
-        long long day = firstDay + ((base - firstDay) % days + days) % days;
-        for (; day * kDayMs <= hi; day += days) ticks.push_back(day * kDayMs);
+    if (step.unit <= kHour || step.unit == kWeek) {
+        const long long origin = step.unit == kWeek ? -((4 - weekday + 7) % 7) * kDayMs : 0;
+        for (long long t = origin - FloorDiv(origin - lo, length) * length; t <= hi; t += length) ticks.push_back(t);
     } else if (step.unit == kDay) {
-        for (long long day = firstDay; day * kDayMs <= hi; day++) {
-            if ((CivilFromDays(day).d - 1) % count == 0) ticks.push_back(day * kDayMs);
+        const long long firstDay = -FloorDiv(-lo, kDayMs);
+        for (long long day = firstDay, t = firstDay * kDayMs; t <= hi; day++, t += kDayMs) {
+            if ((CivilFromDays(day).d - 1) % count == 0) ticks.push_back(t);
         }
     } else {
         const Civil c = CivilFromDays(FloorDiv(lo, kDayMs));

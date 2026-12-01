@@ -220,7 +220,8 @@ bool DrawGantt(Canvas& canvas, Cursor cursor, double& width, double& height) {
             std::vector<std::string_view> items;
             for (size_t at = 0; at <= data.size();) {
                 const size_t comma = std::min(data.find(',', at), data.size());
-                items.push_back(Trim(data.substr(at, comma - at)));
+                const std::string_view item = Trim(data.substr(at, comma - at));
+                items.push_back(item);
                 at = comma + 1;
             }
             size_t first = 0;
@@ -262,17 +263,24 @@ bool DrawGantt(Canvas& canvas, Cursor cursor, double& width, double& height) {
                 calendar.weekdays |= 1u << day;
             } else if ((ParseDate("YYYY-MM-DD", token, t) || ParseDate(calendar.dateFormat, token, t)) &&
                        calendar.excluded.size() < kMaxGanttExcludes) {
-                calendar.excluded.push_back(FloorDiv(t, kDayMs));
+                t = FloorDiv(t, kDayMs);
+                calendar.excluded.push_back(t);
             } else {
                 return false;
             }
         }
     }
     std::vector<long long>& excluded = calendar.excluded;
-    std::sort(excluded.begin(), excluded.end());
-    excluded.erase(std::unique(excluded.begin(), excluded.end()), excluded.end());
-    excluded.erase(std::remove_if(excluded.begin(), excluded.end(), [&](long long day) { return calendar.weekdays >> Weekday(day) & 1u; }),
-                   excluded.end());
+    std::make_heap(excluded.begin(), excluded.end());
+    std::sort_heap(excluded.begin(), excluded.end());
+    // Each date once, those on the excluded weekdays left out.
+    size_t kept = 0;
+    for (size_t k = 0; k < excluded.size(); k++) {
+        const long long day = excluded[k];
+        if ((k > 0 && day == excluded[k - 1]) || (calendar.weekdays >> Weekday(day) & 1u)) continue;
+        excluded[kept++] = day;
+    }
+    while (excluded.size() > kept) excluded.pop_back();
     if (calendar.weekdays == 0x7Fu) return false;
     const bool excludes = calendar.weekdays != 0 || !excluded.empty();
     // The finest unit the axisFormat shows, and whether it shows the day: a dateFormat without
@@ -294,8 +302,9 @@ bool DrawGantt(Canvas& canvas, Cursor cursor, double& width, double& height) {
     // has each after them (Kahn's), a cycle refused.
     const size_t n = tasks.size();
     std::unordered_map<std::string_view, int> ids;
-    for (size_t k = 0; k < n; k++) {
-        if (!tasks[k].id.empty()) ids[tasks[k].id] = static_cast<int>(k);
+    for (size_t k = n; k-- > 0;) {   // an id names its last task: the first one met walking back
+        int index = static_cast<int>(k);
+        if (!tasks[k].id.empty()) ids.emplace(tasks[k].id, index);
     }
     std::vector<int> offsets(n + 1, 0), pending(n), order;
     for (size_t k = 0; k < n; k++) {
@@ -374,7 +383,7 @@ bool DrawGantt(Canvas& canvas, Cursor cursor, double& width, double& height) {
     std::vector<Label> tickLabels;
     const auto place = [&](TimeStep step, int weekday) {
         if (!TimeTicks(lo, hi, step, weekday, static_cast<size_t>(kGanttAxis / 8.0), ticks)) return false;
-        tickLabels.assign(ticks.size(), Label());
+        std::vector<Label>(ticks.size()).swap(tickLabels);
         for (size_t k = 0; k < ticks.size(); k++) {
             if (!SetLabel(TimeText(axisFormat, ticks[k]), kAxisFontSize, host, tickLabels[k]) ||
                 (k > 0 && timeAt(ticks[k]) - timeAt(ticks[k - 1]) < (tickLabels[k].width + tickLabels[k - 1].width) / 2.0 + 8.0)) {
@@ -523,7 +532,7 @@ bool DrawGantt(Canvas& canvas, Cursor cursor, double& width, double& height) {
         out += "/>\n";
         LabelLines(canvas, task.label, at.x, cy - task.label.height / 2.0, at.anchor, at.inside ? TextOn(pal, fill) : pal.text, {},
                    at.inside ? static_cast<int>(k) : -1);
-        if (canvas.geometry) canvas.geometry->nodes.push_back(box);
+        if (canvas.geometry) canvas.geometry->nodes.push_back(std::move(box));
     }
     return true;
 }

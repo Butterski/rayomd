@@ -1266,6 +1266,30 @@ Point Border(int shape, double x, double y, double w, double h, Point toward) {
     return { c.x + best * dx, c.y + best * dy };
 }
 
+// Orders `items` by their key, keys equal in their order: runs of 8 by insertion, then merged in
+// pairs through `buffer`. What std::stable_sort gives (as fast), without its instantiations.
+void StableSortByKey(std::vector<std::pair<double, int>>& items, std::vector<std::pair<double, int>>& buffer) {
+    const size_t n = items.size(), run = 8;
+    for (size_t k = 1; k < n; k++) {
+        const std::pair<double, int> item = items[k];
+        size_t at = k;
+        for (; at % run != 0 && item.first < items[at - 1].first; at--) items[at] = items[at - 1];
+        items[at] = item;
+    }
+    if (n <= run) return;
+    buffer.resize(n);
+    for (size_t width = run; width < n; width *= 2) {
+        for (size_t lo = 0; lo < n; lo += 2 * width) {
+            const size_t mid = std::min(lo + width, n), hi = std::min(lo + 2 * width, n);
+            size_t a = lo, b = mid, out = lo;
+            while (a < mid && b < hi) buffer[out++] = items[b].first < items[a].first ? items[b++] : items[a++];
+            while (a < mid) buffer[out++] = items[a++];
+            while (b < hi) buffer[out++] = items[b++];
+        }
+        items.swap(buffer);
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Flowcharts: layout
 //
@@ -1795,7 +1819,7 @@ bool FlowLayout::Level(int level) {
     }
     std::vector<std::vector<int>> best = layers_;
     long long fewest = Crossings();
-    std::vector<std::pair<double, int>> keyed;
+    std::vector<std::pair<double, int>> keyed, buffer;
     for (int sweep = 0; sweep < kOrderSweeps && fewest > 0; sweep++) {
         if (host_.Cancelled()) return false;
         const bool downward = sweep % 2 == 0;
@@ -1814,8 +1838,7 @@ bool FlowLayout::Level(int level) {
                 }
                 keyed.emplace_back(n > 0 ? sum / n : nodes_[static_cast<size_t>(x)].index, x);
             }
-            std::stable_sort(keyed.begin(), keyed.end(),
-                             [](const std::pair<double, int>& p, const std::pair<double, int>& q) { return p.first < q.first; });
+            StableSortByKey(keyed, buffer);
             for (size_t k = 0; k < keyed.size(); k++) {
                 row[k] = keyed[k].second;
                 nodes_[static_cast<size_t>(keyed[k].second)].index = static_cast<int>(k);
@@ -1951,7 +1974,10 @@ bool FlowLayout::Level(int level) {
         std::vector<Point>& points = piece.points;
         points.clear();
         const bool forward = nodes_[static_cast<size_t>(endA[k])].layer < nodes_[static_cast<size_t>(endB[k])].layer;
-        for (int at = chainStart[k]; at < chainStart[k + 1]; at++) points.push_back(place(nodes_[static_cast<size_t>(chain[static_cast<size_t>(at)])]));
+        for (int at = chainStart[k]; at < chainStart[k + 1]; at++) {
+            const Point p = place(nodes_[static_cast<size_t>(chain[static_cast<size_t>(at)])]);
+            points.push_back(p);
+        }
         if (!forward) std::reverse(points.begin(), points.end());
         if (labelNode[k] >= 0) piece.labelAt = place(nodes_[static_cast<size_t>(labelNode[k])]);
         // This level's own port: from the border, straight to the port's node.
@@ -2517,7 +2543,7 @@ private:
             item.kind = kSeqFrame;
             item.frame = kRectFrame;
             item.color = rest;
-            frames_.push_back(kRectFrame);
+            frames_.push_back(item.frame);
             return frames_.size() <= kMaxFrameDepth && Add(std::move(item));
         }
         if (word == "else" || word == "and" || word == "option") {
@@ -2745,7 +2771,7 @@ bool DrawSequence(Canvas& canvas, Cursor cursor, double& width, double& height) 
     const double numberRadius = 9.0;
 
     // Lanes: the space between neighbours is the widest need of what lies between them, needs
-    // taken by span, the narrowest first.
+    // taken by span, the narrowest first, those of one span in source order (at most 63 passes).
     const size_t lanes = s.participants.size();
     std::vector<double> gaps(lanes > 1 ? lanes - 1 : 0, 0.0);
     for (size_t k = 0; k + 1 < lanes; k++) gaps[k] = s.participants[k].width / 2.0 + kLaneGap + s.participants[k + 1].width / 2.0;
@@ -2777,11 +2803,13 @@ bool DrawSequence(Canvas& canvas, Cursor cursor, double& width, double& height) 
             }
         }
     }
-    std::stable_sort(needs.begin(), needs.end(), [](const Need& p, const Need& q) { return p.hi - p.lo < q.hi - q.lo; });
-    for (const Need& item : needs) {
-        double span = 0.0;
-        for (size_t k = item.lo; k < item.hi; k++) span += gaps[k];
-        if (span < item.width) gaps[item.hi - 1] += item.width - span;
+    for (size_t reach = 1; reach < lanes; reach++) {
+        for (const Need& item : needs) {
+            if (item.hi - item.lo != reach) continue;
+            double span = 0.0;
+            for (size_t k = item.lo; k < item.hi; k++) span += gaps[k];
+            if (span < item.width) gaps[item.hi - 1] += item.width - span;
+        }
     }
     double x = 0.0;
     for (size_t k = 0; k < lanes; k++) {

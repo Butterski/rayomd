@@ -154,7 +154,7 @@ private:
     bool Name(int& vertex) {
         const char* start = c_.at;
         while (!c_.Done() && (IsIdChar(*c_.at) || (*c_.at == '-' && c_.at > start && IsIdChar(c_.Peek(1))))) c_.at++;
-        const std::string_view id(start, static_cast<size_t>(c_.at - start));
+        std::string_view id(start, static_cast<size_t>(c_.at - start));
         if (id.empty()) return false;
         std::string_view generic;
         if (c_.Peek() == '~' && IsIdChar(c_.Peek(1))) {
@@ -294,7 +294,7 @@ private:
     bool Namespace() {
         const char* start = c_.at;
         while (!c_.Done() && (IsIdChar(*c_.at) || *c_.at == '.')) c_.at++;
-        const std::string_view name(start, static_cast<size_t>(c_.at - start));
+        std::string_view name(start, static_cast<size_t>(c_.at - start));
         c_.SkipBlanks();
         if (name.empty() || c_.Peek() != '{') return false;
         c_.at++;
@@ -548,13 +548,13 @@ public:
     // The room of a mark (or of the line's end without one) at end `owner` of a node, and of the
     // line's next 36 px.
     void Mark(int vertex, int owner, Point end, double ux, double uy, double mark) {
-        std::vector<Near>& near = near_[static_cast<size_t>(vertex)];
+        std::vector<Geometry::Box>& near = near_[static_cast<size_t>(vertex)];
         if (++ends_[static_cast<size_t>(vertex)] > kCrowdedEnds) return;
         const double reach = std::max(mark, 4.0), half = std::max(kMarkHalfWidth, reach / 2.0);
         const double cx = end.x - ux * reach / 2.0, cy = end.y - uy * reach / 2.0;
-        near.push_back({ { cx - half, cy - half, 2.0 * half, 2.0 * half, 0 }, owner });
+        near.push_back({ cx - half, cy - half, 2.0 * half, 2.0 * half, owner });
         for (double at = reach + 6.0; at <= reach + 36.0; at += 6.0) {
-            near.push_back({ { end.x - ux * at - 3.0, end.y - uy * at - 3.0, 6.0, 6.0, 0 }, owner });
+            near.push_back({ end.x - ux * at - 3.0, end.y - uy * at - 3.0, 6.0, 6.0, owner });
         }
     }
 
@@ -579,7 +579,7 @@ public:
                 clear = ends_[static_cast<size_t>(vertex)] > kCrowdedEnds || Clear(box, node, owner, near_[static_cast<size_t>(vertex)]);
             }
         }
-        near_[static_cast<size_t>(vertex)].push_back({ box, -1 });
+        near_[static_cast<size_t>(vertex)].push_back({ box.x, box.y, w, h, -1 });
         CentredLabel(canvas, label, box.x + w / 2.0, box.y + h / 2.0, canvas.palette.text);
     }
 
@@ -590,25 +590,20 @@ public:
     }
 
 private:
-    struct Near {
-        Geometry::Box box;
-        int owner;   // the end whose mark it is, -1 for a label
-    };
-
     static bool Overlap(const Geometry::Box& a, double x, double y, double w, double h) {
         return a.x < x + w && x < a.x + a.width && a.y < y + h && y < a.y + a.height;
     }
 
-    static bool Clear(const Geometry::Box& box, const Vertex& node, int owner, const std::vector<Near>& near) {
+    static bool Clear(const Geometry::Box& box, const Vertex& node, int owner, const std::vector<Geometry::Box>& near) {
         if (Overlap(box, node.ax, node.ay, node.width, node.height)) return false;
-        for (const Near& other : near) {
-            if (other.owner != owner && Overlap(box, other.box.x, other.box.y, other.box.width, other.box.height)) return false;
+        for (const Geometry::Box& other : near) {
+            if (other.shape != owner && Overlap(box, other.x, other.y, other.width, other.height)) return false;
         }
         return true;
     }
 
-    std::vector<std::vector<Near>> near_;   // by node
-    std::vector<size_t> ends_;              // by node
+    std::vector<std::vector<Geometry::Box>> near_;   // by node: the rooms of marks (their end in `shape`) and labels (-1)
+    std::vector<size_t> ends_;                       // by node
 };
 
 // ---- Drawing

@@ -23,11 +23,8 @@ constexpr double kFootSpread = 8.0;           // half the width of a crow's foot
 constexpr double kRingRadius = 5.0;
 
 // A relationship's end: its maximum (next to the entity: a bar for one, a crow's foot for many)
-// and its minimum (further out: a bar for one, a ring for zero).
-struct ErEnd {
-    bool many = false;
-    bool zero = false;
-};
+// and its minimum (further out: a bar for one, a ring for zero), as flags.
+enum : int { kEndMany = 1, kEndZero = 2 };
 
 struct Attribute {
     std::string_view text[4];   // type, name, keys, comment
@@ -45,7 +42,7 @@ struct Entity {
 
 class ErReader {
 public:
-    ErReader(Flow& flow, std::vector<Entity>& entities, std::vector<ErEnd>& ends, Cursor cursor)
+    ErReader(Flow& flow, std::vector<Entity>& entities, std::vector<int>& ends, Cursor cursor)
         : f_(flow), entities_(entities), ends_(ends), c_(cursor) {}
 
     bool Read() {
@@ -80,7 +77,7 @@ private:
             std::vector<int> targets;
             if (!Names(targets)) return false;
             c_.SkipBlanks();
-            return Classes(targets);
+            return Classes(targets.data(), targets.size());
         }
         if (TakeKeyword(c_, "style", false)) {
             std::vector<int> targets;
@@ -109,7 +106,7 @@ private:
     bool Name(int& vertex) {
         const char* start = c_.at;
         while (!c_.Done() && (IsIdChar(*c_.at) || *c_.at == '-')) c_.at++;
-        const std::string_view id(start, static_cast<size_t>(c_.at - start));
+        std::string_view id(start, static_cast<size_t>(c_.at - start));
         if (id.empty()) return false;
         const auto found = f_.names.find(id);
         if (found != f_.names.end()) {
@@ -138,13 +135,16 @@ private:
         }
     }
 
-    // "c1,c2" for each of `targets`.
-    bool Classes(const std::vector<int>& targets) {
+    // "c1,c2" for each of the `count` vertices at `targets`.
+    bool Classes(const int* targets, size_t count) {
         for (;;) {
             const std::string_view name = c_.Word();
             if (name.empty()) return false;
             c_.at += name.size();
-            for (int vertex : targets) f_.classUses.emplace_back(vertex, name);
+            for (size_t k = 0; k < count; k++) {
+                int vertex = targets[k];
+                f_.classUses.emplace_back(vertex, name);
+            }
             if (c_.Peek() != ',') return true;
             c_.at++;
         }
@@ -166,19 +166,18 @@ private:
         }
         if (c_.StartsWith(":::")) {
             c_.at += 3;
-            return Classes({ vertex });
+            return Classes(&vertex, 1);
         }
         return true;
     }
 
     // A cardinality: "|o" or "o|" zero or one, "||" exactly one, "}o" or "o{" zero or more, "}|"
     // or "|{" one or more.
-    bool Cardinality(ErEnd& end) {
+    bool Cardinality(int& end) {
         static const char kForms[][3] = { "|o", "o|", "||", "}o", "o{", "}|", "|{" };
         for (int k = 0; k < 7; k++) {
             if (!c_.StartsWith(kForms[k])) continue;
-            end.many = k >= 3;
-            end.zero = k < 2 || k == 3 || k == 4;
+            end = (k >= 3 ? kEndMany : 0) | (k < 2 || k == 3 || k == 4 ? kEndZero : 0);
             c_.at += 2;
             return true;
         }
@@ -187,7 +186,7 @@ private:
 
     // "A ||--o{ B : label", the label a word or quoted.
     bool Relationship(int from) {
-        ErEnd ends[2];
+        int ends[2];
         Edge edge;
         if (!Cardinality(ends[0])) return false;
         if (c_.StartsWith("--")) edge.line = kSolid;
@@ -278,7 +277,7 @@ private:
 
     Flow& f_;
     std::vector<Entity>& entities_;
-    std::vector<ErEnd>& ends_;   // two per relationship
+    std::vector<int>& ends_;     // two per relationship
     Cursor c_;
     int block_ = -1;             // the entity whose attribute block is open
     size_t attributes_ = 0;
@@ -298,27 +297,27 @@ void MarkLine(std::string& out, Point a, Point b, uint32_t rgb) {
 }
 
 // Where the minimum's mark is centred, measured from the entity along the line.
-double MinimumAt(const ErEnd& end) {
-    return end.zero ? (end.many ? 16.0 : 8.0) + 5.0 + kRingRadius : end.many ? 22.0 : 14.0;
+double MinimumAt(int end) {
+    return end & kEndZero ? (end & kEndMany ? 16.0 : 8.0) + 5.0 + kRingRadius : end & kEndMany ? 22.0 : 14.0;
 }
 
 // How far back the line stops for an end's marks: before a ring, which stays hollow.
-double ErCut(const ErEnd& end) {
-    return end.zero ? MinimumAt(end) + kRingRadius : 0.0;
+double ErCut(int end) {
+    return end & kEndZero ? MinimumAt(end) + kRingRadius : 0.0;
 }
 
 // The marks at an end touching the entity at `tip`, the line coming in along (ux, uy).
-void DrawErEnd(std::string& out, const ErEnd& end, Point tip, double ux, double uy, uint32_t rgb) {
+void DrawErEnd(std::string& out, int end, Point tip, double ux, double uy, uint32_t rgb) {
     const double nx = -uy, ny = ux;
     auto at = [&](double back, double side) { return Point{ tip.x - ux * back + nx * side, tip.y - uy * back + ny * side }; };
-    if (end.many) {
+    if (end & kEndMany) {
         MarkLine(out, at(0.0, kFootSpread), at(16.0, 0.0), rgb);
         MarkLine(out, at(0.0, -kFootSpread), at(16.0, 0.0), rgb);
     } else {
         MarkLine(out, at(8.0, kFootSpread), at(8.0, -kFootSpread), rgb);
     }
     const double minimum = MinimumAt(end);
-    if (end.zero) {
+    if (end & kEndZero) {
         out += "<circle";
         NumAttr(out, "cx", at(minimum, 0.0).x);
         NumAttr(out, "cy", at(minimum, 0.0).y);
@@ -371,7 +370,7 @@ bool DrawEr(Canvas& canvas, Cursor cursor, double& width, double& height) {
     if (!cursor.AtStatementEnd(false)) return false;
     Flow f;
     std::vector<Entity> entities;
-    std::vector<ErEnd> ends;
+    std::vector<int> ends;
     if (!ErReader(f, entities, ends, cursor).Read()) return false;
     ResolveStyles(f);
     SvgHost& host = canvas.host;

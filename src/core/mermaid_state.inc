@@ -108,7 +108,7 @@ private:
     bool Name(int& vertex) {
         const char* start = c_.at;
         while (!c_.Done() && (IsIdChar(*c_.at) || ((*c_.at == '-' || *c_.at == '.') && c_.at > start && IsIdChar(c_.Peek(1))))) c_.at++;
-        const std::string_view id(start, static_cast<size_t>(c_.at - start));
+        std::string_view id(start, static_cast<size_t>(c_.at - start));
         if (id.empty()) return false;
         const auto found = f_.names.find(id);
         if (found != f_.names.end()) {
