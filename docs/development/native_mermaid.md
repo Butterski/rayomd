@@ -1,10 +1,10 @@
 # Native Mermaid diagrams
 
 RayoMD draws a defined **subset of Mermaid** natively: flowcharts, sequence diagrams, pie
-charts, XY charts and gantt charts, laid out by RayoMD and written as an SVG document that its
-own SVG converter (`src/core/svg.cpp`) turns into a form XObject. It is not Mermaid: there is no
-browser, no JavaScript, no theme engine and no new dependency, and the pictures follow Mermaid's
-default proportions without copying its pixels.
+charts, XY charts, gantt charts and timelines, laid out by RayoMD and written as an SVG document
+that its own SVG converter (`src/core/svg.cpp`) turns into a form XObject. It is not Mermaid:
+there is no browser, no JavaScript, no theme engine and no new dependency, and the pictures follow
+Mermaid's default proportions without copying its pixels.
 
 This file is the engineering contract for the feature. Keep it accurate when the reader, the
 layout or the drawing change.
@@ -83,8 +83,8 @@ bool ToSvg(std::string_view source, SvgHost& host, const Palette& palette, std::
   also before the header. A front matter block (`---` ... `---`) at the very start is read past;
   its title and configuration are not drawn.
 - The first statement names the type: `flowchart` or `graph`, `sequenceDiagram`, `pie`,
-  `xychart-beta` or `xychart`, `gantt`. Every other type (`classDiagram`, `stateDiagram-v2`,
-  `erDiagram`, `mindmap`, `timeline`, `flowchart-elk`, ...) is refused.
+  `xychart-beta` or `xychart`, `gantt`, `timeline`. Every other type (`classDiagram`,
+  `stateDiagram-v2`, `erDiagram`, `mindmap`, `flowchart-elk`, ...) is refused.
 - Labels: runs of white space become one space; `<br>`, `<br/>` and `<br />` (any case) break
   lines; other HTML and Markdown in labels is shown as written. Quoted labels (`"..."`) may hold
   the brackets and characters that would end an unquoted one; neither may span lines.
@@ -282,6 +282,32 @@ border on an active or done one); a label inside its bar where it fits, in `Text
 else after it, or before it where after would reach 75 px past the axis. Labels 12 px, the title
 16 px.
 
+## Timelines
+
+Header: `timeline`, optionally `LR`. A statement a line.
+
+| Form | Meaning |
+|---|---|
+| `title Text` | The title, above the chart. |
+| `section Name` | A box over the periods after it; they and their events take its series colour. |
+| `Period` | A period without events. |
+| `Period : event : event` | A period and its events, each after a `:` and a blank (a `:` that text follows stays in the event, `at 10:30`). |
+| `: event` | More events of the period before. |
+| `# ...` `accTitle: ...` `accDescr: ...` | Read past (Mermaid's `#` comment, at the start of a line). |
+
+- Without sections, each period takes the next series colour; events are boxes of their
+  period's colour tinted towards white, text in `TextOn` the fill.
+- Refused: `timeline TD` and other header words, an event before any period, an empty event, a
+  `:` with text right after it that starts no event (`2020 :x`), `#` in a period, `:` in a
+  section's name, periods before the first section (Mermaid leaves them out), any other
+  statement.
+
+**Layout.** A column a period, left to right, 150 px wide (wider where a word is longer) and 20 px
+apart: section boxes over their periods' columns, period boxes as tall as the tallest, a line with
+an arrowhead under them, each period's events stacked under it 10 px apart, a dashed line from the
+period down through them. Text wraps at spaces into the column in one pass over the words.
+Periods and sections 14 px, events 12 px, the title 16 px.
+
 ## Limits
 
 One diagram: 128 KiB of source, labels of 2,048 bytes and 32 lines; flowcharts of 1,000 nodes,
@@ -289,7 +315,8 @@ One diagram: 128 KiB of source, labels of 2,048 bytes and 32 lines; flowcharts o
 20,000 nodes of all levels' layered graphs (items, ports and bends); sequence diagrams of 64
 participants, 2,000 statements and frames nested 16 deep; pies of 64 slices; XY charts of 16
 series, 1,000 categories and 10,000 values; gantt charts of 1,000 tasks and 1,000 excluded dates
-(as written); 768 KiB of text drawn (a label repeats on every link `&` makes) and 4 MiB of SVG.
+(as written); timelines of 256 periods and 2,000 events; 768 KiB of text drawn (a label repeats
+on every link `&` makes) and 4 MiB of SVG.
 Past any limit the diagram is refused and shown as code. A 200-node flowchart with 299 edges
 lays out in about 3 ms (2.8 ms at `-Os`, and 1.5 ms more for `ConvertSvg`; 186 KB of SVG).
 
@@ -302,10 +329,10 @@ These keep the SVG within the converter's limits: 1 MiB of text, 64 KiB a text e
 |---|---|
 | `src/core/mermaid.{h,cpp}` | Reading, layout and SVG writing for flowcharts, sequence diagrams and pie charts, the other types' files included. Built at `-Os`. |
 | `src/core/mermaid_axis.inc` | What charts share: chart numbers, nice ticks, wrapped labels, the calendar, time ticks and their labels. |
-| `src/core/mermaid_xychart.inc` `mermaid_gantt.inc` | XY charts, gantt charts. |
+| `src/core/mermaid_xychart.inc` `mermaid_gantt.inc` `mermaid_timeline.inc` | XY charts, gantt charts, timelines. |
 | `src/core/svg.{h,cpp}` | Converts the SVG into a form (`ConvertSvg`). |
 | `tests/mermaid_tests.inc` | Syntax, refusals, layout invariants, golden SVG digests, conversion and limits; core check 125. |
-| `tests/mermaid_xychart_tests.inc` `mermaid_gantt_tests.inc` | The same for XY charts and gantt charts, included by `mermaid_tests.inc`. |
+| `tests/mermaid_xychart_tests.inc` `mermaid_gantt_tests.inc` `mermaid_timeline_tests.inc` | The same for each chart type, included by `mermaid_tests.inc`. |
 | `tests/fuzz/` | The `mermaid` target: a fixed-width host, then `ConvertSvg` on what it drew. |
 
 ## Verifying a change

@@ -833,6 +833,25 @@ xychart-beta
     Report      :2.1.25 23:30:00, 1h
     Review      :500ms
 """,
+    "timeline-river.mmd": """timeline LR
+    title Along the river
+    %% places and what happened there
+    # also a comment
+    accTitle: River
+    section Upstream<br>hills
+        Spring : Snow melts : Water rises at 06:00 sharp
+               : Fish return
+        Mill
+    section Valley
+        Ford : Cattle cross : Carts wait<br>for the low water
+        Bridge : Built in stone, three arches wide, older than the town around it
+""",
+    "timeline-plain.mmd": """timeline
+    2001 : One
+    2002 : Two : Three
+         : Four
+    2003
+""",
     "refused-class.mmd": """classDiagram
     class Widget
 """,
@@ -849,6 +868,10 @@ xychart-beta
     dateFormat YYYY-MM-DD
     First  :a, after b, 2d
     Second :b, after a, 1d
+""",
+    "refused-timeline.mmd": """timeline
+    : orphan event
+    2020 : x
 """,
 }
 
