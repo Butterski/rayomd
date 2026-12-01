@@ -1,10 +1,11 @@
 # Native Mermaid diagrams
 
 RayoMD draws a defined **subset of Mermaid** natively: flowcharts, sequence diagrams, pie charts,
-state, class and entity relationship diagrams, laid out by RayoMD and written as an SVG document
-that its own SVG converter (`src/core/svg.cpp`) turns into a form XObject. It is not Mermaid:
-there is no browser, no JavaScript, no theme engine and no new dependency, and the pictures
-follow Mermaid's default proportions without copying its pixels.
+state, class and entity relationship diagrams, XY charts, gantt charts, timelines, mind maps and
+git graphs, laid out by RayoMD and written as an SVG document that its own SVG converter
+(`src/core/svg.cpp`) turns into a form XObject. It is not Mermaid: there is no browser, no
+JavaScript, no theme engine and no new dependency, and the pictures follow Mermaid's default
+proportions without copying its pixels.
 
 This file is the engineering contract for the feature. Keep it accurate when the reader, the
 layout or the drawing change.
@@ -83,9 +84,9 @@ bool ToSvg(std::string_view source, SvgHost& host, const Palette& palette, std::
   also before the header. A front matter block (`---` ... `---`) at the very start is read past;
   its title and configuration are not drawn.
 - The first statement names the type: `flowchart` or `graph`, `sequenceDiagram`, `pie`,
-  `stateDiagram-v2` or `stateDiagram`, `classDiagram`, `erDiagram`, `mindmap`, `gitGraph`. Every
-  other type (`gantt`, `xychart-beta`, `timeline`, `flowchart-elk`, `classDiagram-v2`, ...) is
-  refused.
+  `stateDiagram-v2` or `stateDiagram`, `classDiagram`, `erDiagram`, `xychart-beta` or `xychart`,
+  `gantt`, `timeline`, `mindmap`, `gitGraph`. Every other type (`quadrantChart`, `journey`,
+  `sankey-beta`, `flowchart-elk`, `classDiagram-v2`, ...) is refused.
 - Labels: runs of white space become one space; `<br>`, `<br/>` and `<br />` (any case) break
   lines; other HTML and Markdown in labels is shown as written. Quoted labels (`"..."`) may hold
   the brackets and characters that would end an unquoted one; neither may span lines.
@@ -300,6 +301,123 @@ An entity without attributes is at least 100 × 75 px. Colours: entities in
 `nodeFill`/`nodeStroke`, attribute rows alternating `nodeFill` tinted 0.6 and 0.85 towards
 white, lines and marks in `line`.
 
+## XY charts
+
+Header: `xychart-beta` or `xychart`, optionally `horizontal` (the categories down the left side,
+bars growing to the right) or `vertical` (the default). A statement a line.
+
+| Form | Meaning |
+|---|---|
+| `title "Text"` `title Text` | The title, above the chart. |
+| `x-axis [a, "b c", d]` `x-axis "Title" [a, b]` `x-axis Title [a, b]` | Categories, quoted where they hold `,`, `]` or `"`; a title before them, quoted or one word. |
+| `x-axis "Title" 0 --> 100` `x-axis 0 --> 100` | A number range: each series' values spread evenly from its start to its end. |
+| `x-axis Title` `y-axis Title` | A title alone. |
+| `y-axis "Title" 0 --> 100` `y-axis 0 --> 100` | The value axis's range, with or without a title. |
+| `bar [1, 2.5, -3]` `bar "Name" [...]` | A bar series; a named one gets a legend entry. |
+| `line [...]` `line "Name" [...]` | A line series. |
+| `accTitle: ...` `accDescr: ...` | Read past. |
+
+- Numbers: an optional sign, digits and a fraction (`-.5`, `+3`, `12.25`), at most 12 digits
+  before the point and 6 after.
+- Without an x-axis the values are numbered from 1, one category each (Mermaid draws a number
+  axis from 1 to their count).
+- Without a y range the value axis spans the data, and 0 where there are bars, out to the ticks
+  next to it (Mermaid spans the data alone, so its smallest bar has no height). A given range is
+  kept; values beyond it are drawn at its end. Bars grow from 0, or from the axis's end nearer
+  to it.
+- Series take `SeriesColour` in source order across bars and lines. The bars of several series
+  stand side by side in their category (Mermaid draws them over each other).
+- Refused: no series, a series whose length differs from the categories (along a number range or
+  without an x-axis: from the first series), a value that is not such a number (also Mermaid's
+  point labels, `[540 "PaLM"]`), categories on the y-axis, a range whose start is not below its
+  end, an unknown header option, any other statement.
+
+**Layout.** A plot of 560 by 320 px (320 by 560 on its side), the category axis longer where its
+labels need it: equal slots, each at least as wide as its label wrapped at spaces to the slot (to
+160 px beside the plot), bars taking 70 % of a slot. Number axes tick at 1, 2 or 5 × 10^n, at
+most 10 intervals and as many as keep their labels 12 px apart (8 px between stacked ones),
+labelled in `muted`, with gridlines in a tint of `line`. Text stays horizontal: the left axis's
+title above it, the bottom axis's under its labels, the legend under the chart's title. Labels
+12 px, axis titles 14 px, the title 16 px.
+
+## Gantt charts
+
+Header: `gantt`. A statement a line; the settings hold for the whole chart wherever they stand.
+
+| Form | Meaning |
+|---|---|
+| `title Text` | The title, above the chart. |
+| `section Name` | A band of the tasks after it, its name on the left. |
+| `Name : 2024-01-01, 3d` | A task from a date for a duration. |
+| `Name : id, 2024-01-01, 2024-01-05` | With an id that `after` can name, to a date. |
+| `Name : after a b, 1w` | From the latest end of the tasks named, defined before or after it. |
+| `Name : 3d` `Name : 2024-01-09` | From the previous task's end. |
+| `Name : done, active, crit, milestone, ...` | Tags before the rest: a done, active or critical bar; a milestone, a rhombus halfway between its start and end. |
+| `dateFormat YYYY-MM-DD` | How dates are written: `YYYY`, `YY`, `MM`, `M`, `DD`, `D`, `HH`, `H`, `mm`, `m`, `ss`, `s`, `[text]`, other characters as written (of the letters only `T`); read strictly as dayjs reads them (`M` without a leading zero, `YY` from 1969 to 2068). Default `YYYY-MM-DD`. |
+| `axisFormat %d %b` | The tick labels: `%Y %m %d %e %b %H %M %S %%` and text. Default `%Y-%m-%d`. |
+| `excludes weekends, monday, 2024-03-15` | Excluded days: weekends, day names, dates (`YYYY-MM-DD` or the dateFormat); several lines add up. |
+| `weekend friday` `weekend saturday` | Weekends are Friday and Saturday, or Saturday and Sunday (the default). |
+| `inclusiveEndDates` | An end written as a date includes that day. |
+| `tickInterval 1day` | The tick step: a count of `millisecond`, `second`, `minute`, `hour`, `day`, `week` or `month` (of seconds, minutes and hours one that divides the next unit, of days up to 31, of months up to 12); kept where its labels stay apart, else the automatic step. |
+| `weekday monday` | The day a `tickInterval` of weeks starts on (default Sunday). |
+| `todayMarker ...` `click ...` `accTitle: ...` `accDescr: ...` | Read past: nothing drawn changes (RayoMD never draws today). |
+
+- Durations: digits with a fraction (`1.5d`), 12 digits at most, and `ms`, `s`, `m`, `h`, `d`,
+  `w`, `M` or `y`, added as dayjs adds them: milliseconds truncated, days and weeks rounded to
+  whole days, months and years without their fraction and the day of the month kept where the
+  month has it, else its last.
+- Dates are exact: milliseconds from 1970-01-01 by the proleptic Gregorian calendar in integer
+  arithmetic (Howard Hinnant's `days_from_civil`), years 1 to 9999, no time zone, never the
+  clock. A dateFormat of times alone reads them on 1970-01-01, refused where the axisFormat shows
+  the day or days are excluded (Mermaid takes today).
+- Excludes, as Mermaid's: a task whose end is a duration, or a date not written `YYYY-MM-DD`,
+  ends on the n-th day after its start that is not excluded, n its length in whole days (its end
+  moves by the excluded days on the way), its bar drawn to before the last run of excluded days;
+  an end written `YYYY-MM-DD` stays. Weekdays are counted by whole weeks and the excluded dates
+  in one sorted pass. Excluded days are shaded where the chart spans less than six years.
+- Refused: other dateFormat tokens (`MMM`, `Do`, `hh`, `A`, `X`, ...) and axisFormat codes,
+  `until`, `vert`, `topAxis`, `displayMode`, `includes`, `accDescr { ... }`, an `after` naming
+  an unknown id, a cycle of `after`s, a first task without a start, an end before its start, a
+  date or duration that does not read, dates outside the years 1 to 9999, every weekday
+  excluded, `#` or `;` in a setting or task, any other statement.
+
+**Layout.** A time axis of 600 px from the earliest start to the latest end, ticked at the finest
+step of d3's ladder (1 to 500 ms; 1, 5, 15, 30 s; 1, 5, 15, 30 min; 1, 3, 6, 12 h; 1, 2 days; a
+week from Sunday; 1, 3 months; 1, 2, 5, 10, ... 5,000 years) that the axisFormat shows and whose
+labels keep 8 px apart, at d3's places (days of the month from the 1st, months from January,
+...), with gridlines. A row of 26 px a task with a bar of 20 px; sections as bands, alternately
+a tint of a series colour and of `clusterFill`, their names wrapped at 150 px on the left. Bars
+in `nodeFill` (active `clusterFill`, done a tint of `muted`, critical `critical`, or a `critical`
+border on an active or done one); a label inside its bar where it fits, in `TextOn` the fill,
+else after it, or before it where after would reach 75 px past the axis. Labels 12 px, the title
+16 px.
+
+## Timelines
+
+Header: `timeline`, optionally `LR`. A statement a line.
+
+| Form | Meaning |
+|---|---|
+| `title Text` | The title, above the chart. |
+| `section Name` | A box over the periods after it; they and their events take its series colour. |
+| `Period` | A period without events. |
+| `Period : event : event` | A period and its events, each after a `:` and a blank (a `:` that text follows stays in the event, `at 10:30`). |
+| `: event` | More events of the period before. |
+| `# ...` `accTitle: ...` `accDescr: ...` | Read past (Mermaid's `#` comment, at the start of a line). |
+
+- Without sections, each period takes the next series colour; events are boxes of their
+  period's colour tinted towards white, text in `TextOn` the fill.
+- Refused: `timeline TD` and other header words, an event before any period, an empty event, a
+  `:` with text right after it that starts no event (`2020 :x`), `#` in a period, `:` in a
+  section's name, periods before the first section (Mermaid leaves them out), any other
+  statement.
+
+**Layout.** A column a period, left to right, 150 px wide (wider where a word is longer) and 20 px
+apart: section boxes over their periods' columns, period boxes as tall as the tallest, a line with
+an arrowhead under them, each period's events stacked under it 10 px apart, a dashed line from the
+period down through them. Text wraps at spaces into the column in one pass over the words.
+Periods and sections 14 px, events 12 px, the title 16 px.
+
 ## Mind maps
 
 Header: `mindmap`, alone on its line. Then a node per line: its parent is the nearest node above
@@ -382,9 +500,11 @@ participants, 2,000 statements and frames nested 16 deep; pies of 64 slices; sta
 1,000 states (start, end, fork, join and choice nodes and composites included), 256 composites
 nested 12 deep, 2,000 transitions and 1,000 notes; class diagrams of 1,000 classes and notes,
 256 namespaces, 2,000 relations (note links included) and 4,000 members and annotations; ER
-diagrams of 1,000 entities, 2,000 relationships and 4,000 attributes; mind maps of 1,000 nodes;
-git graphs of 2,000 commits and 64 branches; 768 KiB of text drawn (a label repeats on every
-link `&` makes) and 4 MiB of SVG.
+diagrams of 1,000 entities, 2,000 relationships and 4,000 attributes; XY charts of 16 series,
+1,000 categories and 10,000 values; gantt charts of 1,000 tasks and 1,000 excluded dates (as
+written); timelines of 256 periods and 2,000 events; mind maps of 1,000 nodes; git graphs of
+2,000 commits and 64 branches; 768 KiB of text drawn (a label repeats on every link `&` makes)
+and 4 MiB of SVG.
 Past any limit the diagram is refused and shown as code. A 200-node flowchart with 299 edges
 lays out in about 3 ms (2.8 ms at `-Os`, and 1.5 ms more for `ConvertSvg`; 186 KB of SVG).
 
@@ -395,10 +515,12 @@ These keep the SVG within the converter's limits: 1 MiB of text, 64 KiB a text e
 
 | File | Role |
 |---|---|
-| `src/core/mermaid.{h,cpp}` | Reading, layout and SVG writing: the shared helpers, the layered layout (`FlowLayout`), flowcharts, sequence diagrams and pie charts, and the dispatch to the other types. Built at `-Os`. |
-| `src/core/mermaid_state.inc` | State diagrams, included by `mermaid.cpp` in its translation unit. |
+| `src/core/mermaid.{h,cpp}` | Reading, layout and SVG writing: the shared helpers, the layered layout (`FlowLayout`), flowcharts, sequence diagrams and pie charts, and the dispatch to the other types, whose files it includes in its translation unit. Built at `-Os`. |
+| `src/core/mermaid_state.inc` | State diagrams. |
 | `src/core/mermaid_class.inc` | Class diagrams and the relation drawing ER diagrams share, included after it. |
 | `src/core/mermaid_er.inc` | ER diagrams, included after `mermaid_class.inc`. |
+| `src/core/mermaid_axis.inc` | What charts share: chart numbers, nice ticks, wrapped labels, the calendar, time ticks and their labels. |
+| `src/core/mermaid_xychart.inc` `mermaid_gantt.inc` `mermaid_timeline.inc` | XY charts, gantt charts, timelines, included after `mermaid_axis.inc`. |
 | `src/core/mermaid_mindmap.inc` | Mind maps. |
 | `src/core/mermaid_git.inc` | Git graphs; included after `mermaid_mindmap.inc`, whose `CubicTo` it uses. |
 | `src/core/svg.{h,cpp}` | Converts the SVG into a form (`ConvertSvg`). |
@@ -406,6 +528,7 @@ These keep the SVG within the converter's limits: 1 MiB of text, 64 KiB a text e
 | `tests/mermaid_state_tests.inc` | The same for state diagrams, included by `mermaid_tests.inc`. |
 | `tests/mermaid_class_tests.inc` | The same for class diagrams. |
 | `tests/mermaid_er_tests.inc` | The same for ER diagrams. |
+| `tests/mermaid_xychart_tests.inc` `mermaid_gantt_tests.inc` `mermaid_timeline_tests.inc` | The same for each chart type. |
 | `tests/mermaid_mindmap_tests.inc` | The same for mind maps. |
 | `tests/mermaid_git_tests.inc` | The same for git graphs. |
 | `tests/fuzz/` | The `mermaid` target: a fixed-width host, then `ConvertSvg` on what it drew. |

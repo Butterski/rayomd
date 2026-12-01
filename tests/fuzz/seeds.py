@@ -941,6 +941,76 @@ gitGraph LR:
     link Part "https://example.com/part"
     callback Nut "showNut"
 """,
+    "xy-bars.mmd": """%%{init: {"theme": "base"}}%%
+xychart-beta
+    title "Daily visitors by site"
+    %% two bar series, a line and a range
+    accTitle: Visitors
+    x-axis "Site" [north, "South park", east, "far west"]
+    y-axis "Visitors" -50 --> 1200
+    bar "Week one" [310, 845.5, -20, 1105]
+    bar [+290, .5, 410, 1260]
+    line "Average" [300, 423, 195, 1182.75]
+""",
+    "xy-sideways.mmd": """xychart horizontal
+    title Scores
+    x-axis Round 1 --> 9
+    y-axis Points
+    line [3, 1, 4, 1, 5, 9, 2, 6, 5]
+    bar spread [-.25, 0, 1.75, 2, 2.5, 0.125, 3, 3, 3]
+""",
+    "gantt-plan.mmd": """gantt
+    title Office move
+    dateFormat YYYY-MM-DD
+    axisFormat %d %b
+    excludes weekends, 2025-04-18
+    weekend saturday
+    inclusiveEndDates
+    todayMarker off
+    %% the plan
+    accTitle: Move
+    section Prepare
+    Find a place        :done, find, 2025-04-01, 1.5w
+    Sign the lease      :active, crit, sign, after find, 2d
+    section Move
+    Pack                :pack, after sign, 36h
+    Carry boxes         :crit, after pack sign, 2025-04-25
+    Keys handed over    :milestone, keys, 2025-04-28, 0d
+    Unpack              :3d
+    click keys href "https://example.com"
+""",
+    "gantt-times.mmd": """gantt
+    dateFormat D.M.YY HH:mm:ss
+    axisFormat %e %b %H:%M:%S
+    tickInterval 30minute
+    weekday monday
+    section Night shift
+    Warm up     :w, 2.1.25 22:00:00, 45m
+    Run         :r, after w, 90m
+    Cool down   :after r, 1500s
+    section Later
+    Report      :2.1.25 23:30:00, 1h
+    Review      :500ms
+""",
+    "timeline-river.mmd": """timeline LR
+    title Along the river
+    %% places and what happened there
+    # also a comment
+    accTitle: River
+    section Upstream<br>hills
+        Spring : Snow melts : Water rises at 06:00 sharp
+               : Fish return
+        Mill
+    section Valley
+        Ford : Cattle cross : Carts wait<br>for the low water
+        Bridge : Built in stone, three arches wide, older than the town around it
+""",
+    "timeline-plain.mmd": """timeline
+    2001 : One
+    2002 : Two : Three
+         : Four
+    2003
+""",
     "refused-class.mmd": """classDiagram
     class Widget
     Widget ()-- Socket
@@ -986,6 +1056,20 @@ gitGraph LR:
     "refused-open.mmd": """flowchart TD
     subgraph never closed
     a --> b
+""",
+    "refused-xy.mmd": """xychart-beta
+    x-axis [one, two, three]
+    bar [1, 2]
+    line [4, "x", 6
+""",
+    "refused-gantt.mmd": """gantt
+    dateFormat YYYY-MM-DD
+    First  :a, after b, 2d
+    Second :b, after a, 1d
+""",
+    "refused-timeline.mmd": """timeline
+    : orphan event
+    2020 : x
 """,
 }
 

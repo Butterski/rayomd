@@ -3362,6 +3362,14 @@ bool DrawPie(Canvas& canvas, Cursor cursor, double& width, double& height) {
 #include "mermaid_er.inc"
 
 // ---------------------------------------------------------------------------------------------
+// Charts with axes
+
+#include "mermaid_axis.inc"
+#include "mermaid_xychart.inc"
+#include "mermaid_gantt.inc"
+#include "mermaid_timeline.inc"
+
+// ---------------------------------------------------------------------------------------------
 // The diagram types
 
 // The first statement: after blank lines, comments and a front matter block.
@@ -3451,6 +3459,9 @@ bool ToSvg(std::string_view source, SvgHost& host, const Palette& palette, std::
     else if (keyword == "stateDiagram-v2" || keyword == "stateDiagram") drawn = DrawState(canvas, cursor, width, height);
     else if (keyword == "classDiagram") drawn = DrawClassDiagram(canvas, cursor, width, height);
     else if (keyword == "erDiagram") drawn = DrawEr(canvas, cursor, width, height);
+    else if (keyword == "xychart-beta" || keyword == "xychart") drawn = DrawXyChart(canvas, cursor, width, height);
+    else if (keyword == "gantt") drawn = DrawGantt(canvas, cursor, width, height);
+    else if (keyword == "timeline") drawn = DrawTimeline(canvas, cursor, width, height);
     else if (keyword == "mindmap") drawn = DrawMindmap(canvas, cursor, width, height);
     else if (keyword == "gitGraph") drawn = DrawGitGraph(canvas, cursor, width, height);
     // Too large for a content stream's numbers: drawn smaller, the same picture, unless that

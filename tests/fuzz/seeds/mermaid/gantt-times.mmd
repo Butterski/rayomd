@@ -1,0 +1,12 @@
+gantt
+    dateFormat D.M.YY HH:mm:ss
+    axisFormat %e %b %H:%M:%S
+    tickInterval 30minute
+    weekday monday
+    section Night shift
+    Warm up     :w, 2.1.25 22:00:00, 45m
+    Run         :r, after w, 90m
+    Cool down   :after r, 1500s
+    section Later
+    Report      :2.1.25 23:30:00, 1h
+    Review      :500ms
