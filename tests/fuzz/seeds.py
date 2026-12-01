@@ -844,8 +844,144 @@ gitGraph LR:
     merge main
     cherry-pick id: "missing"
 """,
+    "state-all.mmd": """stateDiagram-v2
+    direction TB
+    %% every form the reader takes
+    accTitle: Order states
+    accDescr { what an
+    order goes through }
+    [*] --> Placed
+    Placed --> Paid : card ok
+    state "Waiting for stock" as Waiting
+    Paid --> Waiting
+    Waiting : checked hourly
+    Waiting : by the warehouse
+    state Shipping {
+        direction LR
+        [*] --> Packed
+        Packed --> Sent : courier
+        state Tracking {
+            [*] --> Moving
+            Moving --> Moving : ping
+            Moving --> [*]
+        }
+        Sent --> Tracking
+        Tracking --> [*]
+    }
+    Waiting --> Shipping
+    state check <<choice>>
+    Shipping --> check
+    check --> Done : delivered
+    check --> split : lost
+    state split <<fork>>
+    state merge <<join>>
+    split --> Refund
+    split --> Report
+    Refund --> merge
+    Report --> merge
+    merge --> [*]
+    Done --> [*]
+    note left of Paid : paid in full
+    note right of Shipping
+        two lines
+        of note
+    end note
+    classDef late fill:#fdd,stroke:#a33,stroke-width:2px,color:#511
+    class Waiting, Report late
+    Done:::late
+""",
+    "refused-state.mmd": """stateDiagram
+    state Region {
+        a --> b
+        --
+        c --> d
+    }
+""",
+    "class-all.mmd": """classDiagram
+    direction TB
+    %% every form the reader takes
+    accTitle: Shop model
+    accDescr: Orders, lines and parts
+    class Order~T~ {
+        <<entity>>
+        +String id
+        -List~Line~ lines
+        +total() Money
+        +open()$ Order
+        #check()*
+    }
+    class Money["Money amount"]
+    <<value>> Money
+    class Part <<service>>
+    Order : +int count$
+    Order "1" *-- "1..*" Line : holds
+    Line "*" --> "1" Part
+    Part <|-- Bolt
+    Part <|.. Nut
+    Bolt ..> Money : priced in
+    Nut o-- Washer
+    Washer -- Bolt
+    Washer .. Nut
+    Line <--> Line : next
+    Order <|--|> Money
+    namespace Hardware {
+        class Bolt
+        class Washer {
+            +double size
+        }
+    }
+    note "Prices exclude tax"
+    note for Order "One per customer\\nper day"
+    style Money fill:#efe,stroke:#393
+    classDef heavy stroke-width:3px
+    cssClass "Bolt,Nut" heavy
+    class Washer:::heavy
+    Line:::heavy
+    click Order call show()
+    link Part "https://example.com/part"
+    callback Nut "showNut"
+""",
     "refused-class.mmd": """classDiagram
     class Widget
+    Widget ()-- Socket
+""",
+    "er-all.mmd": """erDiagram
+    direction TB
+    %% every form the reader takes
+    accTitle: Library
+    accDescr: Members borrow copies
+    MEMBER ||--o{ LOAN : takes
+    COPY |o--o{ LOAN : "lent in"
+    BOOK ||--|{ COPY : has
+    AUTHOR }|..|{ BOOK : writes
+    BOOK o|--|| SHELF : "stands on"
+    MEMBER }o--o| MEMBER : refers
+    b[Branch] |{..}| SHELF : holds
+    s["Staff member"]:::busy ||--o{ LOAN : approves
+    MEMBER {
+        int id PK
+        string name "Full name"
+        string? phone UK
+    }
+    LOAN {
+        int memberId PK, FK
+        int copyId PK,FK "the copy lent"
+        date due
+        string[] notes
+    }
+    BOOK {
+        varchar(13) isbn PK
+        string *title
+    }
+    SHELF {}
+    classDef busy fill:#fee,stroke:#a44
+    classDef quiet color:#555
+    class AUTHOR,SHELF quiet
+    COPY:::busy,quiet
+    style BOOK stroke-width:2px
+""",
+    "refused-er.mmd": """erDiagram
+    CAR 1 to zero or more DRIVER : allows
 """,
     "refused-open.mmd": """flowchart TD
     subgraph never closed

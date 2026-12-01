@@ -885,13 +885,17 @@ bool CheckDiagramBlocks() {
     return true;
 }
 
+#include "mermaid_state_tests.inc"
+#include "mermaid_class_tests.inc"
+#include "mermaid_er_tests.inc"
 #include "mermaid_mindmap_tests.inc"
 #include "mermaid_git_tests.inc"
 
 bool CheckMermaid() {
     return CheckFlowchartSyntax() && CheckRefused(RefusedFlowcharts()) && CheckFlowchartLayout() && CheckSequenceSyntax() &&
            CheckRefused(RefusedSequences()) && CheckSequenceLayout() && CheckPieSyntax() && CheckRefused(RefusedPies()) &&
-           CheckPalette() && CheckGoldens() && CheckBounds() && CheckDiagramBlocks() && CheckMindmaps() && CheckGitGraphs();
+           CheckPalette() && CheckGoldens() && CheckBounds() && CheckDiagramBlocks() && CheckStates() && CheckClasses() &&
+           CheckErs() && CheckMindmaps() && CheckGitGraphs();
 }
 
 } // namespace mermaid_tests

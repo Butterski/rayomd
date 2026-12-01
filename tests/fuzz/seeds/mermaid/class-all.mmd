@@ -1,0 +1,43 @@
+classDiagram
+    direction TB
+    %% every form the reader takes
+    accTitle: Shop model
+    accDescr: Orders, lines and parts
+    class Order~T~ {
+        <<entity>>
+        +String id
+        -List~Line~ lines
+        +total() Money
+        +open()$ Order
+        #check()*
+    }
+    class Money["Money amount"]
+    <<value>> Money
+    class Part <<service>>
+    Order : +int count$
+    Order "1" *-- "1..*" Line : holds
+    Line "*" --> "1" Part
+    Part <|-- Bolt
+    Part <|.. Nut
+    Bolt ..> Money : priced in
+    Nut o-- Washer
+    Washer -- Bolt
+    Washer .. Nut
+    Line <--> Line : next
+    Order <|--|> Money
+    namespace Hardware {
+        class Bolt
+        class Washer {
+            +double size
+        }
+    }
+    note "Prices exclude tax"
+    note for Order "One per customer\nper day"
+    style Money fill:#efe,stroke:#393
+    classDef heavy stroke-width:3px
+    cssClass "Bolt,Nut" heavy
+    class Washer:::heavy
+    Line:::heavy
+    click Order call show()
+    link Part "https://example.com/part"
+    callback Nut "showNut"

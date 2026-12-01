@@ -1,10 +1,10 @@
 # Native Mermaid diagrams
 
-RayoMD draws a defined **subset of Mermaid** natively: flowcharts, sequence diagrams and pie
-charts, laid out by RayoMD and written as an SVG document that its own SVG converter
-(`src/core/svg.cpp`) turns into a form XObject. It is not Mermaid: there is no browser, no
-JavaScript, no theme engine and no new dependency, and the pictures follow Mermaid's default
-proportions without copying its pixels.
+RayoMD draws a defined **subset of Mermaid** natively: flowcharts, sequence diagrams, pie charts,
+state, class and entity relationship diagrams, laid out by RayoMD and written as an SVG document
+that its own SVG converter (`src/core/svg.cpp`) turns into a form XObject. It is not Mermaid:
+there is no browser, no JavaScript, no theme engine and no new dependency, and the pictures
+follow Mermaid's default proportions without copying its pixels.
 
 This file is the engineering contract for the feature. Keep it accurate when the reader, the
 layout or the drawing change.
@@ -83,8 +83,9 @@ bool ToSvg(std::string_view source, SvgHost& host, const Palette& palette, std::
   also before the header. A front matter block (`---` ... `---`) at the very start is read past;
   its title and configuration are not drawn.
 - The first statement names the type: `flowchart` or `graph`, `sequenceDiagram`, `pie`,
-  `mindmap`, `gitGraph`. Every other type (`classDiagram`, `stateDiagram-v2`, `erDiagram`,
-  `gantt`, `xychart-beta`, `timeline`, `flowchart-elk`, ...) is refused.
+  `stateDiagram-v2` or `stateDiagram`, `classDiagram`, `erDiagram`, `mindmap`, `gitGraph`. Every
+  other type (`gantt`, `xychart-beta`, `timeline`, `flowchart-elk`, `classDiagram-v2`, ...) is
+  refused.
 - Labels: runs of white space become one space; `<br>`, `<br/>` and `<br />` (any case) break
   lines; other HTML and Markdown in labels is shown as written. Quoted labels (`"..."`) may hold
   the brackets and characters that would end an unquoted one; neither may span lines.
@@ -191,6 +192,114 @@ wrap what they hold.
   where the slice is wide enough for it. A slice of 0 has no wedge and keeps its legend entry.
 - Refused: a negative or malformed value, no slice above 0, more than 64 slices.
 
+## State diagrams
+
+Header: `stateDiagram-v2` or `stateDiagram`. Statements end at a line feed. State ids: letters,
+digits, `_`, bytes past ASCII, `-` and `.` between them.
+
+| Form | Meaning |
+|---|---|
+| `id` `state id` | A state, its name the id. |
+| `state "text" as id` `id : text` | A description of the state. One description is drawn as its name; with two or more (each statement adds one) the box shows the id, a rule, and the descriptions, as Mermaid does. |
+| `a --> b` `a --> b : text` | A transition, labelled as flowchart links are. |
+| `[*] --> a` `a --> [*]` | The start (a filled circle) where `[*]` is the source, the end (a ring round a dot) where it is the target: one of each per scope, the top level and each composite. |
+| `state id {` ... `}` `state "text" as id {` ... `}` | A composite state, nested up to 12 deep, transitions to and from it as to a subgraph. A state belongs to the first composite it is mentioned in. |
+| `state id <<choice>>` `<<fork>>` `<<join>>` | A small rhombus; a bar across the flow (70 × 7 px, upright where the flow goes across). |
+| `note left of id : text` `note right of id` ... `end note` | A note beside the state; a note's lines are the lines up to `end note`, several notes on one side are one note. |
+| `direction TB` (and `BT`, `LR`, `RL`) | In a composite, its direction; outside, the diagram's (default `TB`). |
+| `classDef name[,name] props` `class a,b name` `id:::name` | Styles, as in flowcharts (`:::` also in transitions). |
+| `accTitle: ...` `accDescr: ...` `accDescr { ... }` `%% ...` | Read past. |
+
+- Refused: concurrent regions (`--` in a composite), other `<<...>>` stereotypes, a composite
+  declared twice or made a choice, fork or join, `[*]` alone or with a description, notes `over`
+  a state or floating (`note "text" as N`), an empty note, `style`, `hide empty description`,
+  chains (`a --> b --> c`), `}` without a composite, a composite left open, a transition between
+  a composite and a state inside it, and any other statement.
+
+**Layout.** The flowchart's layered layout (*Flowcharts*, *Layout*): states are its nodes, composite
+states its subgraphs, `[*]` nodes belong to the composite they are written in. A note is laid out
+with its state as one item: beside it on the level's order axis (left and right where the flow
+goes down or up, above and below where it goes across, so transitions never cross it), 16 px
+away and centred on it; transitions end on the state's own outline.
+
+Proportions: states are rounded boxes (`rx` 5) with 15 px of padding across and 8 down, a rule
+4 px under the name; start and end circles 14 px across; choices 28 px; notes 10 px of padding
+across and 6 down. Colours: states in `nodeFill`/`nodeStroke`, composites in
+`clusterFill`/`clusterStroke` with their name over a rule at the top, start, end, forks and joins
+in `line`, notes in `noteFill`/`clusterStroke`.
+
+## Class diagrams
+
+Header: `classDiagram`. Statements end at a line feed or `;`. Class names: letters, digits, `_`,
+bytes past ASCII, `-` between them.
+
+| Form | Meaning |
+|---|---|
+| `class A` `class A {` members `}` `class A {}` | A class; a body holds a member or `<<annotation>>` a line. |
+| `A : member` | A member. With `(` it is a method, else an attribute; members are drawn as written, left-aligned. A trailing `$` (at the end, or right after the parameters) makes it static, drawn underlined; `*` abstract, left out of the text. |
+| `class A~T~` `List~int~ ids` `List~List~int~~` | Generics, drawn `A<T>`; a leading `~` is the package visibility. |
+| `class A["label"]` | The label drawn instead of the name. |
+| `<<interface>> A` `class A <<interface>>` | Annotations, in guillemets over the name. |
+| `A <\|-- B` `A *-- B` `A o-- B` `A <-- B` `A -- B` `A <.. B` `A <\|.. B` `A .. B` | Inheritance, composition, aggregation, association, link; dotted: dependency, realization, dotted link. Each mark may stand at either end (`B --\|> A`, `B --* A`, ...) or both (`A <\|--\|> B`). |
+| `A "1" --> "*" B` | Cardinalities beside the ends. |
+| `A --> B : text` | A label on the middle of the line. |
+| `namespace N {` class statements `}` | A subgraph of its classes; written again, the same one. |
+| `note "text"` `note for A "text"` | A note; one for a class joined to it by a dashed line. `\n` and `<br>` break its lines. |
+| `direction TB` (and `BT`, `LR`, `RL`) | The diagram's direction. |
+| `style A props` `classDef name props` `cssClass "A,B" name` `class A:::name` `A:::name` | Styles, as in flowcharts; notes take none. |
+| `click ...` `link ...` `callback ...` `accTitle: ...` `accDescr ...` `%% ...` | Read past. |
+
+- Refused: lollipop interfaces (`()--`, `--()`), backtick names, `:::` in a relation, a bare
+  name, an unclosed body, generic or label, text after a body's `{`, a namespace inside another
+  or holding anything but class statements, a note without a quoted text, `cssClass` naming an
+  unknown class, an annotation without a class, an empty member, and any other statement.
+
+**Layout.** The flowchart's layered layout, relations as its edges going from the class written
+first, namespaces as its subgraphs. Cardinalities sit beside the line past the end's mark, on the
+side towards the class's middle, else the other, moved along the line until they clear the class,
+the marks and lines that end there and the cardinalities placed before (at a class with more
+than 64 ends each takes its first place); the space between the layers grows to hold them.
+
+Proportions: classes 10 px of padding across, the name 8 px from the box's top and the first
+rule, members 6 px inside their compartment, an empty compartment 12 px; marks 18 px along the
+line and 14 px across (arrows as flowchart arrowheads); relation lines 1.5 px, dotted `4 3`.
+Colours: classes in `nodeFill`/`nodeStroke`, namespaces in `clusterFill`/`clusterStroke`, notes
+in `noteFill`/`clusterStroke`, lines and marks in `line`.
+
+## ER diagrams
+
+Header: `erDiagram`. Statements end at a line feed. Entity names: letters, digits, `-`, `_`,
+bytes past ASCII.
+
+| Form | Meaning |
+|---|---|
+| `NAME` | An entity. |
+| `name[Label]` `name["Label"]` | The label drawn instead of the name (here or in a relationship). |
+| `NAME {` attributes `}` `NAME {}` | Attributes, one a line: `type name`, then optionally keys `PK`, `FK`, `UK` (separated by commas) and a `"comment"`. Types start with a letter and may hold digits, `-`, `_`, brackets and parentheses (`varchar(255)`, `string[]`) and end with `?`; names may start with `*`. |
+| `A \|\|--o{ B : label` | A relationship: a cardinality at each end, `--` identifying (solid) or `..` not (dashed), and a label, one word or quoted (`""` for none). |
+| `\|o` `o\|` · `\|\|` · `}o` `o{` · `}\|` `\|{` | Zero or one · exactly one · zero or more · one or more, at either end. |
+| `direction TB` (and `BT`, `LR`, `RL`) | The diagram's direction. |
+| `style a,b props` `classDef name props` `class a,b c1,c2` `NAME:::c1,c2` | Styles, as in flowcharts (`:::` also in relationships). |
+| `accTitle: ...` `accDescr ...` `%% ...` | Read past. |
+
+- Refused: the word forms of cardinalities (`one or more`, `only one`, `1+`, `to`,
+  `optionally to`, ...), a relationship without a label or with unquoted words, quoted entity
+  names, subgraphs, an attribute without a type or a name or with other keys, an unclosed
+  block, alias or text, and any other statement.
+
+**Layout.** The flowchart's layered layout, relationships as its edges from the entity written
+first, with 36 px between the layers (room for the marks at both ends) and self relationships
+as loops reaching 54 px. At each end, next to the entity, the maximum (a bar for one, a crow's
+foot 16 px long and 16 px wide for many), further out the minimum (a bar for one, a ring of
+5 px radius for zero, the line stopping at the ring).
+
+Proportions: an entity is a table: its name in a row of 8 px of padding down and 15 across,
+then a row per attribute, its cells (12 px text) 8 px of padding across and 4 down, the columns
+as wide as their widest cell and left out where no row fills them, the last widened to the box.
+An entity without attributes is at least 100 × 75 px. Colours: entities in
+`nodeFill`/`nodeStroke`, attribute rows alternating `nodeFill` tinted 0.6 and 0.85 towards
+white, lines and marks in `line`.
+
 ## Mind maps
 
 Header: `mindmap`, alone on its line. Then a node per line: its parent is the nearest node above
@@ -269,9 +378,13 @@ side. Branch names are boxes of their lane's colour, with dashed guides along th
 One diagram: 128 KiB of source, labels of 2,048 bytes and 32 lines; flowcharts of 1,000 nodes,
 256 subgraphs nested 12 deep, 2,000 edges (after chains and `&` are expanded), 256 class names,
 20,000 nodes of all levels' layered graphs (items, ports and bends); sequence diagrams of 64
-participants, 2,000 statements and frames nested 16 deep; pies of 64 slices; mind maps of 1,000
-nodes; git graphs of 2,000 commits and 64 branches; 768 KiB of text drawn (a label repeats on
-every link `&` makes) and 4 MiB of SVG.
+participants, 2,000 statements and frames nested 16 deep; pies of 64 slices; state diagrams of
+1,000 states (start, end, fork, join and choice nodes and composites included), 256 composites
+nested 12 deep, 2,000 transitions and 1,000 notes; class diagrams of 1,000 classes and notes,
+256 namespaces, 2,000 relations (note links included) and 4,000 members and annotations; ER
+diagrams of 1,000 entities, 2,000 relationships and 4,000 attributes; mind maps of 1,000 nodes;
+git graphs of 2,000 commits and 64 branches; 768 KiB of text drawn (a label repeats on every
+link `&` makes) and 4 MiB of SVG.
 Past any limit the diagram is refused and shown as code. A 200-node flowchart with 299 edges
 lays out in about 3 ms (2.8 ms at `-Os`, and 1.5 ms more for `ConvertSvg`; 186 KB of SVG).
 
@@ -282,12 +395,18 @@ These keep the SVG within the converter's limits: 1 MiB of text, 64 KiB a text e
 
 | File | Role |
 |---|---|
-| `src/core/mermaid.{h,cpp}` | Reading, layout and SVG writing for flowcharts, sequence diagrams and pie charts, the shared helpers, and the dispatch to the other types. Built at `-Os`. |
-| `src/core/mermaid_mindmap.inc` | Mind maps; included by `mermaid.cpp` in its translation unit. |
-| `src/core/mermaid_git.inc` | Git graphs; included by `mermaid.cpp` after `mermaid_mindmap.inc`, whose `CubicTo` it uses. |
+| `src/core/mermaid.{h,cpp}` | Reading, layout and SVG writing: the shared helpers, the layered layout (`FlowLayout`), flowcharts, sequence diagrams and pie charts, and the dispatch to the other types. Built at `-Os`. |
+| `src/core/mermaid_state.inc` | State diagrams, included by `mermaid.cpp` in its translation unit. |
+| `src/core/mermaid_class.inc` | Class diagrams and the relation drawing ER diagrams share, included after it. |
+| `src/core/mermaid_er.inc` | ER diagrams, included after `mermaid_class.inc`. |
+| `src/core/mermaid_mindmap.inc` | Mind maps. |
+| `src/core/mermaid_git.inc` | Git graphs; included after `mermaid_mindmap.inc`, whose `CubicTo` it uses. |
 | `src/core/svg.{h,cpp}` | Converts the SVG into a form (`ConvertSvg`). |
 | `tests/mermaid_tests.inc` | Syntax, refusals, layout invariants, golden SVG digests, conversion and limits; core check 127. |
-| `tests/mermaid_mindmap_tests.inc` | The same for mind maps; included by `mermaid_tests.inc`. |
+| `tests/mermaid_state_tests.inc` | The same for state diagrams, included by `mermaid_tests.inc`. |
+| `tests/mermaid_class_tests.inc` | The same for class diagrams. |
+| `tests/mermaid_er_tests.inc` | The same for ER diagrams. |
+| `tests/mermaid_mindmap_tests.inc` | The same for mind maps. |
 | `tests/mermaid_git_tests.inc` | The same for git graphs. |
 | `tests/fuzz/` | The `mermaid` target: a fixed-width host, then `ConvertSvg` on what it drew. |
 
