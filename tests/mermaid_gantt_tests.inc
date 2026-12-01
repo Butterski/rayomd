@@ -166,6 +166,7 @@ std::vector<std::pair<const char*, std::string>> RefusedGantts() {
         { "a huge duration", "gantt\n a : 2024-01-01, 999999999999d\n" },
         { "thirteen digits", "gantt\n a : 2024-01-01, 1000000000000ms\n" },
         { "a date for another format", "gantt\n dateFormat DD-MM-YYYY\n a : 2024-01-01, 1d\n" },
+        { "a year only in bracketed text", "gantt\n dateFormat [Y]HH:mm\n axisFormat %d\n a : Y10:00, 1h\n" },
         { "a leading zero for M", "gantt\n dateFormat YYYY-M-D\n a : 2024-02-05, 1d\n" },
         { "an end before the start", "gantt\n a : 2024-01-02, 2024-01-01\n" },
         { "an unknown duration unit", "gantt\n a : 2024-01-01, 3dX\n" },

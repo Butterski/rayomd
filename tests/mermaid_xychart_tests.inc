@@ -89,6 +89,9 @@ std::vector<std::pair<const char*, std::string>> RefusedXyCharts() {
     std::string manyCategories = "xychart-beta\n x-axis [c0";
     for (int k = 1; k < 1001; k++) manyCategories += ", c" + std::to_string(k);
     manyCategories += "]\n line [1]\n";
+    std::string manyNumbered = "xychart-beta\n bar [1";
+    for (int k = 1; k < 1001; k++) manyNumbered += ", 1";
+    manyNumbered += "]\n";
     std::string manyValues = "xychart-beta\n x-axis 0 --> 1\n";
     for (int s = 0; s < 11; s++) {
         manyValues += "line [0";
@@ -122,6 +125,7 @@ std::vector<std::pair<const char*, std::string>> RefusedXyCharts() {
         { "an unknown header option", "xychart-beta sideways\n bar [1]\n" },
         { "17 series", manySeries },
         { "1,001 categories", manyCategories },
+        { "1,001 values numbered without an x-axis", manyNumbered },
         { "10,001 values", manyValues },
     };
 }
@@ -178,6 +182,10 @@ bool CheckXyChartBounds() {
     for (int k = 0; k < 20000; k++) source += k ? ",1" : "1";
     source += "]\n";
     if (!Bounded("Mermaid: an XY chart of 20,000 values", 2.0, 64, [&]() { return !Draw(source, svg); })) return false;
+    source = "xychart-beta\n bar [1";
+    for (int k = 1; k < 1000; k++) source += ", " + std::to_string(k % 17);
+    source += "]\n";
+    if (!Bounded("Mermaid: an XY chart of 1,000 values numbered", 2.0, 64, [&]() { return Draw(source, svg) && Converts(svg); })) return false;
     source = "xychart-beta\n x-axis [\"" + std::string(2000, 'x') + "\", \"" + std::string(1000, 'y') + " " + std::string(1000, 'z') + "\"]\n bar [1, 2]\n";
     if (!Bounded("Mermaid: XY chart labels of 2,000 bytes", 2.0, 64, [&]() { return Draw(source, svg) && Converts(svg); })) return false;
     source = "xychart-beta\n y-axis -999999999999 --> 999999999999\n x-axis -0.000001 --> 0.000001\n line [-999999999999, 999999999999]\n";

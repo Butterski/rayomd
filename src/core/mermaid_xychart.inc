@@ -132,10 +132,11 @@ bool DrawXyChart(Canvas& canvas, Cursor cursor, double& width, double& height) {
     }
     titleText = Unquote(titleText);
     if (seriesCount == 0) return false;
-    // Without an x-axis, the values are numbered from 1.
+    // Without an x-axis, the values are numbered from 1: a category each, at most kMaxXyCategories.
     const size_t slots = series[0].values.size();
     std::vector<std::string> numbers;
     if (!xAxis.range && xAxis.categories.empty()) {
+        if (slots > kMaxXyCategories) return false;
         numbers.reserve(slots);
         for (size_t k = 1; k <= slots; k++) {
             numbers.push_back(TickText(NumberTicks(), static_cast<long long>(k)));

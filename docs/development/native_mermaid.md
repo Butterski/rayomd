@@ -322,8 +322,8 @@ bars growing to the right) or `vertical` (the default). A statement a line.
 
 - Numbers: an optional sign, digits and a fraction (`-.5`, `+3`, `12.25`), at most 12 digits
   before the point and 6 after.
-- Without an x-axis the values are numbered from 1, one category each (Mermaid draws a number
-  axis from 1 to their count).
+- Without an x-axis the values are numbered from 1, one category each, at most 1,000 (Mermaid
+  draws a number axis from 1 to their count).
 - Without a y range the value axis spans the data, and 0 where there are bars, out to the ticks
   next to it (Mermaid spans the data alone, so its smallest bar has no height). A given range is
   kept; values beyond it are drawn at its end. Bars grow from 0, or from the axis's end nearer
@@ -371,8 +371,9 @@ Header: `gantt`. A statement a line; the settings hold for the whole chart where
   month has it, else its last.
 - Dates are exact: milliseconds from 1970-01-01 by the proleptic Gregorian calendar in integer
   arithmetic (Howard Hinnant's `days_from_civil`), years 1 to 9999, no time zone, never the
-  clock. A dateFormat of times alone reads them on 1970-01-01, refused where the axisFormat shows
-  the day or days are excluded (Mermaid takes today).
+  clock. A dateFormat of times alone (a `Y` only in `[text]` reads no year) reads them on
+  1970-01-01, refused where the axisFormat shows the day or days are excluded (Mermaid takes
+  today).
 - Excludes, as Mermaid's: a task whose end is a duration, or a date not written `YYYY-MM-DD`,
   ends on the n-th day after its start that is not excluded, n its length in whole days (its end
   moves by the excluded days on the way), its bar drawn to before the last run of excluded days;
@@ -412,8 +413,8 @@ Header: `timeline`, optionally `LR`. A statement a line.
   period's colour tinted towards white, text in `TextOn` the fill.
 - Refused: `timeline TD` and other header words, an event before any period, an empty event, a
   `:` with text right after it that starts no event (`2020 :x`), `#` in a period, `:` in a
-  section's name, periods before the first section (Mermaid leaves them out), any other
-  statement.
+  section's name, periods before the first section (Mermaid leaves them out), `accDescr { ... }`
+  (and `accTitle {`), any other statement.
 
 **Layout.** A column a period, left to right, 150 px wide (wider where a word is longer) and 20 px
 apart: section boxes over their periods' columns, period boxes as tall as the tallest, a line with
@@ -503,7 +504,8 @@ participants, 2,000 statements and frames nested 16 deep; pies of 64 slices; sta
 1,000 states (start, end, fork, join and choice nodes and composites included), 256 composites
 nested 12 deep, 2,000 transitions and 1,000 notes; class diagrams of 1,000 classes and notes,
 256 namespaces, 2,000 relations (note links included) and 4,000 members and annotations; ER
-diagrams of 1,000 entities, 2,000 relationships and 4,000 attributes; XY charts of 16 series,
+diagrams of 1,000 entities, 2,000 relationships, 4,000 attributes and 8,000 class uses (each class
+a `class` statement names, for each entity it names); XY charts of 16 series,
 1,000 categories and 10,000 values; gantt charts of 1,000 tasks and 1,000 excluded dates (as
 written); timelines of 256 periods and 2,000 events; mind maps of 1,000 nodes; git graphs of
 2,000 commits and 64 branches; 768 KiB of text drawn (a label repeats on every link `&` makes)

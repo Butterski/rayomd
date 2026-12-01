@@ -9,6 +9,7 @@
 constexpr size_t kMaxEntities = 1000;
 constexpr size_t kMaxErRelations = 2000;
 constexpr size_t kMaxAttributes = 4000;       // attribute rows of all entities
+constexpr size_t kMaxErClassUses = 8000;      // classes given to entities, each name for each entity
 
 // Proportions (px).
 constexpr double kEntityPadX = 15.0;          // beside the name
@@ -68,8 +69,9 @@ private:
             std::vector<int> targets;
             if (!Names(targets)) return false;
             c_.SkipBlanks();
-            const std::string_view props = StatementRest(c_, false);
-            for (int vertex : targets) ParseStyle(props, f_.vertices[static_cast<size_t>(vertex)].style);
+            Style style;
+            ParseStyle(StatementRest(c_, false), style);
+            for (int vertex : targets) MergeStyle(f_.vertices[static_cast<size_t>(vertex)].style, style);
             return true;
         }
         if (c_.StartsWith("accTitle") || c_.StartsWith("accDescr")) return SkipAccessible(c_);
@@ -114,11 +116,12 @@ private:
         }
     }
 
-    // "c1,c2" for each of the `count` vertices at `targets`.
+    // "c1,c2" for each of the `count` vertices at `targets`; at most kMaxErClassUses in all, as a
+    // statement gives each of its names to each of its entities.
     bool Classes(const int* targets, size_t count) {
         for (;;) {
             const std::string_view name = c_.Word();
-            if (name.empty()) return false;
+            if (name.empty() || f_.classUses.size() + count > kMaxErClassUses) return false;
             c_.at += name.size();
             for (size_t k = 0; k < count; k++) {
                 int vertex = targets[k];
@@ -357,7 +360,7 @@ bool DrawEr(Canvas& canvas, Cursor cursor, double& width, double& height) {
     for (size_t k = 0; k < f.edges.size(); k++) {
         const Edge& edge = f.edges[k];
         const double cut[2] = { ErCut(ends[2 * k]), ErCut(ends[2 * k + 1]) };
-        RelationEnds at;
+        RelationEnds at{};
         RelationLine(canvas, f, edge, edge.from == edge.to ? loops[static_cast<size_t>(edge.from)]++ : 0, cut, at);
         for (int side = 0; side < 2; side++) DrawErEnd(canvas.body, ends[2 * k + side], at.at[side], at.ux[side], at.uy[side], canvas.palette.line);
     }

@@ -81,6 +81,7 @@ std::vector<std::pair<const char*, std::string>> RefusedTimelines() {
         { "a colon in a section", "timeline\n section a: b\n 2020 : x\n" },
         { "a section without a name", "timeline\n section\n 2020 : x\n" },
         { "periods before the first section", "timeline\n 2019 : x\n section s\n 2020 : y\n" },
+        { "a multi-line accDescr", "timeline\n    accDescr {\n    x\n    }\n    2001 : a\n" },
         { "a label past 2,048 bytes", "timeline\n " + std::string(2049, 'x') + "\n" },
         { "257 periods", periods },
         { "2,001 events", events },

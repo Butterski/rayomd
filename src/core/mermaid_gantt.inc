@@ -154,6 +154,17 @@ bool ParseTickInterval(std::string_view text, TimeStep& step) {
     return false;
 }
 
+// Whether a dateFormat reads a year: a Y outside its [bracketed] text, as ParseDate reads it.
+bool ReadsYear(std::string_view format) {
+    for (size_t at = 0; at < format.size(); at++) {
+        if (format[at] == 'Y') return true;
+        if (format[at] != '[') continue;
+        at = format.find(']', at);
+        if (at == std::string_view::npos) return false;
+    }
+    return false;
+}
+
 bool DrawGantt(Canvas& canvas, Cursor cursor, double& width, double& height) {
     SvgHost& host = canvas.host;
     const Palette& pal = canvas.palette;
@@ -284,7 +295,7 @@ bool DrawGantt(Canvas& canvas, Cursor cursor, double& width, double& height) {
             showsDay = showsDay || code - kCodes >= 3;
         }
     }
-    if (calendar.dateFormat.find('Y') == std::string_view::npos && showsDay) return false;
+    if (!ReadsYear(calendar.dateFormat) && showsDay) return false;
 
     // Starts wait for the previous task or the tasks `after` names: computed in an order that
     // has each after them (Kahn's), a cycle refused; a task's `from` takes their ends as they come.

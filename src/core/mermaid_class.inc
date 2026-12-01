@@ -454,6 +454,7 @@ void RelationLine(Canvas& canvas, const Flow& f, const Edge& edge, int nth, cons
         out += '"';
     } else {
         const std::vector<Point>& points = edge.points;
+        if (points.size() < 2) return;   // nothing laid out, as DrawFlowEdges skips it
         const size_t n = points.size();
         ends.at[0] = points[0];
         ends.at[1] = points[n - 1];

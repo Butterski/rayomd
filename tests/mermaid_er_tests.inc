@@ -169,6 +169,21 @@ bool CheckErBounds() {
     for (int k = 0; k < 4000; k++) source += "int a" + std::to_string(k) + " PK \"c\"\n";
     source += "}\n";
     if (!Bounded("Mermaid: an entity of 4,000 attributes", 5.0, 256, [&]() { return Draw(source, svg) && Converts(svg); })) return false;
+    // A class statement gives each of its classes to each of its entities: refused at once past
+    // 8,000 such uses, never made one by one.
+    source = "erDiagram\n A {}\n class ";
+    for (int k = 0; k < 15000; k++) source += "A,";
+    source += "A ";
+    for (int k = 0; k < 15000; k++) source += "c,";
+    source += "c\n";
+    if (!Bounded("Mermaid: an ER class statement of 30,000 names and classes", 2.0, 64, [&]() { return !Draw(source, svg); })) return false;
+    // A style of many entities reads its declarations once.
+    source = "erDiagram\n A {}\n style ";
+    for (int k = 0; k < 20000; k++) source += "A,";
+    source += "A ";
+    for (int k = 0; k < 6000; k++) source += "fill:#f9f,";
+    source += "stroke:#333\n";
+    if (!Bounded("Mermaid: an ER style of 20,000 names", 1.0, 64, [&]() { return Draw(source, svg); })) return false;
     source = "erDiagram\n";
     uint32_t state = 9;
     for (int k = 0; k < 2000; k++) {

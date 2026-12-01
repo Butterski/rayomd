@@ -46,6 +46,8 @@ bool DrawTimeline(Canvas& canvas, Cursor cursor, double& width, double& height) 
             sections.back().first = periods.size();
             continue;
         }
+        // Mermaid's accessible description block, which a period cannot be: refused, not drawn.
+        if ((line.substr(0, 8) == "accTitle" || line.substr(0, 8) == "accDescr") && Trim(line.substr(8)).substr(0, 1) == "{") return false;
         // "period : event : event", or ": event" for the period before.
         const size_t colon = std::min(line.find(':'), line.size());
         if (colon > 0) {
