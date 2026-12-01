@@ -225,9 +225,16 @@ and its section in `native_mermaid.md`; the flowchart, sequence and pie goldens 
   axis shows days or days are excluded. Refused where Mermaid accepts: points labelled in XY
   lines, `accDescr { }` blocks in charts, automatic task ids, keywords in other letter case.
 - Git graphs refuse what Mermaid only warns of (a duplicate id) and merges that bring nothing.
+- Optimised after that (git lanes by rank, fewer template instantiations, element structs
+  without strings, shared SVG writers and statement readers, tables without relocations), every
+  SVG byte-identical: `mermaid.o` 154,195 bytes, 154,592 with the contract fixes that followed
+  (master 82,039). Stripped binaries against master: Linux 1,383,360 (1,305,536; 1,412,032
+  before the pass), static 2,289,712 (2,211,888), MinGW `rayomd.exe` 1,594,880 (1,509,376;
+  1,624,064 before). Warm instructions within +0.24 % of master on every fixture but README.md.
+- `--black-text` draws the series in eight distinct greys (they alternated two, so a third
+  series repeated the first's).
 - Open: edges into a namespace or a composite state can kink at its border (the flowchart's
-  ports); with `--black-text` the series colours alternate two greys (`kPrintPalette` derives
-  them), so a third series repeats the first's.
+  ports).
 
 ## 10. The palette for the document's colours
 
