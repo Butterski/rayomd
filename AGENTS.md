@@ -264,6 +264,13 @@ one of those calls is `font`/`PaintText` as before. Heading, link and accent col
 literals), header and footer fields with placeholders and a logo (one overlay stream
 per page, like the page numbers, whose glyphs join the subset before it is cut), and a
 cover page before the first page. Without a theme the PDF bytes stay as they are.
+The Rayo palette (`--rayo-*` theme keys, `PdfTheme::palette`; the names other Rayo projects
+share, inspired by Obsidian's Pele) colours diagrams (`Mermaid::PaletteFor`) and the document's
+own parts: the renderers read body text, inline code, code and table fills, cell borders and
+bullets from `DocumentColors` (`ThemePalette::document`), which is `kStyleDocumentColors`, the
+style's literals, unless the theme sets `--rayo-fg`, `-surface`, `-border` or `-muted`. A new
+paint of a part those keys colour reads its colour there, never a literal; a cell border's stroke
+travels with its row (`CellBorderText::stroke`) so no cell tests the theme.
 PDF/A-3b (`--pdfa`, `PdfOptions::pdfa`) takes the Unicode renderer for all text, as
 every font must be embedded: page numbers become a footer band in the document's
 font, formulas are typeset in the embedded formula fonts as in any export, and without
