@@ -607,8 +607,8 @@ rayomd --export policy.md policy.pdf --pdfa --pdfua --compress
 
 `--black-text` makes a PDF for a black-and-white printer: text, links, headings, code, quote bars
 and rules come out black, fills (code blocks, table headers, highlights) in light greys of their
-colours' luminance, and diagrams in a grey palette. Images keep their colours, and nothing moves:
-only the colours change.
+colours' luminance, and diagrams in a grey palette, each series (pie slice, bar, line) a grey of
+its own. Images keep their colours, and nothing moves: only the colours change.
 
 ```sh
 rayomd --export report.md report.pdf --black-text --page-numbers
