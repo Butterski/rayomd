@@ -46,17 +46,7 @@ public:
         : f_(flow), entities_(entities), ends_(ends), c_(cursor) {}
 
     bool Read() {
-        for (;;) {
-            c_.SkipBlanks();
-            if (c_.Done()) break;
-            if (*c_.at == '\n') {
-                c_.at++;
-                continue;
-            }
-            if (c_.StartsWith("%%")) {
-                c_.Line();
-                continue;
-            }
+        while (c_.NextStatement(false)) {
             if (!(block_ >= 0 ? AttributeLine() : Statement())) return false;
             c_.SkipBlanks();
             if (!c_.AtStatementEnd(false)) return false;
@@ -66,12 +56,7 @@ public:
 
 private:
     bool Statement() {
-        if (TakeKeyword(c_, "direction", false)) {
-            const std::string_view word = c_.Word();
-            if (!ParseDir(word, f_.dir)) return false;
-            c_.at += word.size();
-            return true;
-        }
+        if (TakeKeyword(c_, "direction", false)) return ReadDir(c_, f_.dir);
         if (TakeKeyword(c_, "classDef", false)) return ClassDef(c_, f_, false);
         if (TakeKeyword(c_, "class", false)) {
             std::vector<int> targets;
@@ -106,20 +91,14 @@ private:
     bool Name(int& vertex) {
         const char* start = c_.at;
         while (!c_.Done() && (IsIdChar(*c_.at) || *c_.at == '-')) c_.at++;
-        std::string_view id(start, static_cast<size_t>(c_.at - start));
+        const std::string_view id(start, static_cast<size_t>(c_.at - start));
         if (id.empty()) return false;
-        const auto found = f_.names.find(id);
-        if (found != f_.names.end()) {
-            vertex = found->second;
-            return true;
+        bool made;
+        if (!FindVertex(f_, id, kMaxEntities, vertex, made)) return false;
+        if (made) {
+            entities_.emplace_back();
+            entities_.back().name = id;
         }
-        if (f_.vertices.size() >= kMaxEntities) return false;
-        vertex = static_cast<int>(f_.vertices.size());
-        f_.vertices.emplace_back();
-        f_.vertices.back().id = id;
-        f_.names.emplace(id, vertex);
-        entities_.emplace_back();
-        entities_.back().name = id;
         return true;
     }
 
@@ -158,8 +137,7 @@ private:
             const char* close = start;
             while (close < c_.end && *close != ']' && *close != '\n') close++;
             if (close >= c_.end || *close != ']') return false;
-            std::string_view alias = Trim(std::string_view(start, static_cast<size_t>(close - start)));
-            if (alias.size() >= 2 && alias.front() == '"' && alias.back() == '"') alias = alias.substr(1, alias.size() - 2);
+            const std::string_view alias = Unquote(Trim(std::string_view(start, static_cast<size_t>(close - start))));
             if (alias.empty()) return false;
             entities_[static_cast<size_t>(vertex)].name = alias;
             c_.at = close + 1;
@@ -201,15 +179,10 @@ private:
         if (c_.Peek() != ':') return false;
         c_.at++;
         c_.SkipBlanks();
-        const char* start = c_.at;
         if (c_.Peek() == '"') {
-            start++;
-            const char* close = start;
-            while (close < c_.end && *close != '"' && *close != '\n') close++;
-            if (close >= c_.end || *close != '"') return false;
-            edge.text = std::string_view(start, static_cast<size_t>(close - start));
-            c_.at = close + 1;
+            if (!c_.Quoted(edge.text)) return false;
         } else {
+            const char* start = c_.at;
             while (!c_.Done() && !IsBlank(*c_.at) && *c_.at != '\n' && *c_.at != '"') c_.at++;
             edge.text = std::string_view(start, static_cast<size_t>(c_.at - start));
             if (edge.text.empty()) return false;
@@ -263,14 +236,7 @@ private:
         }
         attribute.text[2] = Trim(std::string_view(keys, static_cast<size_t>(c_.at - keys)));
         if (!attribute.text[2].empty() && attribute.text[2].back() == ',') return false;
-        if (c_.Peek() == '"') {
-            const char* start = c_.at + 1;
-            const char* close = start;
-            while (close < c_.end && *close != '"' && *close != '\n') close++;
-            if (close >= c_.end || *close != '"') return false;
-            attribute.text[3] = std::string_view(start, static_cast<size_t>(close - start));
-            c_.at = close + 1;
-        }
+        if (c_.Peek() == '"' && !c_.Quoted(attribute.text[3])) return false;
         entities_[static_cast<size_t>(block_)].attributes.push_back(attribute);
         return true;
     }
@@ -384,9 +350,6 @@ bool DrawEr(Canvas& canvas, Cursor cursor, double& width, double& height) {
         v.width = std::max(std::max(v.label.width + 2.0 * kEntityPadX, columns), kMinEntityWidth);
         v.height = entity.attributes.empty() ? std::max(entity.header, kMinEntityHeight) : entity.header + entity.row * static_cast<double>(entity.attributes.size());
         if (entity.attributes.empty()) entity.header = v.height;
-    }
-    for (Edge& edge : f.edges) {
-        if (edge.hasText && !SetLabel(edge.text, kEdgeFontSize, host, edge.label)) return false;
     }
     if (!LayOutFlow(canvas, f, width, height)) return false;
 

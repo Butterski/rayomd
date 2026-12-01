@@ -79,17 +79,7 @@ public:
         : f_(flow), boxes_(boxes), relations_(relations), c_(cursor) {}
 
     bool Read() {
-        for (;;) {
-            c_.SkipBlanks();
-            if (c_.Done()) break;
-            if (*c_.at == '\n' || *c_.at == ';') {
-                c_.at++;
-                continue;
-            }
-            if (c_.StartsWith("%%")) {
-                c_.Line();
-                continue;
-            }
+        while (c_.NextStatement(true)) {
             if (!(body_ >= 0 ? BodyLine() : Statement())) return false;
             c_.SkipBlanks();
             if (!c_.AtStatementEnd(true)) return false;
@@ -109,12 +99,7 @@ private:
         if (TakeKeyword(c_, "class", true)) return ClassStatement();
         if (namespace_ >= 0) return false;
         if (TakeKeyword(c_, "namespace", true)) return Namespace();
-        if (TakeKeyword(c_, "direction", true)) {
-            const std::string_view word = c_.Word();
-            if (!ParseDir(word, f_.dir)) return false;
-            c_.at += word.size();
-            return true;
-        }
+        if (TakeKeyword(c_, "direction", true)) return ReadDir(c_, f_.dir);
         if (TakeKeyword(c_, "note", true)) return Note();
         if (TakeKeyword(c_, "classDef", true)) return ClassDef(c_, f_, true);
         if (TakeKeyword(c_, "cssClass", true)) return CssClass();
@@ -152,7 +137,7 @@ private:
     bool Name(int& vertex) {
         const char* start = c_.at;
         while (!c_.Done() && (IsIdChar(*c_.at) || (*c_.at == '-' && c_.at > start && IsIdChar(c_.Peek(1))))) c_.at++;
-        std::string_view id(start, static_cast<size_t>(c_.at - start));
+        const std::string_view id(start, static_cast<size_t>(c_.at - start));
         if (id.empty()) return false;
         std::string_view generic;
         if (c_.Peek() == '~' && IsIdChar(c_.Peek(1))) {
@@ -167,14 +152,11 @@ private:
             c_.at = at + 1;
             generic = std::string_view(start, static_cast<size_t>(c_.at - start));
         }
-        const auto found = f_.names.find(id);
-        if (found != f_.names.end()) {
-            vertex = found->second;
-        } else {
-            if (!NewBox(vertex)) return false;
-            f_.vertices[static_cast<size_t>(vertex)].id = id;
-            f_.names.emplace(id, vertex);
-            boxes_[static_cast<size_t>(vertex)].name.assign(id);
+        bool made;
+        if (!FindVertex(f_, id, kMaxClassBoxes, vertex, made)) return false;
+        if (made) {
+            boxes_.emplace_back();
+            boxes_.back().name.assign(id);
         }
         if (!generic.empty()) boxes_[static_cast<size_t>(vertex)].name = Generics(generic);
         // A class belongs to the namespace it is first declared in.
@@ -243,14 +225,13 @@ private:
         int vertex;
         if (!Name(vertex)) return false;
         if (c_.StartsWith("[\"")) {
-            const char* start = c_.at + 2;
-            const char* close = start;
-            while (close < c_.end && *close != '"' && *close != '\n') close++;
-            if (close + 1 >= c_.end || *close != '"' || close[1] != ']') return false;
-            boxes_[static_cast<size_t>(vertex)].name.assign(start, static_cast<size_t>(close - start));
-            c_.at = close + 2;
+            c_.at++;
+            std::string_view label;
+            if (!c_.Quoted(label) || c_.Peek() != ']') return false;
+            boxes_[static_cast<size_t>(vertex)].name.assign(label.data(), label.size());
+            c_.at++;
         }
-        if (!StyleClass(vertex)) return false;
+        if (!StyleClass(c_, f_, vertex)) return false;
         c_.SkipBlanks();
         if (c_.StartsWith("<<")) {
             std::string_view annotation;
@@ -263,16 +244,6 @@ private:
             if (c_.Peek() == '}') c_.at++;
             else body_ = vertex;
         }
-        return true;
-    }
-
-    bool StyleClass(int vertex) {
-        if (!c_.StartsWith(":::")) return true;
-        c_.at += 3;
-        const std::string_view name = c_.Word();
-        if (name.empty()) return false;
-        c_.at += name.size();
-        f_.classUses.emplace_back(vertex, name);
         return true;
     }
 
@@ -315,18 +286,6 @@ private:
         return true;
     }
 
-    // A quoted text on this line.
-    bool Quoted(std::string_view& text) {
-        if (c_.Peek() != '"') return false;
-        const char* start = c_.at + 1;
-        const char* close = start;
-        while (close < c_.end && *close != '"' && *close != '\n') close++;
-        if (close >= c_.end || *close != '"') return false;
-        text = std::string_view(start, static_cast<size_t>(close - start));
-        c_.at = close + 1;
-        return true;
-    }
-
     // "note "text"", "note for A "text"": a note box, joined to its class by a dashed line.
     bool Note() {
         int target = -1;
@@ -336,7 +295,7 @@ private:
         }
         std::string_view text;
         int vertex;
-        if (!Quoted(text) || Trim(text).empty() || !NewBox(vertex)) return false;
+        if (!c_.Quoted(text) || Trim(text).empty() || !NewBox(vertex)) return false;
         ClassBox& box = boxes_[static_cast<size_t>(vertex)];
         box.note = true;
         // "\n" in a note breaks the line, as <br> does.
@@ -366,7 +325,7 @@ private:
     // "cssClass "A,B" name".
     bool CssClass() {
         std::string_view list;
-        if (!Quoted(list)) return false;
+        if (!c_.Quoted(list)) return false;
         c_.SkipBlanks();
         const std::string_view name = c_.Word();
         if (name.empty()) return false;
@@ -426,7 +385,7 @@ private:
     bool RelationOrMember() {
         int from;
         if (!Name(from)) return false;
-        if (c_.StartsWith(":::")) return StyleClass(from);
+        if (c_.StartsWith(":::")) return StyleClass(c_, f_, from);
         c_.SkipBlanks();
         if (c_.Peek() == ':') {
             c_.at++;
@@ -435,7 +394,7 @@ private:
         }
         Relation relation;
         if (c_.Peek() == '"') {
-            if (!Quoted(relation.card[0])) return false;
+            if (!c_.Quoted(relation.card[0])) return false;
             c_.SkipBlanks();
         }
         Edge edge;
@@ -447,7 +406,7 @@ private:
         if (!EndMark(relation.mark[1])) return false;
         c_.SkipBlanks();
         if (c_.Peek() == '"') {
-            if (!Quoted(relation.card[1])) return false;
+            if (!c_.Quoted(relation.card[1])) return false;
             c_.SkipBlanks();
         }
         edge.from = from;
@@ -712,13 +671,11 @@ bool DrawClassDiagram(Canvas& canvas, Cursor cursor, double& width, double& heig
         }
         v.width = textWidth + 2.0 * kClassPadX;
     }
-    // Labels, and the room cardinalities need between the rows.
+    // Cardinalities, and the room they need between the rows.
     const bool horizontal = Horizontal(f.dir);
     std::vector<Label> cardLabels(2 * f.edges.size());   // two a relation, its source's first
     for (size_t k = 0; k < f.edges.size(); k++) {
-        Edge& edge = f.edges[k];
-        Relation& relation = relations[k];
-        if (edge.hasText && !SetLabel(edge.text, kEdgeFontSize, host, edge.label)) return false;
+        const Relation& relation = relations[k];
         for (int side = 0; side < 2; side++) {
             if (relation.card[side].empty()) continue;
             Label& card = cardLabels[2 * k + static_cast<size_t>(side)];

@@ -93,20 +93,20 @@ bool AddDuration(std::string_view text, long long& t) {
     }
     if (count == 0 || count > 12 || (point && scale == 1)) return false;
     const std::string_view unit = text.substr(at);
-    static const char kUnits[][3] = { "ms", "s", "m", "h" };
-    for (int k = 0; k < 4; k++) {
-        if (unit == kUnits[k]) {
-            t += digits * kUnitMs[k] / scale;
-            return t < kEndTime;
-        }
+    static const char kUnits[][3] = { "ms", "s", "m", "h", "d", "w", "M", "y" };
+    int k = 0;
+    while (k < 8 && unit != kUnits[k]) k++;
+    if (k < 4) {
+        t += digits * kUnitMs[k] / scale;
+        return t < kEndTime;
     }
-    if (unit == "d" || unit == "w") {
-        const long long days = ((unit == "w" ? 14 : 2) * digits + scale) / (2 * scale);
+    if (k < 6) {   // days and weeks
+        const long long days = ((k == 5 ? 14 : 2) * digits + scale) / (2 * scale);
         if (days > 4000000) return false;
         t += days * kDayMs;
         return t < kEndTime;
     }
-    return (unit == "M" || unit == "y") && AddMonths(t, digits / scale * (unit == "y" ? 12 : 1));
+    return k < 8 && AddMonths(t, digits / scale * (k == 7 ? 12 : 1));
 }
 
 // 0 for "sunday" to 6 for "saturday" (any case), else -1.
@@ -167,9 +167,8 @@ bool DrawGantt(Canvas& canvas, Cursor cursor, double& width, double& height) {
     sections.emplace_back();   // the tasks before any section
     std::vector<GanttTask> tasks;
     std::vector<std::string_view> excludeLines;
-    while (!cursor.Done()) {
-        const std::string_view line = Trim(cursor.Line());
-        if (line.empty() || line.substr(0, 2) == "%%" || IsAccessibilityLine(line)) continue;
+    std::string_view line;
+    while (ChartStatement(cursor, line, titleText)) {
         Cursor c{ line.data(), line.data() + line.size() };
         const auto value = [&c]() { return Trim(std::string_view(c.at, static_cast<size_t>(c.end - c.at))); };
         // Values Mermaid ends at '#' or ';'.
@@ -177,9 +176,7 @@ bool DrawGantt(Canvas& canvas, Cursor cursor, double& width, double& height) {
             to = value();
             return !to.empty() && to.find_first_of("#;") == std::string_view::npos;
         };
-        if (TakeKeyword(c, "title", false)) {
-            titleText = value();
-        } else if (TakeKeyword(c, "section", false)) {
+        if (TakeKeyword(c, "section", false)) {
             if (value().empty()) return false;
             sections.emplace_back();
             sections.back().name = value();
@@ -239,11 +236,11 @@ bool DrawGantt(Canvas& canvas, Cursor cursor, double& width, double& height) {
     if (tasks.empty()) return false;
 
     // Excludes: "weekends", day names and dates, in YYYY-MM-DD or the dateFormat.
-    for (std::string_view line : excludeLines) {
-        for (size_t at = 0; at < line.size();) {
+    for (std::string_view list : excludeLines) {
+        for (size_t at = 0; at < list.size();) {
             size_t end = at;
-            while (end < line.size() && !IsBlank(line[end]) && line[end] != ',') end++;
-            const std::string_view token = line.substr(at, end - at);
+            while (end < list.size() && !IsBlank(list[end]) && list[end] != ',') end++;
+            const std::string_view token = list.substr(at, end - at);
             at = end + 1;
             if (token.empty()) continue;
             const int day = DayName(token);

@@ -43,17 +43,7 @@ public:
     StateReader(Flow& flow, std::vector<StateItem>& items, Cursor cursor) : f_(flow), items_(items), c_(cursor) {}
 
     bool Read() {
-        for (;;) {
-            c_.SkipBlanks();
-            if (c_.Done()) break;
-            if (*c_.at == '\n') {
-                c_.at++;
-                continue;
-            }
-            if (c_.StartsWith("%%")) {
-                c_.Line();
-                continue;
-            }
+        while (c_.NextStatement(false)) {
             if (!Statement()) return false;
             c_.SkipBlanks();
             if (!c_.AtStatementEnd(false)) return false;
@@ -71,9 +61,7 @@ private:
         }
         if (TakeKeyword(c_, "direction", false)) {
             Dir dir;
-            const std::string_view word = c_.Word();
-            if (!ParseDir(word, dir)) return false;
-            c_.at += word.size();
+            if (!ReadDir(c_, dir)) return false;
             if (open_.empty()) {
                 f_.dir = dir;
             } else {
@@ -147,15 +135,7 @@ private:
             c_.at += 3;
             return Pseudo(source, vertex);
         }
-        if (!Name(vertex)) return false;
-        if (c_.StartsWith(":::")) {
-            c_.at += 3;
-            const std::string_view name = c_.Word();
-            if (name.empty()) return false;
-            c_.at += name.size();
-            f_.classUses.emplace_back(vertex, name);
-        }
-        return true;
+        return Name(vertex) && StyleClass(c_, f_, vertex);
     }
 
     // "a --> b", "a --> b : text"; "a" alone, "a : description".
@@ -196,12 +176,8 @@ private:
     bool State() {
         std::string_view text;
         if (c_.Peek() == '"') {
-            const char* start = c_.at + 1;
-            const char* close = start;
-            while (close < c_.end && *close != '"' && *close != '\n') close++;
-            if (close >= c_.end || *close != '"') return false;
-            text = Trim(std::string_view(start, static_cast<size_t>(close - start)));
-            c_.at = close + 1;
+            if (!c_.Quoted(text)) return false;
+            text = Trim(text);
             c_.SkipBlanks();
             if (text.empty() || !TakeKeyword(c_, "as", false)) return false;
         }
@@ -398,9 +374,6 @@ bool DrawState(Canvas& canvas, Cursor cursor, double& width, double& height) {
         }
         v.width = textWidth + 2.0 * kNodePadX;
         v.height = textHeight + 2.0 * kStatePadY;
-    }
-    for (Edge& edge : f.edges) {
-        if (edge.hasText && !SetLabel(edge.text, kEdgeFontSize, host, edge.label)) return false;
     }
     if (!LayOutFlow(canvas, f, width, height)) return false;
 

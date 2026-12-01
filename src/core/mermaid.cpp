@@ -84,6 +84,12 @@ std::string_view Trim(std::string_view text) {
     return text;
 }
 
+// `text` without the double quotes around it, if any.
+std::string_view Unquote(std::string_view text) {
+    if (text.size() >= 2 && text.front() == '"' && text.back() == '"') return text.substr(1, text.size() - 2);
+    return text;
+}
+
 bool AllIdChars(std::string_view text) {
     if (text.empty()) return false;
     for (char ch : text) {
@@ -574,8 +580,30 @@ struct Cursor {
         while (stop < end && (IsAlpha(*stop) || IsDigit(*stop) || *stop == '-' || *stop == '_')) stop++;
         return std::string_view(at, static_cast<size_t>(stop - at));
     }
+    // A text in double quotes on this line, the cursor moved past it; no escapes.
+    bool Quoted(std::string_view& text) {
+        if (Peek() != '"') return false;
+        const char* start = at + 1;
+        const char* close = start;
+        while (close < end && *close != '"' && *close != '\n') close++;
+        if (close >= end || *close != '"') return false;
+        text = std::string_view(start, static_cast<size_t>(close - start));
+        at = close + 1;
+        return true;
+    }
     // Whether the statement ends here: a line feed, ';' where allowed, or the end.
     bool AtStatementEnd(bool semicolon) const { return at >= end || *at == '\n' || (semicolon && *at == ';'); }
+    // Past blanks, empty statements (line feeds, ';' where allowed) and %% lines to the next
+    // statement; false at the end.
+    bool NextStatement(bool semicolon) {
+        for (;;) {
+            SkipBlanks();
+            if (Done()) return false;
+            if (*at == '\n' || (semicolon && *at == ';')) at++;
+            else if (StartsWith("%%")) Line();
+            else return true;
+        }
+    }
 };
 
 // Whether `word` comes next and is followed by a blank or the end of the statement.
@@ -601,6 +629,14 @@ bool ParseDir(std::string_view word, Dir& dir) {
     else if (word == "LR") dir = kLR;
     else if (word == "RL") dir = kRL;
     else return false;
+    return true;
+}
+
+// A direction at the cursor, the cursor past it.
+bool ReadDir(Cursor& cursor, Dir& dir) {
+    const std::string_view word = cursor.Word();
+    if (!ParseDir(word, dir)) return false;
+    cursor.at += word.size();
     return true;
 }
 
@@ -734,6 +770,49 @@ bool SkipAccessible(Cursor& cursor) {
     return true;
 }
 
+// An optional ":::name" after a vertex: the class it takes. False for ":::" without a name.
+bool StyleClass(Cursor& cursor, Flow& f, int vertex) {
+    if (!cursor.StartsWith(":::")) return true;
+    cursor.at += 3;
+    const std::string_view name = cursor.Word();
+    if (name.empty()) return false;
+    cursor.at += name.size();
+    f.classUses.emplace_back(vertex, name);
+    return true;
+}
+
+// The vertex an id names; when it is new (`made`), a vertex made while the flow has fewer than
+// `limit` nodes, else false.
+bool FindVertex(Flow& f, std::string_view id, size_t limit, int& vertex, bool& made) {
+    const auto found = f.names.find(id);
+    made = found == f.names.end();
+    if (!made) {
+        vertex = found->second;
+        return true;
+    }
+    if (f.nodes++ >= limit) return false;
+    vertex = static_cast<int>(f.vertices.size());
+    f.vertices.emplace_back();
+    f.vertices.back().id = id;
+    f.names.emplace(id, vertex);
+    return true;
+}
+
+// The next statement of a chart, a line, trimmed: past blank lines, %% comments, "accTitle:" and
+// "accDescr:" lines, and title lines, whose text (trimmed, the last one's) goes into `title`.
+// False at the end.
+bool ChartStatement(Cursor& cursor, std::string_view& line, std::string_view& title) {
+    while (!cursor.Done()) {
+        line = Trim(cursor.Line());
+        if (line.empty() || line.substr(0, 2) == "%%") continue;
+        if ((line.substr(0, 8) == "accTitle" || line.substr(0, 8) == "accDescr") && Trim(line.substr(8)).substr(0, 1) == ":") continue;
+        Cursor c{ line.data(), line.data() + line.size() };
+        if (!TakeKeyword(c, "title", false)) return true;
+        title = Trim(std::string_view(c.at, static_cast<size_t>(c.end - c.at)));
+    }
+    return false;
+}
+
 // Styles: the default class (nodes only), the classes in source order, then each vertex's own
 // style statements.
 void ResolveStyles(Flow& f) {
@@ -757,17 +836,7 @@ public:
     FlowReader(Flow& flow, Cursor cursor) : f_(flow), c_(cursor) {}
 
     bool Read() {
-        for (;;) {
-            c_.SkipBlanks();
-            if (c_.Done()) break;
-            if (*c_.at == '\n' || *c_.at == ';') {
-                c_.at++;
-                continue;
-            }
-            if (c_.StartsWith("%%")) {
-                c_.Line();
-                continue;
-            }
+        while (c_.NextStatement(true)) {
             if (!Statement()) return false;
             c_.SkipBlanks();
             if (!c_.AtStatementEnd(true)) return false;
@@ -785,9 +854,7 @@ private:
         }
         if (TakeKeyword(c_, "direction", true)) {
             Dir dir;
-            const std::string_view word = c_.Word();
-            if (!ParseDir(word, dir)) return false;
-            c_.at += word.size();
+            if (!ReadDir(c_, dir)) return false;
             if (open_.empty()) {
                 f_.dir = dir;
             } else {
@@ -816,21 +883,6 @@ private:
 
     std::string_view StatementRest() { return Mermaid::StatementRest(c_, true); }
 
-    // The vertex an id names, made a node when it is new.
-    bool Find(std::string_view id, int& vertex) {
-        const auto found = f_.names.find(id);
-        if (found != f_.names.end()) {
-            vertex = found->second;
-            return true;
-        }
-        if (++f_.nodes > kMaxNodes) return false;
-        vertex = static_cast<int>(f_.vertices.size());
-        f_.vertices.emplace_back();
-        f_.vertices.back().id = id;
-        f_.names.emplace(id, vertex);
-        return true;
-    }
-
     // An id: letters, digits, '_', bytes past ASCII, and '-' between them.
     std::string_view Id() {
         const char* start = c_.at;
@@ -849,7 +901,8 @@ private:
 
     bool Name(int& vertex) {
         const std::string_view id = Id();
-        return !id.empty() && Find(id, vertex);
+        bool made;
+        return !id.empty() && FindVertex(f_, id, kMaxNodes, vertex, made);
     }
 
     bool Subgraph() {
@@ -895,11 +948,6 @@ private:
         return true;
     }
 
-    static std::string_view Unquote(std::string_view text) {
-        if (text.size() >= 2 && text.front() == '"' && text.back() == '"') return text.substr(1, text.size() - 2);
-        return text;
-    }
-
     bool Class() {
         std::vector<int> targets;
         for (;;) {
@@ -937,14 +985,7 @@ private:
             v->text = text;
             v->hasText = true;
         }
-        if (c_.StartsWith(":::")) {
-            c_.at += 3;
-            const std::string_view name = c_.Word();
-            if (name.empty()) return false;
-            c_.at += name.size();
-            f_.classUses.emplace_back(vertex, name);
-        }
-        return true;
+        return StyleClass(c_, f_, vertex);
     }
 
     // A shape's brackets and the label between them.
@@ -990,12 +1031,7 @@ private:
         Cursor inner{ start, c_.end };
         inner.SkipBlanks();
         if (inner.Peek() == '"') {
-            const char* quoted = inner.at + 1;
-            const char* close = quoted;
-            while (close < c_.end && *close != '"' && *close != '\n') close++;
-            if (close >= c_.end || *close != '"') return false;
-            text = std::string_view(quoted, static_cast<size_t>(close - quoted));
-            inner.at = close + 1;
+            if (!inner.Quoted(text)) return false;
             inner.SkipBlanks();
             shape = closesHere(inner.at);
             if (shape < 0) return false;
@@ -2334,8 +2370,12 @@ void DrawFlowEdges(Canvas& canvas, const Flow& f) {
     }
 }
 
-// Lays a flow out: the drawing's size with its margins, and each vertex's index among the nodes.
+// Lays a flow out: its edges' labels measured, the drawing's size with its margins, and each
+// vertex's index among the nodes.
 bool LayOutFlow(Canvas& canvas, Flow& f, double& width, double& height) {
+    for (Edge& edge : f.edges) {
+        if (edge.hasText && !SetLabel(edge.text, kEdgeFontSize, canvas.host, edge.label)) return false;
+    }
     FlowLayout layout(f, canvas.host);
     double contentWidth, contentHeight;
     if (!layout.Run(contentWidth, contentHeight)) return false;
@@ -2382,11 +2422,7 @@ bool Flowchart(Canvas& canvas, Cursor cursor, double& width, double& height) {
     Flow f;
     // The header's direction.
     cursor.SkipBlanks();
-    const std::string_view word = cursor.Word();
-    if (!word.empty()) {
-        if (!ParseDir(word, f.dir)) return false;
-        cursor.at += word.size();
-    }
+    if (!cursor.Word().empty() && !ReadDir(cursor, f.dir)) return false;
     cursor.SkipBlanks();
     if (!cursor.AtStatementEnd(true)) return false;
     if (!FlowReader(f, cursor).Read()) return false;
@@ -2396,9 +2432,6 @@ bool Flowchart(Canvas& canvas, Cursor cursor, double& width, double& height) {
     for (Vertex& v : f.vertices) {
         if (!SetLabel(v.hasText ? v.text : v.id, kFontSize, canvas.host, v.label)) return false;
         if (!v.cluster) SizeNode(v);
-    }
-    for (Edge& edge : f.edges) {
-        if (edge.hasText && !SetLabel(edge.text, kEdgeFontSize, canvas.host, edge.label)) return false;
     }
     return DrawFlow(canvas, f, width, height);
 }
@@ -2469,17 +2502,7 @@ public:
     SequenceReader(Sequence& sequence, Cursor cursor) : s_(sequence), c_(cursor) {}
 
     bool Read() {
-        for (;;) {
-            c_.SkipBlanks();
-            if (c_.Done()) break;
-            if (*c_.at == '\n' || *c_.at == ';') {
-                c_.at++;
-                continue;
-            }
-            if (c_.StartsWith("%%")) {
-                c_.Line();
-                continue;
-            }
+        while (c_.NextStatement(true)) {
             const char* start = c_.at;
             while (!c_.AtStatementEnd(true)) c_.at++;
             if (!Statement(Trim(std::string_view(start, static_cast<size_t>(c_.at - start))))) return false;
@@ -3202,14 +3225,9 @@ bool DrawPie(Canvas& canvas, Cursor cursor, double& width, double& height) {
     cursor.SkipBlanks();
     if (!cursor.AtStatementEnd(false)) return false;
     std::vector<Slice> slices;
-    while (!cursor.Done()) {
-        const std::string_view line = Trim(cursor.Line());
-        if (line.empty() || line.substr(0, 2) == "%%") continue;
+    std::string_view line;
+    while (ChartStatement(cursor, line, titleText)) {
         Cursor c{ line.data(), line.data() + line.size() };
-        if (TakeKeyword(c, "title", false)) {
-            titleText = Trim(std::string_view(c.at, static_cast<size_t>(c.end - c.at)));
-            continue;
-        }
         if (TakeKeyword(c, "showData", false) && c.Done()) {
             showData = true;
             continue;

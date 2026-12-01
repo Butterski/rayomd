@@ -34,14 +34,10 @@ bool DrawTimeline(Canvas& canvas, Cursor cursor, double& width, double& height) 
     std::string_view titleText;
     std::vector<ChartGroup> sections, periods;
     std::vector<std::string_view> events;
-    while (!cursor.Done()) {
-        const std::string_view line = Trim(cursor.Line());
-        if (line.empty() || line[0] == '#' || line.substr(0, 2) == "%%" || IsAccessibilityLine(line)) continue;
+    std::string_view line;
+    while (ChartStatement(cursor, line, titleText)) {
+        if (line[0] == '#') continue;   // Mermaid's comment
         Cursor c{ line.data(), line.data() + line.size() };
-        if (TakeKeyword(c, "title", false)) {
-            titleText = Trim(std::string_view(c.at, static_cast<size_t>(c.end - c.at)));
-            continue;
-        }
         if (TakeKeyword(c, "section", false)) {
             const std::string_view name = Trim(std::string_view(c.at, static_cast<size_t>(c.end - c.at)));
             if (name.empty() || name.find(':') != std::string_view::npos || (!periods.empty() && sections.empty())) return false;

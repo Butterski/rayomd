@@ -148,19 +148,6 @@ bool WrapLabel(std::string_view raw, double size, double width, SvgHost& host, L
     return SetLabel(wrapped, size, host, label);
 }
 
-// accTitle: and accDescr: lines, read past.
-bool IsAccessibilityLine(std::string_view line) {
-    if (line.substr(0, 8) != "accTitle" && line.substr(0, 8) != "accDescr") return false;
-    return Trim(line.substr(8)).substr(0, 1) == ":";
-}
-
-// A chart's title statement: the rest of the line, without the quotes around it.
-std::string_view ChartTitle(Cursor c) {
-    std::string_view text = Trim(std::string_view(c.at, static_cast<size_t>(c.end - c.at)));
-    if (text.size() >= 2 && text.front() == '"' && text.back() == '"') text = text.substr(1, text.size() - 2);
-    return text;
-}
-
 // A run of a chart's items under a name: a gantt or timeline section (its tasks or periods), a
 // timeline period (its events, `section` the section it is in).
 struct ChartGroup {

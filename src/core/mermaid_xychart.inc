@@ -78,7 +78,10 @@ bool ReadXyAxis(Cursor& c, XyAxis& axis, bool categories) {
             !ParseChartNumber(Trim(rest.substr(arrow + 3)), hi) || !(lo < hi)) {
             return false;
         }
-        axis = { axis.title, true, lo, hi, {} };
+        axis.range = true;
+        axis.lo = lo;
+        axis.hi = hi;
+        axis.categories.clear();
         return true;
     };
     if (c.Peek() != '[') {
@@ -103,14 +106,11 @@ bool DrawXyChart(Canvas& canvas, Cursor cursor, double& width, double& height) {
     XyAxis xAxis, yAxis;
     XySeries series[kMaxXySeries];
     size_t seriesCount = 0, values = 0, bars = 0;
-    while (!cursor.Done()) {
-        const std::string_view line = Trim(cursor.Line());
-        if (line.empty() || line.substr(0, 2) == "%%" || IsAccessibilityLine(line)) continue;
+    std::string_view line;
+    while (ChartStatement(cursor, line, titleText)) {
         Cursor c{ line.data(), line.data() + line.size() };
         bool x = false;
-        if (TakeKeyword(c, "title", false)) {
-            titleText = ChartTitle(c);
-        } else if ((x = TakeKeyword(c, "x-axis", false)) || TakeKeyword(c, "y-axis", false)) {
+        if ((x = TakeKeyword(c, "x-axis", false)) || TakeKeyword(c, "y-axis", false)) {
             if (!ReadXyAxis(c, x ? xAxis : yAxis, x)) return false;
         } else {
             if (seriesCount >= kMaxXySeries) return false;
@@ -130,6 +130,7 @@ bool DrawXyChart(Canvas& canvas, Cursor cursor, double& width, double& height) {
             seriesCount++;
         }
     }
+    titleText = Unquote(titleText);
     if (seriesCount == 0) return false;
     // Without an x-axis, the values are numbered from 1.
     const size_t slots = series[0].values.size();
@@ -259,8 +260,8 @@ bool DrawXyChart(Canvas& canvas, Cursor cursor, double& width, double& height) {
     LabelLines(canvas, leftTitle, kMargin, leftTitleTop, kStart, pal.text);
     LabelLines(canvas, bottomTitle, px + plotWidth / 2.0, bottomTitleTop, kMiddle, pal.text);
     for (const Mark& mark : valueMarks) {
-        if (across) Line(out, { px + mark.at, py }, { px + mark.at, py + plotHeight }, GridColour(pal), 1.0);
-        else Line(out, { px, py + mark.at }, { px + plotWidth, py + mark.at }, GridColour(pal), 1.0);
+        const Point a = across ? Point{ px + mark.at, py } : Point{ px, py + mark.at };
+        Line(out, a, across ? Point{ a.x, py + plotHeight } : Point{ px + plotWidth, a.y }, GridColour(pal), 1.0);
     }
     AddCluster(canvas, px, py, plotWidth, plotHeight);
     // Bars side by side in each slot, from 0 (or the axis's end nearer to it); then the lines.
@@ -282,21 +283,21 @@ bool DrawXyChart(Canvas& canvas, Cursor cursor, double& width, double& height) {
             bar++;
             continue;
         }
-        std::vector<Point> points(s.values.size());
-        for (size_t i = 0; i < s.values.size(); i++) {
+        const auto point = [&](size_t i) {
             const double v = valueAt(s.values[i]);
-            points[i] = across ? Point{ px + v, py + slotAt(i) } : Point{ px + slotAt(i), py + depth - v };
-        }
-        if (points.size() == 1) {
-            Circle(out, points[0].x, points[0].y, 3.0);
+            return across ? Point{ px + v, py + slotAt(i) } : Point{ px + slotAt(i), py + depth - v };
+        };
+        if (s.values.size() == 1) {
+            const Point only = point(0);
+            Circle(out, only.x, only.y, 3.0);
             PaintAttr(out, "fill", colour);
             out += "/>\n";
             continue;
         }
         out += "<path d=\"M";
-        for (size_t i = 0; i < points.size(); i++) {
+        for (size_t i = 0; i < s.values.size(); i++) {
             if (i > 0) out += " L";
-            PointText(out, points[i]);
+            PointText(out, point(i));
         }
         out += '"';
         LinePaint(out, colour, 2.0);
