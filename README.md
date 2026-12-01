@@ -671,7 +671,7 @@ It does not promise full CommonMark/Pandoc compatibility, complete LaTeX math (p
 macros, automatic numbering), highlighting for every language, citations, filters, templates,
 right-to-left scripts (Arabic and Hebrew are drawn left to right, unshaped), complete SVG
 (radial gradients and patterns are approximated; markers, filters and masks are not drawn), all of
-Mermaid (eleven of its diagram types are drawn, a subset of each; Mermaid's own layout is not
+Mermaid (fifteen of its diagram types are drawn, a subset of each; Mermaid's own layout is not
 copied exactly), or HTML/CSS layout (inline styles, classes and style sheets are read only for
 page breaks). Under `--pdfua` a theme's cover page is tagged as decoration and an inline formula
 is text showing its TeX source. Missing or unsupported images and malformed math degrade to
