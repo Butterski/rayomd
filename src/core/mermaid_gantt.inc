@@ -320,9 +320,9 @@ bool DrawGantt(Canvas& canvas, Cursor cursor, double& width, double& height) {
         if (task.deps.empty()) order.push_back(static_cast<int>(k));
     }
     for (size_t k = 0; k < n; k++) offsets[k + 1] += offsets[k];
-    std::vector<int> users(static_cast<size_t>(offsets[n])), fill(offsets.begin(), offsets.end() - 1);
+    std::vector<int> users(static_cast<size_t>(offsets[n])), slot(offsets.begin(), offsets.end() - 1);
     for (size_t k = 0; k < n; k++) {
-        for (int dep : tasks[k].deps) users[static_cast<size_t>(fill[static_cast<size_t>(dep)]++)] = static_cast<int>(k);
+        for (int dep : tasks[k].deps) users[static_cast<size_t>(slot[static_cast<size_t>(dep)]++)] = static_cast<int>(k);
     }
     long long lo = kEndTime, hi = kFirstTime;
     for (size_t head = 0; head < order.size(); head++) {
