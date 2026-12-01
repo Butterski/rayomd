@@ -371,10 +371,11 @@ notes, loops and other frames, `autonumber`), pie charts, state diagrams (compos
 choices, forks and joins, notes), class diagrams (members, generics, annotations, relations with
 cardinalities, namespaces, notes), ER diagrams (attributes with keys, crow's-foot cardinalities),
 XY charts (bars and lines), gantt charts (sections, `after` dependencies, milestones, excluded
-days), timelines, mind maps and git graphs (branches, merges, cherry-picks, tags). A theme's Rayo
-palette colours them (*Themes*). Other diagram types, and anything past the limits in
-[`native_mermaid.md`](docs/development/native_mermaid.md), show their source as a code block, as
-does every block with `--no-diagrams`.
+days), timelines, quadrant charts (points with their own styles and classes), user journeys
+(sections, scores as faces, actors), mind maps and git graphs (branches, merges, cherry-picks,
+tags). A theme's Rayo palette colours them (*Themes*). Other diagram types, and anything past the
+limits in [`native_mermaid.md`](docs/development/native_mermaid.md), show their source as a code
+block, as does every block with `--no-diagrams`.
 
 ````markdown
 ```mermaid

@@ -606,7 +606,7 @@ void DrawMembers(Canvas& canvas, const std::vector<Member>& members, double x, d
     }
 }
 
-void DrawClassBox(Canvas& canvas, const Vertex& v, const ClassBox& box, int index) {
+void DrawClassBox(Canvas& canvas, const Vertex& v, const ClassBox& box, const Label& annotations, int index) {
     if (box.note) {
         DrawNote(canvas, v.label, v.ax, v.ay, v.width, v.height, index);
         return;
@@ -615,8 +615,9 @@ void DrawClassBox(Canvas& canvas, const Vertex& v, const ClassBox& box, int inde
     const Palette& p = canvas.palette;
     const double x = v.ax, y = v.ay, w = v.width, h = v.height;
     NodeShape(canvas, v);
-    LabelLines(canvas, v.label, x + w / 2.0, y + kClassPadY, kMiddle, p.text, v.style.color, index);
-    double top = y + 2.0 * kClassPadY + v.label.height;
+    LabelLines(canvas, annotations, x + w / 2.0, y + kClassPadY, kMiddle, p.text, v.style.color, index);
+    LabelLines(canvas, v.label, x + w / 2.0, y + kClassPadY + annotations.height, kMiddle, p.text, v.style.color, index);
+    double top = y + 2.0 * kClassPadY + annotations.height + v.label.height;
     for (int k = 0; k < 2; k++) {
         Rule(out, x, x + w, top, p.nodeStroke, v.style);
         DrawMembers(canvas, box.members[k], x + kClassPadX, top + kMemberPadY, p.text, v.style.color, index);
@@ -635,9 +636,10 @@ bool DrawClassDiagram(Canvas& canvas, Cursor cursor, double& width, double& heig
     ResolveStyles(f);
     SvgHost& host = canvas.host;
 
-    // Boxes sized to their text: the annotations in guillemets over the name, then the
-    // attributes and the methods, an empty compartment keeping a little height.
+    // Boxes sized to their text: the annotations in guillemets over the name in bold, as Mermaid
+    // draws it, then the attributes and the methods, an empty compartment keeping a little height.
     std::string header;
+    std::vector<Label> annotationLabels(f.vertices.size());
     for (size_t index = 0; index < f.vertices.size(); index++) {
         Vertex& v = f.vertices[index];
         ClassBox& box = boxes[index];
@@ -651,14 +653,15 @@ bool DrawClassDiagram(Canvas& canvas, Cursor cursor, double& width, double& heig
         }
         header.clear();
         for (const std::string& annotation : box.annotations) {
+            if (!header.empty()) header += "<br>";
             header += "\xC2\xAB";
             header += annotation;
-            header += "\xC2\xBB<br>";
+            header += "\xC2\xBB";
         }
-        header += box.name;
-        if (!SetLabel(header, kFontSize, host, v.label)) return false;
-        double textWidth = v.label.width;
-        v.height = v.label.height + 2.0 * kClassPadY;
+        Label& annotations = annotationLabels[index];
+        if (!SetLabel(header, kFontSize, host, annotations) || !SetLabel(box.name, kFontSize, host, v.label, true)) return false;
+        double textWidth = std::max(annotations.width, v.label.width);
+        v.height = annotations.height + v.label.height + 2.0 * kClassPadY;
         for (int k = 0; k < 2; k++) {
             double compartment = 0.0;
             for (Member& member : box.members[k]) {
@@ -715,7 +718,7 @@ bool DrawClassDiagram(Canvas& canvas, Cursor cursor, double& width, double& heig
     }
     RelationLabels(canvas, f);
     for (size_t index = 0; index < f.vertices.size(); index++) {
-        if (!f.vertices[index].cluster) DrawClassBox(canvas, f.vertices[index], boxes[index], f.nodeIndex[index]);
+        if (!f.vertices[index].cluster) DrawClassBox(canvas, f.vertices[index], boxes[index], annotationLabels[index], f.nodeIndex[index]);
     }
     return true;
 }

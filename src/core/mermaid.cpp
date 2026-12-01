@@ -147,6 +147,7 @@ struct Label {
     double width = 0.0;
     double height = 0.0;
     double size = kFontSize;
+    bool bold = false;   // measured and drawn in the bold face
 };
 
 // The length of a <br>, <br/> or <br /> (any case) at `at`, else 0.
@@ -160,10 +161,12 @@ size_t BreakLength(std::string_view text, size_t at) {
 }
 
 // Sets a label's text from its source: runs of white space become one space, <br> a line break,
-// each line trimmed, as the SVG converter collapses white space. Measures it in `host`'s font.
-bool SetLabel(std::string_view raw, double size, SvgHost& host, Label& label) {
+// each line trimmed, as the SVG converter collapses white space. Measures it in `host`'s font,
+// bold where asked.
+bool SetLabel(std::string_view raw, double size, SvgHost& host, Label& label, bool bold = false) {
     label.text.clear();
     label.size = size;
+    label.bold = bold;
     bool space = false;
     size_t lines = 1;
     for (size_t at = 0; at < raw.size(); at++) {
@@ -193,7 +196,7 @@ bool SetLabel(std::string_view raw, double size, SvgHost& host, Label& label) {
     for (;;) {
         const size_t end = std::min(label.text.find('\n', begin), label.text.size());
         if (end > begin) {
-            const double width = host.TextWidth(std::string_view(label.text).substr(begin, end - begin), size, false);
+            const double width = host.TextWidth(std::string_view(label.text).substr(begin, end - begin), size, bold);
             if (!(width >= 0.0 && width < 1e6)) return false;
             label.width = std::max(label.width, width);
         }
@@ -405,14 +408,14 @@ void AddEnds(Geometry* geometry, Point a, int from, Point b, int to) {
 
 enum Anchor { kStart, kMiddle, kEnd };
 
-// One line of text with its baseline at `baseline`.
+// One line of text with its baseline at `baseline`, in the bold face where asked.
 void TextLine(Canvas& canvas, std::string_view line, double x, double baseline, double size, Anchor anchor,
-              uint32_t rgb, std::string_view css, int node) {
+              uint32_t rgb, std::string_view css, int node, bool bold = false) {
     if (line.empty()) return;
     canvas.textBytes += line.size();
     if (css.empty()) canvas.painted = true;
     std::string& out = canvas.body;
-    char buffer[64 + 3 * kNumRoom];
+    char buffer[96 + 3 * kNumRoom];
     char* at = Put(buffer, "<text x=\"");
     at = WriteNum(at, x);
     at = Put(at, "\" y=\"");
@@ -420,6 +423,7 @@ void TextLine(Canvas& canvas, std::string_view line, double x, double baseline, 
     at = Put(at, "\" font-size=\"");
     at = WriteNum(at, size);
     *at++ = '"';
+    if (bold) at = Put(at, " font-weight=\"bold\"");
     if (anchor == kMiddle) at = Put(at, " text-anchor=\"middle\"");
     else if (anchor == kEnd) at = Put(at, " text-anchor=\"end\"");
     out.append(buffer, static_cast<size_t>(at - buffer));
@@ -428,7 +432,7 @@ void TextLine(Canvas& canvas, std::string_view line, double x, double baseline, 
     Escaped(out, line);
     out.append("</text>\n", 8);
     if (Geometry* geometry = canvas.geometry) {
-        const double width = canvas.host.TextWidth(line, size, false);
+        const double width = canvas.host.TextWidth(line, size, bold);
         const double left = anchor == kMiddle ? x - width / 2.0 : anchor == kEnd ? x - width : x;
         geometry->texts.push_back({ left, baseline - 0.8 * size, width, size, -1 });
         geometry->textNode.push_back(node);
@@ -444,7 +448,7 @@ void LabelLines(Canvas& canvas, const Label& label, double x, double top, Anchor
     size_t begin = 0;
     for (;;) {
         const size_t end = std::min(label.text.find('\n', begin), label.text.size());
-        TextLine(canvas, std::string_view(label.text).substr(begin, end - begin), x, baseline, label.size, anchor, rgb, css, node);
+        TextLine(canvas, std::string_view(label.text).substr(begin, end - begin), x, baseline, label.size, anchor, rgb, css, node, label.bold);
         if (end >= label.text.size()) break;
         begin = end + 1;
         baseline += lineHeight;
@@ -3470,6 +3474,8 @@ bool DrawPie(Canvas& canvas, Cursor cursor, double& width, double& height) {
 #include "mermaid_xychart.inc"
 #include "mermaid_gantt.inc"
 #include "mermaid_timeline.inc"
+#include "mermaid_quadrant.inc"
+#include "mermaid_journey.inc"
 
 // ---------------------------------------------------------------------------------------------
 // The diagram types
@@ -3564,6 +3570,8 @@ bool ToSvg(std::string_view source, SvgHost& host, const Palette& palette, std::
     else if (keyword == "xychart-beta" || keyword == "xychart") drawn = DrawXyChart(canvas, cursor, width, height);
     else if (keyword == "gantt") drawn = DrawGantt(canvas, cursor, width, height);
     else if (keyword == "timeline") drawn = DrawTimeline(canvas, cursor, width, height);
+    else if (keyword == "quadrantChart") drawn = DrawQuadrant(canvas, cursor, width, height);
+    else if (keyword == "journey") drawn = DrawJourney(canvas, cursor, width, height);
     else if (keyword == "mindmap") drawn = DrawMindmap(canvas, cursor, width, height);
     else if (keyword == "gitGraph") drawn = DrawGitGraph(canvas, cursor, width, height);
     // Too large for a content stream's numbers: drawn smaller, the same picture, unless that

@@ -1071,6 +1071,55 @@ xychart-beta
     : orphan event
     2020 : x
 """,
+    "quadrant-all.mmd": """quadrantChart
+    title Tools in the workshop
+    %% every form the reader takes
+    accTitle: Workshop
+    accDescr: How often each tool is used and what it cost
+    x-axis Cheap --> "Dear, imported"
+    y-axis Rarely used --> Daily
+    quadrant-1 Keep close
+    quadrant-2 Buy another
+    quadrant-3 Store away
+    quadrant-4 Sell
+    Hammer: [0.2, 0.9]
+    Lathe:::big: [0.85, 0.7] radius: 14
+    "Spirit level": [0.4, 0.35] color: #3080c0, stroke-color: #102040, stroke-width: 2px
+    Saw:::big: [0.55, 0.55]
+    Clamp: [0, 0]
+    Plane: [1, 1] radius: 3
+    classDef big color: #c08030, radius : 9, stroke-color: #604010, stroke-width: 1.5px
+""",
+    "quadrant-plain.mmd": """quadrantChart
+    x-axis Soon -->
+    y-axis Small
+    quadrant-2 Start here
+    quadrant-4 Later, maybe never
+""",
+    "journey-all.mmd": """journey
+    title Moving house
+    # Mermaid's comment
+    section Before
+      Pack the books: 2: Ana, Ben
+      Book the van: 4: Ana
+    section The day
+      Carry the sofa down three floors without a lift: 1: Ben, Cleo, Ana
+      Lunch on the boxes: 5: Cleo
+    section After
+      Unpack: 3
+""",
+    "journey-plain.mmd": """journey
+    Wake up: 3
+    Run: 5: Me
+""",
+    "refused-quadrant.mmd": """quadrantChart
+    quadrant-1 Grow
+    Outlier: [1.2, 0.5]
+""",
+    "refused-journey.mmd": """journey
+    section Week
+      Monday: 6: Me
+""",
 }
 
 

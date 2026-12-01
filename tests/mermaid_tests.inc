@@ -219,8 +219,8 @@ std::vector<std::pair<const char*, std::string>> RefusedFlowcharts() {
         { "only comments", "%% nothing\n%% here\n" },
         { "a header alone", "flowchart TD\n" },
         { "C4", "C4Context\n title System\n Person(a, \"A\")\n" },
-        { "quadrant chart", "quadrantChart\n title x\n quadrant-1 Grow\n" },
-        { "journey", "journey\n title x\n section s\n a: 5: me\n" },
+        { "requirement diagram", "requirementDiagram\n requirement r {\n id: 1\n }\n" },
+        { "kanban", "kanban\n todo\n  t1[Task]\n" },
         { "sankey", "sankey-beta\n a,b,1\n" },
         { "unknown direction", "flowchart XY\n A --> B\n" },
         { "flowchart-elk", "flowchart-elk TD\n A --> B\n" },
@@ -841,7 +841,7 @@ bool CheckDiagramBlocks() {
     TinyPdf::PdfOptions off;
     off.diagrams = false;
     const std::string flow = "flowchart LR\n  A[Start] --> B[End]\n```\n";
-    const std::string chart = "quadrantChart\n  quadrant-1 Grow\n```\n";
+    const std::string chart = "sankey-beta\n  a,b,1\n```\n";
     std::string golden;
     if (!TinyPdf::BuildPdf("# D\n\n```mermaid\n" + flow + "\n```mermaid\nsequenceDiagram\n  A->>B: hi\n```\n\n"
             "```mermaid\npie\n  \"a\" : 1\n  \"b\" : 2\n```\n", TinyPdf::PdfOptions(), golden).Ok() ||
@@ -903,6 +903,8 @@ bool CheckDiagramBlocks() {
 #include "mermaid_xychart_tests.inc"
 #include "mermaid_gantt_tests.inc"
 #include "mermaid_timeline_tests.inc"
+#include "mermaid_quadrant_tests.inc"
+#include "mermaid_journey_tests.inc"
 #include "mermaid_mindmap_tests.inc"
 #include "mermaid_git_tests.inc"
 
@@ -910,7 +912,8 @@ bool CheckMermaid() {
     return CheckFlowchartSyntax() && CheckRefused(RefusedFlowcharts()) && CheckFlowchartLayout() && CheckSequenceSyntax() &&
            CheckRefused(RefusedSequences()) && CheckSequenceLayout() && CheckPieSyntax() && CheckRefused(RefusedPies()) &&
            CheckPalette() && CheckGoldens() && CheckBounds() && CheckDiagramBlocks() && CheckStates() && CheckClasses() &&
-           CheckErs() && CheckXyCharts() && CheckGantts() && CheckTimelines() && CheckMindmaps() && CheckGitGraphs();
+           CheckErs() && CheckXyCharts() && CheckGantts() && CheckTimelines() && CheckQuadrants() && CheckJourneys() && CheckMindmaps() &&
+           CheckGitGraphs();
 }
 
 } // namespace mermaid_tests

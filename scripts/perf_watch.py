@@ -96,6 +96,9 @@ DIAGRAM_SOURCES = (
     "gantt\n    dateFormat YYYY-MM-DD\n    section Build\n    Parser :a1, 2024-01-01, 5d\n    Layout :after a1, 4d\n"
     "    section Ship\n    Release :milestone, 2024-01-12, 0d",
     "timeline\n    title Releases\n    2024 : 4.0 : 4.6\n    2025 : 5.0 : 5.3\n    2026 : 5.4",
+    "quadrantChart\n    x-axis Little effort --> Much effort\n    y-axis Little value --> Much value\n"
+    "    quadrant-1 Plan\n    quadrant-2 Do first\n    Search: [0.2, 0.8]\n    Sync: [0.8, 0.3]",
+    "journey\n    section Morning\n    Wake up: 2: Me\n    Coffee: 5: Me, Cat",
     "mindmap\n  root((RayoMD))\n    Markdown\n      Tables\n      Math\n    PDF\n      Fonts\n      Images",
     "gitGraph\n    commit\n    branch feature\n    commit\n    checkout main\n    merge feature\n    commit",
 )

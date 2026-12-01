@@ -233,6 +233,10 @@ and its section in `native_mermaid.md`; the flowchart, sequence and pie goldens 
   1,624,064 before). Warm instructions within +0.24 % of master on every fixture but README.md.
 - `--black-text` draws the series in eight distinct greys (they alternated two, so a third
   series repeated the first's).
+- Beyond the eight: quadrant charts and user journeys (`mermaid_quadrant.inc`,
+  `mermaid_journey.inc`) and class names in bold, as Mermaid draws them: `mermaid.o` 155,684 ->
+  169,110 bytes. The quadrant chart's y-axis texts are turned by `matrix(0 -1 1 0 e f)`, as
+  `rotate()` would make the converter load libm.
 - Open: edges into a namespace or a composite state can kink at its border (the flowchart's
   ports).
 

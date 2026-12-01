@@ -1,11 +1,11 @@
 # Native Mermaid diagrams
 
 RayoMD draws a defined **subset of Mermaid** natively: flowcharts, sequence diagrams, pie charts,
-state, class and entity relationship diagrams, XY charts, gantt charts, timelines, mind maps and
-git graphs, laid out by RayoMD and written as an SVG document that its own SVG converter
-(`src/core/svg.cpp`) turns into a form XObject. It is not Mermaid: there is no browser, no
-JavaScript, no theme engine and no new dependency, and the pictures follow Mermaid's default
-proportions without copying its pixels.
+state, class and entity relationship diagrams, XY charts, gantt charts, timelines, quadrant charts,
+user journeys, mind maps and git graphs, laid out by RayoMD and written as an SVG document that its
+own SVG converter (`src/core/svg.cpp`) turns into a form XObject. It is not Mermaid: there is no
+browser, no JavaScript, no theme engine and no new dependency, and the pictures follow Mermaid's
+default proportions without copying its pixels.
 
 This file is the engineering contract for the feature. Keep it accurate when the reader, the
 layout or the drawing change.
@@ -23,8 +23,9 @@ layout or the drawing change.
   input or runs a fixed number of sweeps over a graph whose size the limits bound.
 - The SVG uses only what the converter draws without help: `rect`, `circle`, `polygon`, `path`
   (`M`, `L`, `C`, `Z` only) and `text`, presentation attributes, no `<marker>` (arrowheads are
-  polygons), no `transform`, no `A` arcs, no `foreignObject`, no scripts, no style sheets. The
-  converter loads libm only for rotations, skews and arcs, so a diagram never loads it; the
+  polygons), no `transform` but a quarter turn written as its matrix (`matrix(0 -1 1 0 e f)`, the
+  quadrant chart's y-axis texts), no `A` arcs, no `foreignObject`, no scripts, no style sheets.
+  The converter loads libm only for rotate(), skews and arcs, so a diagram never loads it; the
   module itself calls no libm function (pie slices are cubic Béziers from RayoMD's own sine).
 - The same source, host and palette give the same SVG bytes. The module has no mutable global
   state; `ToSvg` is safe from several threads with a host each.
@@ -264,9 +265,10 @@ side towards the class's middle, else the other, moved along the line until they
 the marks and lines that end there and the cardinalities placed before (at a class with more
 than 64 ends each takes its first place); the space between the layers grows to hold them.
 
-Proportions: classes 10 px of padding across, the name 8 px from the box's top and the first
-rule, members 6 px inside their compartment, an empty compartment 12 px; marks 18 px along the
-line and 14 px across (arrows as flowchart arrowheads); relation lines 1.5 px, dotted `4 3`.
+Proportions: classes 10 px of padding across; the annotations and the name (in bold, as in
+Mermaid: the host's bold face, measured as drawn) 8 px from the box's top and the first rule,
+members 6 px inside their compartment, an empty compartment 12 px; marks 18 px along the line and
+14 px across (arrows as flowchart arrowheads); relation lines 1.5 px, dotted `4 3`.
 Colours: classes in `nodeFill`/`nodeStroke`, namespaces in `clusterFill`/`clusterStroke`, notes
 in `noteFill`/`clusterStroke`, lines and marks in `line`.
 
@@ -495,6 +497,65 @@ Ids (12 px, `muted`, on a `nodeFill` background) go after the lane (under it in 
 going down), tags before it; either moves over when links leave or enter the commit only on its
 side. Branch names are boxes of their lane's colour, with dashed guides along the lanes.
 
+## Quadrant charts
+
+Header: `quadrantChart`, alone on its line. A statement a line.
+
+| Form | Meaning |
+|---|---|
+| `title Text` | The title, above the chart. |
+| `x-axis Low --> High` `x-axis Low -->` `x-axis Low` | The texts under the left and the right half; an arrow without its text is drawn after the first (`Low ⟶`), as Mermaid does. |
+| `y-axis Low --> High` `y-axis Low` | The texts beside the lower and the upper half, turned to read upwards. |
+| `quadrant-1 Text` ... `quadrant-4 Text` | The texts of the quadrants: 1 top right, 2 top left, 3 bottom left, 4 bottom right. |
+| `Name: [x, y]` | A point, `x` and `y` from 0 to 1 (`y` upwards), its name under it. |
+| `Name: [x, y] radius: 12, color: #f80, stroke-color: #333, stroke-width: 2px` | Its look, in any order: the radius (at most 100), the fill, the outline and its width (at most 20); the outline only with a width, as in Mermaid. |
+| `Name:::class: [x, y]` `classDef class color: #f80, radius: 8` | A class's look under the point's own. |
+| `accTitle: ...` `accDescr: ...` `%% ...` | Read past. |
+
+- Texts as written or in double quotes; a quoted one may hold a `,` or `:`.
+- Refused: a value outside 0 to 1 or not a number, one value, a missing bracket, a style other
+  than the four or a value RayoMD cannot check, a radius of 0, a class no `classDef` names, a
+  Markdown string (`` "`...`" ``), an empty text, `quadrant-5` and any other statement, a chart
+  of nothing but a title.
+
+**Layout.** Four quadrants of 200 px square, their texts (14 px) at the top of each where there
+are points and in its middle where there are none, wrapped at 190 px. The x-axis texts go under
+the points from the left of each half; without points, over the quadrants, centred (Mermaid's
+default). The y-axis texts go left of everything, turned a quarter (written as
+`matrix(0 -1 1 0 e f)`, which the converter applies without a sine), from the bottom of each
+half or centred. Points are circles of 5 px radius unless styled, their names (12 px) 5 px under
+them; the chart grows to hold points and names at its edges.
+
+Colours: quadrants `nodeFill` tinted towards white by 0, 0.25, 0.5 and 0.75 (1 to 4), their
+borders `nodeStroke` (1 px inside, 2 px around), points `accent`, texts `text` (on the quadrants
+`TextOn` their fill).
+
+## User journeys
+
+Header: `journey`, alone on its line. A statement a line.
+
+| Form | Meaning |
+|---|---|
+| `title Text` | The title, above the journey. |
+| `section Name` | A box over the tasks after it, in its series colour. |
+| `Task: 5` `Task: 3: Ana, Ben` | A task, its score (1 to 5) and the actors in it. |
+| `# ...` `accTitle: ...` `accDescr: ...` `%% ...` | Read past (Mermaid's `#` comment, at the start of a line). |
+
+- Refused: a score that is not one of 1 to 5 (`0`, `6`, `4.5`), a missing score, an empty actor,
+  `:` among the actors, `#` in a task, a section without a name or with `:` or `#` in it, tasks
+  before the first section, `accDescr { ... }`, any other statement.
+
+**Layout.** A column a task, left to right, 150 px wide and 30 px apart: the section boxes over
+their tasks' columns, the task boxes (text wrapped at 130 px, at least 50 px tall) with a dot of
+7 px radius on their top edge for each of their actors, a line with an arrowhead under them,
+then each task's face: a circle of 15 px radius as high as its score (5 at the top, 30 px lower
+for each point less), with a smile above 3, a straight mouth at 3 and a frown below, on a dashed
+line down the column. The actors are listed at the left, a dot and a name each.
+
+Colours: sections in the series colours in order, their tasks tinted halfway towards white
+(text `TextOn` the fill), actors in the series colours after the sections', faces `noteFill`
+outlined in `muted`, the line `line`.
+
 ## Limits
 
 One diagram: 128 KiB of source, labels of 2,048 bytes and 32 lines; flowcharts of 1,000 nodes,
@@ -507,7 +568,8 @@ nested 12 deep, 2,000 transitions and 1,000 notes; class diagrams of 1,000 class
 diagrams of 1,000 entities, 2,000 relationships, 4,000 attributes and 8,000 class uses (each class
 a `class` statement names, for each entity it names); XY charts of 16 series,
 1,000 categories and 10,000 values; gantt charts of 1,000 tasks and 1,000 excluded dates (as
-written); timelines of 256 periods and 2,000 events; mind maps of 1,000 nodes; git graphs of
+written); timelines of 256 periods and 2,000 events; quadrant charts of 1,000 points and 256
+classes; user journeys of 1,000 tasks and 64 actors; mind maps of 1,000 nodes; git graphs of
 2,000 commits and 64 branches; 768 KiB of text drawn (a label repeats on every link `&` makes)
 and 4 MiB of SVG.
 Past any limit the diagram is refused and shown as code. A 200-node flowchart with 299 edges
@@ -526,6 +588,7 @@ These keep the SVG within the converter's limits: 1 MiB of text, 64 KiB a text e
 | `src/core/mermaid_er.inc` | ER diagrams, included after `mermaid_class.inc`. |
 | `src/core/mermaid_axis.inc` | What charts share: chart numbers, nice ticks, wrapped labels, the calendar, time ticks and their labels. |
 | `src/core/mermaid_xychart.inc` `mermaid_gantt.inc` `mermaid_timeline.inc` | XY charts, gantt charts, timelines, included after `mermaid_axis.inc`. |
+| `src/core/mermaid_quadrant.inc` `mermaid_journey.inc` | Quadrant charts and user journeys, included after `mermaid_axis.inc`, whose numbers, wrapped labels and groups they use. |
 | `src/core/mermaid_mindmap.inc` | Mind maps. |
 | `src/core/mermaid_git.inc` | Git graphs; included after `mermaid_mindmap.inc`, whose `kKappa` it uses. |
 | `src/core/svg.{h,cpp}` | Converts the SVG into a form (`ConvertSvg`). |
@@ -534,6 +597,7 @@ These keep the SVG within the converter's limits: 1 MiB of text, 64 KiB a text e
 | `tests/mermaid_class_tests.inc` | The same for class diagrams. |
 | `tests/mermaid_er_tests.inc` | The same for ER diagrams. |
 | `tests/mermaid_xychart_tests.inc` `mermaid_gantt_tests.inc` `mermaid_timeline_tests.inc` | The same for each chart type. |
+| `tests/mermaid_quadrant_tests.inc` `mermaid_journey_tests.inc` | The same for quadrant charts and user journeys. |
 | `tests/mermaid_mindmap_tests.inc` | The same for mind maps. |
 | `tests/mermaid_git_tests.inc` | The same for git graphs. |
 | `tests/fuzz/` | The `mermaid` target: a fixed-width host, then `ConvertSvg` on what it drew. |

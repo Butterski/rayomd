@@ -163,8 +163,8 @@ bool CheckClassLayout() {
 
 bool CheckClassGoldens() {
     const std::pair<const char*, const char*> goldens[] = {
-        { kClassGoldenLR, "f516fd933a080c607f47273549c4de15fb0f7c1ebe1aad6445294401f9da811d" },
-        { kClassGoldenTB, "596ac83ab600234901e953b168155e7b10c5a61825a1309b774191fb4cf02825" },
+        { kClassGoldenLR, "8b41d837cafa0cd9da1df67822dba85390a701881cb213e3233ea9d8c4646cfe" },
+        { kClassGoldenTB, "843354248ad50fd5f7e5e141a1220aa155c298f77dcb209ce01de9876c3a5caf" },
     };
     bool ok = true;
     for (const auto& [source, sha256] : goldens) {
