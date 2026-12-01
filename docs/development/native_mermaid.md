@@ -82,9 +82,9 @@ bool ToSvg(std::string_view source, SvgHost& host, const Palette& palette, std::
 - Blank lines and lines starting with `%%` (comments, `%%{init: ...}%%` directives) are skipped,
   also before the header. A front matter block (`---` ... `---`) at the very start is read past;
   its title and configuration are not drawn.
-- The first statement names the type: `flowchart` or `graph`, `sequenceDiagram`, `pie`. Every
-  other type (`classDiagram`, `stateDiagram-v2`, `erDiagram`, `gantt`, `xychart-beta`,
-  `mindmap`, `timeline`, `flowchart-elk`, ...) is refused.
+- The first statement names the type: `flowchart` or `graph`, `sequenceDiagram`, `pie`,
+  `mindmap`. Every other type (`classDiagram`, `stateDiagram-v2`, `erDiagram`, `gantt`,
+  `xychart-beta`, `timeline`, `flowchart-elk`, ...) is refused.
 - Labels: runs of white space become one space; `<br>`, `<br/>` and `<br />` (any case) break
   lines; other HTML and Markdown in labels is shown as written. Quoted labels (`"..."`) may hold
   the brackets and characters that would end an unquoted one; neither may span lines.
@@ -191,13 +191,43 @@ wrap what they hold.
   where the slice is wide enough for it. A slice of 0 has no wedge and keeps its legend entry.
 - Refused: a negative or malformed value, no slice above 0, more than 64 slices.
 
+## Mind maps
+
+Header: `mindmap`, alone on its line. Then a node per line: its parent is the nearest node above
+it that is less indented, a tab and a space counting one column each, as in Mermaid. The first
+node is the root.
+
+| Form | Meaning |
+|---|---|
+| `text` | A node of plain text, Mermaid's default shape: a box with round corners, underlined. |
+| `id[text]` `id(text)` `id((text))` `id))text((` `id)text(` `id{{text}}` | Square, rounded, circle, bang, cloud, hexagon. The id may be left out; it is not drawn. |
+| `id["text"]` | Quoted text, in any of the shapes; it may hold brackets. |
+| `::icon(...)` `:::class names` | On a line of their own after a node: read past. |
+
+- Text wider than 200 px wraps at spaces, as Mermaid's `maxNodeWidth`; `<br>` breaks lines.
+- Refused: a second root (a line, after the first node, as little indented as it), Markdown
+  strings (`` "`...`" ``), a shape that does not close as it opened or has text after it, an
+  empty shape, a lone `{` or `}`, the `(-`/`-)` forms, a class or icon on a node's line or before
+  the first node, text after the header.
+
+**Layout.** A tidy tree. The root is in the middle; its branches in source order go down its
+right side, then up its left (clockwise), split where the two sides' heights come closest. A
+subtree is a band of its children's bands stacked downwards, its node centred between the first
+and the last child's; one pass up the tree measures the bands, one down places them. Children
+stand 50 px out from their parent's side, subtrees 10 px apart (the root's branches 20 px).
+
+The root is drawn in the node colours with 16 px text; branch k of the root in
+`SeriesColour(palette, k)`, its deeper nodes tinted towards white (0.45, then 0.7), text by
+`TextOn`. Edges are cubic Béziers from a parent's side to its child's, in the branch's colour,
+3, 2 and then 1.5 px wide. Clouds (bumps) and bangs (edges curved in) are Bézier paths.
+
 ## Limits
 
 One diagram: 128 KiB of source, labels of 2,048 bytes and 32 lines; flowcharts of 1,000 nodes,
 256 subgraphs nested 12 deep, 2,000 edges (after chains and `&` are expanded), 256 class names,
 20,000 nodes of all levels' layered graphs (items, ports and bends); sequence diagrams of 64
-participants, 2,000 statements and frames nested 16 deep; pies of 64 slices; 768 KiB of text
-drawn (a label repeats on every link `&` makes) and 4 MiB of SVG.
+participants, 2,000 statements and frames nested 16 deep; pies of 64 slices; mind maps of 1,000
+nodes; 768 KiB of text drawn (a label repeats on every link `&` makes) and 4 MiB of SVG.
 Past any limit the diagram is refused and shown as code. A 200-node flowchart with 299 edges
 lays out in about 3 ms (2.8 ms at `-Os`, and 1.5 ms more for `ConvertSvg`; 186 KB of SVG).
 
@@ -208,15 +238,17 @@ These keep the SVG within the converter's limits: 1 MiB of text, 64 KiB a text e
 
 | File | Role |
 |---|---|
-| `src/core/mermaid.{h,cpp}` | Reading, layout and SVG writing for the three types. Built at `-Os`. |
+| `src/core/mermaid.{h,cpp}` | Reading, layout and SVG writing for flowcharts, sequence diagrams and pie charts, the shared helpers, and the dispatch to the other types. Built at `-Os`. |
+| `src/core/mermaid_mindmap.inc` | Mind maps; included by `mermaid.cpp` in its translation unit. |
 | `src/core/svg.{h,cpp}` | Converts the SVG into a form (`ConvertSvg`). |
-| `tests/mermaid_tests.inc` | Syntax, refusals, layout invariants, golden SVG digests, conversion and limits; core check 125. |
+| `tests/mermaid_tests.inc` | Syntax, refusals, layout invariants, golden SVG digests, conversion and limits; core check 127. |
+| `tests/mermaid_mindmap_tests.inc` | The same for mind maps; included by `mermaid_tests.inc`. |
 | `tests/fuzz/` | The `mermaid` target: a fixed-width host, then `ConvertSvg` on what it drew. |
 
 ## Verifying a change
 
 ```sh
-build/<dir>/rayomd-core-tests          # exit code 125 is the Mermaid check
+build/<dir>/rayomd-core-tests          # exit code 127 is the Mermaid check
 build/<dir>/tests/fuzz/rayomd-fuzz-replay tests/fuzz/regressions tests/fuzz/seeds
 ```
 

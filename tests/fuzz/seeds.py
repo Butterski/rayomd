@@ -782,6 +782,30 @@ flowchart LR
     title Single source
     "Everything" : 1
 """,
+    "mindmap-shapes.mmd": """%% every shape and the lines read past
+mindmap
+    hub((Weekend trip))
+        Packing
+            [Tent and stove]
+            (Maps)
+            ::icon(fa fa-map)
+        Route
+            {{Ridge path}}
+            )Lake loop(
+            ))Storm warning((
+            :::alert
+        Food
+            id1["Soup (hot) [two pots]"]
+            Bread<br>and cheese
+    \tBudget
+    \t\tFuel
+""",
+    "mindmap-refused.mmd": """mindmap
+    first root
+        child
+    second root
+        r["`bold`"]
+""",
     "refused-class.mmd": """classDiagram
     class Widget
 """,

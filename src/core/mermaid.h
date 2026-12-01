@@ -72,9 +72,9 @@ struct Geometry {
         double x, y, width, height;
         int shape;   // a node's Shape, else -1
     };
-    // Node shapes of flowcharts; participants of sequence diagrams are kRect boxes.
+    // Node shapes of flowcharts and mind maps; participants of sequence diagrams are kRect boxes.
     enum Shape { kRect, kRound, kStadium, kSubroutine, kCylinder, kCircle, kRhombus, kHexagon,
-                 kLeanRight, kLeanLeft, kTrapezoid, kTrapezoidAlt };
+                 kLeanRight, kLeanLeft, kTrapezoid, kTrapezoidAlt, kCloud, kBang };
     struct End {
         double x, y;   // where the edge or message touches its node
         int node;      // the index into nodes, or -1 for a subgraph or a lifeline
