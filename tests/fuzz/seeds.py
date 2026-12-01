@@ -806,6 +806,44 @@ mindmap
     second root
         r["`bold`"]
 """,
+    "git-all.mmd": """%%{init: {"gitGraph": {"mainBranchName": "trunk"}}}%%
+gitGraph LR:
+    accTitle: Release flow
+    commit id: "start" tag: "v0.1"
+    commit type: HIGHLIGHT
+    branch "topic/parser" order: 2
+    commit id: "p1"
+    commit type: REVERSE tag: 'undo' tag: "again"
+    checkout main
+    branch docs
+    switch docs
+    commit id: "d1"
+    checkout main
+    merge docs id: "join-docs" type: NORMAL
+    checkout topic/parser
+    merge main tag: "synced"
+    checkout main
+    cherry-pick id: "p1"
+    checkout docs
+    commit
+    cherry-pick id: "join-docs" parent: "d1" tag: "picked" %% a trailing comment
+    checkout main
+    merge topic/parser
+""",
+    "git-down.mmd": """gitGraph BT:
+    commit
+    branch side
+    commit id: "s"
+    checkout main
+    commit
+    merge side tag: "up"
+""",
+    "git-refused.mmd": """gitGraph
+    commit id: "a"
+    commit id: "a"
+    merge main
+    cherry-pick id: "missing"
+""",
     "refused-class.mmd": """classDiagram
     class Widget
 """,
