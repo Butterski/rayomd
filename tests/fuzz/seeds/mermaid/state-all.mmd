@@ -1,0 +1,45 @@
+stateDiagram-v2
+    direction TB
+    %% every form the reader takes
+    accTitle: Order states
+    accDescr { what an
+    order goes through }
+    [*] --> Placed
+    Placed --> Paid : card ok
+    state "Waiting for stock" as Waiting
+    Paid --> Waiting
+    Waiting : checked hourly
+    Waiting : by the warehouse
+    state Shipping {
+        direction LR
+        [*] --> Packed
+        Packed --> Sent : courier
+        state Tracking {
+            [*] --> Moving
+            Moving --> Moving : ping
+            Moving --> [*]
+        }
+        Sent --> Tracking
+        Tracking --> [*]
+    }
+    Waiting --> Shipping
+    state check <<choice>>
+    Shipping --> check
+    check --> Done : delivered
+    check --> split : lost
+    state split <<fork>>
+    state merge <<join>>
+    split --> Refund
+    split --> Report
+    Refund --> merge
+    Report --> merge
+    merge --> [*]
+    Done --> [*]
+    note left of Paid : paid in full
+    note right of Shipping
+        two lines
+        of note
+    end note
+    classDef late fill:#fdd,stroke:#a33,stroke-width:2px,color:#511
+    class Waiting, Report late
+    Done:::late

@@ -1,7 +1,7 @@
 # Native Mermaid diagrams
 
-RayoMD draws a defined **subset of Mermaid** natively: flowcharts, sequence diagrams and pie
-charts, laid out by RayoMD and written as an SVG document that its own SVG converter
+RayoMD draws a defined **subset of Mermaid** natively: flowcharts, sequence diagrams, pie charts
+and state diagrams, laid out by RayoMD and written as an SVG document that its own SVG converter
 (`src/core/svg.cpp`) turns into a form XObject. It is not Mermaid: there is no browser, no
 JavaScript, no theme engine and no new dependency, and the pictures follow Mermaid's default
 proportions without copying its pixels.
@@ -82,9 +82,9 @@ bool ToSvg(std::string_view source, SvgHost& host, const Palette& palette, std::
 - Blank lines and lines starting with `%%` (comments, `%%{init: ...}%%` directives) are skipped,
   also before the header. A front matter block (`---` ... `---`) at the very start is read past;
   its title and configuration are not drawn.
-- The first statement names the type: `flowchart` or `graph`, `sequenceDiagram`, `pie`. Every
-  other type (`classDiagram`, `stateDiagram-v2`, `erDiagram`, `gantt`, `xychart-beta`,
-  `mindmap`, `timeline`, `flowchart-elk`, ...) is refused.
+- The first statement names the type: `flowchart` or `graph`, `sequenceDiagram`, `pie`,
+  `stateDiagram-v2` or `stateDiagram`. Every other type (`classDiagram`, `erDiagram`, `gantt`,
+  `xychart-beta`, `mindmap`, `timeline`, `flowchart-elk`, ...) is refused.
 - Labels: runs of white space become one space; `<br>`, `<br/>` and `<br />` (any case) break
   lines; other HTML and Markdown in labels is shown as written. Quoted labels (`"..."`) may hold
   the brackets and characters that would end an unquoted one; neither may span lines.
@@ -191,13 +191,51 @@ wrap what they hold.
   where the slice is wide enough for it. A slice of 0 has no wedge and keeps its legend entry.
 - Refused: a negative or malformed value, no slice above 0, more than 64 slices.
 
+## State diagrams
+
+Header: `stateDiagram-v2` or `stateDiagram`. Statements end at a line feed. State ids: letters,
+digits, `_`, bytes past ASCII, `-` and `.` between them.
+
+| Form | Meaning |
+|---|---|
+| `id` `state id` | A state, its name the id. |
+| `state "text" as id` `id : text` | A description of the state. One description is drawn as its name; with two or more (each statement adds one) the box shows the id, a rule, and the descriptions, as Mermaid does. |
+| `a --> b` `a --> b : text` | A transition, labelled as flowchart links are. |
+| `[*] --> a` `a --> [*]` | The start (a filled circle) where `[*]` is the source, the end (a ring round a dot) where it is the target: one of each per scope, the top level and each composite. |
+| `state id {` ... `}` `state "text" as id {` ... `}` | A composite state, nested up to 12 deep, transitions to and from it as to a subgraph. A state belongs to the first composite it is mentioned in. |
+| `state id <<choice>>` `<<fork>>` `<<join>>` | A small rhombus; a bar across the flow (70 × 7 px, upright where the flow goes across). |
+| `note left of id : text` `note right of id` ... `end note` | A note beside the state; a note's lines are the lines up to `end note`, several notes on one side are one note. |
+| `direction TB` (and `BT`, `LR`, `RL`) | In a composite, its direction; outside, the diagram's (default `TB`). |
+| `classDef name[,name] props` `class a,b name` `id:::name` | Styles, as in flowcharts (`:::` also in transitions). |
+| `accTitle: ...` `accDescr: ...` `accDescr { ... }` `%% ...` | Read past. |
+
+- Refused: concurrent regions (`--` in a composite), other `<<...>>` stereotypes, a composite
+  declared twice or made a choice, fork or join, `[*]` alone or with a description, notes `over`
+  a state or floating (`note "text" as N`), an empty note, `style`, `hide empty description`,
+  chains (`a --> b --> c`), `}` without a composite, a composite left open, a transition between
+  a composite and a state inside it, and any other statement.
+
+**Layout.** The flowchart's layered layout (*Flowcharts*, *Layout*): states are its nodes, composite
+states its subgraphs, `[*]` nodes belong to the composite they are written in. A note is laid out
+with its state as one item: beside it on the level's order axis (left and right where the flow
+goes down or up, above and below where it goes across, so transitions never cross it), 16 px
+away and centred on it; transitions end on the state's own outline.
+
+Proportions: states are rounded boxes (`rx` 5) with 15 px of padding across and 8 down, a rule
+4 px under the name; start and end circles 14 px across; choices 28 px; notes 10 px of padding
+across and 6 down. Colours: states in `nodeFill`/`nodeStroke`, composites in
+`clusterFill`/`clusterStroke` with their name over a rule at the top, start, end, forks and joins
+in `line`, notes in `noteFill`/`clusterStroke`.
+
 ## Limits
 
 One diagram: 128 KiB of source, labels of 2,048 bytes and 32 lines; flowcharts of 1,000 nodes,
 256 subgraphs nested 12 deep, 2,000 edges (after chains and `&` are expanded), 256 class names,
 20,000 nodes of all levels' layered graphs (items, ports and bends); sequence diagrams of 64
-participants, 2,000 statements and frames nested 16 deep; pies of 64 slices; 768 KiB of text
-drawn (a label repeats on every link `&` makes) and 4 MiB of SVG.
+participants, 2,000 statements and frames nested 16 deep; pies of 64 slices; state diagrams of
+1,000 states (start, end, fork, join and choice nodes and composites included), 256 composites
+nested 12 deep, 2,000 transitions and 1,000 notes; 768 KiB of text drawn (a label repeats on
+every link `&` makes) and 4 MiB of SVG.
 Past any limit the diagram is refused and shown as code. A 200-node flowchart with 299 edges
 lays out in about 3 ms (2.8 ms at `-Os`, and 1.5 ms more for `ConvertSvg`; 186 KB of SVG).
 
@@ -208,9 +246,11 @@ These keep the SVG within the converter's limits: 1 MiB of text, 64 KiB a text e
 
 | File | Role |
 |---|---|
-| `src/core/mermaid.{h,cpp}` | Reading, layout and SVG writing for the three types. Built at `-Os`. |
+| `src/core/mermaid.{h,cpp}` | Reading, layout and SVG writing: the shared helpers, the layered layout (`FlowLayout`), flowcharts, sequence diagrams and pie charts. Built at `-Os`. |
+| `src/core/mermaid_state.inc` | State diagrams, included by `mermaid.cpp`. |
 | `src/core/svg.{h,cpp}` | Converts the SVG into a form (`ConvertSvg`). |
 | `tests/mermaid_tests.inc` | Syntax, refusals, layout invariants, golden SVG digests, conversion and limits; core check 125. |
+| `tests/mermaid_state_tests.inc` | The same for state diagrams, included by `mermaid_tests.inc`. |
 | `tests/fuzz/` | The `mermaid` target: a fixed-width host, then `ConvertSvg` on what it drew. |
 
 ## Verifying a change

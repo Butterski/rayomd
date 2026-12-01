@@ -52,6 +52,7 @@ constexpr double kClusterPad = 10.0;
 constexpr double kArrowLength = 9.0;
 constexpr double kArrowHalfWidth = 4.5;
 constexpr double kLoopReach = 30.0;        // how far a self loop reaches out of its node
+constexpr double kSideGap = 16.0;          // between an item and a box laid out beside it
 constexpr int kOrderSweeps = 8;            // barycentre sweeps of the crossing reduction
 constexpr int kPlaceSweeps = 8;            // sweeps of the coordinate assignment
 
@@ -554,6 +555,11 @@ struct Vertex {
     int local = -1;            // its node in its level's graph
     int loops = 0;             // edges from it to itself
     double loopLabelWidth = 0.0, loopLabelHeight = 0.0;
+    bool acrossFlow = false;   // a bar across the flow: width and height swap where its level runs horizontally
+    // Boxes beside the item on its level's order axis, before (left, or above) and after it, as a
+    // state's notes: the layout keeps them clear of the others; edges still end on the item.
+    double sideWidth[2] = { 0.0, 0.0 }, sideHeight[2] = { 0.0, 0.0 };
+    Point side[2] = { { 0.0, 0.0 }, { 0.0, 0.0 } };   // their top left corners in the parent's box
 };
 
 struct Edge {
@@ -587,6 +593,7 @@ struct Piece {
 
 struct Flow {
     Dir dir = kTB;
+    double rankGap = kRankGap;   // between two layers
     std::vector<Vertex> vertices;
     std::vector<Edge> edges;
     std::vector<Piece> pieces;
@@ -601,6 +608,75 @@ struct Flow {
 
 // ---------------------------------------------------------------------------------------------
 // Flowcharts: reading
+
+// The rest of a statement, to a line feed (or ';'), trimmed.
+std::string_view StatementRest(Cursor& cursor, bool semicolon) {
+    const char* start = cursor.at;
+    while (!cursor.AtStatementEnd(semicolon)) cursor.at++;
+    return Trim(std::string_view(start, static_cast<size_t>(cursor.at - start)));
+}
+
+// "classDef name[,name] props" after its keyword: the style under each name, merged into an
+// earlier one of that name.
+bool ClassDef(Cursor& cursor, Flow& f, bool semicolon) {
+    std::vector<std::string_view> names;
+    for (;;) {
+        const std::string_view name = cursor.Word();
+        if (name.empty()) return false;
+        names.push_back(name);
+        cursor.at += name.size();
+        if (cursor.Peek() != ',') break;
+        cursor.at++;
+        cursor.SkipBlanks();
+    }
+    cursor.SkipBlanks();
+    Style style;
+    ParseStyle(StatementRest(cursor, semicolon), style);
+    for (std::string_view name : names) {
+        auto found = f.classes.find(name);
+        if (found == f.classes.end()) {
+            if (f.classes.size() >= kMaxClasses) return false;
+            f.classes.emplace(name, style);
+        } else {
+            MergeStyle(found->second, style);
+        }
+    }
+    return true;
+}
+
+// "accTitle: ...", "accDescr: ..." or "accDescr { ... }" at the cursor: read past, nothing drawn.
+bool SkipAccessible(Cursor& cursor) {
+    cursor.at += 8;
+    cursor.SkipBlanks();
+    if (cursor.Peek() == '{') {
+        while (!cursor.Done() && *cursor.at != '}') cursor.at++;
+        if (cursor.Done()) return false;
+        cursor.at++;
+    } else if (cursor.Peek() == ':') {
+        while (!cursor.Done() && *cursor.at != '\n') cursor.at++;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+// Styles: the default class (nodes only), the classes in source order, then each vertex's own
+// style statements.
+void ResolveStyles(Flow& f) {
+    const auto defaults = f.classes.find("default");
+    std::vector<Style> own(f.vertices.size());
+    for (size_t index = 0; index < f.vertices.size(); index++) {
+        Vertex& v = f.vertices[index];
+        own[index] = v.style;
+        v.style = Style();
+        if (!v.cluster && defaults != f.classes.end()) v.style = defaults->second;
+    }
+    for (const auto& [vertex, name] : f.classUses) {
+        const auto found = f.classes.find(name);
+        if (found != f.classes.end()) MergeStyle(f.vertices[static_cast<size_t>(vertex)].style, found->second);
+    }
+    for (size_t index = 0; index < f.vertices.size(); index++) MergeStyle(f.vertices[index].style, own[index]);
+}
 
 class FlowReader {
 public:
@@ -646,7 +722,7 @@ private:
             }
             return true;
         }
-        if (TakeKeyword(c_, "classDef", true)) return ClassDef();
+        if (TakeKeyword(c_, "classDef", true)) return ClassDef(c_, f_, true);
         if (TakeKeyword(c_, "class", true)) return Class();
         if (TakeKeyword(c_, "style", true)) {
             int vertex;
@@ -660,29 +736,11 @@ private:
             StatementRest();
             return true;
         }
-        if (c_.StartsWith("accTitle") || c_.StartsWith("accDescr")) {
-            c_.at += 8;
-            c_.SkipBlanks();
-            if (c_.Peek() == '{') {
-                while (!c_.Done() && *c_.at != '}') c_.at++;
-                if (c_.Done()) return false;
-                c_.at++;
-            } else if (c_.Peek() == ':') {
-                while (!c_.Done() && *c_.at != '\n') c_.at++;
-            } else {
-                return false;
-            }
-            return true;
-        }
+        if (c_.StartsWith("accTitle") || c_.StartsWith("accDescr")) return SkipAccessible(c_);
         return Chain();
     }
 
-    // The rest of a statement, to a line feed or ';'.
-    std::string_view StatementRest() {
-        const char* start = c_.at;
-        while (!c_.AtStatementEnd(true)) c_.at++;
-        return Trim(std::string_view(start, static_cast<size_t>(c_.at - start)));
-    }
+    std::string_view StatementRest() { return Mermaid::StatementRest(c_, true); }
 
     // The vertex an id names, made a node when it is new.
     bool Find(std::string_view id, int& vertex) {
@@ -766,32 +824,6 @@ private:
     static std::string_view Unquote(std::string_view text) {
         if (text.size() >= 2 && text.front() == '"' && text.back() == '"') return text.substr(1, text.size() - 2);
         return text;
-    }
-
-    bool ClassDef() {
-        std::vector<std::string_view> names;
-        for (;;) {
-            const std::string_view name = c_.Word();
-            if (name.empty()) return false;
-            names.push_back(name);
-            c_.at += name.size();
-            if (c_.Peek() != ',') break;
-            c_.at++;
-            c_.SkipBlanks();
-        }
-        c_.SkipBlanks();
-        Style style;
-        ParseStyle(StatementRest(), style);
-        for (std::string_view name : names) {
-            auto found = f_.classes.find(name);
-            if (found == f_.classes.end()) {
-                if (f_.classes.size() >= kMaxClasses) return false;
-                f_.classes.emplace(name, style);
-            } else {
-                MergeStyle(found->second, style);
-            }
-        }
-        return true;
     }
 
     bool Class() {
@@ -1303,7 +1335,8 @@ private:
         int layer = 0;
         double along = 0.0;   // size on the order axis
         double across = 0.0;  // size on the rank axis
-        double extra = 0.0;   // room after it on the order axis, for self loops
+        double extra = 0.0;   // room after it on the order axis, for self loops and boxes beside it
+        double before = 0.0;  // room before it on the order axis, for a box beside it
         double gap = kBendGap;
         double pos = 0.0;     // centre on the order axis
         int index = 0;        // position in its layer
@@ -1446,7 +1479,7 @@ private:
     }
 
     static double Separation(const Node& left, const Node& right) {
-        return left.along / 2.0 + left.extra + left.gap + right.gap + right.along / 2.0;
+        return left.along / 2.0 + left.extra + left.gap + right.gap + right.along / 2.0 + right.before;
     }
 
     struct Block {
@@ -1650,7 +1683,8 @@ bool FlowLayout::Level(int level) {
     // This level's graph: items, ports, then the bends of every piece.
     nodes_.assign(count + ports, Node());
     for (size_t k = 0; k < count; k++) {
-        const Vertex& v = f_.vertices[static_cast<size_t>(items[k])];
+        Vertex& v = f_.vertices[static_cast<size_t>(items[k])];
+        if (v.acrossFlow && Horizontal(dir)) std::swap(v.width, v.height);
         Node& node = nodes_[k];
         node.layer = layer[k];
         node.along = Horizontal(dir) ? v.height : v.width;
@@ -1660,6 +1694,11 @@ bool FlowLayout::Level(int level) {
         if (v.loops > 0) {
             node.extra = kLoopReach + 12.0 * (v.loops - 1) +
                 (Horizontal(dir) ? v.loopLabelHeight : (v.loopLabelWidth > 0.0 ? v.loopLabelWidth + 8.0 : 0.0));
+        }
+        for (int s = 0; s < 2; s++) {
+            if (!(v.sideWidth[s] > 0.0)) continue;
+            (s == 0 ? node.before : node.extra) += kSideGap + (Horizontal(dir) ? v.sideHeight[s] : v.sideWidth[s]);
+            node.across = std::max(node.across, Horizontal(dir) ? v.sideWidth[s] : v.sideHeight[s]);
         }
     }
     std::vector<int> chainStart(pieces.size() + 1, 0), chain;
@@ -1839,7 +1878,7 @@ bool FlowLayout::Level(int level) {
     }
     double left = 1e300, right = -1e300;
     for (const Node& node : nodes_) {
-        left = std::min(left, node.pos - node.along / 2.0);
+        left = std::min(left, node.pos - node.along / 2.0 - node.before);
         right = std::max(right, node.pos + node.along / 2.0 + node.extra);
     }
     for (Node& node : nodes_) node.pos -= left;
@@ -1850,7 +1889,7 @@ bool FlowLayout::Level(int level) {
     for (const Node& node : nodes_) thick[static_cast<size_t>(node.layer)] = std::max(thick[static_cast<size_t>(node.layer)], node.across);
     double cursor = 0.0;
     for (int l = 0; l < layerCount; l++) {
-        if (l > 0) cursor += thick[static_cast<size_t>(l - 1)] / 2.0 + kRankGap + thick[static_cast<size_t>(l)] / 2.0;
+        if (l > 0) cursor += thick[static_cast<size_t>(l - 1)] / 2.0 + f_.rankGap + thick[static_cast<size_t>(l)] / 2.0;
         else cursor = thick[static_cast<size_t>(l)] / 2.0;
         rank[static_cast<size_t>(l)] = cursor;
     }
@@ -1895,6 +1934,14 @@ bool FlowLayout::Level(int level) {
         const Point centre = place(nodes_[k]);
         v.x = centre.x - v.width / 2.0;
         v.y = centre.y - v.height / 2.0;
+        // The boxes beside it, centred on its rank, at the ends of its room on the order axis.
+        const Node& node = nodes_[k];
+        for (int s = 0; s < 2; s++) {
+            if (!(v.sideWidth[s] > 0.0)) continue;
+            const double size = Horizontal(dir) ? v.sideHeight[s] : v.sideWidth[s];
+            const double start = s == 0 ? node.pos - node.along / 2.0 - node.before : node.pos + node.along / 2.0 + node.extra - size;
+            v.side[s] = Horizontal(dir) ? Point{ centre.x - v.sideWidth[s] / 2.0, oy + start } : Point{ ox + start, centre.y - v.sideHeight[s] / 2.0 };
+        }
     }
 
     // Each piece's points, source to target, its ends on borders and ports.
@@ -2151,30 +2198,53 @@ void EdgeLabel(Canvas& canvas, const Label& label, Point centre) {
     CentredLabel(canvas, label, centre.x, centre.y, canvas.palette.text);
 }
 
-bool DrawFlow(Canvas& canvas, Flow& f, double& width, double& height) {
-    FlowLayout layout(f, canvas.host);
-    double contentWidth, contentHeight;
-    if (!layout.Run(contentWidth, contentHeight)) return false;
-    width = contentWidth + 2.0 * kMargin;
-    height = contentHeight + 2.0 * kMargin;
+// The cubic of a node's self loop `nth` (0 the innermost): on the side after it on its level's
+// order axis, below it where the level runs horizontally.
+void LoopCurve(const Vertex& v, bool below, int nth, Point& start, Point& c1, Point& c2, Point& end) {
+    const double reach = kLoopReach + 12.0 * nth;
+    const double cx = v.ax + v.width / 2.0, cy = v.ay + v.height / 2.0;
+    if (below) {
+        start = Border(v.shape, v.ax, v.ay, v.width, v.height, { cx - v.width / 4.0, cy + v.height });
+        end = Border(v.shape, v.ax, v.ay, v.width, v.height, { cx + v.width / 4.0, cy + v.height });
+        const double far = v.ay + v.height + reach / 0.75;
+        c1 = { start.x - 10.0, far };
+        c2 = { end.x + 10.0, far };
+    } else {
+        start = Border(v.shape, v.ax, v.ay, v.width, v.height, { cx + v.width, cy - v.height / 4.0 });
+        end = Border(v.shape, v.ax, v.ay, v.width, v.height, { cx + v.width, cy + v.height / 4.0 });
+        const double far = v.ax + v.width + reach / 0.75;
+        c1 = { far, start.y - 10.0 };
+        c2 = { far, end.y + 10.0 };
+    }
+}
+
+// Whether a vertex's level runs horizontally.
+bool FlowsAcross(const Flow& f, const Vertex& v) {
+    return Horizontal(v.parent < 0 ? f.dir : f.vertices[static_cast<size_t>(v.parent)].flow);
+}
+
+// The label of a node's self loop: below the loops where its level runs horizontally, else
+// beside them; `cursor` the top of the next one.
+void LoopLabel(Canvas& canvas, const Vertex& v, bool below, const Label& label, double& cursor) {
+    if (label.text.empty()) return;
+    if (below) {
+        EdgeLabel(canvas, label, { v.ax + v.width / 2.0, cursor + label.height / 2.0 + 2.0 });
+    } else {
+        const double x = v.ax + v.width + kLoopReach + 12.0 * (v.loops - 1) + 4.0 + label.width / 2.0;
+        EdgeLabel(canvas, label, { x, cursor + label.height / 2.0 + 2.0 });
+    }
+    cursor += label.height + 4.0;
+}
+
+// Where the labels of a node's self loops start.
+double LoopLabelTop(const Vertex& v, bool below) {
+    return below ? v.ay + v.height + kLoopReach + 12.0 * (v.loops - 1) + 2.0 : v.ay + v.height / 2.0 - v.loopLabelHeight / 2.0;
+}
+
+// A laid out flow's edges with their heads, its self loops, then the labels over them.
+void DrawFlowEdges(Canvas& canvas, const Flow& f) {
     const Palette& p = canvas.palette;
     std::string& out = canvas.body;
-    f.nodeIndex.assign(f.vertices.size(), -1);
-    int drawn = 0;
-    for (size_t index = 0; index < f.vertices.size(); index++) {
-        if (!f.vertices[index].cluster) f.nodeIndex[index] = drawn++;
-    }
-
-    // Subgraphs, outer ones first.
-    for (int index : f.clusterOrder) {
-        const Vertex& v = f.vertices[static_cast<size_t>(index)];
-        Rect(out, v.ax, v.ay, v.width, v.height);
-        ShapePaint(canvas, p.clusterFill, p.clusterStroke, 1.0, v.style);
-        out += "/>\n";
-        LabelLines(canvas, v.label, v.ax + v.width / 2.0, v.ay + kClusterPad / 2.0 + 2.0, kMiddle, p.text, v.style.color);
-        if (canvas.geometry) canvas.geometry->clusters.push_back({ v.ax, v.ay, v.width, v.height, -1 });
-    }
-    // Edges, their heads, then their labels over them.
     for (const Edge& edge : f.edges) {
         if (edge.from == edge.to || edge.line == kInvisible || edge.points.size() < 2) continue;
         const std::vector<Point>& points = edge.points;
@@ -2195,31 +2265,15 @@ bool DrawFlow(Canvas& canvas, Flow& f, double& width, double& height) {
     }
     // Self loops, on the side after the node on its level's order axis.
     for (size_t index = 0; index < f.vertices.size(); index++) {
-        Vertex& v = f.vertices[index];
+        const Vertex& v = f.vertices[index];
         if (v.loops == 0) continue;
-        const Dir dir = v.parent < 0 ? f.dir : f.vertices[static_cast<size_t>(v.parent)].flow;
-        const bool below = Horizontal(dir);
+        const bool below = FlowsAcross(f, v);
         int nth = 0;
-        double labelCursor = below ? v.ay + v.height + kLoopReach + 12.0 * (v.loops - 1) + 2.0
-                                   : v.ay + v.height / 2.0 - v.loopLabelHeight / 2.0;
+        double labelCursor = LoopLabelTop(v, below);
         for (const Edge& edge : f.edges) {
             if (edge.from != static_cast<int>(index) || edge.to != edge.from) continue;
-            const double reach = kLoopReach + 12.0 * nth++;
-            const double cx = v.ax + v.width / 2.0, cy = v.ay + v.height / 2.0;
             Point start, end, c1, c2;
-            if (below) {
-                start = Border(v.shape, v.ax, v.ay, v.width, v.height, { cx - v.width / 4.0, cy + v.height });
-                end = Border(v.shape, v.ax, v.ay, v.width, v.height, { cx + v.width / 4.0, cy + v.height });
-                const double far = v.ay + v.height + reach / 0.75;
-                c1 = { start.x - 10.0, far };
-                c2 = { end.x + 10.0, far };
-            } else {
-                start = Border(v.shape, v.ax, v.ay, v.width, v.height, { cx + v.width, cy - v.height / 4.0 });
-                end = Border(v.shape, v.ax, v.ay, v.width, v.height, { cx + v.width, cy + v.height / 4.0 });
-                const double far = v.ax + v.width + reach / 0.75;
-                c1 = { far, start.y - 10.0 };
-                c2 = { far, end.y + 10.0 };
-            }
+            LoopCurve(v, below, nth++, start, c1, c2, end);
             if (edge.line != kInvisible) {
                 double ux, uy;
                 Direction(c2, end, ux, uy);
@@ -2243,21 +2297,44 @@ bool DrawFlow(Canvas& canvas, Flow& f, double& width, double& height) {
                     geometry->ends.push_back({ end.x, end.y, f.nodeIndex[index] });
                 }
             }
-            if (!edge.label.text.empty()) {
-                if (below) {
-                    EdgeLabel(canvas, edge.label, { cx, labelCursor + edge.label.height / 2.0 + 2.0 });
-                    labelCursor += edge.label.height + 4.0;
-                } else {
-                    const double x = v.ax + v.width + kLoopReach + 12.0 * (v.loops - 1) + 4.0 + edge.label.width / 2.0;
-                    EdgeLabel(canvas, edge.label, { x, labelCursor + edge.label.height / 2.0 + 2.0 });
-                    labelCursor += edge.label.height + 4.0;
-                }
-            }
+            LoopLabel(canvas, v, below, edge.label, labelCursor);
         }
     }
     for (const Edge& edge : f.edges) {
         if (edge.from != edge.to && edge.hasText) EdgeLabel(canvas, edge.label, edge.labelAt);
     }
+}
+
+// Lays a flow out: the drawing's size with its margins, and each vertex's index among the nodes.
+bool LayOutFlow(Canvas& canvas, Flow& f, double& width, double& height) {
+    FlowLayout layout(f, canvas.host);
+    double contentWidth, contentHeight;
+    if (!layout.Run(contentWidth, contentHeight)) return false;
+    width = contentWidth + 2.0 * kMargin;
+    height = contentHeight + 2.0 * kMargin;
+    f.nodeIndex.assign(f.vertices.size(), -1);
+    int drawn = 0;
+    for (size_t index = 0; index < f.vertices.size(); index++) {
+        if (!f.vertices[index].cluster) f.nodeIndex[index] = drawn++;
+    }
+    return true;
+}
+
+bool DrawFlow(Canvas& canvas, Flow& f, double& width, double& height) {
+    if (!LayOutFlow(canvas, f, width, height)) return false;
+    const Palette& p = canvas.palette;
+    std::string& out = canvas.body;
+
+    // Subgraphs, outer ones first.
+    for (int index : f.clusterOrder) {
+        const Vertex& v = f.vertices[static_cast<size_t>(index)];
+        Rect(out, v.ax, v.ay, v.width, v.height);
+        ShapePaint(canvas, p.clusterFill, p.clusterStroke, 1.0, v.style);
+        out += "/>\n";
+        LabelLines(canvas, v.label, v.ax + v.width / 2.0, v.ay + kClusterPad / 2.0 + 2.0, kMiddle, p.text, v.style.color);
+        if (canvas.geometry) canvas.geometry->clusters.push_back({ v.ax, v.ay, v.width, v.height, -1 });
+    }
+    DrawFlowEdges(canvas, f);
     for (size_t index = 0; index < f.vertices.size(); index++) {
         const Vertex& v = f.vertices[index];
         if (!v.cluster) DrawNode(canvas, v, f.nodeIndex[index]);
@@ -2278,20 +2355,7 @@ bool Flowchart(Canvas& canvas, Cursor cursor, double& width, double& height) {
     if (!cursor.AtStatementEnd(true)) return false;
     if (!FlowReader(f, cursor).Read()) return false;
 
-    // Styles: the default class, the classes in source order, then style statements.
-    const auto defaults = f.classes.find("default");
-    std::vector<Style> own(f.vertices.size());
-    for (size_t index = 0; index < f.vertices.size(); index++) {
-        Vertex& v = f.vertices[index];
-        own[index] = v.style;
-        v.style = Style();
-        if (!v.cluster && defaults != f.classes.end()) v.style = defaults->second;
-    }
-    for (const auto& [vertex, name] : f.classUses) {
-        const auto found = f.classes.find(name);
-        if (found != f.classes.end()) MergeStyle(f.vertices[static_cast<size_t>(vertex)].style, found->second);
-    }
-    for (size_t index = 0; index < f.vertices.size(); index++) MergeStyle(f.vertices[index].style, own[index]);
+    ResolveStyles(f);
 
     for (Vertex& v : f.vertices) {
         if (!SetLabel(v.hasText ? v.text : v.id, kFontSize, canvas.host, v.label)) return false;
@@ -3280,6 +3344,11 @@ bool DrawPie(Canvas& canvas, Cursor cursor, double& width, double& height) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// State diagrams
+
+#include "mermaid_state.inc"
+
+// ---------------------------------------------------------------------------------------------
 // The diagram types
 
 // The first statement: after blank lines, comments and a front matter block.
@@ -3366,6 +3435,7 @@ bool ToSvg(std::string_view source, SvgHost& host, const Palette& palette, std::
     if (keyword == "flowchart" || keyword == "graph") drawn = Flowchart(canvas, cursor, width, height);
     else if (keyword == "sequenceDiagram") drawn = DrawSequence(canvas, cursor, width, height);
     else if (keyword == "pie") drawn = DrawPie(canvas, cursor, width, height);
+    else if (keyword == "stateDiagram-v2" || keyword == "stateDiagram") drawn = DrawState(canvas, cursor, width, height);
     // Too large for a content stream's numbers: drawn smaller, the same picture, unless that
     // leaves less than a pixel across.
     const double scale = drawn && width > 0.0 && height > 0.0 && width <= 1e9 && height <= 1e9 ? std::min(1.0, std::min(kMaxExtent / width, kMaxExtent / height)) : 0.0;
