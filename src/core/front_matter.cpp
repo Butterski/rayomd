@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: Apache-2.0
+
+#include "front_matter.h"
+
+#include <algorithm>
+#include <vector>
+
+namespace TinyPdf::Internal {
+
+namespace {
+
+std::string_view TrimYamlSpace(std::string_view text) {
+    const auto space = [](char ch) { return ch == ' ' || ch == '\t' || ch == '\r'; };
+    while (!text.empty() && space(text.front())) text.remove_prefix(1);
+    while (!text.empty() && space(text.back())) text.remove_suffix(1);
+    return text;
+}
+
+// A quoted scalar from its opening quote: "\x" in double quotes is x, '' in single quotes is ',
+// and it ends at its closing quote. `end` is set past that quote.
+std::string YamlQuoted(std::string_view value, size_t& end) {
+    const char quote = value.front();
+    std::string text;
+    size_t index = 1;
+    for (; index < value.size(); index++) {
+        char ch = value[index];
+        if (quote == '"' && ch == '\\' && index + 1 < value.size()) {
+            ch = value[++index];
+        } else if (ch == quote) {
+            if (quote == '"' || index + 1 >= value.size() || value[index + 1] != '\'') break;
+            index++;
+        }
+        text += ch;
+    }
+    end = std::min(index + 1, value.size());
+    return text;
+}
+
+std::string YamlScalar(std::string_view value) {
+    value = TrimYamlSpace(value);
+    if (value.empty() || value.front() == '|' || value.front() == '>') return std::string();
+    if (value.front() == '"' || value.front() == '\'') {
+        size_t end = 0;
+        return YamlQuoted(value, end);
+    }
+    return std::string(TrimYamlSpace(value.substr(0, value.find(" #"))));
+}
+
+// The items of a flow sequence, "[a, 'b, c']".
+void YamlFlowItems(std::string_view value, std::vector<std::string>& items) {
+    size_t at = 1;
+    while (at < value.size()) {
+        while (at < value.size() && (value[at] == ' ' || value[at] == '\t')) at++;
+        if (at >= value.size() || value[at] == ']') return;
+        std::string item;
+        if (value[at] == '"' || value[at] == '\'') {
+            size_t end = 0;
+            item = YamlQuoted(value.substr(at), end);
+            at += end;
+        } else {
+            const size_t end = std::min(value.find_first_of(",]", at), value.size());
+            item = std::string(TrimYamlSpace(value.substr(at, end - at)));
+            at = end;
+        }
+        if (!item.empty()) items.push_back(std::move(item));
+        const size_t next = value.find_first_of(",]", at);
+        if (next == std::string_view::npos || value[next] == ']') return;
+        at = next + 1;
+    }
+}
+
+// `entry` as a map entry, "key: value", when it is not a quoted scalar or a flow sequence.
+bool YamlMapEntry(std::string_view entry, std::string_view& key, std::string_view& value) {
+    if (entry.empty() || entry.front() == '"' || entry.front() == '\'' || entry.front() == '[') return false;
+    for (size_t colon = entry.find(':'); colon != std::string_view::npos; colon = entry.find(':', colon + 1)) {
+        if (colon + 1 == entry.size() || entry[colon + 1] == ' ' || entry[colon + 1] == '\t') {
+            key = entry.substr(0, colon);
+            value = entry.substr(colon + 1);
+            return colon != 0;
+        }
+    }
+    return false;
+}
+
+// A language tag in the form PDF's /Lang takes (BCP 47): letters, then subtags of one to eight
+// letters or digits after hyphens.
+bool IsLanguageTag(std::string_view tag) {
+    if (tag.empty() || tag.size() > 35) return false;
+    size_t run = 0;
+    bool primary = true;
+    for (const char ch : tag) {
+        if (ch == '-') {
+            if (run == 0) return false;
+            run = 0;
+            primary = false;
+            continue;
+        }
+        const bool letter = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
+        if ((!letter && (primary || ch < '0' || ch > '9')) || ++run > 8) return false;
+    }
+    return run != 0;
+}
+
+} // namespace
+
+DocumentMetadata FrontMatterMetadata(std::string_view markdown) {
+    DocumentMetadata metadata;
+    size_t at = markdown.compare(0, 3, "\xEF\xBB\xBF") == 0 ? 3 : 0;
+    const size_t dashes = markdown.find_first_not_of(" \t", at);
+    if (dashes == std::string_view::npos || markdown.compare(dashes, 3, "---") != 0) return metadata;
+    constexpr std::string_view kKeys[] = { "title", "author", "subject", "keywords", "lang", "description", "date" };
+    constexpr size_t kKeyCount = sizeof(kKeys) / sizeof(kKeys[0]);
+    std::vector<std::string> items[kKeyCount];
+    bool found[kKeyCount] = {};
+    size_t listKey = kKeyCount;   // the key whose "- " lines follow, if any
+    bool nameWanted = false;      // the list's last item is a map that has shown no name yet
+    bool closed = false;
+    for (bool first = true; at < markdown.size() && !closed; first = false) {
+        size_t end = markdown.find('\n', at);
+        if (end == std::string_view::npos) end = markdown.size();
+        const std::string_view line = markdown.substr(at, end - at);
+        at = end + 1;
+        const std::string_view trimmed = TrimYamlSpace(line);
+        std::string_view entryKey;
+        std::string_view entryValue;
+        if (first) {
+            if (trimmed != "---") return metadata;
+        } else if (trimmed == "---" || trimmed == "...") {
+            closed = true;
+        } else if (trimmed.empty() || trimmed.front() == '#') {
+            // A blank or comment line changes nothing, also within a list.
+        } else if (listKey < kKeyCount && (trimmed == "-" || trimmed.compare(0, 2, "- ") == 0)) {
+            // An item: a scalar, or a map, such as Pandoc's authors with a name and an
+            // affiliation, of which the name counts.
+            const std::string_view entry = TrimYamlSpace(trimmed.substr(1));
+            std::string item;
+            nameWanted = entry.empty();
+            if (!YamlMapEntry(entry, entryKey, entryValue)) {
+                item = YamlScalar(entry);
+            } else if (entryKey == "name") {
+                item = YamlScalar(entryValue);
+            } else {
+                nameWanted = true;
+            }
+            if (!item.empty()) items[listKey].push_back(std::move(item));
+        } else if (listKey < kKeyCount && (line.front() == ' ' || line.front() == '\t')) {
+            // A further line of the item above: the name of a map that had none yet.
+            if (nameWanted && YamlMapEntry(trimmed, entryKey, entryValue) && entryKey == "name") {
+                if (std::string item = YamlScalar(entryValue); !item.empty()) items[listKey].push_back(std::move(item));
+                nameWanted = false;
+            }
+        } else {
+            listKey = kKeyCount;
+            for (size_t key = 0; key < kKeyCount; key++) {
+                const std::string_view name = kKeys[key];
+                if (found[key] || line.size() <= name.size() || line.compare(0, name.size(), name) != 0 ||
+                    line[name.size()] != ':') {
+                    continue;
+                }
+                const std::string_view rest = line.substr(name.size() + 1);
+                if (!rest.empty() && rest.front() != ' ' && rest.front() != '\t' && rest.front() != '\r') continue;
+                found[key] = true;
+                const std::string_view value = TrimYamlSpace(rest);
+                if (value.empty() || value.front() == '#') {
+                    listKey = key;
+                } else if (value.front() == '[') {
+                    YamlFlowItems(value, items[key]);
+                } else if (std::string item = YamlScalar(value); !item.empty()) {
+                    items[key].push_back(std::move(item));
+                }
+                break;
+            }
+        }
+    }
+    // Without its closing line it is no front matter.
+    if (!closed) return metadata;
+    const auto join = [](const std::vector<std::string>& parts, std::string_view separator) {
+        std::string joined;
+        for (const std::string& part : parts) {
+            if (!joined.empty()) joined += separator;
+            joined += part;
+        }
+        return joined;
+    };
+    metadata.title = join(items[0], ", ");
+    metadata.author = join(items[1], "; ");
+    metadata.subject = join(items[2].empty() ? items[5] : items[2], ", ");
+    metadata.keywords = join(items[3], ", ");
+    if (items[4].size() == 1 && IsLanguageTag(items[4].front())) metadata.lang = items[4].front();
+    metadata.date = join(items[6], ", ");
+    return metadata;
+}
+
+} // namespace TinyPdf::Internal

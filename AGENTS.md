@@ -473,6 +473,14 @@ Important image/link details:
   Native PDF assembly, font handling, image decoding/cache, link annotations, and the
   standard/Unicode renderers. This remains the performance-critical export facade.
 
+- `src/core/front_matter.cpp`, `src/core/anchors.cpp` and `src/core/image_source.cpp`
+  What every output format reads the same way, kept out of `tiny_pdf.cpp`: the front matter's
+  metadata (`FrontMatterMetadata`), GitHub's heading anchors (`HeadingSlug`, `PercentDecoded`),
+  and where images come from (`LocalImagePolicy`, `ReadLocalImageFile`, `FetchUrlBytes`, which
+  reads `PdfOptions::cancel` itself, and the Windows direct open). EPUB (planned:
+  `docs/development/native_epub.md`) uses them without the PDF engine. Built at `-Os`; on MinGW
+  `image_source.cpp`'s calls of `std::wstring` members are in `string_instances.cpp`.
+
 - `src/core/markdown_parser.cpp`
   Internal Markdown block model and parser; keep renderer-independent document cleanup here.
 

@@ -228,6 +228,9 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/page_notes.cpp
         src/core/vault.cpp
         src/core/embeds.cpp
+        src/core/front_matter.cpp
+        src/core/anchors.cpp
+        src/core/image_source.cpp
         src/common/path.cpp
         src/common/thread_object.cpp
         src/core/build_session.cpp
@@ -320,7 +323,10 @@ set(RAYOMD_CORE_SOURCES
     src/core/word_bounds.cpp
     src/common/path.cpp
     src/common/thread_object.cpp
-    src/core/page_numbers.cpp)
+    src/core/page_numbers.cpp
+    src/core/front_matter.cpp
+    src/core/anchors.cpp
+    src/core/image_source.cpp)
 # BuildSession (incremental builds for an editor's preview): only the engine library and the core
 # tests have it, compiled with RAYOMD_BUILD_SESSION; the command lines make no session and carry
 # none of its code (MinGW's linker kept 24 KB of it in rayomd.exe when it was there unused).

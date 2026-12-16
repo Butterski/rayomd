@@ -1,0 +1,128 @@
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+// Where a document's images may come from and their bytes: the policy for local files (relative
+// to the document, inside its folder or vault, through no link out of it on Windows), the reads,
+// and URL images (public addresses only, checked again on the address connected to, within a
+// build's deadlines). Every output format reads images through it, so they all reach the same
+// files; the PDF engine then decodes them, an EPUB stores them as they are.
+
+#include "rayomd/tiny_pdf.h"
+#include "../common/file_io.h"
+
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace TinyPdf::Internal {
+
+// The largest image file or download read.
+constexpr size_t kMaxImageBytes = 32u * 1024u * 1024u;
+
+inline bool IsHttpUrl(std::string_view src) {
+    return src.compare(0, 7, "http://") == 0 || src.compare(0, 8, "https://") == 0;
+}
+
+// the standard library's filesystem::canonical as libstdc++ makes it: on POSIX realpath(3) of the absolute path; on
+// Windows, where it resolves no link, the path made normal and absolute (GetFullPathNameW), which
+// must be there, then its root and each of its names joined again by '\', each found there
+// (_wstat64, as libstdc++'s status and symlink_status call it). False when it names nothing.
+bool TryCanonicalForPolicy(const RayoMd::File::Path& path, RayoMd::File::Path& normalized);
+
+#ifdef _WIN32
+// A local image opened by LocalImagePolicy::TryOpenDirect: its handle (a HANDLE), size and stamp.
+struct WinLocalImageFile {
+    void* handle;
+    size_t size = 0;
+    RayoMd::File::Stamp stamp;   // as RayoMd::File::StampOf gives it for a path
+
+    WinLocalImageFile();
+    ~WinLocalImageFile();
+    WinLocalImageFile(const WinLocalImageFile&) = delete;
+    WinLocalImageFile& operator=(const WinLocalImageFile&) = delete;
+    void Reset();
+};
+
+enum class DirectLocalImageResult {
+    NotApplicable,
+    Rejected,
+    Opened,
+};
+
+bool ReadLocalImageHandle(WinLocalImageFile& file, std::vector<uint8_t>& bytes);
+#endif
+
+class LocalImagePolicy {
+public:
+    // The source's directory is worked out on the first image only: most documents have none, and
+    // parsing the path cost every export a few allocations.
+    explicit LocalImagePolicy(const PdfOptions& options)
+        : allowUnsafe(options.allowUnsafeLocalImages),
+          hasSourcePath(!options.sourcePath.empty()),
+          sourcePath(options.sourcePath),
+          vaultRoot(options.dialect == MarkdownDialect::Obsidian ? &options.vaultRoot : nullptr) {}
+
+    // A book's file (BuildBookPdf): its relative images resolve from its own directory, and must
+    // still lie in the book's.
+    void SetChapter(const std::string& pathUtf8);
+
+#ifdef _WIN32
+    DirectLocalImageResult TryOpenDirect(
+        const std::string& src, std::string& key, WinLocalImageFile& file, uint32_t base);
+#endif
+
+    // `embedBase`: ImageSource::base, the folder of a note the document embeds that the image is of.
+    // `stamp`: the file's (RayoMd::File::StampOf) as it is found, before anything reads it.
+    bool Resolve(const std::string& src, std::string& key, std::string& pathUtf8, uint32_t embedBase,
+        RayoMd::File::Stamp& stamp);
+
+private:
+    void PrepareBases();
+    bool ResolveEmbedded(const std::string& src, std::string& key, std::string& pathUtf8, uint32_t base,
+        RayoMd::File::Stamp& stamp);
+    const RayoMd::File::Path& SafeRoot();
+    bool ResolveUnsafe(const std::string& src, std::string& key, std::string& pathUtf8, RayoMd::File::Stamp& stamp);
+
+    bool allowUnsafe = false;
+    bool hasSourcePath = false;
+    bool basesReady = false;
+    bool safeRootReady = false;
+    bool safeRootValid = false;
+    bool safeRootDirect = false;
+    bool chapterRootReady = false;
+    bool chapterRootValid = false;
+    const std::string& sourcePath;       // PdfOptions::sourcePath, which outlives the export
+    const std::string* vaultRoot;        // PdfOptions::vaultRoot under Obsidian's dialect, else null
+    RayoMd::File::Path sourceBase;
+    RayoMd::File::Path safeBase;
+    RayoMd::File::Path safeRoot;
+    RayoMd::File::Path chapterBase;   // a book's file's directory, or empty
+    RayoMd::File::Path chapterRoot;   // and canonical
+    std::wstring safeRootNt;
+};
+
+// The image file at `pathUtf8`, a canonical path. `contained`: the policy found it inside its root
+// (LocalImagePolicy::Resolve), which holds only while no directory on the way has been swapped for
+// a link since; RayoMd::File::ReadCanonical refuses a file the opened descriptor finds elsewhere
+// (on Windows TryOpenDirect checks the handle's final path).
+bool ReadLocalImageFile(const std::string& pathUtf8, std::vector<uint8_t>& bytes, bool contained = false);
+
+// The time a build's URL images have left (FetchUrlBytes).
+struct UrlFetchBudget {
+    std::chrono::steady_clock::time_point end{};
+    bool started = false;
+};
+
+// The bytes at an http(s) URL `src` when `options` allow URL images: each at most 20 s, redirects
+// included, and all of a build's together 60 s from the first (`budget`); after that, later URL
+// images of the build show their alt text without a request. Ends early when options.cancel is
+// set. False on Linux builds without curl.
+bool FetchUrlBytes(const std::string& src, const PdfOptions& options, UrlFetchBudget& budget,
+    std::vector<uint8_t>& bytes);
+
+} // namespace TinyPdf::Internal
