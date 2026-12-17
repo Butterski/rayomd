@@ -133,7 +133,9 @@ link and accent colours, and the Rayo palette (`--rayo-fg`, `-surface`, `-border
 a theme sets them; `--black-text` writes greys as the PDF does, also for the `#rrggbb` and `#rgb`
 colours of diagram SVGs (named CSS colours in a diagram's own `style` stay). A theme's font faces are embedded
 whole only with `--embed-fonts` (font licences often forbid embedding the files), at most 32 MiB
-in all. A theme's `cover` makes `cover.xhtml`.
+in all. A theme's `cover` makes `cover.xhtml`. For WCAG 2.1 AA, which DAISY Ace checks: links in
+text are underlined (the navigation's and tables of contents' are not), and alert titles take
+their bars' colours darkened where those have less than 4.5:1 on the quote's fill.
 
 PDF only, ignored for EPUB (so one set of batch flags serves both): `--page-size`, the margins,
 `--page-numbers`, `--style` (PDF styles differ only in body size, which readers control),

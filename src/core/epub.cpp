@@ -66,9 +66,12 @@ Colors MakeColors(const PdfOptions& options) {
     c.inserted = 0xDAFBE1;
     c.deleted = 0xFFEBE9;
     const uint32_t alerts[8] = { 0x739EB8, 0x0A69D9, 0x1A8038, 0x824FDE, 0x996600, 0xD1242E, 0x00949E, 0x808080 };
+    // The titles: the bars' colours, darkened where they had less than WCAG's 4.5:1 on quoteFill.
+    const uint32_t titles[8] = { 0x739EB8, 0x0A69D9, 0x197D37, 0x824FDE, 0x946300, 0xD1242E, 0x007982, 0x6D6D6D };
     const uint32_t tokens[10] = { 0x1F1F1F, 0x59636E, 0x0A3069, 0x0550AE, 0xCF222E, 0x6639BA, 0x953800, 0x116329,
                                   0x82071E, 0x8250DF };
     std::memcpy(c.alerts, alerts, sizeof(alerts));
+    std::memcpy(c.alertTitles, titles, sizeof(titles));
     std::memcpy(c.tokens, tokens, sizeof(tokens));
     if (options.blackText) {
         for (uint32_t* color : { &c.text, &c.heading, &c.link, &c.rule, &c.quoteBar, &c.codeText, &c.codeFill, &c.codeTile,
@@ -77,6 +80,7 @@ Colors MakeColors(const PdfOptions& options) {
             *color = Grey(*color);
         }
         for (uint32_t& color : c.alerts) color = Grey(color);
+        for (uint32_t& color : c.alertTitles) color = Grey(color);
         for (uint32_t& color : c.tokens) color = Grey(color);
     }
     return c;
@@ -321,7 +325,9 @@ std::string StyleSheet(const Colors& c, const std::string& fontFaces) {
            "h5 { font-size: 1.13em; } h6 { font-size: 1.04em; }\n"
            "p { margin: 0 0 0.45em; }\n"
            ".c { text-align: center; } .r { text-align: right; }\n";
-    color("a { color: ", c.link, "; text-decoration: none; }\n");
+    // Links are underlined in text, where colour alone would not tell them (WCAG 1.4.1); the
+    // navigation and tables of contents are lists of links only.
+    color("a { color: ", c.link, "; }\nsection.toc a, nav a { text-decoration: none; }\n");
     color("code { font-family: monospace; color: ", c.codeText, "; ");
     color("background: ", c.codeFill, "; padding: 0 0.15em; }\n");
     color("pre.code, pre.math-source { background: ", c.codeTile,
@@ -348,7 +354,7 @@ std::string StyleSheet(const Colors& c, const std::string& fontFaces) {
         color(" { border-left-color: ", c.alerts[index], "; }");
         css += " .a";
         css += digit;
-        color(" .alert-title { color: ", c.alerts[index], "; }\n");
+        color(" .alert-title { color: ", c.alertTitles[index], "; }\n");
     }
     css += "table { border-collapse: collapse; margin: 0.5em 0; font-size: 0.83em; }\n";
     color("th, td { border: 0.04em solid ", c.border, "; padding: 0.25em 0.45em; vertical-align: top; }\n");

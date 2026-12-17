@@ -35,8 +35,9 @@ constexpr size_t kMaxMediaFiles = 50000;
 struct Colors {
     uint32_t text, heading, link, rule, quoteBar, codeText, codeFill, codeTile, tableFill, border;
     uint32_t quoteFill, quoteText, mark, mathTile, plainCode, inserted, deleted;
-    uint32_t alerts[8];   // [1] .. [7]: Block::alert's bars and titles
-    uint32_t tokens[10];  // [1] .. [9]: kCodeColorOfClass's indices
+    uint32_t alerts[8];       // [1] .. [7]: Block::alert's bars
+    uint32_t alertTitles[8];  // [1] .. [7]: their titles, 4.5:1 on quoteFill
+    uint32_t tokens[10];      // [1] .. [9]: kCodeColorOfClass's indices
 };
 Colors MakeColors(const PdfOptions& options);
 // --black-text: black below half luminance, else the grey of it.
