@@ -94,22 +94,10 @@ bool IsSpace(char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r';
 }
 
-// XML 1.0 (fifth edition)'s NameStartChar and NameChar.
-bool IsNameStart(uint32_t c) {
-    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == ':' || (c >= 0xC0 && c <= 0xD6) ||
-        (c >= 0xD8 && c <= 0xF6) || (c >= 0xF8 && c <= 0x2FF) || (c >= 0x370 && c <= 0x37D) ||
-        (c >= 0x37F && c <= 0x1FFF) || (c >= 0x200C && c <= 0x200D) || (c >= 0x2070 && c <= 0x218F) ||
-        (c >= 0x2C00 && c <= 0x2FEF) || (c >= 0x3001 && c <= 0xD7FF) || (c >= 0xF900 && c <= 0xFDCF) ||
-        (c >= 0xFDF0 && c <= 0xFFFD) || (c >= 0x10000 && c <= 0xEFFFF);
-}
-
-bool IsNameChar(uint32_t c) {
-    return IsNameStart(c) || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == 0xB7 || (c >= 0x300 && c <= 0x36F) ||
-        (c >= 0x203F && c <= 0x2040);
-}
-
-// The ASCII part of NameStartChar (bit 1) and NameChar (bit 2): letters, '_' and ':' start a name,
-// and digits, '-' and '.' continue one.
+// The names an EPUB's XML may use: XML 1.0's NameStartChar (bit 1: letters, '_' and ':') and
+// NameChar (bit 2: also digits, '-' and '.') in ASCII alone. Parsers disagree on the others (expat,
+// Firefox's, reads the fourth edition's tables, which refuse much of what the fifth allows), and a
+// reader that cannot parse an SVG shows no image; SVG's own names are ASCII.
 constexpr std::array<uint8_t, 128> MakeAsciiNames() {
     std::array<uint8_t, 128> names{};
     for (int c = 0; c < 128; c++) {
@@ -120,18 +108,6 @@ constexpr std::array<uint8_t, 128> MakeAsciiNames() {
     return names;
 }
 constexpr std::array<uint8_t, 128> kAsciiNames = MakeAsciiNames();
-
-// The character at `at` of text CharactersAllowed took, and its length in bytes.
-uint32_t Decode(std::string_view text, size_t at, size_t& length) {
-    const unsigned char b = static_cast<unsigned char>(text[at]);
-    if (b < 0x80) {
-        length = 1;
-        return b;
-    }
-    uint32_t c = 0;
-    RayoMd::Text::DecodeUtf8(text, at, c, length);
-    return c;
-}
 
 bool EqualsIgnoringCase(std::string_view text, std::string_view lower) {
     if (text.size() != lower.size()) return false;
@@ -203,19 +179,13 @@ private:
         return true;
     }
 
+    // A name (kAsciiNames); false for none, also where a byte from 0x80 begins one.
     bool Name(std::string_view& name) {
         const size_t start = at;
         while (at < s.size()) {
             const unsigned char b = static_cast<unsigned char>(s[at]);
-            if (b < 0x80) {
-                if ((kAsciiNames[b] & (at == start ? 1 : 2)) == 0) break;
-                at++;
-                continue;
-            }
-            size_t length = 0;
-            const uint32_t c = Decode(s, at, length);
-            if (at == start ? !IsNameStart(c) : !IsNameChar(c)) break;
-            at += length;
+            if (b >= 0x80 || (kAsciiNames[b] & (at == start ? 1 : 2)) == 0) break;
+            at++;
         }
         if (at == start) return false;
         name = s.substr(start, at - start);

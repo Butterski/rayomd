@@ -168,7 +168,8 @@ bool CheckXmlWellFormed() {
         ("<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"no\"?><!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" "
          "\"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\"><svg xmlns=\"http://www.w3.org/2000/svg\"/>"),
         "<p:a xmlns:p=\"u\"><p:b p:c=\"1\" c=\"2\"/></p:a>",
-        "<\xC5\xBC\xC3\xB3\xC5\x82w a\xC2\xB7\x62=\"1\"/>",
+        // Non-ASCII in text, attribute values and comments; names are ASCII.
+        "<a-1._b c.d-2=\"\xC5\xBC\xC3\xB3\xC5\x82w\"><!-- \xF0\x9F\x98\x80 -->\xE4\xB8\xAD</a-1._b>",
     };
     for (const char* xml : good)
         if (!XmlWellFormed(xml)) return Fail((std::string("well-formed XML refused: ") + xml).c_str());
@@ -216,8 +217,14 @@ bool CheckXmlWellFormed() {
         "<!DOCTYPE ><a/>",
         "<!DOCTYPE a SYSTEM \"a.dtd\"><a/>",
         "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.0//EN\" \"http://www.w3.org/TR/2001/REC-SVG-20010904/DTD/svg10.dtd\"><svg/>",
-        // A no-break space is no name character.
+        // Names are ASCII (letters, digits, '_', ':', '-', '.'): a no-break space, and letters of
+        // other scripts, which parsers disagree on (expat refuses U+02B0 and U+1F600 in names).
         "<a\xC2\xA0\x62/>",
+        "<\xC5\xBC\xC3\xB3\xC5\x82w/>",
+        "<a b\xC2\xB7\x63=\"1\"/>",
+        "<a b\xCA\xB0=\"1\"/>",
+        "<a\xF0\x9F\x98\x80/>",
+        "<a>&\xC5\xBC;</a>",
     };
     for (const char* xml : bad)
         if (XmlWellFormed(xml)) return Fail((std::string("malformed XML accepted: ") + xml).c_str());
@@ -240,15 +247,16 @@ bool CheckXmlWellFormed() {
     if (XmlWellFormed(many + " z='1'/>")) return Fail("65 attributes accepted");
     // The 16-byte scans (PlainRun, FindAny) find what they look for at every place of a step: a
     // control byte in text or an attribute, '<' in an attribute value, "]]>" in text, references,
-    // a quote of the other kind and names that turn non-ASCII, each after 0 to 47 plain bytes.
+    // a quote of the other kind, and names that turn non-ASCII, each after 0 to 47 plain bytes.
     for (size_t pad = 0; pad < 48; pad++) {
         const std::string fill(pad, 'x');
         if (XmlWellFormed("<a>" + fill + "\x01</a>") || XmlWellFormed("<a b=\"" + fill + "\x01\"/>") ||
             XmlWellFormed("<a b=\"" + fill + "<\"/>") || XmlWellFormed("<a>" + fill + "]]></a>") ||
             XmlWellFormed("<a" + fill + "\xC2\xA0/>") || XmlWellFormed("<a>" + fill + "&nbsp;</a>") ||
+            XmlWellFormed("<a" + fill + "\xC5\xBC c=\"1\"/>") ||
             !XmlWellFormed("<a b=\"" + fill + "&amp;\">" + fill + "&#233;" + fill + "</a>") ||
             !XmlWellFormed("<a b='" + fill + "\"'>" + fill + "]]" + fill + "\x7F\xC5\xBC</a>") ||
-            !XmlWellFormed("<a" + fill + "\xC5\xBC c" + fill + "=\"1\"/>"))
+            !XmlWellFormed("<a" + fill + " c" + fill + "=\"1\"/>"))
             return Fail(("the XML scans after " + std::to_string(pad) + " plain bytes").c_str());
     }
     return true;

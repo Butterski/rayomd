@@ -11,7 +11,8 @@
   seeds.py collect OUT
       Makes OUT/<target>/ corpora for libFuzzer: the committed seeds plus the repository's
       Markdown (tester.md, docs/**/*.md) and the string literals of the core tests, each Markdown
-      file under a few option prefixes of the buildpdf and buildepub targets.
+      file under a few option prefixes of the buildpdf and buildepub targets, and the Markdown
+      files eight at a time as books (buildbook).
 
 Only the standard library."""
 
@@ -642,6 +643,37 @@ def make_text_seeds(images):
             write(SEEDS / "buildepub" / ("%s.%d" % (name, index)), prefix + text.encode("utf-8"))
 
 
+# Books for the buildbook target: files separated by NUL bytes, named f0.md to f7.md (every third
+# in sub/), a file beginning with \x01 a part titled by the rest.
+BOOKS = {
+    "links.book": [
+        "# One\n\nSee [two](f1.md#second), [three](sub/f2.md), [a missing one](f9.md) and [here](#one).[^a]\n\n"
+        "[^a]: A note with [a link](f1.md).\n",
+        "# Two\n\n## Second\n\nBack to [one](f0.md#one), [top](f0.md) and $x^2 + \\frac{a}{b}$.\n\n![dot](dot.png)\n",
+        "# Three\n\n```mermaid\ngraph TD; A-->B\n```\n\n- [ ] task\n- [x] done \u2705\n",
+    ],
+    "parts.book": [
+        "\x01Part one",
+        "# In the part\n\nText.\n\n\\pagebreak\n\nMore.\n",
+        "\x01Part two",
+        "## Deep\n\n| a | b |\n|---|---|\n| 1 | <sup>2</sup> |\n\n> [!WARNING]\n> careful\n",
+        "\x01Only a part",
+    ],
+    "toc.book": [
+        "[TOC]\n\n# A\n\n## B\n\n### C\n",
+        "---\ntitle: Front\nauthor: Ann\n---\n# D\n\n<a id=\"x\"></a>\n\n[to x](#x) [to f0](f0.md#b)\n",
+        "# E\n\n[[f0#A]] ==mark== #tag %%comment%%\n\n> [!tip] Title\n> body\n",
+    ],
+}
+
+
+def make_book_seeds():
+    for name, files in BOOKS.items():
+        text = "\0".join(files).encode("utf-8")
+        for index, prefix in enumerate(OPTION_PREFIXES[:3]):
+            write(SEEDS / "buildbook" / ("%s.%d" % (name, index)), prefix + text)
+
+
 # Mermaid -----------------------------------------------------------------------------------------
 # Written here for the mermaid target, one per form RayoMD draws (docs/development/native_mermaid.md),
 # and a few it refuses; none copied from Mermaid's documentation.
@@ -1244,6 +1276,7 @@ def generate(args):
     write(SEEDS / "font" / "tiny.otf", make_opentype(cff, count))
     write(SEEDS / "cff" / "tiny.cff", struct.pack(">H", count) + cff)
     make_text_seeds(images)
+    make_book_seeds()
     make_mermaid_seeds()
     make_serve_seeds()
     if args.rayomd:
@@ -1316,6 +1349,10 @@ def collect(args):
     for document in markdown:
         for prefix in OPTION_PREFIXES:
             write(out / "buildpdf" / ("%s-%s" % (document.stem, prefix.hex())), prefix + document.read_bytes())
+    # The repository's documents as books of eight files at most.
+    for index in range(0, len(markdown), 8):
+        book = b"\0".join(path.read_bytes() for path in markdown[index:index + 8])
+        write(out / "buildbook" / ("docs-%d" % index), OPTION_PREFIXES[index % len(OPTION_PREFIXES)] + book)
     count = sum(1 for _ in out.rglob("*") if _.is_file())
     print("collected %d seeds into %s" % (count, out))
 

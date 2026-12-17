@@ -74,15 +74,20 @@ void CheckPdf(const std::string& pdf) {
     if (pdf.size() < 7 || pdf.compare(pdf.size() - 7, 7, "\n%%EOF\n") != 0) Fail("BuildPdf succeeded without %%EOF");
 }
 
+// An error a build may give for its options alone: an embedded source that is no UTF-8, a theme
+// font that does not load, and PDF/A or PDF/UA on a system without a TrueType or OpenType font.
+bool AllowedError(const TinyPdf::PdfOptions& options, TinyPdf::BuildError error) {
+    if (options.embedSource && error == TinyPdf::BuildError::InvalidSourceUtf8) return true;
+    if (!options.theme.fontPath.empty() && error == TinyPdf::BuildError::ThemeFontUnavailable) return true;
+    return (options.pdfa || options.pdfua) && error == TinyPdf::BuildError::PdfaFontUnavailable;
+}
+
 // A build with `options` that must give a PDF unless the source is invalid for it.
 void Build(const std::string& markdown, const TinyPdf::PdfOptions& options) {
     std::string pdf;
     const TinyPdf::BuildResult result = TinyPdf::BuildPdf(markdown, options, pdf);
     if (!result.Ok()) {
-        if (options.embedSource && result.error == TinyPdf::BuildError::InvalidSourceUtf8) return;
-        if (!options.theme.fontPath.empty() && result.error == TinyPdf::BuildError::ThemeFontUnavailable) return;
-        // A system without a TrueType or OpenType font cannot make PDF/A or PDF/UA.
-        if ((options.pdfa || options.pdfua) && result.error == TinyPdf::BuildError::PdfaFontUnavailable) return;
+        if (AllowedError(options, result.error)) return;
         std::fprintf(stderr, "rayomd-fuzz: BuildPdf error %d\n", static_cast<int>(result.error));
         std::abort();
     }
@@ -97,6 +102,23 @@ void Build(const std::string& markdown, const TinyPdf::PdfOptions& options) {
             std::abort();
         }
         if (recovered.source != markdown) Fail("the recovered source differs from the document");
+    }
+}
+
+// What every EPUB is: mimetype first and stored, every XML entry well formed.
+void CheckEpubEntries(const std::vector<TinyPdf::Internal::EpubEntry>& entries) {
+    if (entries.empty() || entries[0].name != "mimetype" || entries[0].deflate) Fail("the EPUB does not begin with mimetype");
+    for (const TinyPdf::Internal::EpubEntry& entry : entries) {
+        const std::string& name = entry.name;
+        const auto ends = [&name](const char* end) {
+            const std::string tail(end);
+            return name.size() >= tail.size() && name.compare(name.size() - tail.size(), tail.size(), tail) == 0;
+        };
+        if ((ends(".xhtml") || ends(".opf") || ends(".ncx") || ends(".xml") || ends(".svg")) &&
+            !TinyPdf::Internal::XmlWellFormed(entry.data)) {
+            std::fprintf(stderr, "rayomd-fuzz: %s is not well-formed XML\n", name.c_str());
+            std::abort();
+        }
     }
 }
 
@@ -146,25 +168,55 @@ int BuildEpub(const uint8_t* data, size_t size) {
         std::fprintf(stderr, "rayomd-fuzz: BuildEpubEntries error %d\n", static_cast<int>(result.error));
         std::abort();
     }
-    if (entries.empty() || entries[0].name != "mimetype" || entries[0].deflate) Fail("the EPUB does not begin with mimetype");
+    CheckEpubEntries(entries);
     if (result.pages == 0) Fail("an EPUB of no chapters");
-    for (const TinyPdf::Internal::EpubEntry& entry : entries) {
-        const std::string& name = entry.name;
-        const auto ends = [&name](const char* end) {
-            const std::string tail(end);
-            return name.size() >= tail.size() && name.compare(name.size() - tail.size(), tail.size(), tail) == 0;
-        };
-        if ((ends(".xhtml") || ends(".opf") || ends(".ncx") || ends(".xml") || ends(".svg")) &&
-            !TinyPdf::Internal::XmlWellFormed(entry.data)) {
-            std::fprintf(stderr, "rayomd-fuzz: %s is not well-formed XML\n", name.c_str());
-            std::abort();
-        }
-    }
     std::string epub;
     if (!TinyPdf::BuildEpub(markdown, options, epub).Ok()) Fail("BuildEpub failed where BuildEpubEntries succeeded");
     if (epub.compare(0, 4, "PK\x03\x04") != 0 || epub.size() < 22 || epub.compare(epub.size() - 22, 4, "PK\x05\x06") != 0) {
         Fail("the EPUB's ZIP does not end in its end record");
     }
+    return 0;
+}
+
+int BuildBook(const uint8_t* data, size_t size) {
+    if (size < 2) return 0;
+    TinyPdf::PdfOptions options = DocumentOptions(data, size);
+    options.embedSource = false;   // books embed no source: the command lines refuse it
+    TinyPdf::Book book;
+    book.directory = ScratchDir();
+    if ((data[1] & 0x80) != 0) book.title = "Book";
+    std::string_view rest(reinterpret_cast<const char*>(data) + 2, size - 2);
+    for (size_t index = 0; index < 8; index++) {
+        const size_t end = rest.find('\0');
+        const std::string_view text = rest.substr(0, end);
+        TinyPdf::BookChapter chapter;
+        if (!text.empty() && text[0] == '\x01') {
+            chapter.part = true;
+            chapter.title = std::string(text.substr(1, 200));
+        } else {
+            chapter.markdown = std::string(text);
+            chapter.path = book.directory + (index % 3 == 2 ? "/sub/f" : "/f") + std::to_string(index) + ".md";
+            chapter.depth = static_cast<int>(index % 3);
+        }
+        book.chapters.push_back(std::move(chapter));
+        if (end == std::string_view::npos) break;
+        rest.remove_prefix(end + 1);
+    }
+    std::string pdf;
+    const TinyPdf::BuildResult built = TinyPdf::BuildBookPdf(book, options, pdf);
+    if (built.Ok()) {
+        CheckPdf(pdf);
+    } else if (!AllowedError(options, built.error)) {
+        std::fprintf(stderr, "rayomd-fuzz: BuildBookPdf error %d\n", static_cast<int>(built.error));
+        std::abort();
+    }
+    std::vector<TinyPdf::Internal::EpubEntry> entries;
+    const TinyPdf::BuildResult epub = TinyPdf::Internal::BuildBookEpubEntries(book, options, entries);
+    if (!epub.Ok()) {
+        std::fprintf(stderr, "rayomd-fuzz: BuildBookEpubEntries error %d\n", static_cast<int>(epub.error));
+        std::abort();
+    }
+    CheckEpubEntries(entries);
     return 0;
 }
 

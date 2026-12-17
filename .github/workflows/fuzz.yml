@@ -27,7 +27,7 @@ jobs:
           -DCMAKE_CXX_COMPILER=clang++ -DRAYOMD_FUZZ=ON -DRAYOMD_BUILD_CLI=OFF
       - name: Build
         run: >
-          cmake --build build/fuzz -j"$(nproc)" --target rayomd-fuzz-replay rayomd-fuzz-buildpdf rayomd-fuzz-buildepub
+          cmake --build build/fuzz -j"$(nproc)" --target rayomd-fuzz-replay rayomd-fuzz-buildpdf rayomd-fuzz-buildepub rayomd-fuzz-buildbook
           rayomd-fuzz-pdfsource rayomd-fuzz-theme rayomd-fuzz-font rayomd-fuzz-cff rayomd-fuzz-image rayomd-fuzz-svg
           rayomd-fuzz-mermaid rayomd-fuzz-serve_request
       - name: Regressions and seeds under ASan and UBSan

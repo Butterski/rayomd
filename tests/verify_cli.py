@@ -952,6 +952,58 @@ def verify_epub(binary: Path, root: Path) -> None:
     check_epub(bench / "sample.epub")
 
 
+SVG_BASES = [
+    '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="red"/></svg>',
+    '<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"'
+    ' viewBox="0 0 20 20"><defs><path id="p" d="M0 0L10 10"/></defs><use xlink:href="#p"/><text>A &amp; B &#233;</text></svg>',
+    '<svg xmlns="http://www.w3.org/2000/svg"><g><!-- c --><title>T</title><path d="M1 1C2 2 3 3 4 4Z" style="fill:#00f"/></g>'
+    '<![CDATA[ x < y ]]></svg>',
+    '<s:svg xmlns:s="http://www.w3.org/2000/svg" xmlns:e="urn:x"><s:g e:k="1" k="2">\u017c\u00f3\u0142w \U0001F600</s:g></s:svg>',
+]
+SVG_PIECES = ['<', '>', '&', '&amp;', '&nbsp;', '&#0;', '&#xD800;', '"', "'", '=', ':', ' q:a="1"', ' a="1"', ' a="2"',
+              '<!-- -- -->', '<?pi x?>', ']]>', '<![CDATA[', '\x01', '\x7f', '\u00a0', '\u017c', '\u02b0', '\u2070', '\ufffe',
+              '<g/>', '</g>', ' ', '\n', '\U0001F600', 'xmlns=""', ' xmlns:xml="u"', '<x:y/>', '</svg>']
+
+
+def verify_xml_differential(binary: Path, root: Path, count: int = 2000) -> None:
+    """SVG images enter an EPUB only when XmlWellFormed takes them: 2,000 mutated SVGs in one
+    document, and none of those the EPUB holds may be refused by expat (namespace-aware) or hold
+    other bytes than the file."""
+    import xml.parsers.expat
+
+    folder = root / "xml-differential"
+    folder.mkdir()
+    rng = random.Random(20261217)
+    samples = []
+    for index in range(count):
+        text = rng.choice(SVG_BASES)
+        for _ in range(rng.randint(1, 3)):
+            at = rng.randint(0, len(text))
+            if rng.random() < 0.6:
+                text = text[:at] + rng.choice(SVG_PIECES) + text[at:]
+            else:
+                text = text[:at] + text[min(len(text), at + rng.randint(1, 6)):]
+        data = text.encode("utf-8", "surrogatepass")
+        (folder / f"s{index}.svg").write_bytes(data)
+        samples.append(data)
+    (folder / "doc.md").write_text("".join(f"![s{index}](s{index}.svg)\n\n" for index in range(count)), encoding="utf-8")
+    run(binary, "--export", str(folder / "doc.md"), str(folder / "doc.epub"), "--no-image-cache")
+    with zipfile.ZipFile(folder / "doc.epub") as archive:
+        chapter = archive.read("OEBPS/c0001.xhtml").decode("utf-8")
+        shown = {int(match.group(2)): archive.read("OEBPS/" + match.group(1))
+                 for match in re.finditer(r'<img src="(img/i\d+\.svg)" alt="s(\d+)"', chapter)}
+    for index, stored in shown.items():
+        parser = xml.parsers.expat.ParserCreate(namespace_separator="\x01")
+        try:
+            parser.Parse(samples[index], True)
+        except (xml.parsers.expat.ExpatError, LookupError) as error:
+            raise AssertionError(f"an EPUB holds s{index}.svg, which expat refuses ({error}): {samples[index][:200]!r}") from error
+        if stored != samples[index]:
+            raise AssertionError(f"the EPUB's copy of s{index}.svg differs from the file")
+    if len(shown) < count // 20:
+        raise AssertionError(f"only {len(shown)} of {count} mutated SVGs were shown: the check refuses too much")
+
+
 def verify(binary: Path, keep: Path | None) -> None:
     binary = binary.resolve()
     if not binary.is_file():
@@ -971,6 +1023,7 @@ def verify(binary: Path, keep: Path | None) -> None:
         formats = built_formats(binary)
         if "epub" in formats:
             verify_epub(binary, root)
+            verify_xml_differential(binary, root)
         else:
             note = root / "no-epub.md"
             note.write_text("# Note\n", encoding="utf-8")

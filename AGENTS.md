@@ -907,8 +907,10 @@ Important image/link details:
 - `src/core/zip_writer.cpp`, `src/core/xml_check.cpp` and `src/common/crc32.cpp`
   The EPUB's container (`ZipWriter`: stored or deflated entries, fixed dates, no ZIP64), the
   check of XML an EPUB may hold (`XmlWellFormed`: well-formed with namespaces, XML 1.0 in UTF-8,
-  SVG 1.1's DOCTYPE only; bounded, linear but for at most 64 bindings a lookup; SVG images and
-  diagrams pass it or are not stored) and the CRC-32 (PCLMULQDQ
+  SVG 1.1's DOCTYPE only, ASCII names; printable ASCII and the stops of text and attribute values
+  found 16 bytes a step; bounded, linear but for at most 64 bindings a lookup; SVG images and
+  diagrams pass it or are not stored; `tests/verify_cli.py` holds what an EPUB takes to expat on
+  2,000 mutated SVGs) and the CRC-32 (PCLMULQDQ
   folding from 64 bytes where the CPU has it, else slice-by-8, its tables made on first use;
   `-O2`; core check 139 holds both to a bitwise CRC at every start within 16 bytes).
 
@@ -1015,7 +1017,9 @@ Important image/link details:
 
 - `tests/fuzz/`
   libFuzzer targets of the engine's untrusted-input entry points (`fuzz_targets.h`): Markdown
-  through `BuildPdf` (the first two bytes choose the options, the third, the text's first, more), `PdfSource::Inspect`, `ParseTheme`
+  through `BuildPdf` (the first two bytes choose the options, the third, the text's first, more)
+  and as an EPUB (`buildepub`), books of up to eight files through both formats (`buildbook`:
+  files split at NUL bytes, every third in a subfolder, parts), `PdfSource::Inspect`, `ParseTheme`
   and a build with its theme, TrueType and OpenType fonts loaded and subset as a theme's font,
   bare CFF, image decoding, SVG through both hosts, Mermaid diagrams through `Mermaid::ToSvg`
   and `ConvertSvg`, and `--serve --json`'s request lines (`serve_request`, `fuzz_serve.cpp`).

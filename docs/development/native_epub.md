@@ -123,7 +123,8 @@ of formula SVGs show their TeX source as code.
 - PNG, JPEG, GIF and WebP are copied as they are, their type taken from their magic bytes;
   pixels are never decoded. An SVG file is copied as it is if it is XML an EPUB may hold
   (`XmlWellFormed`: well-formed with namespaces, every prefix bound, XML 1.0 in UTF-8, no DOCTYPE
-  identifier but SVG 1.1's) whose root is an SVG `<svg>`, and is shown only through `<img>`, in
+  identifier but SVG 1.1's, names in ASCII, as expat, Firefox's XML parser, refuses many others
+  the fifth edition allows) whose root is an SVG `<svg>`, and is shown only through `<img>`, in
   which reading systems' web engines run no script and load no external resource.
 - An image that cannot be shown displays its alt text and counts in `failedImages`.
 
