@@ -113,8 +113,8 @@ public:
     // `text` made `start`, itself with each target token replaced, then `end`, in place: a chapter
     // becomes its XHTML file without a second buffer of its size.
     void Resolve(std::string& text, std::string_view start, std::string_view end) const;
-    // The target of a heading by the address of its text, kNone for none.
-    uint32_t HeadingTarget(const char* text) const;
+    // Writes `target` as a token (kTargetToken and its index) that Resolve and AppendResolved
+    // replace by its href once the chapters are written.
     void AppendTarget(std::string& out, uint32_t target) const;
     // "cNNNN.xhtml#id" of `target` once the chapters are written; without `fragment` its chapter.
     void AppendTargetHref(std::string& out, uint32_t target, bool fragment = true) const;
@@ -140,7 +140,6 @@ public:
     std::vector<std::string> chapters;       // their bodies
     std::vector<MediaFile> media;
     std::vector<SourceFile> files;
-    std::vector<Target> targets;
     uint32_t failedImages = 0;
     bool visual = false;                     // an image, diagram or formula was shown
     bool cancelled = false;
@@ -156,6 +155,10 @@ public:
     bool contentsPage = false;   // the table of contents has a page of its own (a book's --toc)
 
 private:
+    // The target of a heading by the address of its text, kNone for none.
+    uint32_t HeadingTarget(const char* text) const;
+
+    std::vector<Target> targets;   // every id an element may get, by the index tokens carry
     class Impl;
     std::unique_ptr<Impl> impl;
 };

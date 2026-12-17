@@ -2,6 +2,8 @@
 
 #include "xml_check.h"
 
+#include "../common/text_utils.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -27,29 +29,17 @@ bool IsXmlChar(uint32_t c) {
 
 // Valid UTF-8 of characters XML allows.
 bool CharactersAllowed(std::string_view text) {
-    const auto* p = reinterpret_cast<const unsigned char*>(text.data());
-    const auto* end = p + text.size();
-    while (p < end) {
-        const unsigned char b = *p;
+    for (size_t at = 0; at < text.size();) {
+        const unsigned char b = static_cast<unsigned char>(text[at]);
         if (b < 0x80) {
             if (b < 0x20 && b != 0x9 && b != 0xA && b != 0xD) return false;
-            p++;
+            at++;
             continue;
         }
-        int extra;
-        uint32_t c;
-        uint32_t min;
-        if (b >= 0xC2 && b <= 0xDF) { extra = 1; c = b & 0x1F; min = 0x80; }
-        else if (b >= 0xE0 && b <= 0xEF) { extra = 2; c = b & 0x0F; min = 0x800; }
-        else if (b >= 0xF0 && b <= 0xF4) { extra = 3; c = b & 0x07; min = 0x10000; }
-        else return false;
-        if (end - p <= extra) return false;
-        for (int k = 1; k <= extra; k++) {
-            if ((p[k] & 0xC0) != 0x80) return false;
-            c = (c << 6) | (p[k] & 0x3F);
-        }
-        if (c < min || !IsXmlChar(c)) return false;
-        p += extra + 1;
+        uint32_t c = 0;
+        size_t length = 0;
+        if (!RayoMd::Text::DecodeUtf8(text, at, c, length) || !IsXmlChar(c)) return false;
+        at += length;
     }
     return true;
 }
@@ -72,22 +62,16 @@ bool IsNameChar(uint32_t c) {
         (c >= 0x203F && c <= 0x2040);
 }
 
-// The character at `p` of text CharactersAllowed took, and its length in bytes.
-uint32_t Decode(const unsigned char* p, size_t& length) {
-    if (p[0] < 0x80) {
+// The character at `at` of text CharactersAllowed took, and its length in bytes.
+uint32_t Decode(std::string_view text, size_t at, size_t& length) {
+    const unsigned char b = static_cast<unsigned char>(text[at]);
+    if (b < 0x80) {
         length = 1;
-        return p[0];
+        return b;
     }
-    if (p[0] < 0xE0) {
-        length = 2;
-        return (p[0] & 0x1Fu) << 6 | (p[1] & 0x3Fu);
-    }
-    if (p[0] < 0xF0) {
-        length = 3;
-        return (p[0] & 0x0Fu) << 12 | (p[1] & 0x3Fu) << 6 | (p[2] & 0x3Fu);
-    }
-    length = 4;
-    return (p[0] & 0x07u) << 18 | (p[1] & 0x3Fu) << 12 | (p[2] & 0x3Fu) << 6 | (p[3] & 0x3Fu);
+    uint32_t c = 0;
+    RayoMd::Text::DecodeUtf8(text, at, c, length);
+    return c;
 }
 
 bool EqualsIgnoringCase(std::string_view text, std::string_view lower) {
@@ -115,7 +99,7 @@ bool SplitQName(std::string_view name, std::string_view& prefix, std::string_vie
 
 class Checker {
 public:
-    explicit Checker(std::string_view text) : s(text), p(reinterpret_cast<const unsigned char*>(text.data())) {}
+    explicit Checker(std::string_view text) : s(text) {}
 
     bool Document(bool* rootIsSvg) {
         if (s.substr(0, 3) == "\xEF\xBB\xBF") at = 3;
@@ -164,7 +148,7 @@ private:
         const size_t start = at;
         while (at < s.size()) {
             size_t length = 0;
-            const uint32_t c = Decode(p + at, length);
+            const uint32_t c = Decode(s, at, length);
             if (at == start ? !IsNameStart(c) : !IsNameChar(c)) break;
             at += length;
         }
@@ -457,7 +441,6 @@ private:
     }
 
     std::string_view s;
-    const unsigned char* p;
     size_t at = 0;
     std::vector<Binding> bindings;
 };

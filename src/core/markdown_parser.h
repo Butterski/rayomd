@@ -90,6 +90,17 @@ struct Block {
 };
 static_assert(sizeof(Block) <= 136, "Block keeps its size: align lives in the padding");
 
+// The titles of GitHub's alerts and Obsidian's callouts by Block::alert (1 to 5 GitHub's, 6 and
+// 7 the callouts' tip and quote), as every output format writes them. Arrays, not pointers: no
+// relocations.
+inline constexpr char kAlertTitles[][10] = { "", "Note", "Tip", "Important", "Warning", "Caution", "Tip", "Quote" };
+
+// An Obsidian callout (its title in Block::text) has content beyond its title.
+inline bool CalloutHasBody(const Block& block) {
+    return !block.children.empty() &&
+        (block.children.size() > 1 || block.children[0].type != BlockType::Paragraph || !block.children[0].text.empty());
+}
+
 constexpr char kMathTextOpen = '\x01';
 constexpr char kMathTextClose = '\x02';
 // A footnote reference in text with formulas (Block::hasMath) is kMathTextOpen, kNoteMark, the

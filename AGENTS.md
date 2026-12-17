@@ -902,7 +902,9 @@ Important image/link details:
 
 - `src/core/zip_writer.cpp`, `src/core/xml_check.cpp` and `src/common/crc32.cpp`
   The EPUB's container (`ZipWriter`: stored or deflated entries, fixed dates, no ZIP64), the
-  well-formedness check of XML (`XmlWellFormed`, linear, bounded) and the CRC-32 (PCLMULQDQ
+  check of XML an EPUB may hold (`XmlWellFormed`: well-formed with namespaces, XML 1.0 in UTF-8,
+  SVG 1.1's DOCTYPE only; bounded, linear but for at most 64 bindings a lookup; SVG images and
+  diagrams pass it or are not stored) and the CRC-32 (PCLMULQDQ
   folding from 64 bytes where the CPU has it, else slice-by-8, its tables made on first use;
   `-O2`; core check 139 holds both to a bitwise CRC at every start within 16 bytes).
 

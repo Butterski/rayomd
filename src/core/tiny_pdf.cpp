@@ -6028,16 +6028,11 @@ private:
 // quote). Arrays, not pointers: no relocations.
 constexpr char kQuoteBars[][15] = { "0.45 0.62 0.72", "0.04 0.41 0.85", "0.10 0.50 0.22", "0.51 0.31 0.87",
     "0.60 0.40 0.00", "0.82 0.14 0.18", "0.00 0.58 0.62", "0.50 0.50 0.50" };
-constexpr char kAlertTitles[][10] = { "", "Note", "Tip", "Important", "Warning", "Caution", "Tip", "Quote" };
+using Internal::kAlertTitles;
+using Internal::CalloutHasBody;
 
 static std::string_view QuoteBar(int alert) {
     return std::string_view(kQuoteBars[alert], sizeof(kQuoteBars[0]) - 1);
-}
-
-// An Obsidian callout (its title in Block::text) has content beyond its title.
-static bool CalloutHasBody(const Block& block) {
-    return !block.children.empty() &&
-        (block.children.size() > 1 || block.children[0].type != BlockType::Paragraph || !block.children[0].text.empty());
 }
 
 // A code block's language that the highlighter colours (Block::codeLanguage): not none, not Mermaid.

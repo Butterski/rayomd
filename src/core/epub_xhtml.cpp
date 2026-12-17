@@ -31,16 +31,6 @@
 namespace TinyPdf::Internal::Epub {
 namespace {
 
-// tiny_pdf.cpp's titles of GitHub's alerts and Obsidian's callouts by Block::alert (kAlertTitles).
-constexpr char kAlertTitles[][10] = { "", "Note", "Tip", "Important", "Warning", "Caution", "Tip", "Quote" };
-
-// tiny_pdf.cpp's CalloutHasBody: an Obsidian callout (its title in Block::text) has content
-// beyond its title.
-bool CalloutHasBody(const Block& block) {
-    return !block.children.empty() &&
-        (block.children.size() > 1 || block.children[0].type != BlockType::Paragraph || !block.children[0].text.empty());
-}
-
 // An em of the EPUB's text stands for the PDF's body size; formulas are laid out at the PDF's
 // formula size (tiny_pdf.cpp's kMathSizeFactor), so they keep its proportion to the text.
 constexpr double kBodySize = 11.5;
@@ -50,35 +40,6 @@ constexpr size_t kMaxAllImageBytes = size_t(256) << 20;
 constexpr size_t kMaxFormulaBytes = size_t(64) << 20;
 constexpr size_t kMaxDiagramBytes = size_t(64) << 20;
 constexpr size_t kReserveFromBytes = size_t(256) << 10;   // Write: a chapter's room taken once
-
-// The length of the UTF-8 character at `p` and its code point, 0 for a byte that starts none.
-size_t Utf8At(const unsigned char* p, size_t left, uint32_t& codePoint) {
-    const unsigned char lead = p[0];
-    size_t length;
-    uint32_t least;
-    if (lead >= 0xC2 && lead <= 0xDF) {
-        length = 2;
-        codePoint = lead & 0x1Fu;
-        least = 0x80;
-    } else if (lead >= 0xE0 && lead <= 0xEF) {
-        length = 3;
-        codePoint = lead & 0x0Fu;
-        least = 0x800;
-    } else if (lead >= 0xF0 && lead <= 0xF4) {
-        length = 4;
-        codePoint = lead & 0x07u;
-        least = 0x10000;
-    } else {
-        return 0;
-    }
-    if (left < length) return 0;
-    for (size_t k = 1; k < length; k++) {
-        if ((p[k] & 0xC0) != 0x80) return 0;
-        codePoint = (codePoint << 6) | (p[k] & 0x3Fu);
-    }
-    if (codePoint < least || codePoint > 0x10FFFF || (codePoint >= 0xD800 && codePoint <= 0xDFFF)) return 0;
-    return length;
-}
 
 void AppendUnsigned(std::string& out, uint64_t value) {
     char buffer[24];
@@ -346,7 +307,8 @@ void AppendXmlText(std::string& out, std::string_view text, bool attribute) {
             continue;
         }
         uint32_t codePoint = 0;
-        const size_t length = Utf8At(p + at, size - at, codePoint);
+        size_t length = 0;
+        if (!RayoMd::Text::DecodeUtf8(text, at, codePoint, length)) length = 0;
         if (length != 0 && codePoint > 0x9F && codePoint != 0xFFFE && codePoint != 0xFFFF) {
             at += length;
             continue;
