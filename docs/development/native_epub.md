@@ -6,7 +6,7 @@ no PDF layout runs: no fonts are measured, no pages are cut, and nothing of `tin
 renderers is used. Formulas are laid out by the PDF's math layout and written as SVG.
 
 This file is the engineering contract for the format. Keep it accurate when the writer, the
-CLI or the build change. DOCX (planned) shares the block walk, the ZIP writer and the CLI.
+CLI or the build change. DOCX is not built yet.
 
 ## Guarantees
 
@@ -35,11 +35,12 @@ OEBPS/nav.xhtml               EPUB 3 navigation
 OEBPS/toc.ncx                 EPUB 2 readers' table of contents
 OEBPS/style.css
 OEBPS/cover.xhtml             only with a theme's cover
-OEBPS/c001.xhtml ...          chapters
+OEBPS/c0001.xhtml ...         chapters (four digits)
 OEBPS/img/  OEBPS/math/  OEBPS/fonts/
 ```
 
-XHTML, CSS, OPF, NCX and SVG are deflated by RayoMD's own encoder (`Flate::DeflateRaw`); PNG,
+XHTML, CSS, OPF, NCX and SVG are deflated by RayoMD's own encoder (`Flate::ZlibCompress`, its
+zlib header and Adler-32 trailer dropped), each stored instead when that is not smaller; PNG,
 JPEG, GIF, WebP and fonts are stored. CRC-32 is `src/common/crc32.cpp`.
 
 ## Metadata
@@ -59,6 +60,8 @@ with images or diagrams), `schema:accessibilityFeature` alternativeText, tableOf
   other page.
 - A book (`--book`, `--follow-links`) starts a chapter at each file, split further by its page
   breaks. A SUMMARY.md part is a navigation entry without a file.
+- Element ids are generated: `h<N>` headings, `a<N>` HTML anchors, `n<N>` notes, `r<N>` the
+  first reference of a note; `#slug` links (GitHub's anchors, HTML ids) resolve to them.
 - The navigation (`nav.xhtml`, `toc.ncx`) lists the top-level headings to `--toc-depth`, each
   linking to its chapter and anchor. `[TOC]`, `[[_TOC_]]` and `--toc` also place the table into
   the text, as a list of links. `--number-headings` numbers headings, navigation and the table
@@ -68,23 +71,23 @@ with images or diagrams), `schema:accessibilityFeature` alternativeText, tableOf
 
 | Markdown | XHTML |
 |---|---|
-| headings | `<h1>`..`<h6>` with `id`s by GitHub's rules, shared with the PDF (`HeadingSlug`) |
+| headings | `<h1>`..`<h6>` with generated `id`s; GitHub's slugs (`HeadingSlug`, shared with the PDF) resolve to them |
 | paragraphs | `<p>`; centred and right alignment as classes |
 | lists, task lists | `<ul>`/`<ol start>` from runs of sibling items; tasks as ☐ and ☑, no form controls |
-| quotes | `<blockquote>` |
+| quotes | `<blockquote>`; lists inside quotes stay lists (the PDF flattens them) |
 | GitHub alerts, Obsidian callouts | `<aside class="alert KIND">` with the title the PDF draws |
-| code | `<pre><code>`; highlighted code as one `<span class="tN">` a token run, with GitHub light colours in the style sheet; `--no-highlight` and unknown languages plain |
+| code | `<pre><code>`, tabs kept (`tab-size: 4`); highlighted code as one `<span class="tN">` a token run, with GitHub light colours in the style sheet; `--no-highlight` and unknown languages plain |
 | Mermaid | `<img src="img/dN.svg" alt="SOURCE">`; a diagram `ToSvg` refuses, or `--no-diagrams`, is code |
 | math | see [Math](#math) |
-| tables | `<table>` with `<thead>`; column alignment as classes |
+| tables | `<table>` with `<thead>`; column alignment as classes; `<sup>`/`<sub>` in cells stay markup |
 | rules | `<hr/>` |
 | images | `<img>` (in `<a>` when linked); size hints as CSS; image rows side by side |
 | HTML anchors | `<span id>` where the next block starts |
-| footnotes | `<a epub:type="noteref">` and `<aside epub:type="footnote">` at the end of the chapter, which readers show as pop-ups; `--footnotes=page` gives the same |
+| footnotes | `<a epub:type="noteref">` and `<aside epub:type="footnote">` at the end of the chapter that holds the first reference, which readers show as pop-ups; a note first referred to from another note goes with that note; a note never referred to goes at the end of its file's last chapter; `--footnotes=page` gives the same |
 | inline | `<strong>`, `<em>`, `<del>`, `<code>`, `<u>`, `<mark>`, `<sup>`, `<sub>`, `<br/>` |
 
 Links: external targets are those the PDF links (every one has passed `Html::SafeUrl`). A
-`#fragment` resolves by the PDF's rules (headings, HTML ids, notes) to `cNNN.xhtml#id`; one that
+`#fragment` resolves by the PDF's rules (headings, HTML ids, notes) to `cNNNN.xhtml#id`; one that
 resolves to nothing keeps its text without a link. A book's links between files resolve through
 `BookFileOfLink`. Obsidian's dialect, embeds, `--hide-tags` and `--backlinks` work as for the
 PDF: they act in or before the parse.
@@ -93,17 +96,18 @@ PDF: they act in or before the parse.
 
 A formula is laid out by `MathFormula::Layout` as in the PDF and written as an SVG of paths:
 glyphs from the embedded TeX Gyre Termes outlines (their Type 2 charstrings decoded to path
-commands), rules and the layout's shapes. It is shown by `<img class="m" alt="TEX">` with its
+commands), rules and the layout's shapes. It is shown by `<img class="mi" alt="TEX">` with its
 height and baseline shift in `em`, so it scales with the reader's text. The same TeX and display
-mode share one file. A formula past a math limit shows its TeX source as code, as in the PDF.
+mode share one file (keyed by TeX, display mode, bold and colour). A formula past a math limit shows its TeX source as code, as in the PDF.
 
 ## Images
 
 - Local images resolve and are confined by the PDF's rules (`LocalImagePolicy`, shared); URL
-  images only with `--url-images`, under the same address filters and deadlines, and are always
+  images only with `--allow-url-images`, under the same address filters and deadlines, and are always
   embedded, never left remote.
 - PNG, JPEG, GIF and WebP are copied as they are, their type taken from their magic bytes;
-  pixels are never decoded. An SVG file is copied as it is if `LooksLikeSvg` accepts it, and is
+  pixels are never decoded. An SVG file is copied as it is if it is well-formed XML whose root is an SVG `<svg>`
+  (`XmlWellFormed`), and is
   shown only through `<img>`, in which reading systems' web engines run no script and load no
   external resource.
 - An image that cannot be shown displays its alt text and counts in `failedImages`.
@@ -112,25 +116,27 @@ mode share one file. A formula past a math limit shows its TeX source as code, a
 
 One style sheet: the style preset (generic font families, sizes and spacing in `em`), the heading,
 link and accent colours, and the Rayo palette (`--rayo-fg`, `-surface`, `-border`, `-muted`) where
-a theme sets them; `--black-text` writes greys as the PDF does. A theme's font faces are embedded
+a theme sets them; `--black-text` writes greys as the PDF does, also for the `#rrggbb` and `#rgb`
+colours of diagram SVGs (named CSS colours in a diagram's own `style` stay). A theme's font faces are embedded
 whole only with `--embed-fonts` (font licences often forbid embedding the files), at most 32 MiB
 in all. A theme's `cover` makes `cover.xhtml`.
 
 PDF only, ignored for EPUB (so one set of batch flags serves both): `--page-size`, the margins,
-`--page-numbers`, `--compress`, `--fast-images`, `--pdfa`, `--pdfua`, `--embed-source`, a theme's
+`--page-numbers`, `--style` (PDF styles differ only in body size, which readers control),
+`--compress`, `--fast-images`, `--pdfa`, `--pdfua`, `--embed-source`, a theme's
 header and footer bands and logo.
 
 ## Limits
 
 | Limit | Value | Past it |
 |---|---|---|
-| source | 128 MiB (as the PDF) | `SourceTooLarge` |
-| chapters | 10,000 | the rest stays in the last chapter |
+| source | 128 MiB of Markdown (as the PDF; a book: the sum of its files) | `SourceTooLarge` |
+| chapters | 10,000 | later page breaks are ignored |
 | one image | 32 MiB (`kMaxImageBytes`) | alt text |
 | all images | 256 MiB | alt text |
 | formula SVGs | 64 MiB | TeX source as code |
 | embedded fonts | 32 MiB | not embedded |
-| output | 1 GiB | `OutputTooLarge` |
+| output | 1 GiB | `OutputTooLarge` (`BuildError` 10, exit 20) |
 
 `PdfOptions::cancel` is asked in the block loop, image reads, formulas and diagrams; a cancelled
 build returns `Cancelled` without bytes.
@@ -147,8 +153,11 @@ holds the chapter count.
 
 ## Command line
 
-- `--format=pdf|epub|docx`; without it the output's extension decides (`.epub`, `.docx`, any
-  case), else PDF. Default outputs, folders and batches take the format's extension.
+- `--format=pdf|epub`. Without it an output named `.pdf` or `.epub` (any case) decides, else the
+  build's first format (PDF where built, else EPUB). `--format=X` with an output named with the
+  other format's extension is exit 2 (`--format=epub, but the output is named .pdf`). Any other
+  extension gets the format's appended, as for PDF (`out.txt` becomes `out.txt.epub`). Default
+  outputs, folders and batches take the format's extension.
 - `--book`'s output is the first argument ending in `.pdf` or `.epub`.
 - `--stdin`, `--stdin-batch`, `--batch`, `--serve` and `--serve --json` (a request's `args` may
   hold `--format`) take the format. `--skip-unchanged` takes an EPUB as up to date when it is
@@ -158,8 +167,8 @@ holds the chapter count.
 
 ## Build
 
-`RAYOMD_FORMATS` (CMake list, default `pdf;epub;docx`) compiles a format's sources only when it
-is listed, and defines `RAYOMD_FORMAT_PDF`, `RAYOMD_FORMAT_EPUB` and `RAYOMD_FORMAT_DOCX` to 0 or
-1. The selection is at compile time, as MinGW's linker keeps unused functions. A build without
-PDF has no `BuildSession`, `--inspect-source` or `--recover-source`. CI builds the default, `pdf`
+`RAYOMD_FORMATS` (CMake list, default `pdf;epub`) compiles a format's sources only when it is
+listed, and defines `RAYOMD_FORMAT_PDF` and `RAYOMD_FORMAT_EPUB` to 0 or 1. The selection is at compile time, as MinGW's linker keeps unused functions. A build without
+PDF has no `BuildSession`, `--inspect-source` or `--recover-source`, but still compiles
+`rayomd_pdf_source.cpp` (SHA-256, UTF-8 checks) and the math units. CI builds the default, `pdf`
 alone and `epub` alone.
