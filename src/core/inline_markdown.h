@@ -142,6 +142,21 @@ std::string ResolveReferenceLinks(std::string_view input, const ReferenceDefinit
 // The status symbols U+2705, U+26A0 (with or without the variation selector U+FE0F) and U+274C
 // as "[OK]", "[!]" and "[X]", which the standard fonts can show; in one pass.
 std::string NormalizeSymbols(std::string text);
+// The status symbols kept as written by the parse on this thread while one lives, instead of
+// NormalizeSymbols' ASCII: an EPUB's text is shown in the reader's fonts, which have them
+// (BuildEpub); the PDF's standard fonts do not. A book's helper threads take the caller's
+// (ParseBookFiles).
+class KeepSymbolsScope {
+public:
+    explicit KeepSymbolsScope(bool keep);
+    ~KeepSymbolsScope();
+    KeepSymbolsScope(const KeepSymbolsScope&) = delete;
+    KeepSymbolsScope& operator=(const KeepSymbolsScope&) = delete;
+
+private:
+    bool previous;
+};
+bool KeepSymbols();
 // recognizeMath == false keeps every '$' and "\(" literal. It exists for text that has
 // already been through the inline parser once and is only being re-read as plain text.
 //
@@ -154,7 +169,7 @@ std::vector<InlineSpan> ParseInlineSpans(std::string_view input, bool recognizeM
     size_t lookaheadBudget = kDefaultLookaheadBudget);
 // The same parse into `out`, which is cleared first and must not hold `input`. The runs,
 // read in order, cover out.text without a gap. `maySymbols` false: the caller knows `input` has no
-// 0xE2 (ParagraphRunsTest), so no status symbol is looked for.
+// 0xE2 (ParagraphRunsTest), so no status symbol is looked for (as with KeepSymbols()).
 void ParseInlineRuns(std::string_view input, InlineRuns& out, bool recognizeMath = true,
     size_t lookaheadBudget = kDefaultLookaheadBudget, bool maySymbols = true);
 // StripInlineMarkdown's text (markdown_parser.h) without a copy: a view of `input`, or of

@@ -37,7 +37,7 @@ bool Bounded(const char* name, double seconds, size_t megabytes, Work work) {
     const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     const size_t peakAfter = PeakRssBytes();
     const size_t grew = peakAfter > peakBefore ? peakAfter - peakBefore : 0;
-    if (took > seconds || grew > megabytes * 1024 * 1024) {
+    if (took > seconds * kSanitizerSlowdown || grew > megabytes * 1024 * 1024) {
         std::cerr << name << ": " << took << " s, peak +" << grew / (1024 * 1024) << " MB" << std::endl;
         return false;
     }

@@ -196,7 +196,7 @@ bool CheckInlineLookahead() {
         }
     }
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-    if (seconds > 20.0) {
+    if (seconds > 20.0 * kSanitizerSlowdown) {
         std::cerr << "hostile inline inputs took " << seconds << " s" << std::endl;
         return false;
     }

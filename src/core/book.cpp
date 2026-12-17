@@ -621,11 +621,13 @@ bool ForEachBookFile(size_t count, unsigned threads, const PdfOptions& options, 
     const MarkdownDialect dialect = ObsidianDialect() ? MarkdownDialect::Obsidian : MarkdownDialect::GitHub;
     const bool hideTags = HiddenTags();
     const bool winAnsi = WinAnsiReferences::Active();
+    const bool keepSymbols = KeepSymbols();
     std::vector<std::thread> helpers;
     helpers.reserve(threads - 1);
     for (unsigned helper = 1; helper < threads; helper++) {
         helpers.emplace_back([&]() {
             const DialectScope scope(dialect, hideTags);
+            const KeepSymbolsScope symbols(keepSymbols);
             if (!winAnsi) return work();
             const WinAnsiReferences references;
             work();

@@ -686,6 +686,7 @@ BuildResult BuildEpubEntries(const std::string& markdown, const PdfOptions& opti
     if (markdown.size() > kMaxSourceBytes) return { BuildError::SourceTooLarge };
     if (Cancelled(options)) return { BuildError::Cancelled };
     const DialectScope dialect(options.dialect, options.hideTags);
+    const KeepSymbolsScope symbols(true);   // the reader's fonts show U+2705, U+26A0 and U+274C
     // Obsidian's note embeds, which the parse splices in and whose images resolve from their notes'
     // folders while the chapters are written.
     EmbedSet embeds;
@@ -729,6 +730,7 @@ BuildResult BuildBookEpubEntries(const Book& book, const PdfOptions& options, st
     if (total > kMaxSourceBytes) return { BuildError::SourceTooLarge };
     if (Cancelled(options)) return { BuildError::Cancelled };
     const DialectScope dialect(options.dialect, options.hideTags);
+    const KeepSymbolsScope symbols(true);
     PdfOptions bookOptions = options;
     bookOptions.sourceMap = nullptr;
     bookOptions.embedSource = false;

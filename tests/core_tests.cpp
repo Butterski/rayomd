@@ -997,6 +997,15 @@ bool CheckDirectImageLinks() {
 
 // ---- Native math -------------------------------------------------------------------
 
+// How much slower the code runs under a sanitizer: the time bounds of the checks tell linear from
+// quadratic work (a quadratic input takes hours), so they grow with it. AddressSanitizer with
+// UBSan made bounded work 2 to 3.5 times slower on a busy machine.
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+constexpr double kSanitizerSlowdown = 6.0;
+#else
+constexpr double kSanitizerSlowdown = 1.0;
+#endif
+
 #include "no_math_golden.inc"
 #include "math_markdown_tests.inc"
 #include "math_parser_tests.inc"
@@ -3051,6 +3060,31 @@ bool CheckBook() {
         CountOccurrences(pdf, "/Count 4 /Dest") != 1) {
         std::cerr << "book mismatch" << std::endl;
         return false;
+    }
+    // A book's local images resolve from each file's folder: the same `src` in two folders is two
+    // sources, so the file whose folder lacks the image shows its alt text, whichever comes first.
+    {
+        const std::filesystem::path folder = epub_tests::TempFolder();
+        std::filesystem::create_directories(folder / "a");
+        std::filesystem::create_directories(folder / "b");
+        RayoMd::File::WriteAll(RayoMd::File::PathFromUtf8((folder / "a" / "pic.png").string()), epub_tests::DotPng());
+        bool perFolder = true;
+        for (const bool aFirst : { true, false }) {
+            const TinyPdf::BookChapter a{ "![a](pic.png)\n", (folder / "a" / "one.md").string(), "", 0, false };
+            const TinyPdf::BookChapter b{ "![b](pic.png)\n", (folder / "b" / "two.md").string(), "", 0, false };
+            TinyPdf::Book pictures;
+            pictures.directory = folder.string();
+            pictures.chapters = aFirst ? std::vector<TinyPdf::BookChapter>{ a, b } : std::vector<TinyPdf::BookChapter>{ b, a };
+            std::string bytes;
+            const TinyPdf::BuildResult shown = TinyPdf::BuildBookPdf(pictures, TinyPdf::PdfOptions(), bytes);
+            perFolder = perFolder && shown.Ok() && shown.failedImages == 1;
+        }
+        std::error_code ignored;
+        std::filesystem::remove_all(folder, ignored);
+        if (!perFolder) {
+            std::cerr << "a book's images do not resolve from each file's folder" << std::endl;
+            return false;
+        }
     }
 #ifdef __linux__
     // A book of more than 256 KiB is parsed on several threads (ParseBookFiles), each under the

@@ -3425,8 +3425,13 @@ class ImageRegistry {
 public:
     explicit ImageRegistry(const PdfOptions& opts) : options(opts), localPolicy(opts), embedImages(Internal::EmbedsActive()) {}
 
-    // The book's file whose images follow (BuildBookPdf).
-    void SetChapter(const std::string& pathUtf8) { localPolicy.SetChapter(pathUtf8); }
+    // The book's file whose images follow (BuildBookPdf). A path resolves from its folder, so the
+    // same `src` in a file of another folder is another image.
+    RAYOMD_COLD void SetChapter(const std::string& pathUtf8) {
+        localPolicy.SetChapter(pathUtf8);
+        chapterFolder = RayoMd::File::ParentOf(pathUtf8);
+        chapterFolder += '\0';
+    }
 
     // The document's TrueType font and the glyphs it shows, which show the text of its SVG images
     // (svg.h), and a theme's bold face for their bold text, if any; without, that text takes the
@@ -3579,6 +3584,7 @@ private:
         // earlier in this build is there with index -1 (FailSource).
         std::string sourceKey = "source:";
         if (base != 0) EmbeddedSourceKey(sourceKey, base);
+        if (!chapterFolder.empty() && !IsHttpUrl(src)) sourceKey += chapterFolder;
         sourceKey += src;
         auto source = indexByKey.find(sourceKey);
         if (source != indexByKey.end()) {
@@ -3719,6 +3725,7 @@ private:
     const bool embedImages;   // the build embeds notes (Internal::EmbedsActive), whose images resolve from their folders
     std::vector<SharedPdfImage> images;
     std::unordered_map<std::string, int> indexByKey;
+    std::string chapterFolder;   // a book's file's folder and a NUL, before its sources' keys (SetChapter)
     uint32_t failed = 0;
     const TtfFont* svgFont = nullptr;   // the document's TrueType font (SetFont), or none
     UsedCidSet* svgCids = nullptr;

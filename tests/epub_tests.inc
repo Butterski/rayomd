@@ -859,6 +859,36 @@ bool CheckEpubContract() {
         Find(entries, "OEBPS/img/d0.svg") == nullptr || !OnlyGreys(*Find(entries, "OEBPS/img/d0.svg")))
         return Fail("--black-text: greys");
 
+    // Status symbols stay as written, in text, headings, cells and the title, also in a book parsed
+    // on several threads (from 256 KiB); the PDF's standard fonts show them as [OK], [!] and [X].
+    const char* const check = "\xE2\x9C\x85";
+    const char* const cross = "\xE2\x9D\x8C";
+    if (!Entries(std::string("# Done ") + check + "\n\n| a | b |\n|---|---|\n| " + check + " | " + cross +
+                     " |\n\nWarn \xE2\x9A\xA0\xEF\xB8\x8F here.\n",
+                 entries).Ok() ||
+        !CheckEntries(entries, "symbols"))
+        return Fail("status symbols");
+    const std::string& symbols = *Find(entries, "OEBPS/c0001.xhtml");
+    if (symbols.find("[OK]") != std::string::npos || symbols.find("[X]") != std::string::npos ||
+        symbols.find("[!]") != std::string::npos ||
+        symbols.find(std::string("<h1 id=\"h0\">Done ") + check + "</h1>") == std::string::npos ||
+        symbols.find(std::string("<td>") + check + "</td><td>" + cross + "</td>") == std::string::npos ||
+        symbols.find("Warn \xE2\x9A\xA0\xEF\xB8\x8F here.") == std::string::npos ||
+        Find(entries, "OEBPS/content.opf")->find(std::string("<dc:title>Done ") + check + "</dc:title>") == std::string::npos)
+        return Fail("status symbols as written");
+    TinyPdf::Book symbolBook;
+    for (int file = 0; file < 8; file++) {
+        std::string text = "# File " + std::to_string(file) + ' ' + check + "\n\n";
+        while (text.size() < 40000) text += std::string("Status ") + check + " and " + cross + " in a long file.\n\n";
+        symbolBook.chapters.push_back({ text, "s" + std::to_string(file) + ".md", "", 0, false });
+    }
+    if (!TinyPdf::Internal::BuildBookEpubEntries(symbolBook, defaults, entries).Ok() || Chapters(entries) != 8)
+        return Fail("a book of status symbols");
+    for (const EpubEntry& entry : entries) {
+        if (EndsWith(entry.name, ".xhtml") && entry.data.find("[OK]") != std::string::npos)
+            return Fail(("status symbols in a book parsed on several threads: " + entry.name).c_str());
+    }
+
     // Limits: 128 MiB of Markdown, 64 MiB of formula SVGs.
     std::string bytes = "old";
     if (TinyPdf::BuildEpub(std::string((size_t(128) << 20) + 1, 'a'), defaults, bytes).error !=

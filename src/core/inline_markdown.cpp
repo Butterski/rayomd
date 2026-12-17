@@ -1898,11 +1898,25 @@ std::string NormalizeSymbols(std::string text) {
     return out;
 }
 
+static thread_local bool t_keepSymbols = false;
+
+KeepSymbolsScope::KeepSymbolsScope(bool keep) : previous(t_keepSymbols) {
+    t_keepSymbols = keep;
+}
+
+KeepSymbolsScope::~KeepSymbolsScope() {
+    t_keepSymbols = previous;
+}
+
+bool KeepSymbols() {
+    return t_keepSymbols;
+}
+
 void ParseInlineRuns(std::string_view input, InlineRuns& out, bool recognizeMath, size_t lookaheadBudget, bool maySymbols) {
     // Only text with a status symbol needs a normalised copy; all other text is read in place.
     std::string normalized;
     std::string_view source = input;
-    if (maySymbols && input.find('\xE2') != std::string_view::npos) {
+    if (maySymbols && input.find('\xE2') != std::string_view::npos && !t_keepSymbols) {
         normalized = NormalizeSymbols(std::string(input));
         source = normalized;
     }

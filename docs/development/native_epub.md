@@ -89,6 +89,7 @@ tableOfContents, readingOrder (and alternativeText with the visual mode),
 | HTML anchors | `<span id>` where the next block starts |
 | footnotes | `<a epub:type="noteref">` and `<aside epub:type="footnote">` at the end of the chapter that holds the first reference, which readers show as pop-ups; a note first referred to from another note goes with that note; a note never referred to goes at the end of its file's last chapter; `--footnotes=page` gives the same |
 | inline | `<strong>`, `<em>`, `<del>`, `<code>`, `<u>`, `<mark>`, `<sup>`, `<sub>`, `<br/>` |
+| status symbols | U+2705, U+26A0 and U+274C as written (`KeepSymbolsScope`); the PDF's standard fonts show them as `[OK]`, `[!]` and `[X]` |
 
 Links: external targets are those the PDF links (every one has passed `Html::SafeUrl`) that name
 their scheme (`https:`, `mailto:`) and whose authority URL parsers take (a port of digits, a host

@@ -350,6 +350,9 @@ ASCII 16 bytes a step), and every EPUB passes `XmlWellFormed` in the tests and t
 target, and epubcheck in CI. Deflating is most of a build: `container.xml` and `style.css`
 (`EpubEntry::shared`, which only an entry that depends on the options alone may set) are deflated
 once a thread and added again while their bytes stay the same (`ZipWriter::Pack`, `AddPacked`).
+An EPUB's parse keeps the status symbols U+2705, U+26A0 and U+274C (`KeepSymbolsScope`, read by
+`ParseInlineRuns` only for text with a 0xE2), which the PDF turns into `[OK]`, `[!]` and `[X]`.
+A book's PDF and EPUB key a file's image sources by its folder (`ImageRegistry::SetChapter`).
 Native exports can opt into the `rayomd-source/1` reversible PDF profile.
 Embedding is disabled by default because it exposes the complete source,
 including content not visible on rendered pages. Recovery is byte-exact and
@@ -585,8 +588,9 @@ Important image/link details:
   any name (a link, letter case, `x/../`) is refused: files are told apart by their identity
   (`RayoMd::File::FileIdentity`, device and inode or volume and file index), not their names.
   From 256 KiB of text `ParseBookFiles` parses the files on up to six threads (`ForEachBookFile`,
-  one a usable CPU), each helper under the calling thread's dialect, hidden tags and WinAnsi
-  character references (`WinAnsiReferences::Active`); a new thread-local the parser reads must be
+  one a usable CPU), each helper under the calling thread's dialect, hidden tags, WinAnsi
+  character references (`WinAnsiReferences::Active`) and status symbols (`KeepSymbols`, which an
+  EPUB build keeps as written); a new thread-local the parser reads must be
   handed to them there too, or a large book parses differently from a small one (`CheckBook`,
   core check 96, builds a 400 KB book with references and Obsidian's syntax on all CPUs and on one).
 
