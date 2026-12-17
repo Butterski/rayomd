@@ -499,6 +499,45 @@ bool Run() {
         Expect(typeset >= 2, "the 8,000-atom formula and the 64 x 24 matrix are typeset");
     }
 
+    // Formulas as SVG (EPUB): every glyph program decodes whole into closed outlines, and the
+    // documents are well-formed SVG, ASCII, the same on every call.
+    {
+        size_t glyphs = 0, outlines = 0;
+        std::string d;
+        for (int face = 0; face < TinyPdf::Internal::kMathFontCount; ++face) {
+            for (unsigned code = 0; code < 256; ++code) {
+                bool complete = false;
+                if (!TinyPdf::Internal::MathGlyphSvgPath(face, code, d, &complete)) continue;
+                ++glyphs;
+                Expect(complete, "SVG: a glyph program reads to endchar");
+                if (d.empty()) continue;
+                ++outlines;
+                Expect(d[0] == 'M' && Count(d, "M") == Count(d, "Z") && d.back() == 'Z', "SVG: glyph outlines are closed");
+            }
+        }
+        Expect(glyphs == 549 && outlines >= 540, "SVG: every glyph program has an outline");
+        for (const char* tex : {"\\frac{a}{b}", "\\sqrt{x^2}", "\\left(\\int_0^1\\right)", "\\mathbb{R}", "\\nearrow",
+                                "\\widetilde{abc}", "\\overrightarrow{AB} \\boxed{x}"}) {
+            const MathFormula formula = Lay(tex, true);
+            std::string svg, again;
+            bool isSvg = false;
+            Expect(formula.EmitSvg(svg, 0x123456) && TinyPdf::Internal::XmlWellFormed(svg, &isSvg) && isSvg,
+                   "SVG: a formula is a well-formed SVG document");
+            formula.EmitSvg(again, 0x123456);
+            Expect(again == svg && Has(svg, "fill=\"#123456\""), "SVG: the same formula gives the same bytes");
+            if (std::string_view(tex) == "\\mathbb{R}") Expect(Has(svg, "stroke-width=\"25\""), "SVG: \\mathbb is outlined");
+        }
+        std::string svg;
+        Expect(!Lay("").EmitSvg(svg, 0), "SVG: an empty formula has none");
+        for (const std::string& tex : HostileInputs()) {
+            const MathFormula formula = MathFormula::Layout(tex, 10.0, true, nullptr, 400.0, false, 600.0);
+            if (!formula.EmitSvg(svg, 0)) continue;
+            bool ascii = true;
+            for (const char ch : svg) ascii = ascii && static_cast<unsigned char>(ch) < 0x80;
+            Expect(ascii && TinyPdf::Internal::XmlWellFormed(svg), "SVG: hostile formulas give ASCII, well-formed SVG");
+        }
+    }
+
     return !failed;
 }
 

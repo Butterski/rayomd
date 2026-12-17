@@ -50,6 +50,11 @@ struct MathFaceFont {
 // False when `use` marks no code of the face that has a glyph.
 bool BuildMathFaceFont(int face, const MathGlyphUse& use, MathFaceFont& out);
 
+// The outline of the formula glyph of face `face` (0 .. 4) and `code` as SVG path data in font
+// units, y up, as EmitSvg draws it. False when the face has no such glyph; `complete` tells
+// whether its whole charstring was read.
+bool MathGlyphSvgPath(int face, unsigned code, std::string& d, bool* complete = nullptr);
+
 // ---- exact widths of the standard renderer's text fonts -----------------------------------
 // /F1 Helvetica, /F2 Helvetica-Bold, /F3 Courier, all in WinAnsiEncoding: the text is ASCII,
 // or Latin text transcoded to WinAnsi codes 0x80..0xFF. Bytes below 32 and codes without a
@@ -140,6 +145,14 @@ public:
     // operands, "0 0 0" when empty. With `use`, marks there the code of every glyph it paints.
     void Emit(std::string& content, double x, double baseline, std::string_view rgb, MathGlyphUse* use = nullptr) const;
 
+    // The formula as an SVG document of paths, in points (its viewBox): the left end of its
+    // baseline at (0, 0), y down, a margin of 0.1 em above and below and 0.2 em at both ends for
+    // glyphs that overhang the box (SvgPad, SvgOverhang). `rgb` 0xRRGGBB. False for an empty
+    // formula, a source fallback and one with fallback text items. Writes no non-ASCII byte.
+    bool EmitSvg(std::string& svg, uint32_t rgb) const;
+    double SvgPad() const { return 0.1 * size_; }
+    double SvgOverhang() const { return 0.2 * size_; }
+
 private:
     friend struct MathFormulaInspector;          // item access for the layout harness only
     std::vector<MathItem> items_;
@@ -149,6 +162,7 @@ private:
     double ascent_ = 0.0;
     double descent_ = 0.0;
     double scale_ = 1.0;                         // uniform fit scale applied by Emit (0.5 .. 1)
+    double size_ = 0.0;                          // the base size laid out at, points
     bool hasStroke_ = false;
     bool sourceFallback_ = false;
 };
