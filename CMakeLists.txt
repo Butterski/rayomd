@@ -235,6 +235,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/common/thread_object.cpp
         src/core/build_session.cpp
         src/core/page_numbers.cpp
+        src/core/zip_writer.cpp
+        src/core/xml_check.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-Os>")
     # A formula is parsed and laid out a node at a time, and a document such as tester.md has
     # thousands: at -Os GCC copies and zeroes the layout's 64-byte boxes with `rep movs`/`rep stos`,
@@ -259,7 +261,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     # rewrite every byte of a note on every build of a preview. --black-text's scan reads every page.
     # The PNG filters are vector code of their own: -O3 only vectorized their scalar ends (36 KB).
     set_source_files_properties(src/core/flate.cpp src/core/inflate.cpp src/core/highlight.cpp src/core/html.cpp
-        src/core/dialect_rewrite.cpp src/core/print_colors.cpp src/core/png_filter.cpp
+        src/core/dialect_rewrite.cpp src/core/print_colors.cpp src/core/png_filter.cpp src/common/crc32.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-O2>")
     # The command lines' terminate handler rethrows the exception it reports.
     set_source_files_properties(src/cli/terminate.cpp PROPERTIES COMPILE_OPTIONS "-fexceptions;$<$<CONFIG:Release>:-Os>")
@@ -326,7 +328,10 @@ set(RAYOMD_CORE_SOURCES
     src/core/page_numbers.cpp
     src/core/front_matter.cpp
     src/core/anchors.cpp
-    src/core/image_source.cpp)
+    src/core/image_source.cpp
+    src/common/crc32.cpp
+    src/core/zip_writer.cpp
+    src/core/xml_check.cpp)
 # BuildSession (incremental builds for an editor's preview): only the engine library and the core
 # tests have it, compiled with RAYOMD_BUILD_SESSION; the command lines make no session and carry
 # none of its code (MinGW's linker kept 24 KB of it in rayomd.exe when it was there unused).

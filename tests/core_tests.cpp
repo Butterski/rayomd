@@ -31,6 +31,9 @@
 #include "../src/core/print_colors.h"
 #include "../src/core/theme.h"
 #include "../src/core/word_bounds.h"
+#include "../src/core/xml_check.h"
+#include "../src/core/zip_writer.h"
+#include "../src/common/crc32.h"
 
 #include <algorithm>
 #include <array>
@@ -1011,6 +1014,7 @@ size_t PeakRssBytes() {
 #include "parse_limits_tests.inc"
 #include "html_tests.inc"
 #include "hardening_tests.inc"
+#include "epub_tests.inc"
 #include "dialect_tests.inc"
 #include "embeds_tests.inc"
 #include "path_tests.inc"
@@ -4439,6 +4443,7 @@ int main() {
     if (!print_tests::CheckPrint()) return 128;
     if (!session_tests::CheckBuildSession()) return 137;
     if (!hardening_tests::CheckEditedMedia()) return 138;
+    if (!epub_tests::CheckEpubPieces()) return 139;
 #ifdef _WIN32
     if (!CheckDirectImageLinks()) return 123;
 #endif
