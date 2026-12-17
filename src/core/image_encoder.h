@@ -7,8 +7,9 @@
 // straight into the buffer of the segment they belong to, and a segment's buffer is reused once it
 // is compressed, so a plane is never held whole: the decoder waits, or compresses itself, while
 // as many buffers as threads plus two are full. Up to three helper threads, kept for the whole
-// process and shared by every encoder, take each segment once its first block is written and
-// follow the decoder; the decoder compresses what is left in Finish. Each stream is
+// process and shared by every encoder (and an EPUB's entries: helper_pool.h), take each segment
+// once its first block is written and follow the decoder; the decoder compresses what is left in
+// Finish. Each stream is
 // RayoMd::Flate::ZlibCompressImage of the plane's bytes, whatever the number of helpers.
 
 #include <cstddef>

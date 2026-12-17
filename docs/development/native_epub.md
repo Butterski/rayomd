@@ -41,7 +41,9 @@ OEBPS/img/  OEBPS/math/  OEBPS/fonts/
 
 XHTML, CSS, OPF, NCX and SVG are deflated by RayoMD's own encoder (`Flate::ZlibCompress`, its
 zlib header and Adler-32 trailer dropped), each stored instead when that is not smaller; PNG,
-JPEG, GIF, WebP and fonts are stored. CRC-32 is `src/common/crc32.cpp`.
+JPEG, GIF, WebP and fonts are stored. CRC-32 is `src/common/crc32.cpp`. Where the process may use
+more than one CPU, the entries are deflated on the helper threads (`helper_pool.h`), each on its
+own, and written in order: the EPUB has the same bytes on any number of CPUs.
 
 ## Metadata
 

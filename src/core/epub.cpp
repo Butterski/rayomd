@@ -9,6 +9,7 @@
 #include "dialect.h"
 #include "embeds.h"
 #include "front_matter.h"
+#include "helper_pool.h"
 #include "rayomd_pdf_source.h"
 #include "zip_writer.h"
 #include "../common/exact_math.h"
@@ -799,31 +800,110 @@ bool AddShared(ZipWriter& zip, const EpubEntry& entry) {
     return zip.AddPacked(entry.name, slot->packed);
 }
 
+// Entries deflated ahead of the ZIP, largest first, each on its own, by the building thread and
+// the process's helpers (helper_pool.h), until the build is cancelled. ZipWriter::AddPacked then
+// writes what AddDeflated would, in the entries' order: the EPUB is the same with any number of
+// helpers.
+class PackJob final : public HelperJob {
+public:
+    PackJob(const std::vector<EpubEntry>& entries, std::vector<size_t>&& order, const std::atomic<bool>* cancel)
+        : entries_(entries), order_(std::move(order)), cancel_(cancel), packed_(entries.size()), valid_(entries.size()) {}
+
+    void Work() override {
+        for (size_t at; !CancelSet(cancel_) && (at = next_.fetch_add(1, std::memory_order_relaxed)) < order_.size();) {
+            const size_t index = order_[at];
+            valid_[index] = ZipWriter::Pack(entries_[index].data, packed_[index]);
+        }
+    }
+    // Entry `index` packed (once Work returned on the building thread and the helpers left).
+    const ZipPacked* Packed(size_t index) const { return valid_[index] ? &packed_[index] : nullptr; }
+    void Release(size_t index) { ZipPacked().bytes.swap(packed_[index].bytes); }
+
+private:
+    const std::vector<EpubEntry>& entries_;
+    const std::vector<size_t> order_;
+    const std::atomic<bool>* const cancel_;
+    std::vector<ZipPacked> packed_;
+    std::vector<char> valid_;   // not vector<bool>: threads write neighbouring entries
+    std::atomic<size_t> next_{ 0 };
+};
+
+// Below this much deflate input besides the largest entry, waking helpers costs more than they
+// take over (a wake about 5 µs, a new helper's thread and tables some tens; 16 KiB about 90 µs to
+// deflate).
+constexpr size_t kSharedPackBytes = size_t(16) << 10;
+
+// The helpers to ask for an EPUB's entries: as many as the input besides the largest entry, which
+// one thread deflates alone, keeps as busy as that one (README.md: one, beside its chapter; a
+// document of formulas: all), one for each CPU the process may run on that no other EPUB being
+// zipped holds, within its share of the pool.
+unsigned PackHelpers(size_t entries, size_t sharedBytes, size_t largest, unsigned zips) {
+    static const unsigned cpus = RayoMd::Thread::UsableCpus();
+    if (entries < 2 || sharedBytes < kSharedPackBytes || cpus <= zips) return 0;
+    const size_t balanced = (sharedBytes + largest - 1) / largest;
+    return (unsigned)std::min<size_t>({ cpus - zips, kMaxHelpers / zips, entries - 1, balanced });
+}
+
 // The entries zipped: mimetype first and stored, compressed images and fonts stored, the rest
-// deflated where that is smaller. The ZIP's room is taken once, and each entry is let go once it
-// is in, so the entries and the ZIP never both hold everything.
-BuildResult Zip(BuildResult result, std::vector<EpubEntry>& entries, std::string& epubBytes) {
+// deflated where that is smaller, until `cancel` is set. The ZIP's room is taken once, and each
+// entry is let go once it is in. With helpers, the deflated entries are packed first (PackJob)
+// and held packed until they are written.
+BuildResult Zip(BuildResult result, std::vector<EpubEntry>& entries, std::string& epubBytes,
+    const std::atomic<bool>* cancel) {
     epubBytes.clear();
     if (!result.Ok()) return result;
     size_t total = 0;
     size_t room = ZipWriter::kEndBytes;
-    for (const EpubEntry& entry : entries) {
+    std::vector<size_t> order;
+    size_t packBytes = 0, largest = 0;
+    for (size_t index = 0; index < entries.size(); index++) {
+        const EpubEntry& entry = entries[index];
         total += entry.data.size() + entry.name.size() + 76;
         room += ZipWriter::Bound(entry.name.size(), entry.data.size(), entry.deflate);
+        if (entry.deflate && !entry.shared && !entry.data.empty()) {
+            order.push_back(index);
+            packBytes += entry.data.size();
+            largest = std::max(largest, entry.data.size());
+        }
     }
     if (total > kMaxOutputBytes) return { BuildError::OutputTooLarge };
+    static std::atomic<unsigned> zipping{ 0 };
+    const unsigned zips = ++zipping;
+    struct Leave {
+        ~Leave() { zipping--; }
+    } leave;
+    std::unique_ptr<PackJob> job;
+    if (const unsigned helpers = PackHelpers(order.size(), packBytes - largest, largest, zips)) {
+        std::stable_sort(order.begin(), order.end(),
+            [&](size_t a, size_t b) { return entries[a].data.size() > entries[b].data.size(); });
+        job.reset(new PackJob(entries, std::move(order), cancel));
+        RequestHelpers(*job, helpers);
+        job->Work();
+        LeaveHelpers(*job);
+    }
     epubBytes.reserve(room);
     ZipWriter zip(epubBytes);
-    for (EpubEntry& entry : entries) {
-        const bool added = entry.shared    ? AddShared(zip, entry)
+    const auto stopped = [&]() {
+        if (!CancelSet(cancel)) return false;
+        epubBytes.clear();
+        return true;
+    };
+    for (size_t index = 0; index < entries.size(); index++) {
+        if (stopped()) return { BuildError::Cancelled };
+        EpubEntry& entry = entries[index];
+        const ZipPacked* packed = job ? job->Packed(index) : nullptr;
+        const bool added = packed         ? zip.AddPacked(entry.name, *packed)
+                           : entry.shared  ? AddShared(zip, entry)
                            : entry.deflate ? zip.AddDeflated(entry.name, entry.data)
                                            : zip.AddStored(entry.name, entry.data);
         if (!added) {
             epubBytes.clear();
             return { BuildError::OutputTooLarge };
         }
+        if (packed) job->Release(index);
         std::string().swap(entry.data);
     }
+    if (stopped()) return { BuildError::Cancelled };   // the last entry, often the chapter, may run long
     zip.Finish();
     if (epubBytes.size() > kMaxOutputBytes) {
         epubBytes.clear();
@@ -842,14 +922,14 @@ BuildResult BuildEpub(const std::string& markdown, const PdfOptions& options, st
     std::vector<Internal::EpubEntry> entries;
     if (&markdown == &epubBytes) {
         const std::string source = markdown;
-        return Internal::Zip(Internal::BuildEpubEntries(source, options, entries), entries, epubBytes);
+        return Internal::Zip(Internal::BuildEpubEntries(source, options, entries), entries, epubBytes, options.cancel);
     }
-    return Internal::Zip(Internal::BuildEpubEntries(markdown, options, entries), entries, epubBytes);
+    return Internal::Zip(Internal::BuildEpubEntries(markdown, options, entries), entries, epubBytes, options.cancel);
 }
 
 BuildResult BuildBookEpub(const Book& book, const PdfOptions& options, std::string& epubBytes) {
     std::vector<Internal::EpubEntry> entries;
-    return Internal::Zip(Internal::BuildBookEpubEntries(book, options, entries), entries, epubBytes);
+    return Internal::Zip(Internal::BuildBookEpubEntries(book, options, entries), entries, epubBytes, options.cancel);
 }
 
 } // namespace TinyPdf

@@ -794,8 +794,14 @@ Important image/link details:
 
 - `src/core/image_encoder.h` and `src/core/image_encoder.cpp`
   `ImagePlanesEncoder`: the colour and alpha planes of a re-encoded PNG compressed in
-  segments while they are decoded, by a process-wide pool of up to three helper threads
-  and the decoding thread; the bytes do not depend on how many threads take part.
+  segments while they are decoded, by the process's helper threads and the decoding thread; the
+  bytes do not depend on how many threads take part.
+
+- `src/core/helper_pool.h` and `src/core/helper_pool.cpp`
+  The process's helper threads (at most three, started on first use, never stopped) that image
+  planes and an EPUB's entries share: a `HelperJob` is queued once for each helper it wants, a
+  helper runs its `Work` until nothing is left, and `LeaveHelpers` waits for them. A job's output
+  never depends on how many helpers came.
 
 - `src/core/theme.h` and `src/core/theme.cpp`
   The layout of a theme's header, footer and cover page (placeholders, ellipses,
@@ -903,7 +909,11 @@ Important image/link details:
   EPUB output: `epub.cpp` the build, package documents, navigation, style sheet, fonts and ZIP;
   `epub_xhtml.cpp` the chapters (blocks, inline runs, links as target tokens, notes, images,
   diagrams, formulas). `epub.h` gives the entries (`BuildEpubEntries`) for the tests and the fuzz
-  target. Built at `-Os`; checked by `tests/epub_tests.inc` (core checks 139 and 140).
+  target. Built at `-Os`; checked by `tests/epub_tests.inc` (core checks 139 and 140). The ZIP's
+  deflated entries are packed on the helper threads (`PackJob`, largest first, as many helpers as
+  the input besides the largest entry keeps as busy as that one, from 16 KiB of it) and written in
+  order with `ZipWriter::AddPacked`, the bytes of a sequential build: on four CPUs tester.md's EPUB
+  38 % faster, README.md's 15 %, a fresh export of README.md 6 %.
 
 - `src/core/zip_writer.cpp`, `src/core/xml_check.cpp` and `src/common/crc32.cpp`
   The EPUB's container (`ZipWriter`: stored or deflated entries, fixed dates, no ZIP64), the
@@ -911,7 +921,8 @@ Important image/link details:
   SVG 1.1's DOCTYPE only, ASCII names; printable ASCII and the stops of text and attribute values
   found 16 bytes a step; bounded, linear but for at most 64 bindings a lookup; SVG images and
   diagrams pass it or are not stored; `tests/verify_cli.py` holds what an EPUB takes to expat on
-  2,000 mutated SVGs) and the CRC-32 (PCLMULQDQ
+  2,000 mutated SVGs; `-O2`, as it reads every byte of each SVG: README.md's EPUB 6.2 % faster
+  for 3.8 KB) and the CRC-32 (PCLMULQDQ
   folding from 64 bytes where the CPU has it, else slice-by-8, its tables made on first use;
   `-O2`; core check 139 holds both to a bitwise CRC at every start within 16 bytes).
 

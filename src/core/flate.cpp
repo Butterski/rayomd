@@ -274,10 +274,19 @@ void EmitTokens(BitWriter& target, const uint32_t* tokens, size_t count, const C
     // A local copy: stores through `out` could alias the caller's writer, which would then be
     // reloaded from memory for every token.
     BitWriter writer = target;
-    for (size_t index = 0; index < count; index++) {
-        const uint32_t token = tokens[index];
+    size_t index = 0;
+    while (index < count) {
+        const uint32_t token = tokens[index++];
         if (token < 256) {
+            // Up to three literals a flush: 45 bits at most with the 7 left over.
             writer.Put(code.litCode[token], code.litLength[token]);
+            if (index < count && tokens[index] < 256) {
+                writer.Put(code.litCode[tokens[index]], code.litLength[tokens[index]]);
+                if (++index < count && tokens[index] < 256) {
+                    writer.Put(code.litCode[tokens[index]], code.litLength[tokens[index]]);
+                    index++;
+                }
+            }
         } else {
             const unsigned length = token >> 16;
             const unsigned lengthSymbol = kLengthSymbol[length];
@@ -627,14 +636,16 @@ size_t ZlibCompress(std::string_view input, uint8_t* out, Scratch& scratch) {
                 best = MatchLength(in + (first - base), in + at, limitLength);
                 bestDistance = here - first;
             }
-            if (here - second - 1 < kWindow) {
+            // A candidate can beat `best` only if it matches the byte at `best` too (zlib's
+            // scan_end test): one byte rules most of them out before a comparison.
+            if (here - second - 1 < kWindow && best < limitLength && in[second - base + best] == in[at + best]) {
                 const uint32_t length = MatchLength(in + (second - base), in + at, limitLength);
                 if (length > best) {
                     best = length;
                     bestDistance = here - second;
                 }
             }
-            if (best < 8 && here - recent - 1 < kWindow) {
+            if (best < 8 && here - recent - 1 < kWindow && in[recent - base + best] == in[at + best]) {
                 const uint32_t length = MatchLength(in + (recent - base), in + at, limitLength);
                 if (length > best) {
                     best = length;

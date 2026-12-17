@@ -3,6 +3,7 @@
 #include "image_encoder.h"
 
 #include "flate.h"
+#include "helper_pool.h"
 #include "../common/thread_object.h"
 
 #include <algorithm>
@@ -10,9 +11,7 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <cstring>
-#include <deque>
 #include <mutex>
-#include <thread>
 #include <vector>
 
 #ifdef __linux__
@@ -53,7 +52,8 @@ RayoMd::Flate::Scratch& ThreadScratch() {
 
 } // namespace
 
-struct ImagePlanesEncoder::State {
+// The helpers' share (helper_pool.h): `mutex`, `changed` and `running` are the job's.
+struct ImagePlanesEncoder::State final : HelperJob {
     size_t sizes[kMaxPlanes] = {};
     size_t count = 0;
     bool fast = false;   // DeflateImageSegment's fast mode (--fast-images)
@@ -85,11 +85,8 @@ struct ImagePlanesEncoder::State {
 
     // A helper with no segment to take sleeps until the decoder writes the first block of one,
     // abandons a plane, or the last segment is taken; a decoder with no free buffer sleeps until
-    // one is freed.
-    std::mutex mutex;
-    std::condition_variable changed;
+    // one is freed (on the job's `changed`).
     std::atomic<unsigned> sleepers{ 0 };
-    std::atomic<unsigned> running{ 0 };   // helpers in Work
 
     // The bytes a segment needs before it is taken: all of them for the thread that writes them,
     // else its first block, as a helper compresses each block once its bytes are there.
@@ -149,7 +146,7 @@ struct ImagePlanesEncoder::State {
     }
 
     // Takes segments as their first blocks arrive until all are taken.
-    void Work() {
+    void Work() override {
         while (claimedCount.load() < segments.size()) {
             if (Segment* const segment = Claim(true)) {
                 Encode(*segment, true);
@@ -243,69 +240,9 @@ struct ImagePlanesEncoder::State {
         }
         if (crossed && sleepers.load() > 0) Wake();
     }
-
-    void LeaveHelpers();
 };
 
-namespace {
-
-// The helper threads: started as encoders first ask for them, never stopped, and leaked so that
-// no static destructor runs while they wait. An encoder is queued once for each helper it wants;
-// a helper takes it from the queue and works on it until its segments are all taken.
-class HelperPool {
-public:
-    static HelperPool& Get() {
-        static HelperPool* const pool = new HelperPool();
-        return *pool;
-    }
-
-    void Request(ImagePlanesEncoder::State* state, unsigned helpers) {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            for (; threads_ < helpers; threads_++) std::thread([this]() { Run(); }).detach();
-            for (unsigned helper = 0; helper < helpers; helper++) queue_.push_back(state);
-        }
-        queued_.notify_all();
-    }
-
-    // No helper takes `state` from now on; those that took it are counted in state->running.
-    void Cancel(ImagePlanesEncoder::State* state) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        queue_.erase(std::remove(queue_.begin(), queue_.end(), state), queue_.end());
-    }
-
-private:
-    void Run() {
-        for (;;) {
-            ImagePlanesEncoder::State* state = nullptr;
-            {
-                std::unique_lock<std::mutex> lock(mutex_);
-                queued_.wait(lock, [&]() { return !queue_.empty(); });
-                state = queue_.front();
-                queue_.pop_front();
-                state->running.fetch_add(1);
-            }
-            state->Work();
-            // Under the lock: once this helper has left, the encoder may destroy the state.
-            std::lock_guard<std::mutex> lock(state->mutex);
-            state->running.fetch_sub(1);
-            state->changed.notify_all();
-        }
-    }
-
-    std::mutex mutex_;
-    std::condition_variable queued_;
-    std::deque<ImagePlanesEncoder::State*> queue_;
-    unsigned threads_ = 0;
-};
-
-} // namespace
-
-void ImagePlanesEncoder::State::LeaveHelpers() {
-    HelperPool::Get().Cancel(this);
-    std::unique_lock<std::mutex> lock(mutex);
-    changed.wait(lock, [&]() { return running.load() == 0; });
-}
+static_assert(ImagePlanesEncoder::kMaxHelpers == kMaxHelpers, "the encoder asks the shared pool for its helpers");
 
 ImagePlanesEncoder::ImagePlanesEncoder(const size_t* sizes, size_t count, unsigned helpers, bool fast)
     : state_(new State) {
@@ -341,7 +278,7 @@ ImagePlanesEncoder::ImagePlanesEncoder(const size_t* sizes, size_t count, unsign
     for (size_t index = 0; index < state.segments.size(); index++) state.claimed[index].store(false, std::memory_order_relaxed);
     helpers = (unsigned)std::min<size_t>(std::min(helpers, kMaxHelpers), state.segments.size());
     state.bufferLimit = count + helpers + 1;
-    if (helpers > 0) HelperPool::Get().Request(&state, helpers);
+    RequestHelpers(state, helpers);
 }
 
 ImagePlanesEncoder::~ImagePlanesEncoder() {
@@ -350,7 +287,7 @@ ImagePlanesEncoder::~ImagePlanesEncoder() {
         if (state.ready[plane].load(std::memory_order_relaxed) != state.sizes[plane]) state.ready[plane].store(kAbandoned);
     }
     state.Wake();
-    state.LeaveHelpers();
+    LeaveHelpers(state);
 }
 
 uint8_t* ImagePlanesEncoder::Reserve(size_t plane, size_t bytes) {
@@ -392,7 +329,7 @@ void ImagePlanesEncoder::EncodeReady() {
 bool ImagePlanesEncoder::Finish(std::string* streams) {
     State& state = *state_;
     state.Work();
-    state.LeaveHelpers();
+    LeaveHelpers(state);
     if (state.failed) return false;
     for (size_t plane = 0; plane < state.count; plane++) {
         streams[plane].clear();

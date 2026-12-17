@@ -165,7 +165,9 @@ bool CheckCancel() {
         // timer ticks of 15.6 ms) or a busy machine stalled its thread past the bound: up to three.
         // The whole build runs on a thread too, as the cancelled one: under AddressSanitizer the main
         // thread's took three times as long, and the cancelled build (the blocks, the table, the book
-        // whose files parse on several threads) ended before its flag on every try.
+        // whose files parse on several threads) ended before its flag on every try. Under a
+        // sanitizer the bound grows: under ThreadSanitizer the EPUB code block's build (680 ms)
+        // returned 450 ms after a flag set at a third, its parse and bulk copies checked byte by byte.
         bool passed = false;
         for (int attempt = 0; attempt < 3 && !passed; attempt++) {
             std::string full;
@@ -192,7 +194,8 @@ bool CheckCancel() {
                 (cancelled.error == TinyPdf::BuildError::Cancelled && !cancelledPdf.empty())) {
                 break;
             }
-            passed = cancelled.error == TinyPdf::BuildError::Cancelled && latency <= std::max(25.0, fullMs / 5.0);
+            passed = cancelled.error == TinyPdf::BuildError::Cancelled &&
+                latency <= std::max(25.0, fullMs / 5.0) * kSanitizerSlowdown;
         }
         if (!passed) {
             std::cerr << "cancelling the " << item.name << " build failed" << std::endl;

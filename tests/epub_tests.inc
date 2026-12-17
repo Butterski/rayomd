@@ -1041,6 +1041,21 @@ bool CheckEpubCodeReview() {
         }))
         return false;
 
+    // A document of many formula files has its entries packed on helper threads where the
+    // process may use more than one CPU: the EPUB is the entries zipped one by one on this thread.
+    std::string formulas;
+    for (int k = 0; k < 120; k++) formulas += "$x_{" + std::to_string(k) + "} + \\frac{a}{b^" + std::to_string(k) + "}$\n\n";
+    std::string epub, zipped;
+    if (!TinyPdf::BuildEpub(formulas, TinyPdf::PdfOptions(), epub).Ok() || !Entries(formulas, entries).Ok())
+        return Fail("the formulas' EPUB");
+    ZipWriter zip(zipped);
+    for (const EpubEntry& entry : entries) {
+        if (!(entry.deflate ? zip.AddDeflated(entry.name, entry.data) : zip.AddStored(entry.name, entry.data)))
+            return Fail("the formulas' entries zipped");
+    }
+    zip.Finish();
+    if (zipped != epub) return Fail("entries packed on helper threads");
+
     // A host with a colon or none, which URL parsers refuse, stays text.
     if (!Entries("[p](http://localhost:PORT:8080/) [e](http://) [f](https:///p) [u](http://@/) [v](http://[]/) "
                  "[ok](http://h:8080/) [urn](urn:x)\n", entries).Ok() ||

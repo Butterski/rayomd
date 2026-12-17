@@ -251,12 +251,12 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/front_matter.cpp
         src/core/anchors.cpp
         src/core/image_source.cpp
+        src/core/helper_pool.cpp
         src/common/path.cpp
         src/common/thread_object.cpp
         src/core/build_session.cpp
         src/core/page_numbers.cpp
         src/core/zip_writer.cpp
-        src/core/xml_check.cpp
         src/core/epub.cpp
         src/core/epub_xhtml.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-Os>")
@@ -282,8 +282,12 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     # -O2 as at -Os. The HTML scanner reads every byte of the tags in a document, and Obsidian's
     # rewrite every byte of a note on every build of a preview. --black-text's scan reads every page.
     # The PNG filters are vector code of their own: -O3 only vectorized their scalar ends (36 KB).
+    # The XML check reads every byte of each diagram and SVG image an EPUB stores: README.md's EPUB
+    # 6.2 % faster (8.6 % fewer instructions) for 3.8 KB; at -Os its comparisons with literals
+    # called strlen.
     set_source_files_properties(src/core/flate.cpp src/core/inflate.cpp src/core/highlight.cpp src/core/html.cpp
         src/core/dialect_rewrite.cpp src/core/print_colors.cpp src/core/png_filter.cpp src/common/crc32.cpp
+        src/core/xml_check.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-O2>")
     # The command lines' terminate handler rethrows the exception it reports.
     set_source_files_properties(src/cli/terminate.cpp PROPERTIES COMPILE_OPTIONS "-fexceptions;$<$<CONFIG:Release>:-Os>")
@@ -350,7 +354,8 @@ set(RAYOMD_CORE_SOURCES
     src/core/page_numbers.cpp
     src/core/front_matter.cpp
     src/core/anchors.cpp
-    src/core/image_source.cpp)
+    src/core/image_source.cpp
+    src/core/helper_pool.cpp)
 # What only PDF output needs: left out of a build without it. A unit EPUB calls stays shared.
 set(RAYOMD_PDF_ONLY_SOURCES
     src/core/tiny_pdf.cpp
