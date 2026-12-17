@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 namespace TinyPdf::Internal {
 namespace {
@@ -11,6 +12,13 @@ namespace {
 constexpr size_t kMaxXmlBytes = size_t(32) << 20;
 constexpr int kMaxDepth = 256;
 constexpr int kMaxAttributes = 64;
+// Namespace declarations in scope at once: a lookup reads them all, so a document of nothing but
+// declared prefixes stays linear.
+constexpr size_t kMaxBindings = 64;
+
+constexpr std::string_view kXmlNamespace = "http://www.w3.org/XML/1998/namespace";
+constexpr std::string_view kXmlnsNamespace = "http://www.w3.org/2000/xmlns/";
+constexpr std::string_view kSvgNamespace = "http://www.w3.org/2000/svg";
 
 bool IsXmlChar(uint32_t c) {
     return c == 0x9 || c == 0xA || c == 0xD || (c >= 0x20 && c <= 0xD7FF) || (c >= 0xE000 && c <= 0xFFFD) ||
@@ -50,24 +58,69 @@ bool IsSpace(char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\r';
 }
 
-bool IsNameStart(char c) {
-    const unsigned char u = (unsigned char)c;
-    return (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') || u == '_' || u == ':' || u >= 0x80;
+// XML 1.0 (fifth edition)'s NameStartChar and NameChar.
+bool IsNameStart(uint32_t c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == ':' || (c >= 0xC0 && c <= 0xD6) ||
+        (c >= 0xD8 && c <= 0xF6) || (c >= 0xF8 && c <= 0x2FF) || (c >= 0x370 && c <= 0x37D) ||
+        (c >= 0x37F && c <= 0x1FFF) || (c >= 0x200C && c <= 0x200D) || (c >= 0x2070 && c <= 0x218F) ||
+        (c >= 0x2C00 && c <= 0x2FEF) || (c >= 0x3001 && c <= 0xD7FF) || (c >= 0xF900 && c <= 0xFDCF) ||
+        (c >= 0xFDF0 && c <= 0xFFFD) || (c >= 0x10000 && c <= 0xEFFFF);
 }
 
-bool IsNameChar(char c) {
-    const unsigned char u = (unsigned char)c;
-    return IsNameStart(c) || (u >= '0' && u <= '9') || u == '-' || u == '.';
+bool IsNameChar(uint32_t c) {
+    return IsNameStart(c) || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == 0xB7 || (c >= 0x300 && c <= 0x36F) ||
+        (c >= 0x203F && c <= 0x2040);
+}
+
+// The character at `p` of text CharactersAllowed took, and its length in bytes.
+uint32_t Decode(const unsigned char* p, size_t& length) {
+    if (p[0] < 0x80) {
+        length = 1;
+        return p[0];
+    }
+    if (p[0] < 0xE0) {
+        length = 2;
+        return (p[0] & 0x1Fu) << 6 | (p[1] & 0x3Fu);
+    }
+    if (p[0] < 0xF0) {
+        length = 3;
+        return (p[0] & 0x0Fu) << 12 | (p[1] & 0x3Fu) << 6 | (p[2] & 0x3Fu);
+    }
+    length = 4;
+    return (p[0] & 0x07u) << 18 | (p[1] & 0x3Fu) << 12 | (p[2] & 0x3Fu) << 6 | (p[3] & 0x3Fu);
+}
+
+bool EqualsIgnoringCase(std::string_view text, std::string_view lower) {
+    if (text.size() != lower.size()) return false;
+    for (size_t k = 0; k < text.size(); k++) {
+        const char c = text[k] >= 'A' && text[k] <= 'Z' ? static_cast<char>(text[k] | 0x20) : text[k];
+        if (c != lower[k]) return false;
+    }
+    return true;
+}
+
+// A qualified name: at most one colon, with a prefix and a local part around it.
+bool SplitQName(std::string_view name, std::string_view& prefix, std::string_view& local) {
+    const size_t colon = name.find(':');
+    if (colon == std::string_view::npos) {
+        prefix = std::string_view();
+        local = name;
+        return true;
+    }
+    if (colon == 0 || colon + 1 == name.size() || name.find(':', colon + 1) != std::string_view::npos) return false;
+    prefix = name.substr(0, colon);
+    local = name.substr(colon + 1);
+    return true;
 }
 
 class Checker {
 public:
-    explicit Checker(std::string_view text) : s(text) {}
+    explicit Checker(std::string_view text) : s(text), p(reinterpret_cast<const unsigned char*>(text.data())) {}
 
     bool Document(bool* rootIsSvg) {
         if (s.substr(0, 3) == "\xEF\xBB\xBF") at = 3;
         if (s.compare(at, 5, "<?xml") == 0 && at + 5 < s.size() && IsSpace(s[at + 5])) {
-            if (!Skip("?>")) return false;
+            if (!Declaration()) return false;
         }
         bool doctype = false;
         bool root = false;
@@ -90,6 +143,11 @@ public:
     }
 
 private:
+    struct Binding {
+        std::string_view prefix;   // empty: the default namespace
+        std::string_view uri;
+    };
+
     void SkipSpace() {
         while (at < s.size() && IsSpace(s[at])) at++;
     }
@@ -104,9 +162,69 @@ private:
 
     bool Name(std::string_view& name) {
         const size_t start = at;
-        if (at >= s.size() || !IsNameStart(s[at])) return false;
-        while (at < s.size() && IsNameChar(s[at])) at++;
+        while (at < s.size()) {
+            size_t length = 0;
+            const uint32_t c = Decode(p + at, length);
+            if (at == start ? !IsNameStart(c) : !IsNameChar(c)) break;
+            at += length;
+        }
+        if (at == start) return false;
         name = s.substr(start, at - start);
+        return true;
+    }
+
+    // A quoted literal after white space, false without either.
+    bool LiteralAfterSpace(std::string_view& value) {
+        const size_t start = at;
+        SkipSpace();
+        if (at == start || at >= s.size() || (s[at] != '"' && s[at] != '\'')) return false;
+        const size_t end = s.find(s[at], at + 1);
+        if (end == std::string_view::npos) return false;
+        value = s.substr(at + 1, end - at - 1);
+        at = end + 1;
+        return true;
+    }
+
+    // ` name="value"` in the XML declaration; false, and nothing read, when `name` does not come.
+    bool PseudoAttribute(std::string_view name, std::string_view& value) {
+        const size_t start = at;
+        SkipSpace();
+        if (at == start || s.compare(at, name.size(), name) != 0) {
+            at = start;
+            return false;
+        }
+        at += name.size();
+        SkipSpace();
+        if (at >= s.size() || s[at] != '=') {
+            at = start;
+            return false;
+        }
+        at++;
+        SkipSpace();
+        if (at >= s.size() || (s[at] != '"' && s[at] != '\'')) {
+            at = start;
+            return false;
+        }
+        const size_t end = s.find(s[at], at + 1);
+        if (end == std::string_view::npos) {
+            at = start;
+            return false;
+        }
+        value = s.substr(at + 1, end - at - 1);
+        at = end + 1;
+        return true;
+    }
+
+    // <?xml version="1.0" encoding="UTF-8" standalone="yes"?>: XML 1.0 in UTF-8, the bytes it is.
+    bool Declaration() {
+        at += 5;
+        std::string_view value;
+        if (!PseudoAttribute("version", value) || value != "1.0") return false;
+        if (PseudoAttribute("encoding", value) && !EqualsIgnoringCase(value, "utf-8")) return false;
+        if (PseudoAttribute("standalone", value) && value != "yes" && value != "no") return false;
+        SkipSpace();
+        if (s.compare(at, 2, "?>") != 0) return false;
+        at += 2;
         return true;
     }
 
@@ -121,31 +239,34 @@ private:
     bool Instruction() {
         at += 2;
         std::string_view target;
-        if (!Name(target)) return false;
+        if (!Name(target) || target.find(':') != std::string_view::npos) return false;
         if (target.size() == 3 && (target[0] | 0x20) == 'x' && (target[1] | 0x20) == 'm' && (target[2] | 0x20) == 'l')
             return false;
         if (s.compare(at, 2, "?>") != 0 && (at >= s.size() || !IsSpace(s[at]))) return false;
         return Skip("?>");
     }
 
+    // <!DOCTYPE name> or SVG 1.1's identifier, the only one EPUB allows; no internal subset.
     bool Doctype() {
         at += 9;
-        if (at >= s.size() || !IsSpace(s[at])) return false;
-        char quote = 0;
-        for (; at < s.size(); at++) {
-            const char c = s[at];
-            if (quote) {
-                if (c == quote) quote = 0;
-            } else if (c == '"' || c == '\'') {
-                quote = c;
-            } else if (c == '[') {
+        const size_t space = at;
+        SkipSpace();
+        std::string_view name;
+        if (at == space || !Name(name)) return false;
+        const size_t afterName = at;
+        SkipSpace();
+        if (at < s.size() && s[at] != '>') {
+            std::string_view publicId, systemId;
+            if (at == afterName || s.compare(at, 6, "PUBLIC") != 0) return false;
+            at += 6;
+            if (!LiteralAfterSpace(publicId) || !LiteralAfterSpace(systemId) || publicId != "-//W3C//DTD SVG 1.1//EN" ||
+                systemId != "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd")
                 return false;
-            } else if (c == '>') {
-                at++;
-                return true;
-            }
+            SkipSpace();
         }
-        return false;
+        if (at >= s.size() || s[at] != '>') return false;
+        at++;
+        return true;
     }
 
     // A reference at s[at] == '&'.
@@ -177,8 +298,64 @@ private:
         return name == "amp" || name == "lt" || name == "gt" || name == "quot" || name == "apos";
     }
 
+    // The namespace a prefix is bound to in scope (empty: the default one); false for none.
+    bool Lookup(std::string_view prefix, std::string_view& uri) const {
+        if (prefix == "xml") {
+            uri = kXmlNamespace;
+            return true;
+        }
+        for (size_t k = bindings.size(); k-- > 0;) {
+            if (bindings[k].prefix == prefix) {
+                uri = bindings[k].uri;
+                return true;
+            }
+        }
+        uri = std::string_view();
+        return prefix.empty();   // no default namespace: none
+    }
+
+    // The namespace declarations of a start tag's attributes, then its names: every prefix bound,
+    // each attribute once by namespace and local name. Sets the element's namespace in `uri`.
+    bool Namespaces(std::string_view name, const std::string_view* names, const std::string_view* values, int count,
+                    std::string_view& local, std::string_view& uri) {
+        for (int k = 0; k < count; k++) {
+            if (names[k] == "xmlns") {
+                if (values[k] == kXmlNamespace || values[k] == kXmlnsNamespace) return false;
+                bindings.push_back({ std::string_view(), values[k] });
+            } else if (names[k].substr(0, 6) == "xmlns:") {
+                const std::string_view prefix = names[k].substr(6);
+                if (prefix == "xmlns" || values[k].empty() || prefix.find(':') != std::string_view::npos) return false;
+                if ((prefix == "xml") != (values[k] == kXmlNamespace) || values[k] == kXmlnsNamespace) return false;
+                if (prefix != "xml") bindings.push_back({ prefix, values[k] });
+            }
+            if (bindings.size() > kMaxBindings) return false;
+        }
+        std::string_view prefix;
+        if (!SplitQName(name, prefix, local) || prefix == "xmlns" || !Lookup(prefix, uri)) return false;
+        std::string_view uris[kMaxAttributes];
+        std::string_view locals[kMaxAttributes];
+        for (int k = 0; k < count; k++) {
+            std::string_view attributePrefix, attributeLocal, attributeUri;
+            if (names[k] == "xmlns" || names[k].substr(0, 6) == "xmlns:") continue;
+            if (!SplitQName(names[k], attributePrefix, attributeLocal)) return false;
+            if (attributePrefix.empty()) continue;   // in no namespace: its name was unique
+            if (attributePrefix == "xmlns" || !Lookup(attributePrefix, attributeUri)) return false;
+            uris[k] = attributeUri;
+            locals[k] = attributeLocal;
+            for (int other = 0; other < k; other++) {
+                if (!uris[other].empty() && uris[other] == attributeUri && locals[other] == attributeLocal) return false;
+            }
+        }
+        return true;
+    }
+
     bool Element(bool* rootIsSvg) {
-        size_t stack[kMaxDepth][2];
+        struct Open {
+            size_t name;
+            size_t length;
+            size_t bindings;   // how many were in scope before it
+        };
+        Open stack[kMaxDepth];
         int depth = 0;
         for (;;) {
             // s[at] == '<' opening a start tag.
@@ -186,11 +363,8 @@ private:
             std::string_view name;
             if (!Name(name)) return false;
             std::string_view names[kMaxAttributes];
+            std::string_view values[kMaxAttributes];
             int attributes = 0;
-            std::string_view xmlns;
-            bool hasXmlns = false;
-            const size_t colon = name.rfind(':');
-            const std::string_view prefix = colon == std::string_view::npos ? std::string_view() : name.substr(0, colon);
             bool empty = false;
             for (;;) {
                 const size_t before = at;
@@ -212,7 +386,6 @@ private:
                 for (int k = 0; k < attributes; k++)
                     if (names[k] == attribute) return false;
                 if (attributes == kMaxAttributes) return false;
-                names[attributes++] = attribute;
                 SkipSpace();
                 if (at >= s.size() || s[at] != '=') return false;
                 at++;
@@ -229,24 +402,19 @@ private:
                     }
                 }
                 if (at >= s.size()) return false;
-                if (depth == 0 && rootIsSvg &&
-                    (prefix.empty() ? attribute == "xmlns"
-                                    : attribute.size() == prefix.size() + 6 && attribute.substr(0, 6) == "xmlns:" &&
-                                          attribute.substr(6) == prefix)) {
-                    xmlns = s.substr(valueStart, at - valueStart);
-                    hasXmlns = true;
-                }
+                names[attributes] = attribute;
+                values[attributes++] = s.substr(valueStart, at - valueStart);
                 at++;
             }
-            if (depth == 0 && rootIsSvg) {
-                const std::string_view local = colon == std::string_view::npos ? name : name.substr(colon + 1);
-                *rootIsSvg = local == "svg" && hasXmlns && xmlns == "http://www.w3.org/2000/svg";
-            }
-            if (!empty) {
+            const size_t scope = bindings.size();
+            std::string_view local, uri;
+            if (!Namespaces(name, names, values, attributes, local, uri)) return false;
+            if (depth == 0 && rootIsSvg) *rootIsSvg = local == "svg" && uri == kSvgNamespace;
+            if (empty) {
+                bindings.resize(scope);
+            } else {
                 if (depth == kMaxDepth) return false;
-                stack[depth][0] = (size_t)(name.data() - s.data());
-                stack[depth][1] = name.size();
-                depth++;
+                stack[depth++] = { (size_t)(name.data() - s.data()), name.size(), scope };
             }
             if (depth == 0) return true;
             // Content up to the next start tag, or close tags down to the root's.
@@ -275,7 +443,8 @@ private:
                     std::string_view close;
                     if (!Name(close)) return false;
                     depth--;
-                    if (close != s.substr(stack[depth][0], stack[depth][1])) return false;
+                    if (close != s.substr(stack[depth].name, stack[depth].length)) return false;
+                    bindings.resize(stack[depth].bindings);
                     SkipSpace();
                     if (at >= s.size() || s[at] != '>') return false;
                     at++;
@@ -288,7 +457,9 @@ private:
     }
 
     std::string_view s;
+    const unsigned char* p;
     size_t at = 0;
+    std::vector<Binding> bindings;
 };
 
 } // namespace

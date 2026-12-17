@@ -22,6 +22,13 @@
 
 namespace TinyPdf::Internal::Epub {
 
+// What an EPUB may hold: its entries' bytes before the ZIP (BuildError::OutputTooLarge past it),
+// and its media files (images, diagrams, formulas, fonts; past it a formula shows its source, a
+// diagram its code and an image its alt text): with at most 10,000 chapters and the package's own
+// files, within the ZIP's 65,000 entries.
+constexpr size_t kMaxOutputBytes = size_t(1) << 30;
+constexpr size_t kMaxMediaFiles = 50000;
+
 // ---- colours --------------------------------------------------------------------------------
 // The style sheet's colours as 0xRRGGBB (Appendix B of the contract): the style's, those a theme
 // sets, all greyed by --black-text.
@@ -125,6 +132,9 @@ public:
     size_t AppendContentsList(std::string& out, const std::vector<ContentsEntry>& entries, bool nav) const;
     // Adds an image file, by `key` once; its name. Counts toward the build's image bytes.
     bool AddImage(const std::string& key, std::string&& bytes, std::string& name);
+    // Adds a media file while fewer than kMaxMediaFiles are there (the ZIP holds 65,000 entries);
+    // false, adding nothing, past it. Its bytes count toward the output (`writtenBytes`).
+    bool AddMedia(MediaFile file);
 
     // What the build made.
     std::vector<std::string> chapters;       // their bodies
@@ -134,6 +144,8 @@ public:
     uint32_t failedImages = 0;
     bool visual = false;                     // an image, diagram or formula was shown
     bool cancelled = false;
+    bool tooLarge = false;                   // writing stopped past kMaxOutputBytes
+    size_t writtenBytes = 0;                 // media and finished chapters
 
     // Set by the build before Write.
     std::unordered_map<const char*, std::string> numbers;      // --number-headings, by heading text
@@ -141,6 +153,7 @@ public:
     const Book* book = nullptr;                                // a book's, for links between its files
     std::vector<std::string> bookPaths;                        // its files' paths, normalized
     std::vector<size_t> sourceOfBookFile;                      // Book::chapters index -> files index
+    bool contentsPage = false;   // the table of contents has a page of its own (a book's --toc)
 
 private:
     class Impl;

@@ -2,12 +2,15 @@
 
 #pragma once
 
-// Whether text is well-formed XML 1.0, as far as the documents RayoMD writes and stores need: an
-// optional declaration, comments, processing instructions and CDATA sections, a DOCTYPE without
-// an internal subset, one root element, matching tags at most 256 deep, quoted attribute values
-// without '<', each attribute name once in an element (at most 64), only the five predefined and
-// numeric character references, no "]]>" in text, valid UTF-8 without the characters XML
-// forbids. Linear in the input; at most 32 MiB. Built at -Os.
+// Whether text is XML an EPUB may hold: well-formed XML 1.0 with namespaces, as far as the
+// documents RayoMD writes and stores need. An optional declaration (version 1.0, UTF-8), comments,
+// processing instructions and CDATA sections; a DOCTYPE with a name and no internal subset, whose
+// only external identifier may be SVG 1.1's (EPUB allows no other); one root element, matching
+// tags at most 256 deep; names as XML 1.0 defines them, qualified names with a bound prefix (at
+// most 64 namespace declarations in scope, none undeclaring a prefix); quoted attribute values
+// without '<', each attribute once in an element by its name and by its namespace and local name
+// (at most 64); only the five predefined and numeric character references; no "]]>" in text; valid
+// UTF-8 without the characters XML forbids. At most 32 MiB. Built at -Os.
 
 #include <string_view>
 

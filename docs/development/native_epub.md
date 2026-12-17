@@ -46,11 +46,13 @@ JPEG, GIF, WebP and fonts are stored. CRC-32 is `src/common/crc32.cpp`.
 ## Metadata
 
 From the front matter, as the PDF's `/Info` reads it (`FrontMatterMetadata`): `title` (else the
-first heading, else the file name), `author` (each a `dc:creator`), `subject`/`description` to
-`dc:description`, `keywords` to `dc:subject`, `lang` to `dc:language` (`und` without one; also
-`xml:lang` of every chapter). EPUB Accessibility 1.1: `schema:accessMode` textual (and visual
-with images or diagrams), `schema:accessibilityFeature` alternativeText, tableOfContents,
-`schema:accessibilityHazard` none, and a one-line `schema:accessibilitySummary`.
+first heading, else the file name, else "Untitled": a title that writes as no text counts as
+none), `author` (each a `dc:creator`), `subject`/`description` to `dc:description`, `keywords` to
+`dc:subject` (creators and subjects that write as no text are left out), `lang` to `dc:language`
+(`und` without one, or for one that is no BCP 47 tag; also `xml:lang` of every chapter). EPUB
+Accessibility 1.1: `schema:accessMode` textual (and visual with images or diagrams),
+`schema:accessibilityFeature` alternativeText, tableOfContents, `schema:accessibilityHazard`
+none, and a one-line `schema:accessibilitySummary`.
 
 ## Chapters
 
@@ -64,8 +66,9 @@ with images or diagrams), `schema:accessibilityFeature` alternativeText, tableOf
   first reference of a note; `#slug` links (GitHub's anchors, HTML ids) resolve to them.
 - The navigation (`nav.xhtml`, `toc.ncx`) lists the top-level headings to `--toc-depth`, each
   linking to its chapter and anchor. `[TOC]`, `[[_TOC_]]` and `--toc` also place the table into
-  the text, as a list of links. `--number-headings` numbers headings, navigation and the table
-  alike (`NumberHeadings`).
+  the text, as a list of links; a book's `--toc` gives it a page of its own (`contents.xhtml`)
+  after the title page, as the PDF does. `--number-headings` numbers headings, navigation and the
+  table alike (`NumberHeadings`).
 
 ## Blocks
 
@@ -75,9 +78,9 @@ with images or diagrams), `schema:accessibilityFeature` alternativeText, tableOf
 | paragraphs | `<p>`; centred and right alignment as classes |
 | lists, task lists | `<ul>`/`<ol start>` from runs of sibling items; tasks as ☐ and ☑, no form controls |
 | quotes | `<blockquote>`; lists inside quotes stay lists (the PDF flattens them) |
-| GitHub alerts, Obsidian callouts | `<aside class="alert KIND">` with the title the PDF draws |
+| GitHub alerts, Obsidian callouts | `<div class="alert aK" role="note">` (K the PDF's alert number, 1 to 7) with the title the PDF draws, a callout's title as inline Markdown |
 | code | `<pre><code>`, tabs kept (`tab-size: 4`); highlighted code as one `<span class="tN">` a token run, with GitHub light colours in the style sheet; `--no-highlight` and unknown languages plain |
-| Mermaid | `<img src="img/dN.svg" alt="SOURCE">`; a diagram `ToSvg` refuses, or `--no-diagrams`, is code |
+| Mermaid | `<img src="img/dN.svg" alt="SOURCE">`, one file a source; a diagram `ToSvg` refuses, one past the diagram limits, or `--no-diagrams`, is code |
 | math | see [Math](#math) |
 | tables | `<table>` with `<thead>`; column alignment as classes; `<sup>`/`<sub>` in cells stay markup |
 | rules | `<hr/>` |
@@ -87,12 +90,14 @@ with images or diagrams), `schema:accessibilityFeature` alternativeText, tableOf
 | inline | `<strong>`, `<em>`, `<del>`, `<code>`, `<u>`, `<mark>`, `<sup>`, `<sub>`, `<br/>` |
 
 Links: external targets are those the PDF links (every one has passed `Html::SafeUrl`) that name
-their scheme (`https:`, `mailto:`); a relative one that names no file of the book keeps its text
-without a link, as an EPUB holds no other files. A `#fragment` resolves by the PDF's rules
-(headings, HTML ids, notes) to `cNNNN.xhtml#id`; one that resolves to nothing keeps its text
-without a link. A book's links between files resolve through `BookFileOfLink`, to the file's top
-when the fragment names nothing there. Obsidian's dialect, embeds, `--hide-tags` and `--backlinks`
-work as for the PDF: they act in or before the parse.
+their scheme (`https:`, `mailto:`) and whose authority URL parsers take (a port of digits, a host
+without spaces or `<>[]\^|"{}` but an IPv6 address in brackets; `http://localhost:PORT/` keeps its
+text without a link); brackets after the authority are percent-encoded. A relative one that names
+no file of the book keeps its text without a link, as an EPUB holds no other files. A `#fragment`
+resolves by the PDF's rules (headings, HTML ids, notes) to `cNNNN.xhtml#id`; one that resolves to
+nothing keeps its text without a link. A book's links between files resolve through
+`BookFileOfLink`, to the file's top when the fragment names nothing there. Obsidian's dialect,
+embeds, `--hide-tags` and `--backlinks` work as for the PDF: they act in or before the parse.
 
 ## Math
 
@@ -106,14 +111,15 @@ of formula SVGs show their TeX source as code.
 
 ## Images
 
-- Local images resolve and are confined by the PDF's rules (`LocalImagePolicy`, shared); URL
-  images only with `--allow-url-images`, under the same address filters and deadlines, and are always
-  embedded, never left remote.
+- Local images resolve and are confined by the PDF's rules (`LocalImagePolicy`, shared), a book's
+  from each file's folder (the same `src` in two folders is two images); URL images only with
+  `--allow-url-images`, under the same address filters and deadlines, and are always embedded,
+  never left remote.
 - PNG, JPEG, GIF and WebP are copied as they are, their type taken from their magic bytes;
-  pixels are never decoded. An SVG file is copied as it is if it is well-formed XML whose root is an SVG `<svg>`
-  (`XmlWellFormed`), and is
-  shown only through `<img>`, in which reading systems' web engines run no script and load no
-  external resource.
+  pixels are never decoded. An SVG file is copied as it is if it is XML an EPUB may hold
+  (`XmlWellFormed`: well-formed with namespaces, every prefix bound, XML 1.0 in UTF-8, no DOCTYPE
+  identifier but SVG 1.1's) whose root is an SVG `<svg>`, and is shown only through `<img>`, in
+  which reading systems' web engines run no script and load no external resource.
 - An image that cannot be shown displays its alt text and counts in `failedImages`.
 
 ## Style
@@ -139,11 +145,13 @@ header and footer bands and logo.
 | one image | 32 MiB (`kMaxImageBytes`) | alt text |
 | all images | 256 MiB | alt text |
 | formula SVGs | 64 MiB | TeX source as code |
+| diagram SVGs | 64 MiB | code |
+| media files (images, diagrams, formulas, fonts) | 50,000 (with the chapters within the ZIP's 65,000 entries) | alt text, code, TeX source; a font is not embedded |
 | embedded fonts | 32 MiB | not embedded |
-| output | 1 GiB | `OutputTooLarge` (`BuildError` 10, exit 20) |
+| output | 1 GiB of entries, counted as chapters and media are written | `OutputTooLarge` (`BuildError` 10, exit 20), writing stops there |
 
-`PdfOptions::cancel` is asked in the block loop, image reads, formulas and diagrams; a cancelled
-build returns `Cancelled` without bytes.
+`PdfOptions::cancel` is asked in the block loop, each inline run, image reads, formulas and
+diagrams; a cancelled build returns `Cancelled` without bytes.
 
 ## API
 

@@ -11,6 +11,7 @@
 #include "svg.h"
 #include "xml_check.h"
 #include "../common/exact_math.h"
+#include "../common/path.h"
 #include "../common/text_utils.h"
 
 #include <algorithm>
@@ -47,6 +48,7 @@ constexpr double kMathSize = kBodySize * 1.08;
 constexpr size_t kMaxChapters = 10000;
 constexpr size_t kMaxAllImageBytes = size_t(256) << 20;
 constexpr size_t kMaxFormulaBytes = size_t(64) << 20;
+constexpr size_t kMaxDiagramBytes = size_t(64) << 20;
 constexpr size_t kReserveFromBytes = size_t(256) << 10;   // Write: a chapter's room taken once
 
 // The length of the UTF-8 character at `p` and its code point, 0 for a byte that starts none.
@@ -107,15 +109,60 @@ bool IsHexDigit(char c) {
     return (c >= '0' && c <= '9') || ((c | 0x20) >= 'a' && (c | 0x20) <= 'f');
 }
 
+// Where a URL's authority ("https://host:port") ends: at its path, query or fragment; 0 for a URL
+// without one ("mailto:", "urn:").
+size_t AuthorityEnd(std::string_view url) {
+    const size_t colon = url.find(':');
+    if (colon == std::string_view::npos || url.compare(colon + 1, 2, "//") != 0) return 0;
+    const size_t end = url.find_first_of("/?#", colon + 3);
+    return end == std::string_view::npos ? url.size() : end;
+}
+
+// Whether a URL's authority is one URL parsers take: a host without the bytes a host may not hold
+// (an IPv6 address in brackets), a port of digits. EPUB checkers refuse others
+// ("http://localhost:PORT/" is no URL), so such a target stays text.
+bool UsableAuthority(std::string_view url) {
+    const size_t end = AuthorityEnd(url);
+    if (end == 0) return true;
+    const size_t start = url.find(':') + 3;
+    std::string_view authority = url.substr(start, end - start);
+    const size_t user = authority.rfind('@');
+    if (user != std::string_view::npos) authority.remove_prefix(user + 1);
+    std::string_view port;
+    if (!authority.empty() && authority[0] == '[') {
+        const size_t close = authority.find(']');
+        if (close == std::string_view::npos) return false;
+        for (const char c : authority.substr(1, close - 1))
+            if (!IsHexDigit(c) && c != ':' && c != '.') return false;
+        const std::string_view rest = authority.substr(close + 1);
+        if (!rest.empty()) {
+            if (rest[0] != ':') return false;
+            port = rest.substr(1);
+        }
+    } else {
+        const size_t colon = authority.rfind(':');
+        if (colon != std::string_view::npos) port = authority.substr(colon + 1);
+        for (const char c : authority.substr(0, colon)) {
+            const unsigned char u = static_cast<unsigned char>(c);
+            if (u <= 0x20 || u == 0x7F || std::strchr("<>[]\\^|\"`{}", c) != nullptr) return false;
+        }
+    }
+    for (const char c : port)
+        if (c < '0' || c > '9') return false;
+    return true;
+}
+
 // An external URL as an attribute value: what a URL may not hold percent-encoded (white space,
-// controls, bytes from 0x80, "<>\^`{|}", a '%' that starts no escape, a second '#').
+// controls, bytes from 0x80, "<>\^`{|}", brackets after the authority, a '%' that starts no
+// escape, a second '#').
 void AppendExternalUrl(std::string& out, std::string_view url) {
     static constexpr char kHex[] = "0123456789ABCDEF";
+    const size_t authorityEnd = AuthorityEnd(url);
     bool fragment = false;
     for (size_t at = 0; at < url.size(); at++) {
         const unsigned char c = static_cast<unsigned char>(url[at]);
         bool encode = c <= 0x20 || c >= 0x7F || c == '"' || c == '<' || c == '>' || c == '\\' || c == '^' ||
-            c == '`' || c == '{' || c == '|' || c == '}';
+            c == '`' || c == '{' || c == '|' || c == '}' || ((c == '[' || c == ']') && at >= authorityEnd);
         if (c == '%' && !(at + 2 < url.size() && IsHexDigit(url[at + 1]) && IsHexDigit(url[at + 2]))) encode = true;
         if (c == '#') {
             encode = fragment;
@@ -406,6 +453,8 @@ public:
     size_t imageBytes = 0;
     uint32_t imageCount = 0;
     uint32_t diagramCount = 0;
+    std::unordered_map<std::string, std::string> diagramNames;   // by source; empty: shown as code
+    size_t diagramBytes = 0;
     struct Formula {
         std::string name;   // empty: shown as its source
         double width = 0.0, height = 0.0, drop = 0.0, overhang = 0.0;   // em
@@ -416,9 +465,12 @@ public:
     std::vector<uint8_t> codeClasses;
     std::string codeText;   // a code block's text with CRLF line ends made LF
 
-    bool Cancelled() {
+    // Whether writing ends: the build was cancelled, or the chapters and media written so far
+    // passed kMaxOutputBytes, long before the ZIP would refuse them.
+    bool Stopped() {
         if (!b.cancelled && options.cancel != nullptr && options.cancel->load(std::memory_order_relaxed)) b.cancelled = true;
-        return b.cancelled;
+        if (!b.tooLarge && b.writtenBytes + (out != nullptr ? out->size() : 0) > kMaxOutputBytes) b.tooLarge = true;
+        return b.cancelled || b.tooLarge;
     }
 
     uint32_t NewTarget(std::string id, size_t owner) {
@@ -480,6 +532,7 @@ public:
     // ---- chapters -------------------------------------------------------------------------------
     void NewChapter() {
         if (!b.chapters.empty() && b.chapters.size() >= kMaxChapters) return;
+        if (out != nullptr) b.writtenBytes += out->size();
         b.chapters.emplace_back();
         chapter = static_cast<uint32_t>(b.chapters.size() - 1);
         out = &b.chapters.back();
@@ -490,7 +543,7 @@ public:
         if (queue.empty()) return;
         const SourceFile& f = b.files[file];
         *out += "<section class=\"footnotes\" role=\"doc-endnotes\">\n";
-        for (size_t at = 0; at < queue.size() && !Cancelled(); at++) {
+        for (size_t at = 0; at < queue.size() && !Stopped(); at++) {
             const size_t number = queue[at];
             const Block& note = f.notes->notes[number - 1];
             *out += "<aside epub:type=\"footnote\" role=\"doc-footnote\"";
@@ -533,7 +586,7 @@ public:
         bool content = false;
         bool pendingBreak = false;
         for (size_t at = 0; at < blocks.size();) {
-            if (Cancelled()) return;
+            if (Stopped()) return;
             if (blocks[at].type == BlockType::PageBreak) {
                 pendingBreak = content;
                 at++;
@@ -554,7 +607,7 @@ public:
 
     // ---- blocks ---------------------------------------------------------------------------------
     void WriteBlocks(const std::vector<Block>& blocks) {
-        for (size_t at = 0; at < blocks.size() && !Cancelled();) at = WriteBlockAt(blocks, at);
+        for (size_t at = 0; at < blocks.size() && !Stopped();) at = WriteBlockAt(blocks, at);
     }
 
     // The block at `at`, or the list its item begins; the index after what it wrote.
@@ -634,7 +687,7 @@ public:
         *out += static_cast<char>('0' + alert);
         *out += "\" role=\"note\"><p class=\"alert-title\">";
         if (block.text.empty()) *out += kAlertTitles[alert];
-        else AppendXmlText(*out, block.text);
+        else WriteRuns(block.text);   // a callout's title: its emphasis, links and note references
         *out += "</p>\n";
         if (block.text.empty() || CalloutHasBody(block)) WriteBlocks(block.children);
         *out += "</div>\n";
@@ -661,7 +714,7 @@ public:
             *out += ">\n";
         }
         long long expected = first.number;
-        for (size_t at = begin; at < end && !Cancelled(); at++) {
+        for (size_t at = begin; at < end && !Stopped(); at++) {
             const Block& item = blocks[at];
             *out += "<li";
             if (ordered && item.number != expected) {
@@ -720,7 +773,7 @@ public:
         ClassifyCode(language, text, codeClasses.data());
         size_t line = 0;
         while (line < text.size()) {
-            if (Cancelled()) return;
+            if (Stopped()) return;
             size_t lineEnd = text.find('\n', line);
             lineEnd = lineEnd == std::string_view::npos ? text.size() : lineEnd + 1;
             const uint8_t first = codeClasses[line];
@@ -747,22 +800,32 @@ public:
         }
     }
 
+    // A diagram file a source, drawn once; past kMaxDiagramBytes of them, or of media files, the
+    // block is code.
     bool WriteDiagram(std::string_view source) {
-        if (Cancelled()) return false;
-        DiagramHost host(options.cancel);
-        std::string svg;
-        if (!Mermaid::ToSvg(source, host, Mermaid::PaletteFor(options.theme, options.blackText), svg)) return false;
-        if (svg.compare(0, 4, "<svg") != 0) return false;
-        svg.insert(4, " font-family=\"Helvetica, Arial, sans-serif\"");
-        if (options.blackText) svg = GreySvgColors(svg);
-        if (!XmlWellFormed(svg)) return false;
-        std::string name = "img/d" + std::to_string(diagramCount++) + ".svg";
+        if (Stopped()) return false;
+        auto found = diagramNames.find(std::string(source));
+        if (found == diagramNames.end()) {
+            std::string name, svg;
+            DiagramHost host(options.cancel);
+            if (Mermaid::ToSvg(source, host, Mermaid::PaletteFor(options.theme, options.blackText), svg) &&
+                svg.compare(0, 4, "<svg") == 0) {
+                svg.insert(4, " font-family=\"Helvetica, Arial, sans-serif\"");
+                if (options.blackText) svg = GreySvgColors(svg);
+                if (XmlWellFormed(svg) && diagramBytes + svg.size() <= kMaxDiagramBytes) {
+                    diagramBytes += svg.size();
+                    name = "img/d" + std::to_string(diagramCount++) + ".svg";
+                    if (!b.AddMedia({ name, std::move(svg), "image/svg+xml", false })) name.clear();
+                }
+            }
+            found = diagramNames.emplace(std::string(source), std::move(name)).first;
+        }
+        if (found->second.empty()) return false;
         *out += "<figure class=\"diagram\"><img src=\"";
-        *out += name;
+        *out += found->second;
         *out += "\" alt=\"";
         AppendXmlText(*out, source, true);
         *out += "\"/></figure>\n";
-        b.media.push_back({ std::move(name), std::move(svg), "image/svg+xml", false });
         b.visual = true;
         return true;
     }
@@ -787,7 +850,7 @@ public:
         *out += "</tr></thead>\n";
         if (block.rows.size() > 1) {
             *out += "<tbody>\n";
-            for (size_t row = 1; row < block.rows.size() && !Cancelled(); row++) {
+            for (size_t row = 1; row < block.rows.size() && !Stopped(); row++) {
                 *out += "<tr>";
                 WriteRow(block, row, false);
                 *out += "</tr>\n";
@@ -811,7 +874,7 @@ public:
     }
 
     void WriteContents() {
-        if (contentsWritten || b.contents == nullptr || b.contents->empty()) return;
+        if (contentsWritten || b.contentsPage || b.contents == nullptr || b.contents->empty()) return;
         contentsWritten = true;
         *out += "<section class=\"toc\" role=\"doc-toc\"><h2>Contents</h2>\n";
         b.AppendContentsList(*out, *b.contents, false);
@@ -827,10 +890,14 @@ public:
 
     // Reads the image of `source` and adds its file, once a source; false when it cannot be shown.
     bool ShowImage(const ImageSource& source, const std::string& alt, std::vector<Shown>& shown) {
-        if (Cancelled()) return false;
+        if (Stopped()) return false;
         const uint32_t base = EmbedImageBase(source);
+        // A path resolves from its file's folder: in a book the same `src` in another folder is
+        // another image.
         std::string sourceKey = std::to_string(base);
-        sourceKey += ':';
+        sourceKey += '\0';
+        if (!IsHttpUrl(source.src)) sourceKey += RayoMd::File::ParentOf(b.files[file].path);
+        sourceKey += '\0';
         sourceKey += source.src;
         const auto known = sourceNames.find(sourceKey);
         if (known != sourceNames.end()) {
@@ -842,7 +909,7 @@ public:
         std::vector<uint8_t> bytes;
         std::string name;
         const bool read = ReadImageSource(policy, options, urlBudget, source.src, base, key, bytes);
-        if (Cancelled()) return false;
+        if (Stopped()) return false;
         if (read) {
             std::string data(reinterpret_cast<const char*>(bytes.data()), bytes.size());
             std::vector<uint8_t>().swap(bytes);
@@ -860,7 +927,7 @@ public:
         bool all = ShowImage(image, block.text, shown);
         if (!all) b.failedImages++;
         for (const ImageSource& item : image.row) {
-            if (Cancelled()) return;
+            if (Stopped()) return;
             if (!ShowImage(item, item.alt, shown)) {
                 b.failedImages++;
                 all = false;
@@ -957,6 +1024,7 @@ public:
         std::string_view open;
         bool linked = false;
         for (const InlineRun& run : runs.runs) {
+            if (Stopped()) break;   // a line of formulas grows thirty times its source
             const std::string_view url = runs.Url(run);
             const bool note = run.math == InlineMath::Note;
             if (linked && (note || url != open)) {
@@ -1093,7 +1161,7 @@ public:
                 return AppendFragment(b.sourceOfBookFile[target], fragment, true);
             }
         }
-        if (!HasScheme(url)) return false;
+        if (!HasScheme(url) || !UsableAuthority(url)) return false;
         AppendExternalUrl(*out, url);
         return true;
     }
@@ -1145,7 +1213,7 @@ public:
     // colour; false when it shows its source instead (a math limit, characters the formula fonts
     // lack, the build's 64 MiB of formulas spent).
     bool FormulaImage(std::string_view tex, bool display, bool bold, uint32_t rgb, std::string& image) {
-        if (Cancelled()) return false;
+        if (Stopped()) return false;
         std::string key(tex);
         key += '\0';
         key += display ? 'd' : 't';
@@ -1155,7 +1223,7 @@ public:
         if (found == formulas.end()) {
             Formula entry;
             std::string svg;
-            if (formulaBytes < kMaxFormulaBytes) {
+            if (formulaBytes < kMaxFormulaBytes && b.media.size() < kMaxMediaFiles) {
                 const MathFormula formula = MathFormula::Layout(tex, kMathSize, display, &kSourceOnlyFallback, 0.0, bold, 0.0);
                 if (!formula.Empty() && !formula.SourceFallback() && formula.EmitSvg(svg, rgb) &&
                     formulaBytes + svg.size() <= kMaxFormulaBytes) {
@@ -1166,7 +1234,7 @@ public:
                     entry.height = (formula.Ascent() + formula.Descent() + 2.0 * pad) / kBodySize;
                     entry.drop = (formula.Descent() + pad) / kBodySize;
                     entry.overhang = overhang / kBodySize;
-                    b.media.push_back({ entry.name, std::move(svg), "image/svg+xml", false });
+                    if (!b.AddMedia({ entry.name, std::move(svg), "image/svg+xml", false })) entry.name.clear();
                 }
             }
             found = formulas.emplace(std::move(key), std::move(entry)).first;
@@ -1202,7 +1270,7 @@ size_t Builder::AddFile(SourceFile file) {
 }
 
 void Builder::Write(size_t file) {
-    if (!cancelled) impl->Write(file);
+    if (!cancelled && !tooLarge) impl->Write(file);
 }
 
 uint32_t Builder::HeadingTarget(const char* text) const {
@@ -1339,11 +1407,19 @@ bool Builder::AddImage(const std::string& key, std::string&& bytes, std::string&
     const char* extension = "";
     bool stored = true;
     const char* type = ImageType(bytes, extension, stored);
-    if (type == nullptr || impl->imageBytes + bytes.size() > kMaxAllImageBytes) return false;
+    if (type == nullptr || impl->imageBytes + bytes.size() > kMaxAllImageBytes || media.size() >= kMaxMediaFiles)
+        return false;
     impl->imageBytes += bytes.size();
     name = "img/i" + std::to_string(impl->imageCount++) + '.' + extension;
     impl->imageNames.emplace(key, name);
-    media.push_back({ name, std::move(bytes), type, stored });
+    AddMedia({ name, std::move(bytes), type, stored });
+    return true;
+}
+
+bool Builder::AddMedia(MediaFile file) {
+    if (media.size() >= kMaxMediaFiles) return false;
+    writtenBytes += file.data.size();
+    media.push_back(std::move(file));
     return true;
 }
 

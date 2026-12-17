@@ -89,7 +89,6 @@ using namespace Epub;
 namespace {
 
 constexpr size_t kMaxSourceBytes = size_t(128) << 20;
-constexpr size_t kMaxOutputBytes = size_t(1) << 30;
 constexpr size_t kMaxFontBytes = size_t(32) << 20;
 
 bool Cancelled(const PdfOptions& options) {
@@ -246,7 +245,36 @@ bool FirstHeading(const std::vector<Block>& blocks, std::string& out) {
     return false;
 }
 
-// Splits `text` at `separator`, each piece trimmed, empty ones left out.
+// Whether `text` keeps a character other than white space once written as XML (AppendXmlText
+// drops controls): a title, creator or subject may not be empty.
+bool HasText(std::string_view text) {
+    std::string written;
+    AppendXmlText(written, text);
+    return written.find_first_not_of(" \t\r\n") != std::string::npos;
+}
+
+// A language tag as BCP 47 builds one: a primary subtag of 2 to 8 letters (or "x" or "i" before
+// more), then subtags of 1 to 8 letters and digits. A front matter's `lang` that is none
+// becomes "und".
+bool IsLanguageTag(std::string_view tag) {
+    size_t start = 0;
+    for (size_t index = 0; start <= tag.size(); index++) {
+        size_t end = tag.find('-', start);
+        if (end == std::string_view::npos) end = tag.size();
+        const std::string_view subtag = tag.substr(start, end - start);
+        if (subtag.empty() || subtag.size() > 8) return false;
+        for (const char c : subtag) {
+            const bool letter = (c | 0x20) >= 'a' && (c | 0x20) <= 'z';
+            if (!letter && !(index > 0 && c >= '0' && c <= '9')) return false;
+        }
+        if (index == 0 && subtag.size() == 1 && ((subtag[0] | 0x20) != 'x' && (subtag[0] | 0x20) != 'i')) return false;
+        if (index == 0 && subtag.size() == 1 && end == tag.size()) return false;
+        start = end + 1;
+    }
+    return true;
+}
+
+// Splits `text` at `separator`, each piece trimmed, empty ones (HasText) left out.
 std::vector<std::string> Split(const std::string& text, std::string_view separator) {
     std::vector<std::string> pieces;
     size_t start = 0;
@@ -256,7 +284,7 @@ std::vector<std::string> Split(const std::string& text, std::string_view separat
         size_t first = start, last = end;
         while (first < last && (text[first] == ' ' || text[first] == '\t')) first++;
         while (last > first && (text[last - 1] == ' ' || text[last - 1] == '\t')) last--;
-        if (last > first) pieces.push_back(text.substr(first, last - first));
+        if (HasText(std::string_view(text).substr(first, last - first))) pieces.push_back(text.substr(first, last - first));
         start = end + separator.size();
     }
     return pieces;
@@ -378,8 +406,11 @@ std::string EmbedFonts(const PdfOptions& options, Builder& builder) {
         } else {
             continue;
         }
-        total += bytes.size();
-        std::string name = "fonts/f" + std::to_string(count++) + extension;
+        std::string name = "fonts/f" + std::to_string(count) + extension;
+        const size_t size = bytes.size();
+        if (!builder.AddMedia({ name, std::move(bytes), type, true })) break;
+        total += size;
+        count++;
         faces += "@font-face { font-family: \"RayoTheme\"; font-weight: ";
         faces += face.weight;
         faces += "; font-style: ";
@@ -387,7 +418,6 @@ std::string EmbedFonts(const PdfOptions& options, Builder& builder) {
         faces += "; src: url(\"";
         faces += name;
         faces += "\"); }\n";
-        builder.media.push_back({ std::move(name), std::move(bytes), type, true });
     }
     return faces;
 }
@@ -510,7 +540,7 @@ std::string PackageDocument(const Package& package, const Builder& builder, bool
         AppendXmlText(opf, author);
         opf += "</dc:creator>\n";
     }
-    if (!package.front.subject.empty()) {
+    if (HasText(package.front.subject)) {
         opf += "<dc:description>";
         AppendXmlText(opf, package.front.subject);
         opf += "</dc:description>\n";
@@ -538,6 +568,7 @@ std::string PackageDocument(const Package& package, const Builder& builder, bool
            "<item id=\"css\" href=\"style.css\" media-type=\"text/css\"/>\n";
     if (cover) opf += "<item id=\"cover\" href=\"cover.xhtml\" media-type=\"application/xhtml+xml\"/>\n";
     if (titlePage) opf += "<item id=\"title\" href=\"title.xhtml\" media-type=\"application/xhtml+xml\"/>\n";
+    if (builder.contentsPage) opf += "<item id=\"contents\" href=\"contents.xhtml\" media-type=\"application/xhtml+xml\"/>\n";
     std::string chapter;
     for (size_t index = 0; index < builder.chapters.size(); index++) {
         chapter.clear();
@@ -561,6 +592,7 @@ std::string PackageDocument(const Package& package, const Builder& builder, bool
     opf += "</manifest>\n<spine toc=\"ncx\">\n";
     if (cover) opf += "<itemref idref=\"cover\"/>\n";
     if (titlePage) opf += "<itemref idref=\"title\"/>\n";
+    if (builder.contentsPage) opf += "<itemref idref=\"contents\"/>\n";
     for (size_t index = 0; index < builder.chapters.size(); index++) {
         chapter.clear();
         AppendChapterName(chapter, index);
@@ -575,6 +607,7 @@ std::string PackageDocument(const Package& package, const Builder& builder, bool
 // The entries of the EPUB once its chapters are written.
 BuildResult Assemble(const PdfOptions& options, Package& package, Builder& builder, std::vector<EpubEntry>& entries) {
     if (builder.cancelled || Cancelled(options)) return { BuildError::Cancelled };
+    if (builder.tooLarge) return { BuildError::OutputTooLarge };
     const bool cover = options.theme.cover;
     std::string coverBody;
     if (cover) coverBody = CoverBody(options, package, builder);
@@ -606,6 +639,13 @@ BuildResult Assemble(const PdfOptions& options, Package& package, Builder& build
         body += "</h1>\n";
         page("OEBPS/title.xhtml", std::move(body));
     }
+    if (builder.contentsPage) {
+        // A book's --toc: its table of contents after the title page, as the PDF has it.
+        std::string body = "<section class=\"toc\" role=\"doc-toc\"><h2>Contents</h2>\n";
+        builder.AppendContentsList(body, *builder.contents, false);
+        body += "</section>\n";
+        page("OEBPS/contents.xhtml", std::move(body));
+    }
     for (size_t index = 0; index < builder.chapters.size(); index++) {
         std::string name = "OEBPS/";
         AppendChapterName(name, index);
@@ -621,9 +661,10 @@ BuildResult Assemble(const PdfOptions& options, Package& package, Builder& build
 // The language and title of a package, its identifier and date.
 void Describe(Package& package, const std::string& identifierSource, const std::string& fallbackTitle) {
     package.identifier = Identifier(identifierSource);
-    package.language = package.front.lang.empty() ? "und" : package.front.lang;
-    package.title = !package.front.title.empty() ? package.front.title : fallbackTitle;
-    if (package.title.empty()) package.title = "Untitled";
+    package.language = IsLanguageTag(package.front.lang) ? package.front.lang : "und";
+    package.title = HasText(package.front.title) ? package.front.title
+                  : HasText(fallbackTitle)       ? fallbackTitle
+                                                 : "Untitled";
     package.modified = Modified(package.front);
 }
 
@@ -714,6 +755,7 @@ BuildResult BuildBookEpubEntries(const Book& book, const PdfOptions& options, st
         for (const HeadingNumber& number : numbers) builder.numbers.emplace(number.heading, number.number);
     }
     builder.contents = &contents;
+    builder.contentsPage = options.toc && !contents.empty();
     builder.book = &book;
     builder.bookPaths.resize(book.chapters.size());
     builder.sourceOfBookFile.assign(book.chapters.size(), kNone);
@@ -731,7 +773,7 @@ BuildResult BuildBookEpubEntries(const Book& book, const PdfOptions& options, st
         file.sourceBytes = chapter.markdown.size();
         builder.sourceOfBookFile[index] = builder.AddFile(std::move(file));
     }
-    for (size_t index = 0; index < builder.files.size() && !builder.cancelled; index++) builder.Write(index);
+    for (size_t index = 0; index < builder.files.size() && !builder.cancelled && !builder.tooLarge; index++) builder.Write(index);
     if (builder.files.empty()) {
         // A book of parts alone: one chapter that says so.
         builder.chapters.push_back("<p>Empty document</p>\n");

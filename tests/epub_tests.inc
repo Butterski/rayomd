@@ -162,6 +162,13 @@ bool CheckXmlWellFormed() {
         "<a b='1' c=\"&lt;\"><!-- c --><?pi x?><![CDATA[ <&]] ]]>text]</a>\n<!-- after -->",
         "\xEF\xBB\xBF<r>\xC5\xBC\xF0\x9F\x98\x80</r>",
         "<svg xmlns=\"http://www.w3.org/2000/svg\"><g></g></svg>",
+        // Namespaces declared where used, xml: always bound, SVG 1.1's DOCTYPE.
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"><use xlink:href=\"#r\"/></svg>",
+        "<a xml:lang=\"pl\"><b xmlns=\"\"/></a>",
+        "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"no\"?><!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" "
+        "\"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\"><svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+        "<p:a xmlns:p=\"u\"><p:b p:c=\"1\" c=\"2\"/></p:a>",
+        "<\xC5\xBC\xC3\xB3\xC5\x82w a\xC2\xB7" "b=\"1\"/>",
     };
     for (const char* xml : good)
         if (!XmlWellFormed(xml)) return Fail((std::string("well-formed XML refused: ") + xml).c_str());
@@ -189,6 +196,28 @@ bool CheckXmlWellFormed() {
         "<a>&#x110000;</a>",
         "<a>&</a>",
         "<?xml version='1.0'?><?xml version='1.0'?><a/>",
+        // Namespaces: a prefix no element in scope declares, one undeclared, colons out of place,
+        // one attribute twice by namespace and local name.
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><use xlink:href=\"#r\"/></svg>",
+        "<r><a xmlns:p=\"u\"/><p:b/></r>",
+        "<r><a xmlns:p=\"u\"><b/></a><p:c/></r>",
+        "<a xmlns:p=\"\"/>",
+        "<:a/>",
+        "<a:/>",
+        "<a:b:c xmlns:a=\"u\"/>",
+        "<a xmlns:p=\"u\" xmlns:q=\"u\" p:x=\"1\" q:x=\"2\"/>",
+        "<a xmlns:xmlns=\"u\"/>",
+        "<a xmlns:xml=\"u\"/>",
+        // The declaration: XML 1.0 in UTF-8 only; a DOCTYPE with a name, no other identifier.
+        "<?xml foo?><a/>",
+        "<?xml version=\"1.1\"?><a/>",
+        "<?xml version=\"1.0\" encoding=\"UTF-16\"?><a/>",
+        "<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?><a/>",
+        "<!DOCTYPE ><a/>",
+        "<!DOCTYPE a SYSTEM \"a.dtd\"><a/>",
+        "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.0//EN\" \"http://www.w3.org/TR/2001/REC-SVG-20010904/DTD/svg10.dtd\"><svg/>",
+        // A no-break space is no name character.
+        "<a\xC2\xA0" "b/>",
     };
     for (const char* xml : bad)
         if (XmlWellFormed(xml)) return Fail((std::string("malformed XML accepted: ") + xml).c_str());
@@ -337,6 +366,25 @@ size_t Chapters(const std::vector<EpubEntry>& entries) {
     return count;
 }
 
+// A 1x1 PNG.
+std::string DotPng() {
+    static const unsigned char kPng[] = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00,
+        0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4,
+        0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82 };
+    return std::string(reinterpret_cast<const char*>(kPng), sizeof(kPng));
+}
+
+// A new folder under the system's temporary one.
+fs::path TempFolder() {
+    static int made = 0;
+    const fs::path folder = fs::temp_directory_path() /
+        ("rayomd-epub-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + "-" +
+         std::to_string(made++));
+    fs::create_directories(folder);
+    return folder;
+}
+
 bool CheckEpubWriter() {
     std::vector<EpubEntry> entries;
     // A link to a heading by GitHub's anchor goes to its generated id.
@@ -397,14 +445,8 @@ bool CheckEpubWriter() {
         Find(entries, "OEBPS/c0001.xhtml")->find("\t<span class=\"t4\">return</span>") == std::string::npos)
         return Fail("highlighted code");
     // Local images are stored as they are; a missing one shows its alt text and counts.
-    const fs::path folder = fs::temp_directory_path() /
-        ("rayomd-epub-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
-    fs::create_directories(folder);
-    static const unsigned char kPng[] = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
-        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00,
-        0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4,
-        0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82 };
-    const std::string png(reinterpret_cast<const char*>(kPng), sizeof(kPng));
+    const fs::path folder = TempFolder();
+    const std::string png = DotPng();
     RayoMd::File::WriteAll(RayoMd::File::PathFromUtf8((folder / "dot.png").string()), png);
     TinyPdf::PdfOptions local;
     local.sourcePath = (folder / "doc.md").string();
@@ -477,8 +519,91 @@ bool CheckEpubWriter() {
     return true;
 }
 
+// The findings of the correctness and security review (run C1), each as the input that showed it.
+bool CheckEpubReview() {
+    std::vector<EpubEntry> entries;
+    // Brackets after a URL's authority are percent-encoded (an IPv6 host keeps its own); a target
+    // whose port or host no URL parser takes stays text.
+    if (!Entries("[r](https://x.org/app/[id]/p?f[n]=1) [six](http://[::1]:8080/a) [p](http://localhost:PORT/) "
+                 "[b](http://localhost:{port}/x)\n", entries).Ok() || !CheckEntries(entries, "URLs"))
+        return false;
+    const std::string& urls = *Find(entries, "OEBPS/c0001.xhtml");
+    if (urls.find("href=\"https://x.org/app/%5Bid%5D/p?f%5Bn%5D=1\"") == std::string::npos ||
+        urls.find("href=\"http://[::1]:8080/a\"") == std::string::npos || Occurrences(urls, "<a ") != 2)
+        return Fail("URLs: brackets encoded, unusable authorities left as text");
+    // Metadata that writes as nothing: a title falls back, empty creators and subjects go, a
+    // language tag that is none becomes "und".
+    if (!Entries("---\ntitle: \" \"\nauthor: \"\x05; B\"\nkeywords: \"\x06, k\"\nlang: x\n---\n\nText\n", entries).Ok() ||
+        !CheckEntries(entries, "metadata"))
+        return false;
+    const std::string& opf = *Find(entries, "OEBPS/content.opf");
+    if (opf.find("<dc:title>Untitled</dc:title>") == std::string::npos || Occurrences(opf, "<dc:creator>") != 1 ||
+        Occurrences(opf, "<dc:subject>") != 1 || opf.find("<dc:language>und</dc:language>") == std::string::npos)
+        return Fail("metadata that writes as nothing");
+    // A note reference in a callout's title is a note reference.
+    TinyPdf::PdfOptions obsidian;
+    obsidian.dialect = TinyPdf::MarkdownDialect::Obsidian;
+    if (!Entries("> [!note] Title [^1] end\n> body\n\n[^1]: n\n", entries, obsidian).Ok() ||
+        !CheckEntries(entries, "callout") ||
+        Find(entries, "OEBPS/c0001.xhtml")->find("<p class=\"alert-title\">Title <sup><a epub:type=\"noteref\"") ==
+            std::string::npos ||
+        Find(entries, "OEBPS/c0001.xhtml")->find("href=\"c0001.xhtml#r1\"") == std::string::npos)
+        return Fail("a note reference in a callout's title");
+    // The same diagram twice is one file.
+    if (!Entries("```mermaid\ngraph TD; A-->B\n```\n\n```mermaid\ngraph TD; A-->B\n```\n", entries).Ok() ||
+        !CheckEntries(entries, "diagrams") || Find(entries, "OEBPS/img/d1.svg") != nullptr ||
+        Occurrences(*Find(entries, "OEBPS/c0001.xhtml"), "src=\"img/d0.svg\"") != 2)
+        return Fail("one diagram file a source");
+    // 66,000 times the same diagram: one file, not past the ZIP's 65,000 entries.
+    std::string diagrams;
+    for (int k = 0; k < 66000; k++) diagrams += "```mermaid\ngraph TD; A-->B\n```\n\n";
+    if (!Entries(diagrams, entries).Ok() || entries.size() != 8) return Fail("66,000 diagrams of one source");
+    // A build holds 50,000 media files at most.
+    const TinyPdf::PdfOptions defaults;
+    const TinyPdf::Internal::Epub::Colors colors = TinyPdf::Internal::Epub::MakeColors(defaults);
+    TinyPdf::Internal::Epub::Builder builder(defaults, colors);
+    for (size_t k = 0; k < TinyPdf::Internal::Epub::kMaxMediaFiles; k++)
+        if (!builder.AddMedia({ "img/x" + std::to_string(k), "x", "image/png", true })) return Fail("media files refused early");
+    if (builder.AddMedia({ "img/last", "x", "image/png", true }) || builder.media.size() != 50000 ||
+        builder.writtenBytes != 50000)
+        return Fail("50,000 media files at most");
+    // A book: the same relative image in two folders is two images; --toc gives the table a page.
+    const fs::path folder = TempFolder();
+    const std::string red = DotPng(), blue = DotPng() + "blue";
+    fs::create_directories(folder / "a");
+    fs::create_directories(folder / "b");
+    RayoMd::File::WriteAll(RayoMd::File::PathFromUtf8((folder / "a" / "pic.png").string()), red);
+    RayoMd::File::WriteAll(RayoMd::File::PathFromUtf8((folder / "b" / "pic.png").string()), blue);
+    RayoMd::File::WriteAll(RayoMd::File::PathFromUtf8((folder / "b" / "only_b.png").string()), blue + "!");
+    TinyPdf::Book book;
+    book.directory = folder.string();
+    book.chapters.push_back({ "# One\n\n![red](pic.png)\n\n![not here](only_b.png)\n", (folder / "a" / "one.md").string(),
+                              "", 0, false });
+    book.chapters.push_back({ "# Two\n\n## Sub\n\n![blue](pic.png)\n\n![here](only_b.png)\n",
+                              (folder / "b" / "two.md").string(), "", 0, false });
+    TinyPdf::PdfOptions toc;
+    toc.toc = true;
+    const TinyPdf::BuildResult bookResult = TinyPdf::Internal::BuildBookEpubEntries(book, toc, entries);
+    std::error_code ignored;
+    fs::remove_all(folder, ignored);
+    if (!bookResult.Ok() || !CheckEntries(entries, "book of folders") || bookResult.failedImages != 1) return Fail("book");
+    const std::string* first = Find(entries, "OEBPS/img/i0.png");
+    const std::string* second = Find(entries, "OEBPS/img/i1.png");
+    const std::string* third = Find(entries, "OEBPS/img/i2.png");
+    if (first == nullptr || *first != red || second == nullptr || *second != blue || third == nullptr ||
+        Find(entries, "OEBPS/c0002.xhtml")->find("src=\"img/i1.png\"") == std::string::npos)
+        return Fail("a book's images resolve from each file's folder");
+    const std::string* contents = Find(entries, "OEBPS/contents.xhtml");
+    if (contents == nullptr || contents->find("href=\"c0002.xhtml#h") == std::string::npos ||
+        Find(entries, "OEBPS/content.opf")->find("<itemref idref=\"contents\"/>\n<itemref idref=\"c0001\"/>") ==
+            std::string::npos ||
+        Find(entries, "OEBPS/c0001.xhtml")->find("class=\"toc\"") != std::string::npos)
+        return Fail("a book's --toc on a page of its own");
+    return true;
+}
+
 bool CheckEpub() {
-    return CheckEpubWriter();
+    return CheckEpubWriter() && CheckEpubReview();
 }
 
 } // namespace epub_tests
