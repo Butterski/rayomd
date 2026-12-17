@@ -909,6 +909,18 @@ def verify_epub(binary: Path, root: Path) -> None:
         raise AssertionError(f"--format=epub with a .pdf output was not refused: {refused.stdout!r}")
     run(binary, "--export", str(note), str(folder / "named"), "--format=epub")
     check_epub(folder / "named.epub")
+    run(binary, "--stdin", str(folder / "stdin.epub"), stdin="# In\n\nText.\n")
+    check_epub(folder / "stdin.epub")
+    piped = subprocess.run([str(binary), "--stdin", "-", "--format=epub"], input=b"# In\n\nText.\n", capture_output=True,
+                           check=False, timeout=60)
+    (folder / "piped.epub").write_bytes(piped.stdout)
+    if piped.returncode != 0 or check_epub(folder / "piped.epub") != check_epub(folder / "stdin.epub"):
+        raise AssertionError(f"--stdin - --format=epub did not write the EPUB to standard output: {piped.stderr!r}")
+    book = folder / "book.epub"
+    run(binary, "--book", str(note), str(tester), str(book), "--no-image-cache")
+    chapters = [name for name in check_epub(book) if re.fullmatch(r"OEBPS/c\d{4}\.xhtml", name)]
+    if len(chapters) < 2:
+        raise AssertionError(f"--book with an .epub output: {chapters}")
 
     batch_in = folder / "in"
     batch_in.mkdir()

@@ -165,10 +165,10 @@ bool CheckXmlWellFormed() {
         // Namespaces declared where used, xml: always bound, SVG 1.1's DOCTYPE.
         "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"><use xlink:href=\"#r\"/></svg>",
         "<a xml:lang=\"pl\"><b xmlns=\"\"/></a>",
-        "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"no\"?><!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" "
-        "\"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\"><svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+        ("<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"no\"?><!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" "
+         "\"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\"><svg xmlns=\"http://www.w3.org/2000/svg\"/>"),
         "<p:a xmlns:p=\"u\"><p:b p:c=\"1\" c=\"2\"/></p:a>",
-        "<\xC5\xBC\xC3\xB3\xC5\x82w a\xC2\xB7" "b=\"1\"/>",
+        "<\xC5\xBC\xC3\xB3\xC5\x82w a\xC2\xB7\x62=\"1\"/>",
     };
     for (const char* xml : good)
         if (!XmlWellFormed(xml)) return Fail((std::string("well-formed XML refused: ") + xml).c_str());
@@ -217,7 +217,7 @@ bool CheckXmlWellFormed() {
         "<!DOCTYPE a SYSTEM \"a.dtd\"><a/>",
         "<!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.0//EN\" \"http://www.w3.org/TR/2001/REC-SVG-20010904/DTD/svg10.dtd\"><svg/>",
         // A no-break space is no name character.
-        "<a\xC2\xA0" "b/>",
+        "<a\xC2\xA0\x62/>",
     };
     for (const char* xml : bad)
         if (XmlWellFormed(xml)) return Fail((std::string("malformed XML accepted: ") + xml).c_str());
@@ -602,8 +602,292 @@ bool CheckEpubReview() {
     return true;
 }
 
+// Sets an environment variable, or clears it for "".
+void SetEnvironment(const char* name, const std::string& value) {
+#ifdef _WIN32
+    _putenv_s(name, value.c_str());
+#else
+    if (value.empty()) {
+        unsetenv(name);
+    } else {
+        setenv(name, value.c_str(), 1);
+    }
+#endif
+}
+
+// A file of `size` bytes that begins with `head`, a hole after it where the file system makes one.
+void WriteSized(const fs::path& path, const std::string& head, uintmax_t size) {
+    RayoMd::File::WriteAll(RayoMd::File::PathFromUtf8(path.string()), head);
+    fs::resize_file(path, size);
+}
+
+// Every colour written #rgb or #rrggbb in `text` is a grey.
+bool OnlyGreys(std::string_view text) {
+    const auto hex = [text](size_t at) { return at < text.size() && std::isxdigit(static_cast<unsigned char>(text[at])) != 0; };
+    for (size_t at = text.find('#'); at != std::string_view::npos; at = text.find('#', at + 1)) {
+        size_t digits = 0;
+        while (digits < 7 && hex(at + 1 + digits)) digits++;
+        const std::string_view c = text.substr(at + 1, digits);
+        if (digits == 3 && (c[0] != c[1] || c[1] != c[2])) return false;
+        if (digits == 6 && (c.substr(0, 2) != c.substr(2, 2) || c.substr(2, 2) != c.substr(4, 2))) return false;
+    }
+    return true;
+}
+
+const ZipEntry* FindZipped(const std::vector<ZipEntry>& zip, std::string_view name) {
+    for (const ZipEntry& entry : zip)
+        if (entry.name == name) return &entry;
+    return nullptr;
+}
+
+// The guarantees of docs/development/native_epub.md that the checks above leave out, an input each
+// (run C3). Not built here: an output past 1 GiB (OutputTooLarge), which takes more than 1 GiB of
+// memory, and diagram SVGs past 64 MiB, more than a second of layout (the formulas' rule, below).
+bool CheckEpubContract() {
+    std::vector<EpubEntry> entries;
+    TinyPdf::BuildResult result;
+    const TinyPdf::PdfOptions defaults;
+    // dcterms:modified: the front matter's date, else SOURCE_DATE_EPOCH, else 2000-01-01.
+    const char* const epochSet = std::getenv("SOURCE_DATE_EPOCH");
+    const std::string epochSaved = epochSet != nullptr ? epochSet : "";
+    const auto modified = [&entries](const std::string& markdown) {
+        if (!Entries(markdown, entries).Ok()) return std::string();
+        const std::string& opf = *Find(entries, "OEBPS/content.opf");
+        const size_t at = opf.find("\"dcterms:modified\">");
+        return at == std::string::npos ? std::string() : opf.substr(at + 19, 20);
+    };
+    SetEnvironment("SOURCE_DATE_EPOCH", "");
+    const std::string undated = modified("Text\n");
+    SetEnvironment("SOURCE_DATE_EPOCH", "86400");
+    const std::string epoch = modified("Text\n");
+    const std::string dated = modified("---\ndate: 2024-02-29\n---\nText\n");
+    SetEnvironment("SOURCE_DATE_EPOCH", epochSaved);
+    if (undated != "2000-01-01T00:00:00Z" || epoch != "1970-01-02T00:00:00Z" || dated != "2024-02-29T00:00:00Z")
+        return Fail("dcterms:modified from the date, SOURCE_DATE_EPOCH or 2000-01-01");
+
+    // Accessibility metadata: visual and alternativeText only with something to see.
+    if (!Entries("Text\n", entries).Ok()) return Fail("text only");
+    const std::string textOnly = *Find(entries, "OEBPS/content.opf");
+    if (!Entries("Text $x$\n", entries).Ok()) return Fail("a formula");
+    const std::string& visual = *Find(entries, "OEBPS/content.opf");
+    for (const char* meta : { "accessMode\">textual<", "accessModeSufficient\">textual<", "Feature\">structuralNavigation<",
+                              "Feature\">tableOfContents<", "Feature\">readingOrder<", "accessibilityHazard\">none<",
+                              "accessibilitySummary\">" }) {
+        if (textOnly.find(meta) == std::string::npos || visual.find(meta) == std::string::npos)
+            return Fail("accessibility metadata");
+    }
+    if (textOnly.find("accessMode\">visual<") != std::string::npos || textOnly.find("alternativeText") != std::string::npos ||
+        visual.find("accessMode\">visual<") == std::string::npos || visual.find("Feature\">alternativeText<") == std::string::npos)
+        return Fail("accessibility metadata: visual only with something to see");
+
+    // Blocks and inline markup.
+    if (!Entries("<p align=\"center\">Centred</p>\n\n3. three\n4. four\n\n- [ ] open\n- [x] done\n\n> quoted\n>\n> - in a list\n\n"
+                 "| L | C | R |\n|:--|:-:|--:|\n| a<sup>2</sup> | H<sub>2</sub>O | c |\n\n---\n\n<a id=\"here\"></a>\n\n"
+                 "**b** *i* ~~s~~ <u>u</u> <mark>m</mark> `c` line<br>break [to here](#here) [away](other.md).\n\n"
+                 "```python\ndef f(): pass\n```\n",
+                 entries).Ok() ||
+        !CheckEntries(entries, "blocks"))
+        return Fail("blocks");
+    const std::string& blocks = *Find(entries, "OEBPS/c0001.xhtml");
+    for (const char* markup :
+         { "<p class=\"c\">Centred</p>", "<ol start=\"3\">\n<li>three</li>", "<ul class=\"task\">\n<li>\xE2\x98\x90 open</li>\n"
+           "<li>\xE2\x98\x91 done</li>", "<blockquote>\n<p>quoted</p>\n<ul>\n<li>in a list</li>\n</ul>\n</blockquote>",
+           "<thead><tr><th>L</th><th class=\"c\">C</th><th class=\"r\">R</th></tr></thead>",
+           "<td>a<sup>2</sup></td><td class=\"c\">H<sub>2</sub>O</td>", "<hr/>", "<span id=\"a0\"></span>",
+           "<strong>b</strong> <em>i</em> <del>s</del> <u>u</u> <mark>m</mark> <code>c</code> line<br/>break "
+           "<a href=\"c0001.xhtml#a0\">to here</a> away.", "<span class=\"t4\">def</span>" }) {
+        if (blocks.find(markup) == std::string::npos) return Fail((std::string("block markup: ") + markup).c_str());
+    }
+    TinyPdf::PdfOptions plainCode;
+    plainCode.highlightCode = false;
+    if (!Entries("```python\ndef f(): pass\n```\n", entries, plainCode).Ok() ||
+        Find(entries, "OEBPS/c0001.xhtml")->find("<pre class=\"code\"><code>def f(): pass</code></pre>") == std::string::npos)
+        return Fail("--no-highlight: plain code");
+
+    // The navigation lists headings to --toc-depth; [TOC] places the table in the text, --toc
+    // after a title heading; --number-headings numbers headings, navigation and table alike.
+    TinyPdf::PdfOptions nav;
+    nav.tocDepth = 2;
+    nav.numberHeadings = 3;
+    if (!Entries("# A\n\n[TOC]\n\n## B\n\n### C\n\n# E\n", entries, nav).Ok() || !CheckEntries(entries, "navigation"))
+        return Fail("navigation");
+    const std::string& navDoc = *Find(entries, "OEBPS/nav.xhtml");
+    const std::string& ncx = *Find(entries, "OEBPS/toc.ncx");
+    const std::string& numbered = *Find(entries, "OEBPS/c0001.xhtml");
+    if (navDoc.find("<li><a href=\"c0001.xhtml#h1\">1.1 B</a></li>") == std::string::npos ||
+        navDoc.find("<li><a href=\"c0001.xhtml#h3\">2 E</a></li>") == std::string::npos || navDoc.find("C<") != std::string::npos ||
+        ncx.find("<text>1.1 B</text></navLabel><content src=\"c0001.xhtml#h1\"/>") == std::string::npos ||
+        ncx.find("1.1.1") != std::string::npos ||
+        numbered.find("<section class=\"toc\" role=\"doc-toc\"><h2>Contents</h2>\n<ol>\n<li><a href=\"c0001.xhtml#h0\">1 A</a>") ==
+            std::string::npos ||
+        numbered.find("<h3 id=\"h2\"><span class=\"num\">1.1.1</span> C</h3>") == std::string::npos)
+        return Fail("navigation to --toc-depth, [TOC] and --number-headings");
+    TinyPdf::PdfOptions toc;
+    toc.toc = true;
+    if (!Entries("# A\n\nText\n\n## B\n", entries, toc).Ok() ||
+        Find(entries, "OEBPS/c0001.xhtml")->find("<h1 id=\"h0\">A</h1>\n<section class=\"toc\"") == std::string::npos)
+        return Fail("--toc after the title heading");
+    // A book's part is a navigation entry without a chapter.
+    TinyPdf::Book parts;
+    parts.chapters.push_back({ "", "", "Part One", 0, true });
+    parts.chapters.push_back({ "# In the part\n", "p.md", "", 1, false });
+    result = TinyPdf::Internal::BuildBookEpubEntries(parts, defaults, entries);
+    if (!result.Ok() || result.pages != 1 || !CheckEntries(entries, "parts") ||
+        Find(entries, "OEBPS/nav.xhtml")->find("<li><span>Part One</span>\n<ol>\n<li><a href=\"c0001.xhtml#h0\">In the part</a>") ==
+            std::string::npos)
+        return Fail("a book's part in the navigation");
+
+    // Options of the PDF alone change nothing; footnotes at the foot of the page are notes as ever.
+    const std::string sample = "# T\n\nText[^1] $x$.\n\n```mermaid\ngraph TD; A-->B\n```\n\n[^1]: Note.\n";
+    std::vector<EpubEntry> pdfOnly;
+    TinyPdf::PdfOptions pdf;
+    pdf.style = TinyPdf::PdfStyle::Tech;
+    pdf.margin = TinyPdf::PdfMargin::Wide();
+    pdf.pageSize = TinyPdf::PdfPageSize::Letter();
+    pdf.pageNumbers = pdf.compress = pdf.fastImages = pdf.pdfa = pdf.pdfua = pdf.embedSource = true;
+    pdf.footnotes = TinyPdf::FootnotePlacement::Page;
+    pdf.theme.headerLeft = pdf.theme.footerRight = "{page}";
+    if (!Entries(sample, entries).Ok() || !Entries(sample, pdfOnly, pdf).Ok() || entries.size() != pdfOnly.size())
+        return Fail("options of the PDF alone");
+    for (size_t k = 0; k < entries.size(); k++) {
+        if (entries[k].name != pdfOnly[k].name || entries[k].data != pdfOnly[k].data)
+            return Fail(("options of the PDF alone changed " + entries[k].name).c_str());
+    }
+
+    // Obsidian's syntax, as for the PDF, and an embedded note.
+    const fs::path folder = TempFolder();
+    const fs::path doc = folder / "doc";
+    fs::create_directories(doc);
+    RayoMd::File::WriteAll(RayoMd::File::PathFromUtf8((doc / "other.md").string()), "Embedded text.\n");
+    TinyPdf::PdfOptions obsidian;
+    obsidian.dialect = TinyPdf::MarkdownDialect::Obsidian;
+    obsidian.hideTags = true;
+    obsidian.sourcePath = (doc / "note.md").string();
+    result = Entries("# Head\n\n==m== %%gone%% [[#Head]] #tag\n\n![[other]]\n", entries, obsidian);
+    const std::string vault = result.Ok() ? *Find(entries, "OEBPS/c0001.xhtml") : std::string();
+    const bool obsidianOk = result.Ok() && CheckEntries(entries, "obsidian") && vault.find("<mark>m</mark>") != std::string::npos &&
+        vault.find("gone") == std::string::npos && vault.find("#tag") == std::string::npos &&
+        vault.find("href=\"c0001.xhtml#h0\"") != std::string::npos && vault.find("<p>Embedded text.</p>") != std::string::npos;
+
+    // Images: stored as they are, of the type their bytes tell; an SVG only if it is XML an EPUB
+    // may hold; none from outside the document's folder or past 32 MiB; no URL without
+    // --allow-url-images. Text entries are deflated.
+    const std::string png = DotPng();
+    const std::string jpeg("\xFF\xD8\xFF\xE0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00\xFF\xD9", 22);
+    const std::string svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"4\"><rect width=\"4\" height=\"4\"/></svg>";
+    RayoMd::File::WriteAll(RayoMd::File::PathFromUtf8((doc / "dot.png").string()), png);
+    RayoMd::File::WriteAll(RayoMd::File::PathFromUtf8((doc / "photo.png").string()), jpeg);
+    RayoMd::File::WriteAll(RayoMd::File::PathFromUtf8((doc / "good.svg").string()), svg);
+    RayoMd::File::WriteAll(RayoMd::File::PathFromUtf8((doc / "bad.svg").string()),
+                           "<svg xmlns=\"http://www.w3.org/2000/svg\"><x:rect/></svg>");
+    RayoMd::File::WriteAll(RayoMd::File::PathFromUtf8((folder / "outside.png").string()), png);
+    const std::string pngHead = png.substr(0, 8);
+    WriteSized(doc / "big.png", pngHead, TinyPdf::Internal::kMaxImageBytes + 1);
+    TinyPdf::PdfOptions local;
+    local.sourcePath = (doc / "doc.md").string();
+    const std::string images = "![d](dot.png)\n\n![j](photo.png)\n\n![s](good.svg)\n\n![b](bad.svg)\n\n![o](../outside.png)\n\n"
+                               "![big](big.png)\n\n![u](https://example.com/u.png)\n";
+    result = Entries(images, entries, local);
+    std::string zip;
+    const TinyPdf::BuildResult zipped = TinyPdf::BuildEpub(images, local, zip);
+    std::vector<ZipEntry> zipEntries;
+    const bool imagesOk = result.Ok() && zipped.Ok() && CheckEntries(entries, "images") && result.failedImages == 4 &&
+        ReadZip(zip, zipEntries) && FindZipped(zipEntries, "OEBPS/img/i0.png") != nullptr &&
+        FindZipped(zipEntries, "OEBPS/img/i0.png")->method == 0 && FindZipped(zipEntries, "OEBPS/img/i0.png")->data == png &&
+        FindZipped(zipEntries, "OEBPS/img/i1.jpg") != nullptr && FindZipped(zipEntries, "OEBPS/img/i1.jpg")->method == 0 &&
+        FindZipped(zipEntries, "OEBPS/img/i1.jpg")->data == jpeg && FindZipped(zipEntries, "OEBPS/img/i2.svg") != nullptr &&
+        FindZipped(zipEntries, "OEBPS/img/i2.svg")->data == svg && FindZipped(zipEntries, "OEBPS/img/i3.png") == nullptr &&
+        FindZipped(zipEntries, "OEBPS/c0001.xhtml")->method == 8 && FindZipped(zipEntries, "OEBPS/style.css")->method == 8 &&
+        Find(entries, "OEBPS/content.opf")->find("href=\"img/i1.jpg\" media-type=\"image/jpeg\"") != std::string::npos &&
+        Find(entries, "OEBPS/c0001.xhtml")->find("<p>b</p>\n<p>o</p>\n<p>big</p>\n<p>u</p>") != std::string::npos;
+
+    // All images: 256 MiB at most.
+    std::string many;
+    for (int k = 0; k < 8; k++) {
+        WriteSized(doc / ("p" + std::to_string(k) + ".png"), pngHead, TinyPdf::Internal::kMaxImageBytes);
+        many += "![p](p" + std::to_string(k) + ".png)\n\n";
+    }
+    result = Entries(many + "![last](dot.png)\n", entries, local);
+    const bool allImagesOk = result.Ok() && result.failedImages == 1 && Find(entries, "OEBPS/img/i7.png") != nullptr &&
+        Find(entries, "OEBPS/img/i8.png") == nullptr && Find(entries, "OEBPS/c0001.xhtml")->find("<p>last</p>") != std::string::npos;
+    entries.clear();
+
+    // --embed-fonts: a theme's faces whole while they total 32 MiB at most; none without it.
+    WriteSized(folder / "regular.ttf", std::string("\0\1\0\0", 4), size_t(20) << 20);
+    WriteSized(folder / "bold.ttf", std::string("\0\1\0\0", 4), size_t(20) << 20);
+    WriteSized(folder / "italic.otf", "OTTO", 1024);
+    TinyPdf::PdfOptions fonts;
+    fonts.theme.fontPath = (folder / "regular.ttf").string();
+    fonts.theme.fontBoldPath = (folder / "bold.ttf").string();
+    fonts.theme.fontItalicPath = (folder / "italic.otf").string();
+    fonts.embedFonts = true;
+    result = Entries("Text\n", entries, fonts);
+    const std::string* fontCss = Find(entries, "OEBPS/style.css");
+    bool fontsOk = result.Ok() && CheckEntries(entries, "fonts") && Find(entries, "OEBPS/fonts/f0.ttf") != nullptr &&
+        Find(entries, "OEBPS/fonts/f0.ttf")->size() == (size_t(20) << 20) && Find(entries, "OEBPS/fonts/f1.otf") != nullptr &&
+        Find(entries, "OEBPS/fonts/f2.ttf") == nullptr && Occurrences(*fontCss, "@font-face") == 2 &&
+        fontCss->find("font-style: italic; src: url(\"fonts/f1.otf\")") != std::string::npos;
+    fonts.embedFonts = false;
+    result = Entries("Text\n", entries, fonts);
+    fontsOk = fontsOk && result.Ok() && Find(entries, "OEBPS/fonts/f0.ttf") == nullptr &&
+        Find(entries, "OEBPS/style.css")->find("@font-face") == std::string::npos;
+    std::error_code ignored;
+    fs::remove_all(folder, ignored);
+    if (!obsidianOk) return Fail("Obsidian's syntax and an embedded note");
+    if (!imagesOk) return Fail("images: types, SVG, containment, size, URLs; stored and deflated entries");
+    if (!allImagesOk) return Fail("256 MiB of images at most");
+    if (!fontsOk) return Fail("--embed-fonts");
+
+    // A theme's colours and cover; --black-text greys the style sheet and diagrams.
+    TinyPdf::PdfOptions themed;
+    themed.theme.cover = true;
+    themed.theme.linkColor = 0x123456;
+    if (!Entries("---\ntitle: Cover title\nauthor: Ann\n---\nText\n", entries, themed).Ok() || !CheckEntries(entries, "cover") ||
+        Find(entries, "OEBPS/cover.xhtml") == nullptr ||
+        Find(entries, "OEBPS/cover.xhtml")->find("<h1>Cover title</h1>\n<p>Ann</p>") == std::string::npos ||
+        Find(entries, "OEBPS/content.opf")->find("<spine toc=\"ncx\">\n<itemref idref=\"cover\"/>\n<itemref idref=\"c0001\"/>") ==
+            std::string::npos ||
+        Find(entries, "OEBPS/style.css")->find("#123456") == std::string::npos)
+        return Fail("a theme's colours and cover");
+    const std::string diagram = "```mermaid\ngraph TD; A-->B\nstyle A fill:#f00\n```\n";
+    if (!Entries(diagram, entries).Ok() || OnlyGreys(*Find(entries, "OEBPS/style.css")) ||
+        OnlyGreys(*Find(entries, "OEBPS/img/d0.svg")))
+        return Fail("colours without --black-text");
+    TinyPdf::PdfOptions black = themed;
+    black.blackText = true;
+    if (!Entries(diagram, entries, black).Ok() || !OnlyGreys(*Find(entries, "OEBPS/style.css")) ||
+        Find(entries, "OEBPS/img/d0.svg") == nullptr || !OnlyGreys(*Find(entries, "OEBPS/img/d0.svg")))
+        return Fail("--black-text: greys");
+
+    // Limits: 128 MiB of Markdown, 64 MiB of formula SVGs.
+    std::string bytes = "old";
+    if (TinyPdf::BuildEpub(std::string((size_t(128) << 20) + 1, 'a'), defaults, bytes).error !=
+            TinyPdf::BuildError::SourceTooLarge ||
+        !bytes.empty())
+        return Fail("128 MiB of Markdown at most");
+    TinyPdf::Book large;
+    large.chapters.push_back({ std::string(size_t(64) << 20, 'a'), "a.md", "", 0, false });
+    large.chapters.push_back({ std::string((size_t(64) << 20) + 1, 'b'), "b.md", "", 0, false });
+    if (TinyPdf::Internal::BuildBookEpubEntries(large, defaults, entries).error != TinyPdf::BuildError::SourceTooLarge)
+        return Fail("a book of 128 MiB of Markdown at most");
+    large.chapters.clear();
+    std::string formulas;
+    for (int k = 0; k < 30000; k++) formulas += "$x_{" + std::to_string(k) + "}$\n\n";
+    result = Entries(formulas, entries);
+    size_t mathFiles = 0, mathBytes = 0;
+    for (const EpubEntry& entry : entries) {
+        if (entry.name.compare(0, 11, "OEBPS/math/") != 0) continue;
+        mathFiles++;
+        mathBytes += entry.data.size();
+    }
+    if (!result.Ok() || mathFiles >= 30000 || mathBytes > (size_t(64) << 20) ||
+        Find(entries, "OEBPS/c0001.xhtml")->find("<code>$x_{29999}$</code>") == std::string::npos)
+        return Fail("64 MiB of formula SVGs, then the TeX source");
+    return true;
+}
+
 bool CheckEpub() {
-    return CheckEpubWriter() && CheckEpubReview();
+    return CheckEpubWriter() && CheckEpubReview() && CheckEpubContract();
 }
 
 } // namespace epub_tests

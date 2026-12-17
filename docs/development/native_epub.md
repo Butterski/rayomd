@@ -50,9 +50,10 @@ first heading, else the file name, else "Untitled": a title that writes as no te
 none), `author` (each a `dc:creator`), `subject`/`description` to `dc:description`, `keywords` to
 `dc:subject` (creators and subjects that write as no text are left out), `lang` to `dc:language`
 (`und` without one, or for one that is no BCP 47 tag; also `xml:lang` of every chapter). EPUB
-Accessibility 1.1: `schema:accessMode` textual (and visual with images or diagrams),
-`schema:accessibilityFeature` alternativeText, tableOfContents, `schema:accessibilityHazard`
-none, and a one-line `schema:accessibilitySummary`.
+Accessibility 1.1: `schema:accessMode` textual (and visual when an image, diagram or formula is
+shown), `schema:accessModeSufficient` textual, `schema:accessibilityFeature` structuralNavigation,
+tableOfContents, readingOrder (and alternativeText with the visual mode),
+`schema:accessibilityHazard` none, and a one-line `schema:accessibilitySummary`.
 
 ## Chapters
 
