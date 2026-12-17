@@ -122,6 +122,8 @@ enum class BuildError : uint8_t {
     PdfaFontUnavailable = 8,
     // PdfOptions::cancel was set: the build was abandoned, and no PDF made.
     Cancelled = 9,
+    // BuildEpub: the EPUB would pass 1 GiB.
+    OutputTooLarge = 10,
 };
 
 struct BuildResult {
@@ -238,6 +240,8 @@ struct PdfOptions {
     // Obsidian's dialect only: its #tags (outside code, formulas and comments) are left out, each
     // with a space next to it; a line of tags alone becomes a blank line.
     bool hideTags = false;
+    // EPUB: embed the theme's font files whole (fonts' licences often forbid it, hence off).
+    bool embedFonts = false;
 };
 
 // Legacy error reporting is retained for the bool-returning compatibility
@@ -334,6 +338,14 @@ struct Book {
 // lists them all. options.sourcePath and options.embedSource do not apply: a book is not
 // reversible.
 BuildResult BuildBookPdf(const Book& book, const PdfOptions& options, std::string& pdfBytes);
+
+// An EPUB 3.3 of `markdown` (docs/development/native_epub.md): the same parse, as reflowing XHTML
+// chapters split at page breaks, with navigation, images, diagrams and formulas as SVG. The
+// options of PDF pages (sizes, margins, page numbers, PDF/A, PDF/UA, compression) do not apply.
+// BuildResult::pages holds the chapters.
+BuildResult BuildEpub(const std::string& markdown, const PdfOptions& options, std::string& epubBytes);
+// A book's files as one EPUB, each beginning a chapter, as BuildBookPdf reads them.
+BuildResult BuildBookEpub(const Book& book, const PdfOptions& options, std::string& epubBytes);
 
 // Compatibility entry points for the pre-typed C++ API. They intentionally
 // keep their established success/error behavior while all in-tree callers use

@@ -1780,7 +1780,8 @@ bool SameOptions(const PdfOptions& a, const PdfOptions& b) {
         a.tocDepth == b.tocDepth && a.pageBreakBeforeLevel == b.pageBreakBeforeLevel &&
         a.numberHeadings == b.numberHeadings && a.dialect == b.dialect && SameTheme(a.theme, b.theme) &&
         a.footnotes == b.footnotes && a.vaultRoot == b.vaultRoot && a.embedsAsLinks == b.embedsAsLinks &&
-        a.backlinks == b.backlinks && a.blackText == b.blackText && a.hideTags == b.hideTags;
+        a.backlinks == b.backlinks && a.blackText == b.blackText && a.hideTags == b.hideTags &&
+        a.embedFonts == b.embedFonts;
 }
 
 // The session of the builds on this thread while one runs.

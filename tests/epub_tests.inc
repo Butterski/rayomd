@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Needs <cstdint>, <cstring>, <iostream>, <string>, <vector>, libdeflate.h,
-// src/common/crc32.h, src/core/zip_writer.h, src/core/xml_check.h; hardening_tests::Crc32.
-// EPUB output: the CRC-32, the ZIP writer, the XML well-formedness check.
+// Needs <atomic>, <filesystem>, <set>, <cstdint>, <cstring>, <iostream>, <string>, <vector>, libdeflate.h,
+// src/common/crc32.h, src/core/zip_writer.h, src/core/xml_check.h, src/core/epub.h, src/common/file_io.h;
+// <chrono>; hardening_tests::Crc32.
+// EPUB output: the CRC-32, the ZIP writer, the XML well-formedness check (core check 139), and
+// the writer's chapters, links, notes, media, metadata and limits (core check 140).
 // Included inside the anonymous namespace of tests/core_tests.cpp.
 
 namespace epub_tests {
@@ -201,6 +203,224 @@ bool CheckXmlWellFormed() {
 
 bool CheckEpubPieces() {
     return CheckCrc32() && CheckZipWriter() && CheckXmlWellFormed();
+}
+
+// ---- the writer ---------------------------------------------------------------------------------
+namespace fs = std::filesystem;
+using TinyPdf::Internal::EpubEntry;
+
+const std::string* Find(const std::vector<EpubEntry>& entries, std::string_view name) {
+    for (const EpubEntry& entry : entries)
+        if (entry.name == name) return &entry.data;
+    return nullptr;
+}
+
+size_t Occurrences(std::string_view text, std::string_view needle) {
+    size_t count = 0;
+    for (size_t at = text.find(needle); at != std::string_view::npos; at = text.find(needle, at + needle.size())) count++;
+    return count;
+}
+
+bool EndsWith(std::string_view text, std::string_view end) {
+    return text.size() >= end.size() && text.compare(text.size() - end.size(), end.size(), end) == 0;
+}
+
+// What every EPUB must be: mimetype first, every XML entry well formed, every manifest item
+// there, no target token left, ids unique in each chapter, and every link into the publication
+// at an id its chapter has.
+bool CheckEntries(const std::vector<EpubEntry>& entries, const char* what) {
+    const auto fail = [what](const std::string& why) { return Fail((std::string(what) + ": " + why).c_str()); };
+    if (entries.empty() || entries[0].name != "mimetype" || entries[0].data != "application/epub+zip" || entries[0].deflate)
+        return fail("mimetype is not first and stored");
+    for (const EpubEntry& entry : entries) {
+        const bool xml = EndsWith(entry.name, ".xhtml") || EndsWith(entry.name, ".opf") || EndsWith(entry.name, ".ncx") ||
+            EndsWith(entry.name, ".svg") || EndsWith(entry.name, ".xml");
+        if (xml && !XmlWellFormed(entry.data)) return fail("not well-formed: " + entry.name);
+        if (xml && entry.data.find('\x01') != std::string::npos) return fail("a target token left in " + entry.name);
+        if (!EndsWith(entry.name, ".xhtml")) continue;
+        std::set<std::string> ids;
+        for (size_t at = entry.data.find(" id=\""); at != std::string::npos; at = entry.data.find(" id=\"", at + 1)) {
+            const size_t end = entry.data.find('"', at + 5);
+            if (!ids.insert(entry.data.substr(at + 5, end - at - 5)).second) return fail("an id twice in " + entry.name);
+        }
+    }
+    const std::string* opf = Find(entries, "OEBPS/content.opf");
+    if (opf == nullptr) return fail("no package document");
+    for (size_t at = opf->find(" href=\""); at != std::string::npos; at = opf->find(" href=\"", at + 1)) {
+        const size_t end = opf->find('"', at + 7);
+        if (Find(entries, "OEBPS/" + opf->substr(at + 7, end - at - 7)) == nullptr) return fail("a manifest item is missing");
+    }
+    for (const EpubEntry& entry : entries) {
+        if (!EndsWith(entry.name, ".xhtml")) continue;
+        for (size_t at = entry.data.find("href=\"c"); at != std::string::npos; at = entry.data.find("href=\"c", at + 1)) {
+            const size_t end = entry.data.find('"', at + 6);
+            const std::string href = entry.data.substr(at + 6, end - at - 6);
+            const size_t hash = href.find('#');
+            const std::string* target = Find(entries, "OEBPS/" + href.substr(0, hash));
+            if (target == nullptr) return fail("a link to a missing chapter: " + href);
+            if (hash != std::string::npos && target->find(" id=\"" + href.substr(hash + 1) + "\"") == std::string::npos)
+                return fail("a link to a missing id: " + href);
+        }
+    }
+    return true;
+}
+
+TinyPdf::BuildResult Entries(const std::string& markdown, std::vector<EpubEntry>& entries,
+                             const TinyPdf::PdfOptions& options = TinyPdf::PdfOptions()) {
+    return TinyPdf::Internal::BuildEpubEntries(markdown, options, entries);
+}
+
+size_t Chapters(const std::vector<EpubEntry>& entries) {
+    size_t count = 0;
+    for (const EpubEntry& entry : entries) {
+        if (entry.name.compare(0, 7, "OEBPS/c") == 0 && EndsWith(entry.name, ".xhtml") && entry.name != "OEBPS/cover.xhtml")
+            count++;
+    }
+    return count;
+}
+
+bool CheckEpubWriter() {
+    std::vector<EpubEntry> entries;
+    // A link to a heading by GitHub's anchor goes to its generated id.
+    if (!Entries("# A\n\n[x](#a)\n", entries).Ok() || !CheckEntries(entries, "heading link")) return false;
+    if (Find(entries, "OEBPS/c0001.xhtml")->find("<h1 id=\"h0\">A</h1>") == std::string::npos ||
+        Find(entries, "OEBPS/c0001.xhtml")->find("href=\"c0001.xhtml#h0\"") == std::string::npos)
+        return Fail("a #slug link goes to the heading's id");
+    // A repeated heading's anchor is numbered as GitHub numbers it.
+    if (!Entries("## Same\n\n## Same\n\n[y](#same-1) [z](#nowhere)\n", entries).Ok() || !CheckEntries(entries, "repeats"))
+        return false;
+    const std::string& repeats = *Find(entries, "OEBPS/c0001.xhtml");
+    if (repeats.find("href=\"c0001.xhtml#h1\"") == std::string::npos || repeats.find("nowhere") != std::string::npos ||
+        repeats.find(">z<") != std::string::npos || repeats.find(" z") == std::string::npos)
+        return Fail("a repeated heading's anchor, and a link to nothing keeps its text");
+    // Page breaks make chapters; a break with nothing before it makes none; 10,000 at most.
+    TinyPdf::BuildResult result = Entries("\\pagebreak\n\nOne\n\n\\pagebreak\n\nTwo\n\n\\newpage\n", entries);
+    if (!result.Ok() || result.pages != 2 || Chapters(entries) != 2 || !CheckEntries(entries, "page breaks"))
+        return Fail("page breaks split chapters");
+    std::string many;
+    for (int k = 0; k <= 10001; k++) many += "x\n\n\\pagebreak\n\n";
+    result = Entries(many, entries);
+    if (!result.Ok() || result.pages != 10000 || Chapters(entries) != 10000 || Find(entries, "OEBPS/c10000.xhtml") == nullptr)
+        return Fail("10,000 chapters at most");
+    // A note goes at the end of the chapter of its first reference; a note's own reference with it.
+    result = Entries("Intro.\n\n\\pagebreak\n\nText[^a].\n\n[^a]: Note A[^b].\n[^b]: Note B.\n", entries);
+    if (!result.Ok() || !CheckEntries(entries, "notes")) return false;
+    const std::string& second = *Find(entries, "OEBPS/c0002.xhtml");
+    if (second.find("<aside epub:type=\"footnote\" role=\"doc-footnote\" id=\"n1\">") == std::string::npos ||
+        second.find("id=\"n2\"") == std::string::npos || second.find("epub:type=\"noteref\"") == std::string::npos ||
+        second.find("id=\"r1\"") == std::string::npos || second.find("href=\"c0002.xhtml#r1\"") == std::string::npos ||
+        Find(entries, "OEBPS/c0001.xhtml")->find("aside") != std::string::npos)
+        return Fail("notes at the end of the chapter of their first reference");
+    // Formulas: an SVG each, shared by the same TeX.
+    if (!Entries("$x^2$ and $x^2$ and $\\frac{a}{b}$\n\n$$\\sum_i i$$\n", entries).Ok() || !CheckEntries(entries, "math"))
+        return false;
+    const std::string& math = *Find(entries, "OEBPS/c0001.xhtml");
+    if (Find(entries, "OEBPS/math/m0.svg") == nullptr || Occurrences(math, "src=\"math/m0.svg\"") != 2 ||
+        Find(entries, "OEBPS/math/m2.svg") == nullptr || math.find("alt=\"x^2\"") == std::string::npos ||
+        math.find("<p class=\"math\"><img class=\"mi\"") == std::string::npos)
+        return Fail("formulas as shared SVG files");
+    // A formula with characters the formula fonts lack shows its source.
+    if (!Entries("$\\text{caf\xC3\xA9}$\n", entries).Ok() ||
+        Find(entries, "OEBPS/c0001.xhtml")->find("<code>$\\text{caf\xC3\xA9}$</code>") == std::string::npos)
+        return Fail("a formula the fonts cannot show is its source");
+    // Mermaid: a diagram file; --no-diagrams: code.
+    if (!Entries("```mermaid\ngraph TD; A-->B\n```\n", entries).Ok() || !CheckEntries(entries, "diagram") ||
+        Find(entries, "OEBPS/img/d0.svg") == nullptr ||
+        Find(entries, "OEBPS/c0001.xhtml")->find("<figure class=\"diagram\"><img src=\"img/d0.svg\"") == std::string::npos)
+        return Fail("a Mermaid diagram as an SVG file");
+    TinyPdf::PdfOptions plain;
+    plain.diagrams = false;
+    if (!Entries("```mermaid\ngraph TD; A-->B\n```\n", entries, plain).Ok() || Find(entries, "OEBPS/img/d0.svg") != nullptr ||
+        Find(entries, "OEBPS/c0001.xhtml")->find("<pre class=\"code\"><code>graph TD; A--&gt;B</code></pre>") == std::string::npos)
+        return Fail("--no-diagrams: the diagram's source as code");
+    // Highlighted code: one span a run of one colour; tabs stay.
+    if (!Entries("```python\ndef f():\n\treturn \"s\"\n```\n", entries).Ok() || !CheckEntries(entries, "code") ||
+        Find(entries, "OEBPS/c0001.xhtml")->find("<span class=\"t4\">def</span>") == std::string::npos ||
+        Find(entries, "OEBPS/c0001.xhtml")->find("\t<span class=\"t4\">return</span>") == std::string::npos)
+        return Fail("highlighted code");
+    // Local images are stored as they are; a missing one shows its alt text and counts.
+    const fs::path folder = fs::temp_directory_path() /
+        ("rayomd-epub-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(folder);
+    static const unsigned char kPng[] = { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00,
+        0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4,
+        0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82 };
+    const std::string png(reinterpret_cast<const char*>(kPng), sizeof(kPng));
+    RayoMd::File::WriteAll(RayoMd::File::PathFromUtf8((folder / "dot.png").string()), png);
+    TinyPdf::PdfOptions local;
+    local.sourcePath = (folder / "doc.md").string();
+    result = Entries("![A dot](dot.png)\n\n![again](dot.png)\n\n![gone](missing.png)\n", entries, local);
+    const std::string* stored = Find(entries, "OEBPS/img/i0.png");
+    const bool imagesOk = result.Ok() && CheckEntries(entries, "images") && stored != nullptr && *stored == png &&
+        Find(entries, "OEBPS/img/i1.png") == nullptr && result.failedImages == 1 &&
+        Find(entries, "OEBPS/c0001.xhtml")->find("<img src=\"img/i0.png\" alt=\"A dot\"/>") != std::string::npos &&
+        Find(entries, "OEBPS/c0001.xhtml")->find("<p>gone</p>") != std::string::npos;
+    // A book of three files: each begins a chapter, links between them resolve.
+    TinyPdf::Book book;
+    book.directory = folder.string();
+    book.chapters.push_back({ "# One\n\nSee [two](b.md#second) and [three](c.md).\n", (folder / "a.md").string(), "", 0, false });
+    book.chapters.push_back({ "# Two\n\n## Second\n\n[back](a.md)\n", (folder / "b.md").string(), "", 0, false });
+    book.chapters.push_back({ "# Three\n\n![dot](dot.png)\n", (folder / "c.md").string(), "", 0, false });
+    std::vector<EpubEntry> bookEntries;
+    const TinyPdf::BuildResult bookResult = TinyPdf::Internal::BuildBookEpubEntries(book, TinyPdf::PdfOptions(), bookEntries);
+    std::error_code ignored;
+    fs::remove_all(folder, ignored);
+    if (!imagesOk) return Fail("local images stored as they are, a missing one counted");
+    if (!bookResult.Ok() || bookResult.pages != 3 || !CheckEntries(bookEntries, "book") ||
+        Find(bookEntries, "OEBPS/c0001.xhtml")->find("href=\"c0002.xhtml#h2\"") == std::string::npos ||
+        Find(bookEntries, "OEBPS/c0001.xhtml")->find("href=\"c0003.xhtml\"") == std::string::npos ||
+        Find(bookEntries, "OEBPS/c0002.xhtml")->find("href=\"c0001.xhtml\"") == std::string::npos ||
+        Find(bookEntries, "OEBPS/img/i0.png") == nullptr)
+        return Fail("a book's files and the links between them");
+    // Text XML cannot hold: a byte that is no UTF-8 becomes U+FFFD, controls go.
+    if (!Entries("Bad \xC3 byte \x01\x02\x03\x07 here \xEF\xBF\xBE.\n", entries).Ok() || !CheckEntries(entries, "bytes") ||
+        Find(entries, "OEBPS/c0001.xhtml")->find("Bad \xEF\xBF\xBD byte  here .") == std::string::npos)
+        return Fail("bytes XML cannot hold");
+    // Cancelled: no entries.
+    std::atomic<bool> cancel{ true };
+    TinyPdf::PdfOptions cancelled;
+    cancelled.cancel = &cancel;
+    std::string bytes = "old";
+    if (TinyPdf::BuildEpub("# A\n", cancelled, bytes).error != TinyPdf::BuildError::Cancelled || !bytes.empty())
+        return Fail("a cancelled build gives no EPUB");
+    // The same input gives the same bytes; another text another identifier.
+    const std::string document = "---\ntitle: T\nauthor: A; B\nlang: pl\ndate: 2024-02-29\n---\n# H\n\nText $a$.\n";
+    std::string first, again, other;
+    if (!TinyPdf::BuildEpub(document, TinyPdf::PdfOptions(), first).Ok() ||
+        !TinyPdf::BuildEpub(document, TinyPdf::PdfOptions(), again).Ok() || first != again ||
+        !TinyPdf::BuildEpub(document + "More.\n", TinyPdf::PdfOptions(), other).Ok())
+        return Fail("BuildEpub");
+    std::vector<ZipEntry> zipped, otherZipped;
+    if (!ReadZip(first, zipped) || !ReadZip(other, otherZipped) || zipped[0].name != "mimetype" || zipped[0].method != 0)
+        return Fail("BuildEpub's ZIP");
+    const auto identifier = [](const std::vector<ZipEntry>& zip) {
+        for (const ZipEntry& entry : zip) {
+            if (entry.name != "OEBPS/content.opf") continue;
+            const size_t at = entry.data.find("urn:uuid:");
+            return entry.data.substr(at, 45);
+        }
+        return std::string();
+    };
+    const std::string id = identifier(zipped);
+    if (id.size() != 45 || id[23] != '5' || id == identifier(otherZipped)) return Fail("dc:identifier");
+    std::string opfText;
+    for (const ZipEntry& entry : zipped)
+        if (entry.name == "OEBPS/content.opf") opfText = entry.data;
+    if (opfText.find("<dc:creator>A</dc:creator>\n<dc:creator>B</dc:creator>") == std::string::npos ||
+        opfText.find("<dc:language>pl</dc:language>") == std::string::npos ||
+        opfText.find("<meta property=\"dcterms:modified\">2024-02-29T00:00:00Z</meta>") == std::string::npos ||
+        opfText.find("<dc:title>T</dc:title>") == std::string::npos)
+        return Fail("the package's metadata from the front matter");
+    // An empty document.
+    if (!Entries("", entries).Ok() || !CheckEntries(entries, "empty") ||
+        Find(entries, "OEBPS/c0001.xhtml")->find("<p>Empty document</p>") == std::string::npos)
+        return Fail("an empty document");
+    return true;
+}
+
+bool CheckEpub() {
+    return CheckEpubWriter();
 }
 
 } // namespace epub_tests

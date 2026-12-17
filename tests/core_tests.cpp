@@ -33,6 +33,7 @@
 #include "../src/core/word_bounds.h"
 #include "../src/core/xml_check.h"
 #include "../src/core/zip_writer.h"
+#include "../src/core/epub.h"
 #include "../src/common/crc32.h"
 
 #include <algorithm>
@@ -4444,6 +4445,7 @@ int main() {
     if (!session_tests::CheckBuildSession()) return 137;
     if (!hardening_tests::CheckEditedMedia()) return 138;
     if (!epub_tests::CheckEpubPieces()) return 139;
+    if (!epub_tests::CheckEpub()) return 140;
 #ifdef _WIN32
     if (!CheckDirectImageLinks()) return 123;
 #endif

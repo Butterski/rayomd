@@ -237,6 +237,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/page_numbers.cpp
         src/core/zip_writer.cpp
         src/core/xml_check.cpp
+        src/core/epub.cpp
+        src/core/epub_xhtml.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-Os>")
     # A formula is parsed and laid out a node at a time, and a document such as tester.md has
     # thousands: at -Os GCC copies and zeroes the layout's 64-byte boxes with `rep movs`/`rep stos`,
@@ -331,7 +333,9 @@ set(RAYOMD_CORE_SOURCES
     src/core/image_source.cpp
     src/common/crc32.cpp
     src/core/zip_writer.cpp
-    src/core/xml_check.cpp)
+    src/core/xml_check.cpp
+    src/core/epub.cpp
+    src/core/epub_xhtml.cpp)
 # BuildSession (incremental builds for an editor's preview): only the engine library and the core
 # tests have it, compiled with RAYOMD_BUILD_SESSION; the command lines make no session and carry
 # none of its code (MinGW's linker kept 24 KB of it in rayomd.exe when it was there unused).

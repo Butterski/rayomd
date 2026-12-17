@@ -86,11 +86,13 @@ with images or diagrams), `schema:accessibilityFeature` alternativeText, tableOf
 | footnotes | `<a epub:type="noteref">` and `<aside epub:type="footnote">` at the end of the chapter that holds the first reference, which readers show as pop-ups; a note first referred to from another note goes with that note; a note never referred to goes at the end of its file's last chapter; `--footnotes=page` gives the same |
 | inline | `<strong>`, `<em>`, `<del>`, `<code>`, `<u>`, `<mark>`, `<sup>`, `<sub>`, `<br/>` |
 
-Links: external targets are those the PDF links (every one has passed `Html::SafeUrl`). A
-`#fragment` resolves by the PDF's rules (headings, HTML ids, notes) to `cNNNN.xhtml#id`; one that
-resolves to nothing keeps its text without a link. A book's links between files resolve through
-`BookFileOfLink`. Obsidian's dialect, embeds, `--hide-tags` and `--backlinks` work as for the
-PDF: they act in or before the parse.
+Links: external targets are those the PDF links (every one has passed `Html::SafeUrl`) that name
+their scheme (`https:`, `mailto:`); a relative one that names no file of the book keeps its text
+without a link, as an EPUB holds no other files. A `#fragment` resolves by the PDF's rules
+(headings, HTML ids, notes) to `cNNNN.xhtml#id`; one that resolves to nothing keeps its text
+without a link. A book's links between files resolve through `BookFileOfLink`, to the file's top
+when the fragment names nothing there. Obsidian's dialect, embeds, `--hide-tags` and `--backlinks`
+work as for the PDF: they act in or before the parse.
 
 ## Math
 
@@ -98,7 +100,9 @@ A formula is laid out by `MathFormula::Layout` as in the PDF and written as an S
 glyphs from the embedded TeX Gyre Termes outlines (their Type 2 charstrings decoded to path
 commands), rules and the layout's shapes. It is shown by `<img class="mi" alt="TEX">` with its
 height and baseline shift in `em`, so it scales with the reader's text. The same TeX and display
-mode share one file (keyed by TeX, display mode, bold and colour). A formula past a math limit shows its TeX source as code, as in the PDF.
+mode share one file (keyed by TeX, display mode, bold and colour). A formula past a math limit,
+one with characters the formula fonts lack (`\text{zażółć}`), and those past the build's 64 MiB
+of formula SVGs show their TeX source as code.
 
 ## Images
 
