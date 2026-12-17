@@ -8,7 +8,7 @@
 # fuzz_internal.cpp compiles src/core/tiny_pdf.cpp inside itself, so the engine's other sources are
 # listed here without it.
 
-set(rayomd_fuzz_engine ${RAYOMD_CORE_SOURCES})
+set(rayomd_fuzz_engine ${RAYOMD_ENGINE_SOURCES})
 list(REMOVE_ITEM rayomd_fuzz_engine src/core/tiny_pdf.cpp)
 list(TRANSFORM rayomd_fuzz_engine PREPEND "${PROJECT_SOURCE_DIR}/")
 
@@ -24,6 +24,7 @@ target_include_directories(rayomd_fuzz_targets PUBLIC
 target_compile_definitions(rayomd_fuzz_targets PUBLIC
     RAYOMD_VERSION="${PROJECT_VERSION}" RAYOMD_FUZZ_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 target_link_libraries(rayomd_fuzz_targets PUBLIC Threads::Threads)
+rayomd_format_definitions(rayomd_fuzz_targets PUBLIC)
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
     # The replay runs small inputs: -O1 halves the time tiny_pdf.cpp takes to compile once more.
     target_compile_options(rayomd_fuzz_targets PRIVATE -O1)

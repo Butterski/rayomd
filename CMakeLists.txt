@@ -38,6 +38,26 @@ endif()
 # libFuzzer targets of the engine's untrusted-input entry points (tests/fuzz/), clang only. The
 # normal build never builds them; a test build runs their regression inputs without libFuzzer.
 option(RAYOMD_FUZZ "Build the libFuzzer targets of tests/fuzz (clang, ASan and UBSan)" OFF)
+# The output formats compiled in (docs/development/native_epub.md): pdf, epub or both. A format
+# left out leaves its sources out, as MinGW's linker keeps functions nothing calls.
+set(RAYOMD_FORMATS "pdf;epub" CACHE STRING "Output formats compiled in: pdf, epub")
+set(RAYOMD_FORMAT_PDF 0)
+set(RAYOMD_FORMAT_EPUB 0)
+foreach(format IN LISTS RAYOMD_FORMATS)
+    if(format STREQUAL "pdf")
+        set(RAYOMD_FORMAT_PDF 1)
+    elseif(format STREQUAL "epub")
+        set(RAYOMD_FORMAT_EPUB 1)
+    else()
+        message(FATAL_ERROR "RAYOMD_FORMATS: '${format}' is no format; use pdf, epub or both (\"pdf;epub\").")
+    endif()
+endforeach()
+if(NOT RAYOMD_FORMAT_PDF AND NOT RAYOMD_FORMAT_EPUB)
+    message(FATAL_ERROR "RAYOMD_FORMATS: no format; use pdf, epub or both (\"pdf;epub\").")
+endif()
+function(rayomd_format_definitions target scope)
+    target_compile_definitions(${target} ${scope} RAYOMD_FORMAT_PDF=${RAYOMD_FORMAT_PDF} RAYOMD_FORMAT_EPUB=${RAYOMD_FORMAT_EPUB})
+endfunction()
 
 function(rayomd_release_flags target)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -330,17 +350,51 @@ set(RAYOMD_CORE_SOURCES
     src/core/page_numbers.cpp
     src/core/front_matter.cpp
     src/core/anchors.cpp
-    src/core/image_source.cpp
+    src/core/image_source.cpp)
+# What only PDF output needs: left out of a build without it. A unit EPUB calls stays shared.
+set(RAYOMD_PDF_ONLY_SOURCES
+    src/core/tiny_pdf.cpp
+    src/core/theme.cpp
+    src/core/pdfa.cpp
+    src/core/png_filter.cpp
+    src/core/image_cache.cpp
+    src/core/image_encoder.cpp
+    src/core/inflate.cpp
+    src/core/svg.cpp
+    src/core/tagged.cpp
+    src/core/diagram_cache.cpp
+    src/core/long_page.cpp
+    src/core/page_notes.cpp
+    src/core/print_colors.cpp
+    src/core/word_bounds.cpp
+    src/core/page_numbers.cpp)
+# EPUB output, after the shared sources: the PDF build's link order stays as it was.
+set(RAYOMD_EPUB_SOURCES
     src/common/crc32.cpp
     src/core/zip_writer.cpp
     src/core/xml_check.cpp
     src/core/epub.cpp
     src/core/epub_xhtml.cpp)
+# The engine of this build's formats.
+if(RAYOMD_FORMAT_PDF)
+    set(RAYOMD_ENGINE_SOURCES ${RAYOMD_CORE_SOURCES})
+else()
+    set(RAYOMD_ENGINE_SOURCES ${RAYOMD_CORE_SOURCES})
+    list(REMOVE_ITEM RAYOMD_ENGINE_SOURCES ${RAYOMD_PDF_ONLY_SOURCES})
+endif()
+if(RAYOMD_FORMAT_EPUB)
+    list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_EPUB_SOURCES})
+endif()
 # BuildSession (incremental builds for an editor's preview): only the engine library and the core
 # tests have it, compiled with RAYOMD_BUILD_SESSION; the command lines make no session and carry
 # none of its code (MinGW's linker kept 24 KB of it in rayomd.exe when it was there unused).
 # session_parse.cpp compiles markdown_parser.cpp a second time with the session's parse hooks.
-set(RAYOMD_SESSION_SOURCES src/core/build_session.cpp src/core/session_parse.cpp)
+# A build without PDF output has no session.
+if(RAYOMD_FORMAT_PDF)
+    set(RAYOMD_SESSION_SOURCES src/core/build_session.cpp src/core/session_parse.cpp)
+else()
+    set(RAYOMD_SESSION_SOURCES)
+endif()
 
 if(NOT WIN32)
     if(RAYOMD_USE_CURL)
@@ -350,10 +404,13 @@ endif()
 
 # The exporter as a static library for other programs (rayomd-gui adds this directory with
 # add_subdirectory). Not built by default; rayomd's own executables compile the sources directly.
-add_library(rayomd_engine STATIC EXCLUDE_FROM_ALL ${RAYOMD_CORE_SOURCES} ${RAYOMD_SESSION_SOURCES})
+add_library(rayomd_engine STATIC EXCLUDE_FROM_ALL ${RAYOMD_ENGINE_SOURCES} ${RAYOMD_SESSION_SOURCES})
 add_library(rayomd::engine ALIAS rayomd_engine)
 target_include_directories(rayomd_engine PUBLIC include src)
-target_compile_definitions(rayomd_engine PRIVATE RAYOMD_BUILD_SESSION)
+if(RAYOMD_FORMAT_PDF)
+    target_compile_definitions(rayomd_engine PRIVATE RAYOMD_BUILD_SESSION)
+endif()
+rayomd_format_definitions(rayomd_engine PUBLIC)
 target_link_libraries(rayomd_engine PUBLIC Threads::Threads)
 if(WIN32)
     target_compile_definitions(rayomd_engine PUBLIC UNICODE _UNICODE)
@@ -380,7 +437,7 @@ rayomd_warnings(rayomd_engine)
 if(RAYOMD_BUILD_CLI)
     if(WIN32)
         enable_language(RC)
-        add_executable(rayomd ${RAYOMD_CORE_SOURCES} src/win32/main_windows_cli.cpp src/win32/rayomd.rc)
+        add_executable(rayomd ${RAYOMD_ENGINE_SOURCES} src/win32/main_windows_cli.cpp src/win32/rayomd.rc)
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             target_sources(rayomd PRIVATE
                 src/win32/delay_load.cpp
@@ -414,7 +471,7 @@ if(RAYOMD_BUILD_CLI)
         rayomd_warnings(rayomd)
         rayomd_experiments(rayomd)
     else()
-        add_executable(rayomd ${RAYOMD_CORE_SOURCES} src/cli/main_cli.cpp)
+        add_executable(rayomd ${RAYOMD_ENGINE_SOURCES} src/cli/main_cli.cpp)
         if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT APPLE)
             # Release builds, compiled without exceptions: libstdc++'s throws abort where they are
             # made (std_throws.cpp).
@@ -450,13 +507,15 @@ if(RAYOMD_BUILD_CLI)
         target_sources(rayomd PRIVATE src/cli/serve_request.cpp)
         target_compile_definitions(rayomd PRIVATE RAYOMD_SERVE_JSON=1)
     endif()
+    rayomd_format_definitions(rayomd PRIVATE)
 endif()
 
-if(RAYOMD_TOP_LEVEL)
+# The tests and the fuzz targets cover both formats: a build of one has neither.
+if(RAYOMD_TOP_LEVEL AND RAYOMD_FORMAT_PDF AND RAYOMD_FORMAT_EPUB)
     include(CTest)
     if(BUILD_TESTING)
         find_package(Python3 COMPONENTS Interpreter QUIET)
-        add_executable(rayomd-core-tests tests/core_tests.cpp ${RAYOMD_CORE_SOURCES} ${RAYOMD_SESSION_SOURCES})
+        add_executable(rayomd-core-tests tests/core_tests.cpp ${RAYOMD_ENGINE_SOURCES} ${RAYOMD_SESSION_SOURCES})
         target_include_directories(rayomd-core-tests PRIVATE include)
         target_compile_definitions(rayomd-core-tests PRIVATE RAYOMD_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
             RAYOMD_BUILD_SESSION)
@@ -468,6 +527,7 @@ if(RAYOMD_TOP_LEVEL)
         rayomd_release_flags(rayomd-core-tests)
         rayomd_warnings(rayomd-core-tests)
         rayomd_experiments(rayomd-core-tests)
+        rayomd_format_definitions(rayomd-core-tests PRIVATE)
         add_test(NAME rayomd-core COMMAND rayomd-core-tests)
         if(Python3_Interpreter_FOUND AND TARGET rayomd)
             add_test(
