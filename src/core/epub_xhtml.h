@@ -46,6 +46,12 @@ uint32_t Grey(uint32_t rgb);
 void AppendColor(std::string& out, uint32_t rgb);
 
 // ---- text -----------------------------------------------------------------------------------
+// `literal` appended with its length known when compiled: at -Os `out += "..."` calls strlen,
+// 3 % of a build of text.
+template <size_t N>
+inline void Lit(std::string& out, const char (&literal)[N]) {
+    out.append(literal, N - 1);
+}
 // `text` as XML character data, or in an attribute value with `attribute`: & < > (and ")
 // escaped, a byte that is not UTF-8 as U+FFFD, and what XML and HTML forbid or discourage left
 // out (C0 controls but tab, LF and CR, so the parser's \x01 to \x03 too; DEL, C1 controls,

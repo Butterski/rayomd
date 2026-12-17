@@ -4,9 +4,17 @@
 
 #include "../common/text_utils.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
+
+#if defined(__SSE2__) && (defined(__GNUC__) || defined(__clang__))
+#include <emmintrin.h>
+#define RAYOMD_XML_SSE2 1
+#else
+#define RAYOMD_XML_SSE2 0
+#endif
 
 namespace TinyPdf::Internal {
 namespace {
@@ -27,9 +35,47 @@ bool IsXmlChar(uint32_t c) {
         (c >= 0x10000 && c <= 0x10FFFF);
 }
 
+// The bytes from `at` on that are printable ASCII (0x20 to 0x7F), 16 a step: as many as the
+// steps found, so the byte loops below meet only the others and the last few.
+size_t PlainRun(std::string_view text, size_t at) {
+    const size_t from = at;
+#if RAYOMD_XML_SSE2
+    const __m128i space = _mm_set1_epi8(0x20);
+    for (; at + 16 <= text.size(); at += 16) {
+        const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(text.data() + at));
+        // Signed: bytes from 0x80 are below the space too.
+        const unsigned mask = static_cast<unsigned>(_mm_movemask_epi8(_mm_cmplt_epi8(v, space)));
+        if (mask != 0) return at - from + static_cast<size_t>(__builtin_ctz(mask));
+    }
+#endif
+    return at - from;
+}
+
+// The first of the bytes `a`, `b` and `c` at or after `from`, or npos.
+size_t FindAny(std::string_view text, size_t from, char a, char b, char c) {
+    size_t at = from;
+#if RAYOMD_XML_SSE2
+    const __m128i va = _mm_set1_epi8(a);
+    const __m128i vb = _mm_set1_epi8(b);
+    const __m128i vc = _mm_set1_epi8(c);
+    for (; at + 16 <= text.size(); at += 16) {
+        const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(text.data() + at));
+        const __m128i hit = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, va), _mm_cmpeq_epi8(v, vb)), _mm_cmpeq_epi8(v, vc));
+        const unsigned mask = static_cast<unsigned>(_mm_movemask_epi8(hit));
+        if (mask != 0) return at + static_cast<size_t>(__builtin_ctz(mask));
+    }
+#endif
+    for (; at < text.size(); at++) {
+        if (text[at] == a || text[at] == b || text[at] == c) return at;
+    }
+    return std::string_view::npos;
+}
+
 // Valid UTF-8 of characters XML allows.
 bool CharactersAllowed(std::string_view text) {
     for (size_t at = 0; at < text.size();) {
+        at += PlainRun(text, at);
+        if (at >= text.size()) break;
         const unsigned char b = static_cast<unsigned char>(text[at]);
         if (b < 0x80) {
             if (b < 0x20 && b != 0x9 && b != 0xA && b != 0xD) return false;
@@ -61,6 +107,19 @@ bool IsNameChar(uint32_t c) {
     return IsNameStart(c) || (c >= '0' && c <= '9') || c == '-' || c == '.' || c == 0xB7 || (c >= 0x300 && c <= 0x36F) ||
         (c >= 0x203F && c <= 0x2040);
 }
+
+// The ASCII part of NameStartChar (bit 1) and NameChar (bit 2): letters, '_' and ':' start a name,
+// and digits, '-' and '.' continue one.
+constexpr std::array<uint8_t, 128> MakeAsciiNames() {
+    std::array<uint8_t, 128> names{};
+    for (int c = 0; c < 128; c++) {
+        const bool start = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == ':';
+        const bool other = (c >= '0' && c <= '9') || c == '-' || c == '.';
+        names[c] = static_cast<uint8_t>((start ? 3 : 0) | (other ? 2 : 0));
+    }
+    return names;
+}
+constexpr std::array<uint8_t, 128> kAsciiNames = MakeAsciiNames();
 
 // The character at `at` of text CharactersAllowed took, and its length in bytes.
 uint32_t Decode(std::string_view text, size_t at, size_t& length) {
@@ -147,6 +206,12 @@ private:
     bool Name(std::string_view& name) {
         const size_t start = at;
         while (at < s.size()) {
+            const unsigned char b = static_cast<unsigned char>(s[at]);
+            if (b < 0x80) {
+                if ((kAsciiNames[b] & (at == start ? 1 : 2)) == 0) break;
+                at++;
+                continue;
+            }
             size_t length = 0;
             const uint32_t c = Decode(s, at, length);
             if (at == start ? !IsNameStart(c) : !IsNameChar(c)) break;
@@ -377,15 +442,13 @@ private:
                 if (at >= s.size() || (s[at] != '"' && s[at] != '\'')) return false;
                 const char quote = s[at++];
                 const size_t valueStart = at;
-                while (at < s.size() && s[at] != quote) {
-                    if (s[at] == '<') return false;
-                    if (s[at] == '&') {
-                        if (!Reference()) return false;
-                    } else {
-                        at++;
-                    }
+                for (;;) {
+                    const size_t stop = FindAny(s, at, quote, '<', '&');
+                    if (stop == std::string_view::npos || s[stop] == '<') return false;
+                    at = stop;
+                    if (s[at] == quote) break;
+                    if (!Reference()) return false;
                 }
-                if (at >= s.size()) return false;
                 names[attributes] = attribute;
                 values[attributes++] = s.substr(valueStart, at - valueStart);
                 at++;
@@ -403,7 +466,7 @@ private:
             if (depth == 0) return true;
             // Content up to the next start tag, or close tags down to the root's.
             for (;;) {
-                const size_t lt = s.find_first_of("<&]", at);
+                const size_t lt = FindAny(s, at, '<', '&', ']');
                 if (lt == std::string_view::npos) return false;
                 at = lt;
                 if (s[at] == ']') {

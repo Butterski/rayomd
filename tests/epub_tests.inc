@@ -238,6 +238,19 @@ bool CheckXmlWellFormed() {
     for (int k = 0; k < 64; k++) many += " a" + std::to_string(k) + "='1'";
     if (!XmlWellFormed(many + "/>")) return Fail("64 attributes refused");
     if (XmlWellFormed(many + " z='1'/>")) return Fail("65 attributes accepted");
+    // The 16-byte scans (PlainRun, FindAny) find what they look for at every place of a step: a
+    // control byte in text or an attribute, '<' in an attribute value, "]]>" in text, references,
+    // a quote of the other kind and names that turn non-ASCII, each after 0 to 47 plain bytes.
+    for (size_t pad = 0; pad < 48; pad++) {
+        const std::string fill(pad, 'x');
+        if (XmlWellFormed("<a>" + fill + "\x01</a>") || XmlWellFormed("<a b=\"" + fill + "\x01\"/>") ||
+            XmlWellFormed("<a b=\"" + fill + "<\"/>") || XmlWellFormed("<a>" + fill + "]]></a>") ||
+            XmlWellFormed("<a" + fill + "\xC2\xA0/>") || XmlWellFormed("<a>" + fill + "&nbsp;</a>") ||
+            !XmlWellFormed("<a b=\"" + fill + "&amp;\">" + fill + "&#233;" + fill + "</a>") ||
+            !XmlWellFormed("<a b='" + fill + "\"'>" + fill + "]]" + fill + "\x7F\xC5\xBC</a>") ||
+            !XmlWellFormed("<a" + fill + "\xC5\xBC c" + fill + "=\"1\"/>"))
+            return Fail(("the XML scans after " + std::to_string(pad) + " plain bytes").c_str());
+    }
     return true;
 }
 

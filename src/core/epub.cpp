@@ -299,11 +299,11 @@ void AppendXhtmlStart(std::string& out, const Package& package) {
     out += "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n"
            "<html xmlns=\"http://www.w3.org/1999/xhtml\" xmlns:epub=\"http://www.idpf.org/2007/ops\" xml:lang=\"";
     AppendXmlText(out, package.language, true);
-    out += "\" lang=\"";
+    Lit(out, "\" lang=\"");
     AppendXmlText(out, package.language, true);
-    out += "\">\n<head><meta charset=\"UTF-8\"/><title>";
+    Lit(out, "\">\n<head><meta charset=\"UTF-8\"/><title>");
     AppendXmlText(out, package.title);
-    out += "</title><link rel=\"stylesheet\" type=\"text/css\" href=\"style.css\"/></head>\n<body>\n";
+    Lit(out, "</title><link rel=\"stylesheet\" type=\"text/css\" href=\"style.css\"/></head>\n<body>\n");
 }
 
 constexpr char kXhtmlEnd[] = "</body>\n</html>\n";
@@ -318,8 +318,8 @@ std::string StyleSheet(const Colors& c, const std::string& fontFaces) {
     };
     // A word wider than the line is cut, as the PDF cuts it; in table cells anywhere, so a table
     // of many columns fits the screen instead of running off it.
-    css += "body { font-family: ";
-    if (!fontFaces.empty()) css += "\"RayoTheme\", ";
+    Lit(css, "body { font-family: ");
+    if (!fontFaces.empty()) Lit(css, "\"RayoTheme\", ");
     color("sans-serif; color: ", c.text, "; line-height: 1.35; overflow-wrap: break-word; }\n");
     color("h1, h2, h3, h4, h5, h6 { color: ", c.heading,
           "; font-weight: bold; line-height: 1.2; margin: 1em 0 0.45em; page-break-after: avoid; break-after: avoid; }\n");
@@ -340,32 +340,32 @@ std::string StyleSheet(const Colors& c, const std::string& fontFaces) {
     color("pre.math-source { background: ", c.mathTile, "; }\n");
     color("pre code { background: none; padding: 0; color: ", c.plainCode, "; }\n");
     for (int index = 1; index <= 9; index++) {
-        css += ".t";
+        Lit(css, ".t");
         css += static_cast<char>('0' + index);
         color(" { color: ", c.tokens[index], "; }\n");
     }
-    css += ".li, .ld { display: block; }";
+    Lit(css, ".li, .ld { display: block; }");
     color(" .li { background: ", c.inserted, "; }");
     color(" .ld { background: ", c.deleted, "; }\n");
     color("blockquote, .alert { margin: 0.5em 0; padding: 0.3em 0.8em; border-left: 0.26em solid ", c.quoteBar, "; ");
     color("background: ", c.quoteFill, "; ");
     color("color: ", c.quoteText, "; }\n");
-    css += ".alert-title { font-weight: bold; margin: 0 0 0.3em; }\n";
+    Lit(css, ".alert-title { font-weight: bold; margin: 0 0 0.3em; }\n");
     for (int index = 1; index <= 7; index++) {
         const char digit = static_cast<char>('0' + index);
-        css += ".a";
+        Lit(css, ".a");
         css += digit;
         color(" { border-left-color: ", c.alerts[index], "; }");
-        css += " .a";
+        Lit(css, " .a");
         css += digit;
         color(" .alert-title { color: ", c.alertTitles[index], "; }\n");
     }
-    css += "table { border-collapse: collapse; margin: 0.5em 0; font-size: 0.83em; }\n";
+    Lit(css, "table { border-collapse: collapse; margin: 0.5em 0; font-size: 0.83em; }\n");
     color("th, td { border: 0.04em solid ", c.border,
           "; padding: 0.25em 0.45em; vertical-align: top; overflow-wrap: anywhere; }\n");
     color("th { background: ", c.tableFill, "; font-weight: bold; }\n");
     color("hr { border: none; border-top: 0.07em solid ", c.rule, "; margin: 0.45em 0 1.1em; }\n");
-    css += "ul.task { list-style: none; padding-left: 1.2em; }\n";
+    Lit(css, "ul.task { list-style: none; padding-left: 1.2em; }\n");
     color("mark { background: ", c.mark, "; color: inherit; }\n");
     css += "img { max-width: 100%; }\n"
            ".img { text-align: center; margin: 0.9em 0; } .img.l { text-align: left; } .img.r { text-align: right; }\n"
@@ -422,13 +422,13 @@ std::string EmbedFonts(const PdfOptions& options, Builder& builder) {
         if (!builder.AddMedia({ name, std::move(bytes), type, true })) break;
         total += size;
         count++;
-        faces += "@font-face { font-family: \"RayoTheme\"; font-weight: ";
+        Lit(faces, "@font-face { font-family: \"RayoTheme\"; font-weight: ");
         faces += face.weight;
-        faces += "; font-style: ";
+        Lit(faces, "; font-style: ");
         faces += face.style;
-        faces += "; src: url(\"";
+        Lit(faces, "; src: url(\"");
         faces += name;
-        faces += "\"); }\n";
+        Lit(faces, "\"); }\n");
     }
     return faces;
 }
@@ -445,39 +445,39 @@ std::string CoverBody(const PdfOptions& options, const Package& package, Builder
 #endif
     if (local && RayoMd::File::ReadAll(RayoMd::File::PathFromUtf8(logo), kMaxImageBytes, bytes) &&
         builder.AddImage("logo:" + logo, std::move(bytes), name)) {
-        body += "<p><img src=\"";
+        Lit(body, "<p><img src=\"");
         body += name;
-        body += "\" alt=\"\"/></p>\n";
+        Lit(body, "\" alt=\"\"/></p>\n");
         builder.visual = true;
     }
-    body += "<h1>";
+    Lit(body, "<h1>");
     AppendXmlText(body, package.title);
-    body += "</h1>\n";
+    Lit(body, "</h1>\n");
     for (const std::string* line : { &package.front.subject, &package.front.author, &package.front.date }) {
         if (line->empty()) continue;
-        body += "<p>";
+        Lit(body, "<p>");
         AppendXmlText(body, *line);
-        body += "</p>\n";
+        Lit(body, "</p>\n");
     }
-    body += "</section>\n";
+    Lit(body, "</section>\n");
     return body;
 }
 
 std::string NavDocument(const Package& package, const Builder& builder) {
     std::string nav;
     AppendXhtmlStart(nav, package);
-    nav += "<nav epub:type=\"toc\" id=\"toc\" role=\"doc-toc\"><h1>Contents</h1>\n";
+    Lit(nav, "<nav epub:type=\"toc\" id=\"toc\" role=\"doc-toc\"><h1>Contents</h1>\n");
     std::string list;
     if (builder.AppendContentsList(list, package.nav, true) != 0) {
         builder.AppendResolved(nav, list);
     } else {
-        nav += "<ol>\n<li><a href=\"";
+        Lit(nav, "<ol>\n<li><a href=\"");
         AppendChapterName(nav, 0);
-        nav += "\">";
+        Lit(nav, "\">");
         AppendXmlText(nav, package.title);
-        nav += "</a></li>\n</ol>\n";
+        Lit(nav, "</a></li>\n</ol>\n");
     }
-    nav += "</nav>\n";
+    Lit(nav, "</nav>\n");
     nav += kXhtmlEnd;
     return nav;
 }
@@ -489,34 +489,34 @@ std::string NcxDocument(const Package& package, const Builder& builder) {
     std::string ncx = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
                       "<ncx xmlns=\"http://www.daisy.org/z3986/2005/ncx/\" version=\"2005-1\" xml:lang=\"";
     AppendXmlText(ncx, package.language, true);
-    ncx += "\">\n<head><meta name=\"dtb:uid\" content=\"";
+    Lit(ncx, "\">\n<head><meta name=\"dtb:uid\" content=\"");
     AppendXmlText(ncx, package.identifier, true);
-    ncx += "\"/><meta name=\"dtb:depth\" content=\"";
+    Lit(ncx, "\"/><meta name=\"dtb:depth\" content=\"");
     AppendUnsigned(ncx, static_cast<uint64_t>(depth));
     ncx += "\"/><meta name=\"dtb:totalPageCount\" content=\"0\"/><meta name=\"dtb:maxPageNumber\" content=\"0\"/></head>\n"
            "<docTitle><text>";
     AppendXmlText(ncx, package.title);
-    ncx += "</text></docTitle>\n<navMap>\n";
+    Lit(ncx, "</text></docTitle>\n<navMap>\n");
     const auto point = [&ncx](size_t order, const std::string& text) {
-        ncx += "<navPoint id=\"p";
+        Lit(ncx, "<navPoint id=\"p");
         AppendUnsigned(ncx, order);
-        ncx += "\" playOrder=\"";
+        Lit(ncx, "\" playOrder=\"");
         AppendUnsigned(ncx, order);
-        ncx += "\"><navLabel><text>";
+        Lit(ncx, "\"><navLabel><text>");
         const size_t before = ncx.size();
         AppendXmlText(ncx, text);
-        if (ncx.size() == before) ncx += "Untitled";
-        ncx += "</text></navLabel><content src=\"";
+        if (ncx.size() == before) Lit(ncx, "Untitled");
+        Lit(ncx, "</text></navLabel><content src=\"");
     };
     if (items.empty()) {
         point(1, package.title);
         AppendChapterName(ncx, 0);
-        ncx += "\"/></navPoint>\n";
+        Lit(ncx, "\"/></navPoint>\n");
     }
     int open = 0;
     for (size_t index = 0; index < items.size(); index++) {
         const Builder::NavItem& item = items[index];
-        for (; open >= item.level; open--) ncx += "</navPoint>\n";
+        for (; open >= item.level; open--) Lit(ncx, "</navPoint>\n");
         point(index + 1, *item.text);
         if (item.target != kNone) {
             builder.AppendTargetHref(ncx, item.target);
@@ -527,11 +527,11 @@ std::string NcxDocument(const Package& package, const Builder& builder) {
             if (next < items.size()) builder.AppendTargetHref(ncx, items[next].target, false);
             else AppendChapterName(ncx, 0);
         }
-        ncx += "\"/>\n";
+        Lit(ncx, "\"/>\n");
         open = item.level;
     }
-    for (; open > 0; open--) ncx += "</navPoint>\n";
-    ncx += "</navMap>\n</ncx>\n";
+    for (; open > 0; open--) Lit(ncx, "</navPoint>\n");
+    Lit(ncx, "</navMap>\n</ncx>\n");
     return ncx;
 }
 
@@ -539,37 +539,37 @@ std::string PackageDocument(const Package& package, const Builder& builder, bool
     std::string opf = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
                       "<package xmlns=\"http://www.idpf.org/2007/opf\" version=\"3.0\" unique-identifier=\"uid\" xml:lang=\"";
     AppendXmlText(opf, package.language, true);
-    opf += "\">\n<metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n<dc:identifier id=\"uid\">";
+    Lit(opf, "\">\n<metadata xmlns:dc=\"http://purl.org/dc/elements/1.1/\">\n<dc:identifier id=\"uid\">");
     opf += package.identifier;
-    opf += "</dc:identifier>\n<dc:title>";
+    Lit(opf, "</dc:identifier>\n<dc:title>");
     AppendXmlText(opf, package.title);
-    opf += "</dc:title>\n<dc:language>";
+    Lit(opf, "</dc:title>\n<dc:language>");
     AppendXmlText(opf, package.language);
-    opf += "</dc:language>\n";
+    Lit(opf, "</dc:language>\n");
     for (const std::string& author : Split(package.front.author, "; ")) {
-        opf += "<dc:creator>";
+        Lit(opf, "<dc:creator>");
         AppendXmlText(opf, author);
-        opf += "</dc:creator>\n";
+        Lit(opf, "</dc:creator>\n");
     }
     if (HasText(package.front.subject)) {
-        opf += "<dc:description>";
+        Lit(opf, "<dc:description>");
         AppendXmlText(opf, package.front.subject);
-        opf += "</dc:description>\n";
+        Lit(opf, "</dc:description>\n");
     }
     for (const std::string& keyword : Split(package.front.keywords, ", ")) {
-        opf += "<dc:subject>";
+        Lit(opf, "<dc:subject>");
         AppendXmlText(opf, keyword);
-        opf += "</dc:subject>\n";
+        Lit(opf, "</dc:subject>\n");
     }
-    opf += "<meta property=\"dcterms:modified\">";
+    Lit(opf, "<meta property=\"dcterms:modified\">");
     opf += package.modified;
-    opf += "</meta>\n<meta property=\"schema:accessMode\">textual</meta>\n";
-    if (builder.visual) opf += "<meta property=\"schema:accessMode\">visual</meta>\n";
+    Lit(opf, "</meta>\n<meta property=\"schema:accessMode\">textual</meta>\n");
+    if (builder.visual) Lit(opf, "<meta property=\"schema:accessMode\">visual</meta>\n");
     opf += "<meta property=\"schema:accessModeSufficient\">textual</meta>\n"
            "<meta property=\"schema:accessibilityFeature\">structuralNavigation</meta>\n"
            "<meta property=\"schema:accessibilityFeature\">tableOfContents</meta>\n"
            "<meta property=\"schema:accessibilityFeature\">readingOrder</meta>\n";
-    if (builder.visual) opf += "<meta property=\"schema:accessibilityFeature\">alternativeText</meta>\n";
+    if (builder.visual) Lit(opf, "<meta property=\"schema:accessibilityFeature\">alternativeText</meta>\n");
     opf += "<meta property=\"schema:accessibilityHazard\">none</meta>\n"
            "<meta property=\"schema:accessibilitySummary\">Converted from Markdown by RayoMD. Images, diagrams and "
            "formulas carry text alternatives.</meta>\n"
@@ -577,41 +577,41 @@ std::string PackageDocument(const Package& package, const Builder& builder, bool
            "<item id=\"nav\" href=\"nav.xhtml\" media-type=\"application/xhtml+xml\" properties=\"nav\"/>\n"
            "<item id=\"ncx\" href=\"toc.ncx\" media-type=\"application/x-dtbncx+xml\"/>\n"
            "<item id=\"css\" href=\"style.css\" media-type=\"text/css\"/>\n";
-    if (cover) opf += "<item id=\"cover\" href=\"cover.xhtml\" media-type=\"application/xhtml+xml\"/>\n";
-    if (titlePage) opf += "<item id=\"title\" href=\"title.xhtml\" media-type=\"application/xhtml+xml\"/>\n";
-    if (builder.contentsPage) opf += "<item id=\"contents\" href=\"contents.xhtml\" media-type=\"application/xhtml+xml\"/>\n";
+    if (cover) Lit(opf, "<item id=\"cover\" href=\"cover.xhtml\" media-type=\"application/xhtml+xml\"/>\n");
+    if (titlePage) Lit(opf, "<item id=\"title\" href=\"title.xhtml\" media-type=\"application/xhtml+xml\"/>\n");
+    if (builder.contentsPage) Lit(opf, "<item id=\"contents\" href=\"contents.xhtml\" media-type=\"application/xhtml+xml\"/>\n");
     std::string chapter;
     for (size_t index = 0; index < builder.chapters.size(); index++) {
         chapter.clear();
         AppendChapterName(chapter, index);
-        opf += "<item id=\"";
+        Lit(opf, "<item id=\"");
         opf.append(chapter, 0, chapter.size() - 6);   // "c0001", the name without ".xhtml"
-        opf += "\" href=\"";
+        Lit(opf, "\" href=\"");
         opf += chapter;
-        opf += "\" media-type=\"application/xhtml+xml\"/>\n";
+        Lit(opf, "\" media-type=\"application/xhtml+xml\"/>\n");
     }
     for (size_t index = 0; index < builder.media.size(); index++) {
         const MediaFile& file = builder.media[index];
-        opf += "<item id=\"r";
+        Lit(opf, "<item id=\"r");
         AppendUnsigned(opf, index);
-        opf += "\" href=\"";
+        Lit(opf, "\" href=\"");
         opf += file.name;
-        opf += "\" media-type=\"";
+        Lit(opf, "\" media-type=\"");
         opf += file.type;
-        opf += "\"/>\n";
+        Lit(opf, "\"/>\n");
     }
-    opf += "</manifest>\n<spine toc=\"ncx\">\n";
-    if (cover) opf += "<itemref idref=\"cover\"/>\n";
-    if (titlePage) opf += "<itemref idref=\"title\"/>\n";
-    if (builder.contentsPage) opf += "<itemref idref=\"contents\"/>\n";
+    Lit(opf, "</manifest>\n<spine toc=\"ncx\">\n");
+    if (cover) Lit(opf, "<itemref idref=\"cover\"/>\n");
+    if (titlePage) Lit(opf, "<itemref idref=\"title\"/>\n");
+    if (builder.contentsPage) Lit(opf, "<itemref idref=\"contents\"/>\n");
     for (size_t index = 0; index < builder.chapters.size(); index++) {
         chapter.clear();
         AppendChapterName(chapter, index);
-        opf += "<itemref idref=\"";
+        Lit(opf, "<itemref idref=\"");
         opf.append(chapter, 0, chapter.size() - 6);
-        opf += "\"/>\n";
+        Lit(opf, "\"/>\n");
     }
-    opf += "</spine>\n</package>\n";
+    Lit(opf, "</spine>\n</package>\n");
     return opf;
 }
 
@@ -647,14 +647,14 @@ BuildResult Assemble(const PdfOptions& options, Package& package, Builder& build
     if (titlePage) {
         std::string body = "<h1 class=\"title\">";
         AppendXmlText(body, package.bookTitle);
-        body += "</h1>\n";
+        Lit(body, "</h1>\n");
         page("OEBPS/title.xhtml", std::move(body));
     }
     if (builder.contentsPage) {
         // A book's --toc: its table of contents after the title page, as the PDF has it.
         std::string body = "<section class=\"toc\" role=\"doc-toc\"><h2>Contents</h2>\n";
         builder.AppendContentsList(body, *builder.contents, false);
-        body += "</section>\n";
+        Lit(body, "</section>\n");
         page("OEBPS/contents.xhtml", std::move(body));
     }
     for (size_t index = 0; index < builder.chapters.size(); index++) {
