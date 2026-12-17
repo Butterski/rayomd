@@ -96,15 +96,7 @@ constexpr size_t kMaxSourceBytes = size_t(128) << 20;
 constexpr size_t kMaxFontBytes = size_t(32) << 20;
 
 bool Cancelled(const PdfOptions& options) {
-    return options.cancel != nullptr && options.cancel->load(std::memory_order_relaxed);
-}
-
-void AppendUnsigned(std::string& out, uint64_t value, int width = 0) {
-    char buffer[24];
-    const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
-    const int length = static_cast<int>(result.ptr - buffer);
-    for (int pad = length; pad < width; pad++) out += '0';
-    out.append(buffer, static_cast<size_t>(length));
+    return CancelSet(options.cancel);
 }
 
 // ---- metadata -----------------------------------------------------------------------------------
@@ -230,18 +222,11 @@ std::string Modified(const DocumentMetadata& front) {
     return "2000-01-01T00:00:00Z";
 }
 
-// The text of the first heading at any depth, without footnote marks and formula delimiters.
+// The text of the first heading at any depth (HeadingText).
 bool FirstHeading(const std::vector<Block>& blocks, std::string& out) {
     for (const Block& block : blocks) {
         if (block.type == BlockType::Heading && !block.text.empty()) {
-            if (!block.hasMath) {
-                out = block.text;
-            } else {
-                out.clear();
-                ForEachMathTextSegment(block.text, [&](std::string_view segment, bool isMath) {
-                    if (!isMath || segment[0] != kNoteMark) out.append(segment.data(), segment.size());
-                });
-            }
+            out = HeadingText(block);
             if (!out.empty()) return true;
         }
         if (FirstHeading(block.children, out)) return true;
@@ -255,27 +240,6 @@ bool HasText(std::string_view text) {
     std::string written;
     AppendXmlText(written, text);
     return written.find_first_not_of(" \t\r\n") != std::string::npos;
-}
-
-// A language tag as BCP 47 builds one: a primary subtag of 2 to 8 letters (or "x" or "i" before
-// more), then subtags of 1 to 8 letters and digits. A front matter's `lang` that is none
-// becomes "und".
-bool IsLanguageTag(std::string_view tag) {
-    size_t start = 0;
-    for (size_t index = 0; start <= tag.size(); index++) {
-        size_t end = tag.find('-', start);
-        if (end == std::string_view::npos) end = tag.size();
-        const std::string_view subtag = tag.substr(start, end - start);
-        if (subtag.empty() || subtag.size() > 8) return false;
-        for (const char c : subtag) {
-            const bool letter = (c | 0x20) >= 'a' && (c | 0x20) <= 'z';
-            if (!letter && !(index > 0 && c >= '0' && c <= '9')) return false;
-        }
-        if (index == 0 && subtag.size() == 1 && ((subtag[0] | 0x20) != 'x' && (subtag[0] | 0x20) != 'i')) return false;
-        if (index == 0 && subtag.size() == 1 && end == tag.size()) return false;
-        start = end + 1;
-    }
-    return true;
 }
 
 // Splits `text` at `separator`, each piece trimmed, empty ones (HasText) left out.
@@ -382,7 +346,8 @@ std::string StyleSheet(const Colors& c, const std::string& fontFaces) {
     return css;
 }
 
-// --embed-fonts: the theme's font files whole, at most 32 MiB in all, as @font-face rules.
+// --embed-fonts: the theme's font files whole, at most 32 MiB in all, as @font-face rules; none
+// when the regular face cannot be embedded, as the family would then set all text in another.
 std::string EmbedFonts(const PdfOptions& options, Builder& builder) {
     std::string faces;
     if (!options.embedFonts || options.theme.fontPath.empty()) return faces;
@@ -399,22 +364,25 @@ std::string EmbedFonts(const PdfOptions& options, Builder& builder) {
     int count = 0;
     for (const Face& face : list) {
         if (face.path->empty()) continue;
-#ifdef _WIN32
-        if (!IsLocalThemeFile(*face.path)) continue;
-#endif
         std::string bytes;
-        if (!RayoMd::File::ReadAll(RayoMd::File::PathFromUtf8(*face.path), kMaxFontBytes - total, bytes) || bytes.size() < 4) {
-            continue;
+        const char* extension = nullptr;
+        const char* type = nullptr;
+        bool local = true;
+#ifdef _WIN32
+        local = IsLocalThemeFile(*face.path);
+#endif
+        if (local && RayoMd::File::ReadAll(RayoMd::File::PathFromUtf8(*face.path), kMaxFontBytes - total, bytes) &&
+            bytes.size() >= 4) {
+            if (std::memcmp(bytes.data(), "\0\1\0\0", 4) == 0 || std::memcmp(bytes.data(), "true", 4) == 0) {
+                extension = ".ttf";
+                type = "font/ttf";
+            } else if (std::memcmp(bytes.data(), "OTTO", 4) == 0) {
+                extension = ".otf";
+                type = "font/otf";
+            }
         }
-        const char* extension;
-        const char* type;
-        if (std::memcmp(bytes.data(), "\0\1\0\0", 4) == 0 || std::memcmp(bytes.data(), "true", 4) == 0) {
-            extension = ".ttf";
-            type = "font/ttf";
-        } else if (std::memcmp(bytes.data(), "OTTO", 4) == 0) {
-            extension = ".otf";
-            type = "font/otf";
-        } else {
+        if (type == nullptr) {
+            if (face.path == list[0].path) return faces;
             continue;
         }
         std::string name = "fonts/f" + std::to_string(count) + extension;
@@ -449,6 +417,8 @@ std::string CoverBody(const PdfOptions& options, const Package& package, Builder
         body += name;
         Lit(body, "\" alt=\"\"/></p>\n");
         builder.visual = true;
+    } else if (!logo.empty()) {
+        builder.failedImages++;   // as the PDF counts a logo it cannot show
     }
     Lit(body, "<h1>");
     AppendXmlText(body, package.title);
@@ -615,8 +585,9 @@ std::string PackageDocument(const Package& package, const Builder& builder, bool
     return opf;
 }
 
-// The entries of the EPUB once its chapters are written.
-BuildResult Assemble(const PdfOptions& options, Package& package, Builder& builder, std::vector<EpubEntry>& entries) {
+// The entries of the EPUB once its chapters are written in `colors`.
+BuildResult Assemble(const PdfOptions& options, const Colors& colors, Package& package, Builder& builder,
+    std::vector<EpubEntry>& entries) {
     if (builder.cancelled || Cancelled(options)) return { BuildError::Cancelled };
     if (builder.tooLarge) return { BuildError::OutputTooLarge };
     const bool cover = options.theme.cover;
@@ -624,7 +595,6 @@ BuildResult Assemble(const PdfOptions& options, Package& package, Builder& build
     if (cover) coverBody = CoverBody(options, package, builder);
     const bool titlePage = !cover && !package.bookTitle.empty();
     const std::string fontFaces = EmbedFonts(options, builder);
-    const Colors colors = MakeColors(options);
     entries.clear();
     entries.reserve(8 + builder.chapters.size() + builder.media.size());
     entries.push_back({ "mimetype", "application/epub+zip", false });
@@ -672,7 +642,7 @@ BuildResult Assemble(const PdfOptions& options, Package& package, Builder& build
 // The language and title of a package, its identifier and date.
 void Describe(Package& package, const std::string& identifierSource, const std::string& fallbackTitle) {
     package.identifier = Identifier(identifierSource);
-    package.language = IsLanguageTag(package.front.lang) ? package.front.lang : "und";
+    package.language = package.front.lang.empty() ? "und" : package.front.lang;   // well-formed (IsLanguageTag)
     package.title = HasText(package.front.title) ? package.front.title
                   : HasText(fallbackTitle)       ? fallbackTitle
                                                  : "Untitled";
@@ -720,7 +690,7 @@ BuildResult BuildEpubEntries(const std::string& markdown, const PdfOptions& opti
     std::string fallbackTitle;
     if (!FirstHeading(blocks, fallbackTitle)) fallbackTitle = std::string(RayoMd::File::StemOf(options.sourcePath));
     Describe(package, markdown, fallbackTitle);
-    return Assemble(options, package, builder, entries);
+    return Assemble(options, colors, package, builder, entries);
 }
 
 BuildResult BuildBookEpubEntries(const Book& book, const PdfOptions& options, std::vector<EpubEntry>& entries) {
@@ -784,12 +754,12 @@ BuildResult BuildBookEpubEntries(const Book& book, const PdfOptions& options, st
         file.path = chapter.path;
         file.bookIndex = index;
         file.sourceBytes = chapter.markdown.size();
-        builder.sourceOfBookFile[index] = builder.AddFile(std::move(file));
+        builder.sourceOfBookFile[index] = static_cast<uint32_t>(builder.AddFile(std::move(file)));
     }
     for (size_t index = 0; index < builder.files.size() && !builder.cancelled && !builder.tooLarge; index++) builder.Write(index);
     if (builder.files.empty()) {
         // A book of parts alone: one chapter that says so.
-        builder.chapters.push_back("<p>Empty document</p>\n");
+        builder.chapters.emplace_back(kEmptyDocument);
     }
     for (const BookChapter& chapter : book.chapters) {
         if (chapter.part) continue;
@@ -803,7 +773,7 @@ BuildResult BuildBookEpubEntries(const Book& book, const PdfOptions& options, st
     }
     package.bookTitle = book.title;
     Describe(package, identifierSource, fallbackTitle);
-    return Assemble(bookOptions, package, builder, entries);
+    return Assemble(bookOptions, colors, package, builder, entries);
 }
 
 namespace {

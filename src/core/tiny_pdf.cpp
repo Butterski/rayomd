@@ -3644,8 +3644,11 @@ private:
                     bytes.size() <= kMaxImageBytes;
             }
             if (!loaded || !Decode(key, stamp, bytes, sharedImage)) {
-                // A cancelled read or decode tells nothing, nor one the budget refused.
-                if (BuildCancelled() || budget.refused) return false;
+                // A cancelled read or decode tells nothing, nor one the budget refused. The fetch
+                // reads the caller's flag, which a page note's measuring replaces in BuildCancelled.
+                if (BuildCancelled() || (options.cancel != nullptr && options.cancel->load(std::memory_order_relaxed)) ||
+                    budget.refused)
+                    return false;
                 StoreFailure(key, stamp);
                 return FailSource(std::move(sourceKey));
             }

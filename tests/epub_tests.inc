@@ -168,6 +168,7 @@ bool CheckXmlWellFormed() {
         ("<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"no\"?><!DOCTYPE svg PUBLIC \"-//W3C//DTD SVG 1.1//EN\" "
          "\"http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd\"><svg xmlns=\"http://www.w3.org/2000/svg\"/>"),
         "<p:a xmlns:p=\"u\"><p:b p:c=\"1\" c=\"2\"/></p:a>",
+        "<!DOCTYPE s:svg><s:svg xmlns:s=\"http://www.w3.org/2000/svg\"/>",
         // Non-ASCII in text, attribute values and comments; names are ASCII.
         "<a-1._b c.d-2=\"\xC5\xBC\xC3\xB3\xC5\x82w\"><!-- \xF0\x9F\x98\x80 -->\xE4\xB8\xAD</a-1._b>",
     };
@@ -198,7 +199,8 @@ bool CheckXmlWellFormed() {
         "<a>&</a>",
         "<?xml version='1.0'?><?xml version='1.0'?><a/>",
         // Namespaces: a prefix no element in scope declares, one undeclared, colons out of place,
-        // one attribute twice by namespace and local name.
+        // parts that are no NCName, one attribute twice by namespace and local name (also through
+        // a reference or white space the parser normalizes), the reserved namespaces.
         "<svg xmlns=\"http://www.w3.org/2000/svg\"><use xlink:href=\"#r\"/></svg>",
         "<r><a xmlns:p=\"u\"/><p:b/></r>",
         "<r><a xmlns:p=\"u\"><b/></a><p:c/></r>",
@@ -209,6 +211,18 @@ bool CheckXmlWellFormed() {
         "<a xmlns:p=\"u\" xmlns:q=\"u\" p:x=\"1\" q:x=\"2\"/>",
         "<a xmlns:xmlns=\"u\"/>",
         "<a xmlns:xml=\"u\"/>",
+        "<svg xmlns:=\"http://www.w3.org/2000/svg\"/>",
+        "<a xmlns:a=\"u\" a:1=\"x\"/>",
+        "<a:1 xmlns:a=\"u\"/>",
+        "<a xmlns:1a=\"u\"/>",
+        "<a xmlns:-a=\"u\"/>",
+        "<a xmlns:p=\"u\" xmlns:q=\"&#117;\" p:x=\"1\" q:x=\"2\"/>",
+        "<a xmlns:p=\"u v\" xmlns:q=\"u\tv\" p:x=\"1\" q:x=\"2\"/>",
+        "<a xmlns:p=\"http://www.w3.org/XML/1998/namespac&#101;\"/>",
+        "<a xmlns=\"&#104;ttp://www.w3.org/2000/svg\"/>",
+        "<!DOCTYPE a:b:c><a/>",
+        "<!DOCTYPE :svg><svg/>",
+        "<!DOCTYPE svg:><svg/>",
         // The declaration: XML 1.0 in UTF-8 only; a DOCTYPE with a name, no other identifier.
         "<?xml foo?><a/>",
         "<?xml version=\"1.1\"?><a/>",
@@ -937,8 +951,124 @@ bool CheckEpubContract() {
     return true;
 }
 
+// The findings of the code review (run R1), each as the input that showed it.
+bool CheckEpubCodeReview() {
+    using parse_limits_tests::Bounded;
+    std::vector<EpubEntry> entries;
+    TinyPdf::BuildResult result;
+    const fs::path folder = TempFolder();
+    const auto write = [&](const char* name, const std::string& bytes) {
+        fs::create_directories((folder / name).parent_path());
+        RayoMd::File::WriteAll(RayoMd::File::PathFromUtf8((folder / name).string()), bytes);
+    };
+    write("dot.png", DotPng());
+    TinyPdf::PdfOptions local;
+    local.sourcePath = (folder / "doc.md").string();
+
+    // A file is read once a build however its path is spelled, and so is one that is no image:
+    // 300 spellings each of two 24 MiB files were 600 reads.
+    WriteSized(folder / "big.png", "\x89PNG\r\n\x1a\n", size_t(24) << 20);
+    WriteSized(folder / "big.txt", "text", size_t(24) << 20);
+    std::string spellings, dots;
+    for (int k = 0; k < 300; k++) {
+        dots += "./";
+        spellings += "![p](" + dots + "big.png)\n\n![t](" + dots + "big.txt)\n\n";
+    }
+    const bool readOnce = Bounded("300 spellings of two 24 MiB images", 2.0, 256, [&]() {
+        result = Entries(spellings, entries, local);
+        const std::string* chapter = Find(entries, "OEBPS/c0001.xhtml");
+        return result.Ok() && result.failedImages == 300 && chapter != nullptr &&
+            Occurrences(*chapter, "src=\"img/i0.png\"") == 300 && Find(entries, "OEBPS/img/i1.png") == nullptr;
+    });
+    entries.clear();
+
+    // A row of images shows those it can beside the alt text of one it cannot, and adds no file
+    // no chapter shows; with none to show, the PDF's fallback paragraph.
+    result = Entries("<p><img src=\"dot.png\" alt=\"one\"> <img src=\"gone.png\" alt=\"gone\"></p>\n\n"
+                     "<p><img src=\"no.png\" alt=\"a\"> <img src=\"none.png\" alt=\"b\"></p>\n",
+                     entries, local);
+    const bool rowsOk = result.Ok() && CheckEntries(entries, "rows") && result.failedImages == 3 &&
+        Find(entries, "OEBPS/c0001.xhtml")->find("<img src=\"img/i0.png\" alt=\"one\"/>gone</div>") != std::string::npos &&
+        Find(entries, "OEBPS/c0001.xhtml")->find("<p>a \xC2\xB7 b</p>") != std::string::npos;
+
+    // A book file without a path resolves its images from the book's folder, as the PDF does, not
+    // from the file before it.
+    write("a/pic.png", DotPng());
+    TinyPdf::Book book;
+    book.directory = folder.string();
+    book.chapters.push_back({ "# One\n\n![a](pic.png)\n", (folder / "a" / "one.md").string(), "", 0, false });
+    book.chapters.push_back({ "# Two\n\n![b](pic.png)\n", "", "", 0, false });
+    const TinyPdf::BuildResult epubBook = TinyPdf::Internal::BuildBookEpubEntries(book, TinyPdf::PdfOptions(), entries);
+    std::string pdf;
+    const TinyPdf::BuildResult pdfBook = TinyPdf::BuildBookPdf(book, TinyPdf::PdfOptions(), pdf);
+    const bool pathlessOk = epubBook.Ok() && pdfBook.Ok() && epubBook.failedImages == 1 && pdfBook.failedImages == 1;
+
+    // --embed-fonts without a regular face embeds none: the family would set all text bold.
+    WriteSized(folder / "bold.ttf", std::string("\0\1\0\0", 4), 1024);
+    TinyPdf::PdfOptions fonts;
+    fonts.theme.fontPath = (folder / "missing.ttf").string();
+    fonts.theme.fontBoldPath = (folder / "bold.ttf").string();
+    fonts.embedFonts = true;
+    result = Entries("Text\n", entries, fonts);
+    const bool fontsOk = result.Ok() && Find(entries, "OEBPS/fonts/f0.ttf") == nullptr &&
+        Find(entries, "OEBPS/style.css")->find("@font-face") == std::string::npos &&
+        Find(entries, "OEBPS/style.css")->find("RayoTheme") == std::string::npos;
+
+    // A theme's logo that cannot be read counts as a failed image, as in the PDF.
+    TinyPdf::PdfOptions logo;
+    logo.theme.cover = true;
+    logo.theme.logoPath = (folder / "missing-logo.png").string();
+    result = Entries("Text\n", entries, logo);
+    const bool logoOk = result.Ok() && result.failedImages == 1 && Find(entries, "OEBPS/cover.xhtml") != nullptr;
+    std::error_code ignored;
+    fs::remove_all(folder, ignored);
+    if (!readOnce) return Fail("an image file read once whatever its spelling");
+    if (!rowsOk) return Fail("a row of images that partly fails");
+    if (!pathlessOk) return Fail("a book file without a path");
+    if (!fontsOk) return Fail("--embed-fonts without a regular face");
+    if (!logoOk) return Fail("a theme logo that cannot be read");
+
+    // A link of 100,000 runs before a 1 MB target, and one to a 1 MB fragment no heading has,
+    // which is refused: the target's bytes are compared, and the link asked for, once a link.
+    std::string label;
+    for (int k = 0; k < 50000; k++) label += "*a* b ";
+    const std::string target(1 << 20, 'y');
+    if (!Bounded("links of 100,000 runs to 1 MB targets", 3.0, 512, [&]() {
+            if (!Entries("[" + label + "](http://x.org/" + target + ")\n\n[" + label + "](#" + target + ")\n", entries).Ok())
+                return false;
+            const std::string& links = *Find(entries, "OEBPS/c0001.xhtml");
+            return Occurrences(links, "<a ") == 1 && Occurrences(links, "<em>a</em>") == 100000;
+        }))
+        return false;
+
+    // A host with a colon or none, which URL parsers refuse, stays text.
+    if (!Entries("[p](http://localhost:PORT:8080/) [e](http://) [f](https:///p) [u](http://@/) [v](http://[]/) "
+                 "[ok](http://h:8080/) [urn](urn:x)\n", entries).Ok() ||
+        Occurrences(*Find(entries, "OEBPS/c0001.xhtml"), "<a ") != 2)
+        return Fail("hosts URL parsers refuse");
+
+    // A table of contents that writes nothing (a second one) starts no chapter after a page break.
+    if (!Entries("[TOC]\n\n# A\n\nText\n\n\\pagebreak\n\n[TOC]\n", entries).Ok() || !CheckEntries(entries, "contents") ||
+        Chapters(entries) != 1)
+        return Fail("a page break before a block that writes nothing");
+
+    // Language tags: RFC 5646's well-formed ones; others give the EPUB "und" and the PDF no /Lang.
+    for (const char* tag : { "en", "en-US", "zh-Hant-TW", "sr-Latn-RS", "es-419", "de-CH-1996", "zh-min-nan", "x-private",
+                             "en-x-a", "en-a-bbb-x-c", "i-klingon", "en-GB-oed", "abcd", "abcde-US" }) {
+        if (!TinyPdf::Internal::IsLanguageTag(tag)) return Fail((std::string("a well-formed language tag refused: ") + tag).c_str());
+    }
+    for (const char* tag : { "", "e", "i", "en-", "-en", "en--US", "en-a", "en-x", "en-a-b", "en-US-GB", "1en", "abcdefghi",
+                             "en-Latn-abc", "en-12", "i-xyz", "en_US" }) {
+        if (TinyPdf::Internal::IsLanguageTag(tag)) return Fail((std::string("a malformed language tag accepted: ") + tag).c_str());
+    }
+    if (!Entries("---\nlang: en-a\n---\nText\n", entries).Ok() ||
+        Find(entries, "OEBPS/content.opf")->find("<dc:language>und</dc:language>") == std::string::npos)
+        return Fail("a malformed language tag in the front matter");
+    return true;
+}
+
 bool CheckEpub() {
-    return CheckEpubWriter() && CheckEpubReview() && CheckEpubContract();
+    return CheckEpubWriter() && CheckEpubReview() && CheckEpubContract() && CheckEpubCodeReview();
 }
 
 } // namespace epub_tests

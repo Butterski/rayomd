@@ -962,7 +962,11 @@ SVG_BASES = [
 ]
 SVG_PIECES = ['<', '>', '&', '&amp;', '&nbsp;', '&#0;', '&#xD800;', '"', "'", '=', ':', ' q:a="1"', ' a="1"', ' a="2"',
               '<!-- -- -->', '<?pi x?>', ']]>', '<![CDATA[', '\x01', '\x7f', '\u00a0', '\u017c', '\u02b0', '\u2070', '\ufffe',
-              '<g/>', '</g>', ' ', '\n', '\U0001F600', 'xmlns=""', ' xmlns:xml="u"', '<x:y/>', '</svg>']
+              '<g/>', '</g>', ' ', '\n', '\U0001F600', 'xmlns=""', ' xmlns:xml="u"', '<x:y/>', '</svg>',
+              # Namespaces: the same one through a reference or a tab, the reserved one, a prefix
+              # or local part that is no NCName, a DOCTYPE name of two colons.
+              ' xmlns:p="u"', ' xmlns:p="&#117;"', ' xmlns:p="u\tv"', ' p:x="1"', ' xmlns:="u"', ' a:1="x"',
+              ' xmlns:1a="u"', ' xmlns:p="http://www.w3.org/XML/1998/namespac&#101;"', '<!DOCTYPE a:b:c>']
 
 
 def verify_xml_differential(binary: Path, root: Path, count: int = 2000) -> None:

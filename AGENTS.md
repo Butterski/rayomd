@@ -488,7 +488,8 @@ Important image/link details:
 
 - `src/core/front_matter.cpp`, `src/core/anchors.cpp` and `src/core/image_source.cpp`
   What every output format reads the same way, kept out of `tiny_pdf.cpp`: the front matter's
-  metadata (`FrontMatterMetadata`), GitHub's heading anchors (`HeadingSlug`, `PercentDecoded`),
+  metadata (`FrontMatterMetadata`; `IsLanguageTag`, RFC 5646's well-formed tags, for `/Lang` and
+  `dc:language`), GitHub's heading anchors (`HeadingSlug`, `PercentDecoded`),
   and where images come from (`LocalImagePolicy`, `ReadLocalImageFile`, `FetchUrlBytes`, which
   reads `PdfOptions::cancel` itself, and the Windows direct open). EPUB
   (`docs/development/native_epub.md`) uses them without the PDF engine. Built at `-Os`; on MinGW
@@ -1028,7 +1029,8 @@ Important image/link details:
   clang builds `rayomd-fuzz-<target>` (ASan, UBSan); `tests/fuzz/run.sh BUILD SECONDS` runs them on
   the corpus `seeds.py collect` makes (-timeout=10, -rss_limit_mb=2048). Every test build on Linux
   builds `rayomd-fuzz-replay`, the ctest entry that runs `tests/fuzz/regressions/<target>/` and
-  `tests/fuzz/seeds/<target>/` through the same targets without libFuzzer; a `.rep` regression
+  `tests/fuzz/seeds/<target>/` through the same targets without libFuzzer (`buildepub` also those
+  of `buildpdf`, whose input it takes); a `.rep` regression
   describes a large input in a few lines (`replay_main.cpp`). Add each input a fuzzer finds there,
   minimized, with the fix. The seeds are synthetic (`seeds.py generate`: no third-party font data).
 

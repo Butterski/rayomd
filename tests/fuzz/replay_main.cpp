@@ -214,20 +214,27 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "Usage: rayomd-fuzz-replay DIR... | --target NAME FILE... | --expand FILE.rep OUT\n");
         return 2;
     }
+    // buildepub takes BuildPdf's input: it replays buildpdf's folders as well as its own.
+    const auto folders = [](std::string_view target) -> std::vector<std::string_view> {
+        if (target == "buildepub") return { "buildepub", "buildpdf" };
+        return { target };
+    };
     size_t inputs = 0;
     for (int index = 1; index < argc; index++) {
         for (size_t t = 0; t < RayoMdFuzz::kTargetCount; t++) {
-            const fs::path folder = fs::path(argv[index]) / RayoMdFuzz::kTargets[t].name;
-            std::error_code error;
-            if (!fs::is_directory(folder, error)) continue;
-            std::vector<fs::path> files;
-            for (fs::directory_iterator it(folder, error), end; !error && it != end; it.increment(error)) {
-                if (it->is_regular_file() && it->path().filename().string()[0] != '.') files.push_back(it->path());
-            }
-            std::sort(files.begin(), files.end());
-            for (const fs::path& file : files) {
-                if (!Replay(RayoMdFuzz::kTargets[t].target, file)) return 1;
-                inputs++;
+            for (const std::string_view name : folders(RayoMdFuzz::kTargets[t].name)) {
+                const fs::path folder = fs::path(argv[index]) / std::string(name);
+                std::error_code error;
+                if (!fs::is_directory(folder, error)) continue;
+                std::vector<fs::path> files;
+                for (fs::directory_iterator it(folder, error), end; !error && it != end; it.increment(error)) {
+                    if (it->is_regular_file() && it->path().filename().string()[0] != '.') files.push_back(it->path());
+                }
+                std::sort(files.begin(), files.end());
+                for (const fs::path& file : files) {
+                    if (!Replay(RayoMdFuzz::kTargets[t].target, file)) return 1;
+                    inputs++;
+                }
             }
         }
     }

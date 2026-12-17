@@ -19,6 +19,7 @@
 #include "../src/core/pdfa.h"
 #include "../src/core/highlight.h"
 #include "../src/core/contents.h"
+#include "../src/core/front_matter.h"
 #include "../src/core/dialect.h"
 #include "../src/core/embeds.h"
 #include "../src/core/vault.h"
@@ -1001,6 +1002,13 @@ bool CheckDirectImageLinks() {
 // quadratic work (a quadratic input takes hours), so they grow with it. AddressSanitizer with
 // UBSan made bounded work 2 to 3.5 times slower on a busy machine.
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+#define RAYOMD_TEST_SANITIZER 1
+#elif defined(__has_feature)
+#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+#define RAYOMD_TEST_SANITIZER 1   // older clang defines no __SANITIZE_*__
+#endif
+#endif
+#ifdef RAYOMD_TEST_SANITIZER
 constexpr double kSanitizerSlowdown = 6.0;
 #else
 constexpr double kSanitizerSlowdown = 1.0;

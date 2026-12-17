@@ -70,8 +70,9 @@ double MillisecondsSince(std::chrono::steady_clock::time_point start) {
 // A build abandoned through PdfOptions::cancel: before it starts, it returns Cancelled with no
 // PDF (also a book, and GetLastError says so); while it runs, set from another thread, it returns
 // within a small part of the whole build's time from many blocks, a long table, a long code block,
-// a large PNG and a book of many files. A cancelled decode is not remembered as a failed image:
-// the same document built again afterwards shows it. A flag that stays false changes no byte.
+// a large PNG and a book of many files, as PDFs and the blocks, table, code and book as EPUBs. A
+// cancelled decode is not remembered as a failed image: the same document built again afterwards
+// shows it. A flag that stays false changes no byte.
 bool CheckCancel() {
     const fs::path root = fs::temp_directory_path() / "rayomd-test-cancel";
     fs::remove_all(root);
@@ -125,26 +126,38 @@ bool CheckCancel() {
         const char* name;
         std::string markdown;   // "{}" stands for the image's number
         const TinyPdf::Book* book;
+        bool epub;
     };
     const Case cases[] = {
-        { "blocks", blocks, nullptr },
-        { "table", table, nullptr },
-        { "code", code, nullptr },
-        { "image", "![big](big{}.png)\n", nullptr },
-        { "book", std::string(), &longBook },
+        { "blocks", blocks, nullptr, false },
+        { "table", table, nullptr, false },
+        { "code", code, nullptr, false },
+        { "image", "![big](big{}.png)\n", nullptr, false },
+        { "book", std::string(), &longBook, false },
+        { "EPUB blocks", blocks, nullptr, true },
+        { "EPUB table", table, nullptr, true },
+        { "EPUB code", code, nullptr, true },
+        { "EPUB book", std::string(), &longBook, true },
     };
     bool ok = true;
     for (const Case& item : cases) {
         // A copy of the PNG for each build: the process keeps decoded images by path.
         const auto build = [&](TinyPdf::PdfOptions& buildOptions, std::string& out, int copy) {
-            if (item.book != nullptr) return TinyPdf::BuildBookPdf(*item.book, buildOptions, out);
+            if (item.book != nullptr) {
+                return item.epub ? TinyPdf::BuildBookEpub(*item.book, buildOptions, out)
+                                 : TinyPdf::BuildBookPdf(*item.book, buildOptions, out);
+            }
             std::string markdown = item.markdown;
             const size_t at = markdown.find("{}");
             if (at != std::string::npos) {
                 fs::copy_file(root / "big.png", root / ("big" + std::to_string(copy) + ".png"), fs::copy_options::overwrite_existing);
                 markdown.replace(at, 2, std::to_string(copy));
             }
-            return TinyPdf::BuildPdf(markdown, buildOptions, out);
+            return item.epub ? TinyPdf::BuildEpub(markdown, buildOptions, out) : TinyPdf::BuildPdf(markdown, buildOptions, out);
+        };
+        const auto valid = [&](const std::string& out) {
+            if (!item.epub) return ValidPdf(out);
+            return out.size() > 22 && out.compare(0, 4, "PK\x03\x04") == 0 && out.compare(out.size() - 22, 4, "PK\x05\x06") == 0;
         };
         // The whole build first, then one cancelled a third of the way, past the parse, which does
         // not stop; then the cancelled document again, whose image must not be taken for a failed
@@ -174,7 +187,7 @@ bool CheckCancel() {
             const TinyPdf::BuildResult after = build(plain, again, 2);
             std::cout << "cancel " << item.name << ": returned " << latency << " ms after the flag, the whole build "
                       << fullMs << " ms" << std::endl;
-            if (!whole.Ok() || whole.failedImages != 0 || !ValidPdf(full) || !after.Ok() || after.failedImages != 0 ||
+            if (!whole.Ok() || whole.failedImages != 0 || !valid(full) || !after.Ok() || after.failedImages != 0 ||
                 (cancelled.error != TinyPdf::BuildError::Cancelled && !cancelled.Ok()) ||
                 (cancelled.error == TinyPdf::BuildError::Cancelled && !cancelledPdf.empty())) {
                 break;

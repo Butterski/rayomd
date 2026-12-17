@@ -1502,9 +1502,14 @@ void EmitShape(OpWriter& out, const MathItem& item, double ox, double oy, long l
 }
 
 // ---- SVG (EPUB) ---------------------------------------------------------------------------------
-void AppendSvgNumber(std::string& out, double value) {
-    char buffer[32];
-    out.append(buffer, static_cast<size_t>(RayoMd::Text::WriteFixed2(buffer, value) - buffer));
+// The glyph program of `code` in formula face `face` (0 to 4), null for none.
+const MathGlyphProgram* FindGlyphProgram(int face, unsigned code) {
+    if (face < 0 || face >= kMathFontCount || code > 255) return nullptr;
+    const int key = (face << 8) | static_cast<int>(code);
+    const MathGlyphProgram* program = std::lower_bound(std::begin(kMathGlyphPrograms), std::end(kMathGlyphPrograms),
+        key, [](const MathGlyphProgram& entry, int value) { return ((entry.face << 8) | entry.code) < value; });
+    if (program == std::end(kMathGlyphPrograms) || ((program->face << 8) | program->code) != key) return nullptr;
+    return program;
 }
 
 // "#rrggbb".
@@ -1530,9 +1535,9 @@ struct SvgShapeSink {
         void Point(double x, double y) {
             if (mirror) x = width - x;
             if (transpose) std::swap(x, y);
-            AppendSvgNumber(sink.d, ox + x);
+            RayoMd::Text::AppendFixed2(sink.d, ox + x);
             sink.d += ' ';
-            AppendSvgNumber(sink.d, oy + y);
+            RayoMd::Text::AppendFixed2(sink.d, oy + y);
         }
         void Move(double x, double y) {
             sink.d += 'M';
@@ -1576,7 +1581,7 @@ struct SvgShapeSink {
         svg += "\" fill=\"none\" stroke=\"";
         AppendSvgColor(svg, rgb);
         svg += "\" stroke-width=\"";
-        AppendSvgNumber(svg, std::max(0.01, width));
+        RayoMd::Text::AppendFixed2(svg, std::max(0.01, width));
         svg += round ? "\" stroke-linecap=\"round\"/>" : "\"/>";
         d.clear();
     }
@@ -1595,9 +1600,9 @@ bool AppendCharstringPath(std::string& d, const uint8_t* program, size_t length)
     bool complete = false;
     const auto point = [&](char command, double px, double py) {
         d += command;
-        AppendSvgNumber(d, px);
+        RayoMd::Text::AppendFixed2(d, px);
         d += ' ';
-        AppendSvgNumber(d, py);
+        RayoMd::Text::AppendFixed2(d, py);
     };
     const auto start = [&]() {
         if (!open) {
@@ -1618,13 +1623,13 @@ bool AppendCharstringPath(std::string& d, const uint8_t* program, size_t length)
         y = y2 + dy3;
         point('C', x1, y1);
         d += ' ';
-        AppendSvgNumber(d, x2);
+        RayoMd::Text::AppendFixed2(d, x2);
         d += ' ';
-        AppendSvgNumber(d, y2);
+        RayoMd::Text::AppendFixed2(d, y2);
         d += ' ';
-        AppendSvgNumber(d, x);
+        RayoMd::Text::AppendFixed2(d, x);
         d += ' ';
-        AppendSvgNumber(d, y);
+        RayoMd::Text::AppendFixed2(d, y);
     };
     const auto close = [&]() {
         if (open) d += 'Z';
@@ -2097,12 +2102,8 @@ void MathFormula::Emit(std::string& content, double x, double baseline, std::str
 
 bool MathGlyphSvgPath(int face, unsigned code, std::string& d, bool* complete) {
     d.clear();
-    const int key = (face << 8) | static_cast<int>(code);
-    const MathGlyphProgram* program = std::lower_bound(std::begin(kMathGlyphPrograms), std::end(kMathGlyphPrograms),
-        key, [](const MathGlyphProgram& entry, int value) { return ((entry.face << 8) | entry.code) < value; });
-    if (face < 0 || face >= kMathFontCount || code > 255 || program == std::end(kMathGlyphPrograms) ||
-        ((program->face << 8) | program->code) != key)
-        return false;
+    const MathGlyphProgram* program = FindGlyphProgram(face, code);
+    if (program == nullptr) return false;
     const bool read = AppendCharstringPath(d, kMathGlyphBytes + program->offset, program->length);
     if (complete) *complete = read;
     return true;
@@ -2115,26 +2116,24 @@ bool MathFormula::EmitSvg(std::string& svg, uint32_t rgb) const {
         if (item.kind == kItemFallbackText) return false;
     const double pad = SvgPad(), overhang = SvgOverhang();
     svg += "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"";
-    AppendSvgNumber(svg, -overhang);
+    RayoMd::Text::AppendFixed2(svg, -overhang);
     svg += ' ';
-    AppendSvgNumber(svg, -(ascent_ + pad));
+    RayoMd::Text::AppendFixed2(svg, -(ascent_ + pad));
     svg += ' ';
-    AppendSvgNumber(svg, width_ + 2.0 * overhang);
+    RayoMd::Text::AppendFixed2(svg, width_ + 2.0 * overhang);
     svg += ' ';
-    AppendSvgNumber(svg, ascent_ + descent_ + 2.0 * pad);
+    RayoMd::Text::AppendFixed2(svg, ascent_ + descent_ + 2.0 * pad);
     svg += "\"><g transform=\"matrix(";
-    AppendSvgNumber(svg, scale_);
+    RayoMd::Text::AppendFixed2(svg, scale_);
     svg += " 0 0 ";
-    AppendSvgNumber(svg, -scale_);
+    RayoMd::Text::AppendFixed2(svg, -scale_);
     svg += " 0 0)\" fill=\"";
     AppendSvgColor(svg, rgb);
     svg += "\" stroke-miterlimit=\"10\">";
     for (const MathItem& item : items_) {
         if (item.kind != kItemGlyph) continue;
-        const int key = ((item.font - 1) << 8) | item.code;
-        const MathGlyphProgram* program = std::lower_bound(std::begin(kMathGlyphPrograms), std::end(kMathGlyphPrograms),
-            key, [](const MathGlyphProgram& entry, int value) { return ((entry.face << 8) | entry.code) < value; });
-        if (program == std::end(kMathGlyphPrograms) || ((program->face << 8) | program->code) != key) continue;
+        const MathGlyphProgram* program = FindGlyphProgram(item.font - 1, item.code);
+        if (program == nullptr) continue;
         svg += "<path transform=\"matrix(";
         const unsigned transform = item.flags >> 5;
         const bool scaled = (item.flags & kItemSlant) || transform != 0;
@@ -2148,9 +2147,9 @@ bool MathFormula::EmitSvg(std::string& svg, uint32_t rgb) const {
             AppendGlyphScale(svg, item.a);
         }
         svg += ' ';
-        AppendSvgNumber(svg, item.x);
+        RayoMd::Text::AppendFixed2(svg, item.x);
         svg += ' ';
-        AppendSvgNumber(svg, item.y);
+        RayoMd::Text::AppendFixed2(svg, item.y);
         svg += ')';
         if (scaled) {
             svg += " scale(";
@@ -2175,15 +2174,15 @@ bool MathFormula::EmitSvg(std::string& svg, uint32_t rgb) const {
     for (const MathItem& item : items_) {
         if (item.kind == kItemRule) {
             svg += "<path d=\"M";
-            AppendSvgNumber(svg, item.x);
+            RayoMd::Text::AppendFixed2(svg, item.x);
             svg += ' ';
-            AppendSvgNumber(svg, item.y);
+            RayoMd::Text::AppendFixed2(svg, item.y);
             svg += 'h';
-            AppendSvgNumber(svg, item.a);
+            RayoMd::Text::AppendFixed2(svg, item.a);
             svg += 'v';
-            AppendSvgNumber(svg, item.b);
+            RayoMd::Text::AppendFixed2(svg, item.b);
             svg += 'h';
-            AppendSvgNumber(svg, -item.a);
+            RayoMd::Text::AppendFixed2(svg, -item.a);
             svg += "Z\"/>";
         } else if (item.kind == kItemShape) {
             EmitShapeTo(sink, item, 0.0, 0.0);

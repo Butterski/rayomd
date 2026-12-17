@@ -27,4 +27,10 @@ struct DocumentMetadata {
 
 DocumentMetadata FrontMatterMetadata(std::string_view markdown);
 
+// Whether `tag` is a well-formed language tag (RFC 5646's Language-Tag: a language with its
+// extended language, script, region, variant, extension and private use subtags; a private use
+// tag; or one of the irregular grandfathered tags), as PDF's /Lang, xml:lang and dc:language
+// take it.
+bool IsLanguageTag(std::string_view tag);
+
 } // namespace TinyPdf::Internal

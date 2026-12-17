@@ -125,11 +125,27 @@ struct UrlFetchBudget {
 bool FetchUrlBytes(const std::string& src, const PdfOptions& options, UrlFetchBudget& budget,
     std::vector<uint8_t>& bytes);
 
-// The bytes of a document image as the PDF's ImageRegistry reads them: a URL through
-// FetchUrlBytes (when options allow URL images), a local file through `policy` (on Windows its
-// direct open first), at most kMaxImageBytes. `key` is what tells the file or URL apart (the
-// resolved path or the URL). False when the policy refuses it or it cannot be read.
-bool ReadImageSource(LocalImagePolicy& policy, const PdfOptions& options, UrlFetchBudget& budget,
-    const std::string& src, uint32_t embedBase, std::string& key, std::vector<uint8_t>& bytes);
+// A document image's source once the policy took it (ResolveImageSource): what tells the file or
+// URL apart (`key`: the resolved path or the URL) and how to read it (ReadResolvedImage).
+struct ResolvedImage {
+    std::string key;
+    std::string pathUtf8;   // a local file the policy resolved
+    bool url = false;
+#ifdef _WIN32
+    WinLocalImageFile direct;   // the policy's direct open, when `opened`
+    bool opened = false;
+#endif
+};
+
+// The source of a document image as the PDF's ImageRegistry resolves it: an http(s) URL when
+// options allow URL images, else a local file through `policy` (on Windows its direct open
+// first). False when it is refused. Nothing is read: a caller that has the key's bytes already
+// takes them instead (each spelling of a path, "a.png", "./a.png", resolves to one key).
+bool ResolveImageSource(LocalImagePolicy& policy, const PdfOptions& options, const std::string& src, uint32_t embedBase,
+    ResolvedImage& image);
+// The bytes of `image` from `src`, at most kMaxImageBytes: a URL through FetchUrlBytes, a file
+// as the policy allows. False when it cannot be read.
+bool ReadResolvedImage(ResolvedImage& image, const PdfOptions& options, UrlFetchBudget& budget, const std::string& src,
+    std::vector<uint8_t>& bytes);
 
 } // namespace TinyPdf::Internal

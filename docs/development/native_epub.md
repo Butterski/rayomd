@@ -49,7 +49,8 @@ From the front matter, as the PDF's `/Info` reads it (`FrontMatterMetadata`): `t
 first heading, else the file name, else "Untitled": a title that writes as no text counts as
 none), `author` (each a `dc:creator`), `subject`/`description` to `dc:description`, `keywords` to
 `dc:subject` (creators and subjects that write as no text are left out), `lang` to `dc:language`
-(`und` without one, or for one that is no BCP 47 tag; also `xml:lang` of every chapter). EPUB
+(`und` without one, or for one that is no well-formed RFC 5646 tag, `IsLanguageTag`, the rule of
+the PDF's `/Lang` too; also `xml:lang` of every chapter). EPUB
 Accessibility 1.1: `schema:accessMode` textual (and visual when an image, diagram or formula is
 shown), `schema:accessModeSufficient` textual, `schema:accessibilityFeature` structuralNavigation,
 tableOfContents, readingOrder (and alternativeText with the visual mode),
@@ -60,7 +61,8 @@ tableOfContents, readingOrder (and alternativeText with the visual mode),
 - A document is one chapter, split at its top-level `PageBreak` blocks: `\pagebreak`,
   `\newpage`, `<!-- pagebreak -->`, HTML page-break styles and classes, and the breaks
   `--page-break-before=hN` inserts. This is the PDF's page-break rule; a reflowing reader has no
-  other page.
+  other page. A block that writes nothing (a second `[TOC]`, an anchor without a target) counts
+  neither before nor after a break, so no chapter is empty.
 - A book (`--book`, `--follow-links`) starts a chapter at each file, split further by its page
   breaks. A SUMMARY.md part is a navigation entry without a file.
 - Element ids are generated: `h<N>` headings, `a<N>` HTML anchors, `n<N>` notes, `r<N>` the
@@ -85,7 +87,7 @@ tableOfContents, readingOrder (and alternativeText with the visual mode),
 | math | see [Math](#math) |
 | tables | `<table>` with `<thead>`; column alignment as classes; `<sup>`/`<sub>` in cells stay markup |
 | rules | `<hr/>` |
-| images | `<img>` (in `<a>` when linked); size hints as CSS; image rows side by side |
+| images | `<img>` (in `<a>` when linked); size hints as CSS; image rows side by side, an image of a row that cannot be shown as its alt text among them (the PDF shows the row's alt texts) |
 | HTML anchors | `<span id>` where the next block starts |
 | footnotes | `<a epub:type="noteref">` and `<aside epub:type="footnote">` at the end of the chapter that holds the first reference, which readers show as pop-ups; a note first referred to from another note goes with that note; a note never referred to goes at the end of its file's last chapter; `--footnotes=page` gives the same |
 | inline | `<strong>`, `<em>`, `<del>`, `<code>`, `<u>`, `<mark>`, `<sup>`, `<sub>`, `<br/>` |
@@ -93,7 +95,8 @@ tableOfContents, readingOrder (and alternativeText with the visual mode),
 
 Links: external targets are those the PDF links (every one has passed `Html::SafeUrl`) that name
 their scheme (`https:`, `mailto:`) and whose authority URL parsers take (a port of digits, a host
-without spaces or `<>[]\^|"{}` but an IPv6 address in brackets; `http://localhost:PORT/` keeps its
+without spaces, a colon or `<>[]\^|"{}` but an IPv6 address in brackets, a host at all for
+`http:`, `https:`, `ftp:`, `ws:` and `wss:`; `http://localhost:PORT/` and `http://` keep their
 text without a link); brackets after the authority are percent-encoded. Any scheme the PDF links
 stays a link: epubcheck warns (HTM-025) of schemes outside the URI scheme list it carries, which
 predates `sms:`, `geo:` and `magnet:` and lacks applications' own (`obsidian:`, `zotero:`), but a
@@ -122,11 +125,15 @@ of formula SVGs show their TeX source as code.
   never left remote.
 - PNG, JPEG, GIF and WebP are copied as they are, their type taken from their magic bytes;
   pixels are never decoded. An SVG file is copied as it is if it is XML an EPUB may hold
-  (`XmlWellFormed`: well-formed with namespaces, every prefix bound, XML 1.0 in UTF-8, no DOCTYPE
-  identifier but SVG 1.1's, names in ASCII, as expat, Firefox's XML parser, refuses many others
-  the fifth edition allows) whose root is an SVG `<svg>`, and is shown only through `<img>`, in
-  which reading systems' web engines run no script and load no external resource.
-- An image that cannot be shown displays its alt text and counts in `failedImages`.
+  (`XmlWellFormed`: well-formed with namespaces, every prefix bound, qualified names of NCNames,
+  namespace names without references or white space other than spaces, XML 1.0 in UTF-8, no
+  DOCTYPE identifier but SVG 1.1's, names in ASCII, as expat, Firefox's XML parser, refuses many
+  others the fifth edition allows) whose root is an SVG `<svg>`, and is shown only through
+  `<img>`, in which reading systems' web engines run no script and load no external resource.
+- A file is read once a build however its path is spelled (`a.png`, `./a.png`): an image, or a
+  failure, is kept by the key its path resolves to (`ResolveImageSource`).
+- An image that cannot be shown displays its alt text and counts in `failedImages`; so does a
+  theme logo that cannot be read, as in the PDF.
 
 ## Style
 
@@ -135,7 +142,8 @@ link and accent colours, and the Rayo palette (`--rayo-fg`, `-surface`, `-border
 a theme sets them; `--black-text` writes greys as the PDF does, also for the `#rrggbb` and `#rgb`
 colours of diagram SVGs (named CSS colours in a diagram's own `style` stay). A theme's font faces are embedded
 whole only with `--embed-fonts` (font licences often forbid embedding the files), at most 32 MiB
-in all. A theme's `cover` makes `cover.xhtml`. For WCAG 2.1 AA, which DAISY Ace checks: links in
+in all, and none when the regular face cannot be (a TrueType collection, a file that cannot be
+read): the family would set all text in another face. A theme's `cover` makes `cover.xhtml`. For WCAG 2.1 AA, which DAISY Ace checks: links in
 text are underlined (the navigation's and tables of contents' are not), and alert titles take
 their bars' colours darkened where those have less than 4.5:1 on the quote's fill. A word wider
 than the line is cut, as in the PDF, and table cells may break anywhere, so a table of many

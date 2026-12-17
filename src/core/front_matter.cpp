@@ -82,26 +82,73 @@ bool YamlMapEntry(std::string_view entry, std::string_view& key, std::string_vie
     return false;
 }
 
-// A language tag in the form PDF's /Lang takes (BCP 47): letters, then subtags of one to eight
-// letters or digits after hyphens.
-bool IsLanguageTag(std::string_view tag) {
-    if (tag.empty() || tag.size() > 35) return false;
-    size_t run = 0;
-    bool primary = true;
-    for (const char ch : tag) {
-        if (ch == '-') {
-            if (run == 0) return false;
-            run = 0;
-            primary = false;
-            continue;
-        }
-        const bool letter = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z');
-        if ((!letter && (primary || ch < '0' || ch > '9')) || ++run > 8) return false;
+bool EqualNoCase(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    for (size_t at = 0; at < a.size(); at++) {
+        const char x = a[at] >= 'A' && a[at] <= 'Z' ? static_cast<char>(a[at] | 0x20) : a[at];
+        const char y = b[at] >= 'A' && b[at] <= 'Z' ? static_cast<char>(b[at] | 0x20) : b[at];
+        if (x != y) return false;
     }
-    return run != 0;
+    return true;
 }
 
 } // namespace
+
+bool IsLanguageTag(std::string_view tag) {
+    static constexpr std::string_view kIrregular[] = { "en-gb-oed", "i-ami", "i-bnn", "i-default", "i-enochian",
+        "i-hak", "i-klingon", "i-lux", "i-mingo", "i-navajo", "i-pwn", "i-tao", "i-tay", "i-tsu", "sgn-be-fr",
+        "sgn-be-nl", "sgn-ch-de" };
+    for (const std::string_view irregular : kIrregular) {
+        if (EqualNoCase(tag, irregular)) return true;
+    }
+    // The subtags in their order, each optional after the language: up to three extended
+    // languages (after one of 2 or 3 letters), a script, a region, variants, extensions (a
+    // singleton and subtags of 2 to 8), private use ("x" and subtags of 1 to 8).
+    enum Stage { Language, Extlang, Script, Region, Variant, Extension, Private };
+    Stage stage = Language;
+    int extlangs = 0;
+    bool open = false;   // a singleton waits for its first subtag
+    size_t start = 0;
+    for (;;) {
+        size_t end = tag.find('-', start);
+        if (end == std::string_view::npos) end = tag.size();
+        const std::string_view subtag = tag.substr(start, end - start);
+        const size_t size = subtag.size();
+        if (size == 0 || size > 8) return false;
+        size_t letters = 0, digits = 0;
+        for (const char ch : subtag) {
+            if ((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')) letters++;
+            else if (ch >= '0' && ch <= '9') digits++;
+            else return false;
+        }
+        const bool alpha = letters == size;
+        if (stage == Private) {
+            open = false;
+        } else if (size == 1) {
+            const bool x = (subtag[0] | 0x20) == 'x';
+            if (open || (stage == Language && !x)) return false;
+            stage = x ? Private : Extension;
+            open = true;
+        } else if (stage == Language) {
+            if (!alpha) return false;
+            stage = size <= 3 ? Extlang : Script;
+        } else if (stage == Extension) {
+            open = false;
+        } else if (stage == Extlang && size == 3 && alpha && extlangs < 3) {
+            extlangs++;
+        } else if (stage <= Script && size == 4 && alpha) {
+            stage = Region;
+        } else if (stage <= Region && ((size == 2 && alpha) || (size == 3 && digits == 3))) {
+            stage = Variant;
+        } else if (size >= 5 || (size == 4 && subtag[0] >= '0' && subtag[0] <= '9')) {
+            stage = Variant;
+        } else {
+            return false;
+        }
+        if (end == tag.size()) return !open;
+        start = end + 1;
+    }
+}
 
 DocumentMetadata FrontMatterMetadata(std::string_view markdown) {
     DocumentMetadata metadata;

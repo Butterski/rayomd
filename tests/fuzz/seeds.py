@@ -9,10 +9,10 @@
       theme files, Markdown and Mermaid diagrams, and, with --rayomd, PDFs of the reversible
       profile.
   seeds.py collect OUT
-      Makes OUT/<target>/ corpora for libFuzzer: the committed seeds plus the repository's
-      Markdown (tester.md, docs/**/*.md) and the string literals of the core tests, each Markdown
-      file under a few option prefixes of the buildpdf and buildepub targets, and the Markdown
-      files eight at a time as books (buildbook).
+      Makes OUT/<target>/ corpora for libFuzzer: the committed seeds (buildpdf's for buildepub as
+      well) plus the repository's Markdown (tester.md, docs/**/*.md) and the string literals of
+      the core tests, each Markdown file under a few option prefixes of the buildpdf and buildepub
+      targets, and the Markdown files up to eight at a time as books within -max_len (buildbook).
 
 Only the standard library."""
 
@@ -638,19 +638,20 @@ def make_text_seeds(images):
         write(SEEDS / "notes" / name, text)
     for name, text in MARKDOWN.items():
         for index, prefix in enumerate(OPTION_PREFIXES[:4]):
+            # The buildepub target replays these too (replay_main.cpp, collect).
             write(SEEDS / "buildpdf" / ("%s.%d" % (name, index)), prefix + text.encode("utf-8"))
-            # The same documents and options as EPUBs.
-            write(SEEDS / "buildepub" / ("%s.%d" % (name, index)), prefix + text.encode("utf-8"))
 
 
 # Books for the buildbook target: files separated by NUL bytes, named f0.md to f7.md (every third
-# in sub/), a file beginning with \x01 a part titled by the rest.
+# in sub/), a file beginning with \x01 a part titled by the rest. The scratch folder holds the
+# image seeds, not sub/: links.book's rgba.png shows in f1.md and fails in sub/f2.md. The input's
+# last byte chooses options (DocumentOptions): toc.book's "Z" turns on Obsidian's dialect.
 BOOKS = {
     "links.book": [
         "# One\n\nSee [two](f1.md#second), [three](sub/f2.md), [a missing one](f9.md) and [here](#one).[^a]\n\n"
         "[^a]: A note with [a link](f1.md).\n",
-        "# Two\n\n## Second\n\nBack to [one](f0.md#one), [top](f0.md) and $x^2 + \\frac{a}{b}$.\n\n![dot](dot.png)\n",
-        "# Three\n\n```mermaid\ngraph TD; A-->B\n```\n\n- [ ] task\n- [x] done \u2705\n",
+        "# Two\n\n## Second\n\nBack to [one](f0.md#one), [top](f0.md) and $x^2 + \\frac{a}{b}$.\n\n![dot](rgba.png)\n",
+        "# Three\n\n```mermaid\ngraph TD; A-->B\n```\n\n- [ ] task\n- [x] done \u2705\n\n![dot](rgba.png)\n",
     ],
     "parts.book": [
         "\x01Part one",
@@ -662,7 +663,7 @@ BOOKS = {
     "toc.book": [
         "[TOC]\n\n# A\n\n## B\n\n### C\n",
         "---\ntitle: Front\nauthor: Ann\n---\n# D\n\n<a id=\"x\"></a>\n\n[to x](#x) [to f0](f0.md#b)\n",
-        "# E\n\n[[f0#A]] ==mark== #tag %%comment%%\n\n> [!tip] Title\n> body\n",
+        "# E\n\n[[f0#A]] ==mark== #tag %%comment%%\n\n> [!tip] Title\n> body\nZ",
     ],
 }
 
@@ -1323,13 +1324,20 @@ def literals(path):
     return out
 
 
+# What run.sh gives the build targets' -max_len: libFuzzer cuts a longer input, whose last byte
+# (DocumentOptions) is then some byte of a document.
+MAX_BUILD_INPUT = 131072
+
+
 def collect(args):
     out = pathlib.Path(args.out)
     for folder in SEEDS.iterdir():
         if folder.is_dir():
-            (out / folder.name).mkdir(parents=True, exist_ok=True)
-            for item in folder.iterdir():
-                shutil.copy(item, out / folder.name / item.name)
+            # The buildepub target takes the buildpdf seeds as they are (BuildPdf's input).
+            for target in [folder.name] + (["buildepub"] if folder.name == "buildpdf" else []):
+                (out / target).mkdir(parents=True, exist_ok=True)
+                for item in folder.iterdir():
+                    shutil.copy(item, out / target / item.name)
     # The image and SVG seeds are fonts' and SVG's too: svg gets the SVGs, font the fonts.
     markdown = [ROOT / "tester.md"] + sorted((ROOT / "docs").rglob("*.md"))
     documents = [path.read_bytes() for path in markdown]
@@ -1349,10 +1357,22 @@ def collect(args):
     for document in markdown:
         for prefix in OPTION_PREFIXES:
             write(out / "buildpdf" / ("%s-%s" % (document.stem, prefix.hex())), prefix + document.read_bytes())
-    # The repository's documents as books of eight files at most.
-    for index in range(0, len(markdown), 8):
-        book = b"\0".join(path.read_bytes() for path in markdown[index:index + 8])
-        write(out / "buildbook" / ("docs-%d" % index), OPTION_PREFIXES[index % len(OPTION_PREFIXES)] + book)
+    # The repository's documents as books of up to eight files, each within MAX_BUILD_INPUT with
+    # its two option bytes and separators; a document longer than that alone is left out.
+    books, files, size = [], [], 2
+    for path in markdown:
+        data = path.read_bytes()
+        if len(data) + 2 > MAX_BUILD_INPUT:
+            continue
+        if files and (len(files) == 8 or size + 1 + len(data) > MAX_BUILD_INPUT):
+            books.append(files)
+            files, size = [], 2
+        size += len(data) + (1 if files else 0)
+        files.append(data)
+    if files:
+        books.append(files)
+    for index, files in enumerate(books):
+        write(out / "buildbook" / ("docs-%d" % index), OPTION_PREFIXES[index % len(OPTION_PREFIXES)] + b"\0".join(files))
     count = sum(1 for _ in out.rglob("*") if _.is_file())
     print("collected %d seeds into %s" % (count, out))
 

@@ -12,6 +12,7 @@
 #include "inline_markdown.h"
 #include "markdown_parser.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -28,6 +29,14 @@ namespace TinyPdf::Internal::Epub {
 // files, within the ZIP's 65,000 entries.
 constexpr size_t kMaxOutputBytes = size_t(1) << 30;
 constexpr size_t kMaxMediaFiles = 50000;
+
+// What a file without blocks shows, as a chapter must have a body (a book of parts alone, too).
+constexpr std::string_view kEmptyDocument = "<p>Empty document</p>\n";
+
+// Whether a build's cancel flag (PdfOptions::cancel) is set.
+inline bool CancelSet(const std::atomic<bool>* cancel) {
+    return cancel != nullptr && cancel->load(std::memory_order_relaxed);
+}
 
 // ---- colours --------------------------------------------------------------------------------
 // The style sheet's colours as 0xRRGGBB (Appendix B of the contract): the style's, those a theme
@@ -57,10 +66,13 @@ inline void Lit(std::string& out, const char (&literal)[N]) {
 // out (C0 controls but tab, LF and CR, so the parser's \x01 to \x03 too; DEL, C1 controls,
 // U+FFFE, U+FFFF).
 void AppendXmlText(std::string& out, std::string_view text, bool attribute = false);
-// A decimal with at most three places: "1.5", "-0.083".
-void AppendDecimal3(std::string& out, double value);
+// `value` in decimal, with leading zeros to `width` digits.
+void AppendUnsigned(std::string& out, uint64_t value, int width = 0);
 // "c0001.xhtml": chapter `index` (from 0).
 void AppendChapterName(std::string& out, size_t index);
+// A heading's text without footnote marks and formula delimiters: what its slug and an EPUB's
+// fallback title are made of.
+std::string HeadingText(const Block& block);
 
 // ---- targets --------------------------------------------------------------------------------
 // The place a link goes to: an element id in the chapter that holds it, or with no id the top of
@@ -84,10 +96,6 @@ struct MediaFile {
     bool stored = false;         // already compressed: stored in the ZIP
 };
 
-// The media type and extension of image bytes by their magic bytes (SVG: well-formed XML with an
-// <svg> root), or null for none an EPUB can show. `stored`: compressed already.
-const char* ImageType(std::string_view bytes, const char*& extension, bool& stored);
-
 // One Markdown file of a build: the document, or a file of a book.
 struct SourceFile {
     const std::vector<Block>* blocks = nullptr;
@@ -97,7 +105,6 @@ struct SourceFile {
     size_t sourceBytes = 0;             // its Markdown's size: room taken for its first chapter
     uint32_t top = kNone;               // target: the top of its first chapter
     uint32_t firstChapter = kNone;
-    uint32_t noteBase = 0;              // its notes' ids are n<noteBase + N>
     std::unordered_map<std::string, uint32_t> anchors;   // heading slugs and HTML ids
     std::vector<uint32_t> noteTargets;  // note N at [N - 1]
     std::vector<uint32_t> referenceTargets;
@@ -112,7 +119,6 @@ public:
     Builder(const Builder&) = delete;
     Builder& operator=(const Builder&) = delete;
 
-    // --- epub_xhtml.cpp
     size_t AddFile(SourceFile file);
     void Write(size_t file);
     // Appends `text` with each target token replaced by the chapter and id it names.
@@ -120,9 +126,6 @@ public:
     // `text` made `start`, itself with each target token replaced, then `end`, in place: a chapter
     // becomes its XHTML file without a second buffer of its size.
     void Resolve(std::string& text, std::string_view start, std::string_view end) const;
-    // Writes `target` as a token (kTargetToken and its index) that Resolve and AppendResolved
-    // replace by its href once the chapters are written.
-    void AppendTarget(std::string& out, uint32_t target) const;
     // "cNNNN.xhtml#id" of `target` once the chapters are written; without `fragment` its chapter.
     void AppendTargetHref(std::string& out, uint32_t target, bool fragment = true) const;
     // The entries of a table of contents as lists nest them: each at most one level below the
@@ -158,12 +161,15 @@ public:
     const std::vector<ContentsEntry>* contents = nullptr;      // the table of contents' entries
     const Book* book = nullptr;                                // a book's, for links between its files
     std::vector<std::string> bookPaths;                        // its files' paths, normalized
-    std::vector<size_t> sourceOfBookFile;                      // Book::chapters index -> files index
+    std::vector<uint32_t> sourceOfBookFile;                    // Book::chapters index -> files index, kNone for a part
     bool contentsPage = false;   // the table of contents has a page of its own (a book's --toc)
 
 private:
     // The target of a heading by the address of its text, kNone for none.
     uint32_t HeadingTarget(const char* text) const;
+    // Writes `target` as a token (kTargetToken and its index) that Resolve and AppendResolved
+    // replace by its href once the chapters are written.
+    void AppendTarget(std::string& out, uint32_t target) const;
 
     std::vector<Target> targets;   // every id an element may get, by the index tokens carry
     class Impl;

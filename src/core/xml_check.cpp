@@ -118,18 +118,24 @@ bool EqualsIgnoringCase(std::string_view text, std::string_view lower) {
     return true;
 }
 
-// A qualified name: at most one colon, with a prefix and a local part around it.
+// A name without a colon that starts as names do (what XML Namespaces calls an NCName).
+bool IsNcName(std::string_view name) {
+    if (name.empty() || name.find(':') != std::string_view::npos) return false;
+    const unsigned char first = static_cast<unsigned char>(name[0]);
+    return first < 128 && (kAsciiNames[first] & 1) != 0;
+}
+
+// A qualified name: a prefix, a colon and a local part, or a local part alone, each an NCName.
 bool SplitQName(std::string_view name, std::string_view& prefix, std::string_view& local) {
     const size_t colon = name.find(':');
     if (colon == std::string_view::npos) {
         prefix = std::string_view();
         local = name;
-        return true;
+        return IsNcName(name);
     }
-    if (colon == 0 || colon + 1 == name.size() || name.find(':', colon + 1) != std::string_view::npos) return false;
     prefix = name.substr(0, colon);
     local = name.substr(colon + 1);
-    return true;
+    return IsNcName(prefix) && IsNcName(local);
 }
 
 class Checker {
@@ -270,8 +276,8 @@ private:
         at += 9;
         const size_t space = at;
         SkipSpace();
-        std::string_view name;
-        if (at == space || !Name(name)) return false;
+        std::string_view name, prefix, local;
+        if (at == space || !Name(name) || !SplitQName(name, prefix, local)) return false;
         const size_t afterName = at;
         SkipSpace();
         if (at < s.size() && s[at] != '>') {
@@ -338,12 +344,17 @@ private:
     bool Namespaces(std::string_view name, const std::string_view* names, const std::string_view* values, int count,
                     std::string_view& local, std::string_view& uri) {
         for (int k = 0; k < count; k++) {
+            const bool declaration = names[k] == "xmlns" || names[k].substr(0, 6) == "xmlns:";
+            // Namespaces are compared as written: none may hold a reference or the white space
+            // that normalization changes, which could make two texts one namespace (or the
+            // reserved one).
+            if (declaration && values[k].find_first_of("&\t\r\n") != std::string_view::npos) return false;
             if (names[k] == "xmlns") {
                 if (values[k] == kXmlNamespace || values[k] == kXmlnsNamespace) return false;
                 bindings.push_back({ std::string_view(), values[k] });
-            } else if (names[k].substr(0, 6) == "xmlns:") {
+            } else if (declaration) {
                 const std::string_view prefix = names[k].substr(6);
-                if (prefix == "xmlns" || values[k].empty() || prefix.find(':') != std::string_view::npos) return false;
+                if (!IsNcName(prefix) || prefix == "xmlns" || values[k].empty()) return false;
                 if ((prefix == "xml") != (values[k] == kXmlNamespace) || values[k] == kXmlnsNamespace) return false;
                 if (prefix != "xml") bindings.push_back({ prefix, values[k] });
             }
