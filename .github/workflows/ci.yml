@@ -28,6 +28,10 @@ jobs:
         run: cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Release -DRAYOMD_USE_CURL=OFF
       - name: Build
         run: cmake --build build/linux --config Release
+      - name: EPUBCheck
+        run: |
+          curl -sSL -o /tmp/epubcheck.zip https://github.com/w3c/epubcheck/releases/download/v5.4.0/epubcheck-5.4.0.zip
+          unzip -q /tmp/epubcheck.zip -d /tmp && echo "EPUBCHECK_JAR=/tmp/epubcheck-5.4.0/epubcheck.jar" >> "$GITHUB_ENV"
       - name: Verify CLI
         run: python3 -B tests/verify_cli.py --binary build/linux/rayomd
       - name: Core tests
@@ -53,6 +57,16 @@ jobs:
           cmake -S . -B build/linux-noserve -DCMAKE_BUILD_TYPE=Release -DRAYOMD_SERVE_JSON=OFF
           cmake --build build/linux-noserve --config Release --target rayomd
           python3 -B tests/verify_cli.py --binary build/linux-noserve/rayomd
+      - name: Build and verify the PDF-only edition
+        run: |
+          cmake -S . -B build/linux-pdf -DCMAKE_BUILD_TYPE=Release -DRAYOMD_FORMATS=pdf
+          cmake --build build/linux-pdf --config Release --target rayomd
+          python3 -B tests/verify_cli.py --binary build/linux-pdf/rayomd
+      - name: Build and verify the EPUB-only edition
+        run: |
+          cmake -S . -B build/linux-epub -DCMAKE_BUILD_TYPE=Release -DRAYOMD_FORMATS=epub
+          cmake --build build/linux-epub --config Release --target rayomd
+          python3 -B tests/verify_cli.py --binary build/linux-epub/rayomd
       - name: Build and verify fully static edition
         run: |
           cmake -S . -B build/linux-static -DCMAKE_BUILD_TYPE=Release -DRAYOMD_STATIC=ON

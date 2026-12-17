@@ -8,6 +8,8 @@
 
 #include "rayomd/tiny_pdf.h"
 #include "core/cff.h"
+#include "core/epub.h"
+#include "core/xml_check.h"
 #include "core/export_options.h"
 #include "core/mermaid.h"
 #include "core/rayomd_pdf_source.h"
@@ -108,9 +110,7 @@ void Build(const std::string& markdown, const TinyPdf::PdfOptions& options) {
 // hidden tags, bit 2 a long page (PdfPageSize::autoHeight) of byte 0's width, bit 3 footnotes at
 // the foot of the page, bit 4 note embeds as links, bit 5 backlinks, bit 6 the scratch directory
 // as the vault.
-int BuildPdf(const uint8_t* data, size_t size) {
-    if (size < 2) return 0;
-    const std::string markdown(reinterpret_cast<const char*>(data) + 2, size - 2);
+TinyPdf::PdfOptions DocumentOptions(const uint8_t* data, size_t size) {
     TinyPdf::PdfOptions options = OptionsFrom(data[0], data[1]);
     const uint8_t extra = size > 2 ? data[2] : 0;
     options.pageSize.autoHeight = (extra & 4) != 0;
@@ -125,7 +125,46 @@ int BuildPdf(const uint8_t* data, size_t size) {
     if ((last & 0x80) != 0) options.diagrams = false;
     options.blackText = (extra & 1) != 0;
     options.hideTags = (extra & 2) != 0;
-    Build(markdown, options);
+    return options;
+}
+
+int BuildPdf(const uint8_t* data, size_t size) {
+    if (size < 2) return 0;
+    const std::string markdown(reinterpret_cast<const char*>(data) + 2, size - 2);
+    Build(markdown, DocumentOptions(data, size));
+    return 0;
+}
+
+// BuildPdf's input and options as an EPUB (the PDF-only options do nothing there).
+int BuildEpub(const uint8_t* data, size_t size) {
+    if (size < 2) return 0;
+    const std::string markdown(reinterpret_cast<const char*>(data) + 2, size - 2);
+    const TinyPdf::PdfOptions options = DocumentOptions(data, size);
+    std::vector<TinyPdf::Internal::EpubEntry> entries;
+    const TinyPdf::BuildResult result = TinyPdf::Internal::BuildEpubEntries(markdown, options, entries);
+    if (!result.Ok()) {
+        std::fprintf(stderr, "rayomd-fuzz: BuildEpubEntries error %d\n", static_cast<int>(result.error));
+        std::abort();
+    }
+    if (entries.empty() || entries[0].name != "mimetype" || entries[0].deflate) Fail("the EPUB does not begin with mimetype");
+    if (result.pages == 0) Fail("an EPUB of no chapters");
+    for (const TinyPdf::Internal::EpubEntry& entry : entries) {
+        const std::string& name = entry.name;
+        const auto ends = [&name](const char* end) {
+            const std::string tail(end);
+            return name.size() >= tail.size() && name.compare(name.size() - tail.size(), tail.size(), tail) == 0;
+        };
+        if ((ends(".xhtml") || ends(".opf") || ends(".ncx") || ends(".xml") || ends(".svg")) &&
+            !TinyPdf::Internal::XmlWellFormed(entry.data)) {
+            std::fprintf(stderr, "rayomd-fuzz: %s is not well-formed XML\n", name.c_str());
+            std::abort();
+        }
+    }
+    std::string epub;
+    if (!TinyPdf::BuildEpub(markdown, options, epub).Ok()) Fail("BuildEpub failed where BuildEpubEntries succeeded");
+    if (epub.compare(0, 4, "PK\x03\x04") != 0 || epub.size() < 22 || epub.compare(epub.size() - 22, 4, "PK\x05\x06") != 0) {
+        Fail("the EPUB's ZIP does not end in its end record");
+    }
     return 0;
 }
 

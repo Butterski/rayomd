@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// A one-page document built through rayomd::engine, as another front end builds it.
+// A one-page document built through rayomd::engine as a PDF and as an EPUB, as another front end
+// builds it.
 
 #include "rayomd/tiny_pdf.h"
 
@@ -15,6 +16,12 @@ int main() {
         std::printf("engine consumer: failed\n");
         return 1;
     }
-    std::printf("engine consumer: ok, %zu bytes\n", pdf.size());
+    std::string epub;
+    const TinyPdf::BuildResult book = TinyPdf::BuildEpub("# Engine consumer\n\nHello.\n", options, epub);
+    if (!book.Ok() || book.pages != 1 || epub.compare(0, 4, "PK\x03\x04") != 0) {
+        std::printf("engine consumer: EPUB failed\n");
+        return 1;
+    }
+    std::printf("engine consumer: ok, %zu bytes of PDF, %zu of EPUB\n", pdf.size(), epub.size());
     return 0;
 }

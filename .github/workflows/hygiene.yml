@@ -52,7 +52,7 @@ jobs:
           sh -n tests/fuzz/run.sh
       - name: Keep generated outputs out of source
         run: |
-          if git ls-files | grep -E '(^build/|^benchmark-output/|\.exe$|\.dll$|\.so$|\.dylib$|\.pdf$|^rayomd$)'; then
+          if git ls-files | grep -E '(^build/|^benchmark-output/|\.exe$|\.dll$|\.so$|\.dylib$|\.pdf$|\.epub$|^rayomd$)'; then
             echo "Generated output or local binary is tracked." >&2
             exit 1
           fi
@@ -61,3 +61,4 @@ jobs:
           test -f docs/assets/branding/rayomd.png
           test -f docs/benchmark_smoke.md
           test -f include/rayomd/tiny_pdf.h
+          test -f docs/development/native_epub.md

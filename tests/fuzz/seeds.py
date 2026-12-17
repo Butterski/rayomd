@@ -11,7 +11,7 @@
   seeds.py collect OUT
       Makes OUT/<target>/ corpora for libFuzzer: the committed seeds plus the repository's
       Markdown (tester.md, docs/**/*.md) and the string literals of the core tests, each Markdown
-      file under a few option prefixes of the buildpdf target.
+      file under a few option prefixes of the buildpdf and buildepub targets.
 
 Only the standard library."""
 
@@ -638,6 +638,8 @@ def make_text_seeds(images):
     for name, text in MARKDOWN.items():
         for index, prefix in enumerate(OPTION_PREFIXES[:4]):
             write(SEEDS / "buildpdf" / ("%s.%d" % (name, index)), prefix + text.encode("utf-8"))
+            # The same documents and options as EPUBs.
+            write(SEEDS / "buildepub" / ("%s.%d" % (name, index)), prefix + text.encode("utf-8"))
 
 
 # Mermaid -----------------------------------------------------------------------------------------
@@ -1308,6 +1310,7 @@ def collect(args):
         seen.add(digest)
         prefix = OPTION_PREFIXES[index % len(OPTION_PREFIXES)]
         write(out / "buildpdf" / ("doc-%s" % digest[:16]), prefix + document)
+        write(out / "buildepub" / ("doc-%s" % digest[:16]), prefix + document)
         if b"<svg" in document:
             write(out / "svg" / ("doc-%s" % digest[:16]), document[document.find(b"<svg"):])
     for document in markdown:

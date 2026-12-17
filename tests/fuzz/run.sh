@@ -24,7 +24,7 @@ while [ $# -gt 0 ] && [ "$1" != "--" ]; do
     shift
 done
 [ $# -gt 0 ] && shift
-[ -n "$targets" ] || targets="buildpdf pdfsource theme font cff image svg mermaid serve_request"
+[ -n "$targets" ] || targets="buildpdf buildepub pdfsource theme font cff image svg mermaid serve_request"
 
 corpus=$build/fuzz-corpus
 artifacts=$build/fuzz-artifacts
@@ -42,6 +42,7 @@ failed=""
 for target in $targets; do
     case $target in
         buildpdf) max_len=131072 dict=markdown.dict ;;
+        buildepub) max_len=131072 dict=markdown.dict ;;
         pdfsource) max_len=262144 dict="" ;;
         theme) max_len=8192 dict="" ;;
         font) max_len=65536 dict="" ;;

@@ -18,6 +18,9 @@ using Target = int (*)(const uint8_t* data, size_t size);
 // Markdown through TinyPdf::BuildPdf. The first two bytes choose the options (OptionsFrom in
 // fuzz_public.cpp), the rest is the document, whose local images resolve in the scratch folder.
 int BuildPdf(const uint8_t* data, size_t size);
+// The same input through TinyPdf::Internal::BuildEpubEntries and TinyPdf::BuildEpub: every XML
+// entry well formed, mimetype first, the ZIP ending in its end record.
+int BuildEpub(const uint8_t* data, size_t size);
 // A PDF through RayoMd::PdfSource::Inspect, with and without recovering the source.
 int PdfSource(const uint8_t* data, size_t size);
 // A theme file through TinyPdf::Internal::ParseTheme, then a build with the theme it gives.
