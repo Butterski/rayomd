@@ -135,7 +135,10 @@ colours of diagram SVGs (named CSS colours in a diagram's own `style` stay). A t
 whole only with `--embed-fonts` (font licences often forbid embedding the files), at most 32 MiB
 in all. A theme's `cover` makes `cover.xhtml`. For WCAG 2.1 AA, which DAISY Ace checks: links in
 text are underlined (the navigation's and tables of contents' are not), and alert titles take
-their bars' colours darkened where those have less than 4.5:1 on the quote's fill.
+their bars' colours darkened where those have less than 4.5:1 on the quote's fill. A word wider
+than the line is cut, as in the PDF, and table cells may break anywhere, so a table of many
+columns fits a narrow screen; code is sized from the text, not from browsers' smaller default
+for monospace.
 
 PDF only, ignored for EPUB (so one set of batch flags serves both): `--page-size`, the margins,
 `--page-numbers`, `--style` (PDF styles differ only in body size, which readers control),

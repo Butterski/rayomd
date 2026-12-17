@@ -316,9 +316,11 @@ std::string StyleSheet(const Colors& c, const std::string& fontFaces) {
         AppendColor(css, rgb);
         css += after;
     };
+    // A word wider than the line is cut, as the PDF cuts it; in table cells anywhere, so a table
+    // of many columns fits the screen instead of running off it.
     css += "body { font-family: ";
     if (!fontFaces.empty()) css += "\"RayoTheme\", ";
-    color("sans-serif; color: ", c.text, "; line-height: 1.35; }\n");
+    color("sans-serif; color: ", c.text, "; line-height: 1.35; overflow-wrap: break-word; }\n");
     color("h1, h2, h3, h4, h5, h6 { color: ", c.heading,
           "; font-weight: bold; line-height: 1.2; margin: 1em 0 0.45em; page-break-after: avoid; break-after: avoid; }\n");
     css += "h1 { font-size: 2.26em; } h2 { font-size: 1.91em; } h3 { font-size: 1.57em; } h4 { font-size: 1.3em; } "
@@ -328,9 +330,11 @@ std::string StyleSheet(const Colors& c, const std::string& fontFaces) {
     // Links are underlined in text, where colour alone would not tell them (WCAG 1.4.1); the
     // navigation and tables of contents are lists of links only.
     color("a { color: ", c.link, "; }\nsection.toc a, nav a { text-decoration: none; }\n");
-    color("code { font-family: monospace; color: ", c.codeText, "; ");
+    // "monospace, monospace": a lone "monospace" makes web engines size code from 13 px, not the
+    // text's 16 (code a fifth smaller than the PDF draws it).
+    color("code { font-family: monospace, monospace; color: ", c.codeText, "; ");
     color("background: ", c.codeFill, "; padding: 0 0.15em; }\n");
-    color("pre.code, pre.math-source { background: ", c.codeTile,
+    color("pre.code, pre.math-source { font-family: monospace, monospace; background: ", c.codeTile,
           "; padding: 0.5em 0.7em; white-space: pre-wrap; overflow-wrap: break-word; tab-size: 4; font-size: 0.83em; "
           "line-height: 1.35; }\n");
     color("pre.math-source { background: ", c.mathTile, "; }\n");
@@ -357,7 +361,8 @@ std::string StyleSheet(const Colors& c, const std::string& fontFaces) {
         color(" .alert-title { color: ", c.alertTitles[index], "; }\n");
     }
     css += "table { border-collapse: collapse; margin: 0.5em 0; font-size: 0.83em; }\n";
-    color("th, td { border: 0.04em solid ", c.border, "; padding: 0.25em 0.45em; vertical-align: top; }\n");
+    color("th, td { border: 0.04em solid ", c.border,
+          "; padding: 0.25em 0.45em; vertical-align: top; overflow-wrap: anywhere; }\n");
     color("th { background: ", c.tableFill, "; font-weight: bold; }\n");
     color("hr { border: none; border-top: 0.07em solid ", c.rule, "; margin: 0.45em 0 1.1em; }\n");
     css += "ul.task { list-style: none; padding-left: 1.2em; }\n";
