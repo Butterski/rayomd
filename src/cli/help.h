@@ -7,7 +7,8 @@
 // binaries keep no padding: a tab moves on to the description column, onto the next line when
 // what comes before it reaches the column, and a line that starts with a tab goes on with the
 // description above it. A command line defines RAYOMD_HELP_TITLE, RAYOMD_HELP_PROGRAM and
-// RAYOMD_HELP_IMAGE_CACHE before it includes this file; RAYOMD_SERVE_JSON keeps --serve --json.
+// RAYOMD_HELP_IMAGE_CACHE before it includes this file; RAYOMD_SERVE_JSON keeps --serve --json,
+// RAYOMD_FORMAT_PDF the commands of PDF sources.
 // The options the help names are also what an unknown argument is matched against (NearestWord).
 
 #include <cstddef>
@@ -48,17 +49,17 @@ inline std::string LayOutHelp(std::string_view text) {
 constexpr const char kHelpHint[] = "Run '" RAYOMD_HELP_PROGRAM " --help' for the commands and options.\n";
 
 // The help before LayOutHelp, a tab before each description.
-constexpr const char kHelpSource[] = RAYOMD_HELP_TITLE " " RAYOMD_VERSION ", Markdown to PDF\n"
+constexpr const char kHelpSource[] = RAYOMD_HELP_TITLE " " RAYOMD_VERSION ", Markdown to PDF and EPUB\n"
         "\n"
         "Usage: " RAYOMD_HELP_PROGRAM " <command> [style] [margin] [options]\n"
         "\n"
         "Commands:\n"
-        "  --export <in.md> [out.pdf]\tExport one Markdown file; without out.pdf\n"
+        "  --export <in.md> [out.pdf|.epub]\tExport one Markdown file; without an output\n"
         "\tto in.pdf beside it, into a folder given, or\n"
         "\twith - to standard output\n"
-        "  --stdin <out.pdf>\tExport Markdown read from standard input\n"
+        "  --stdin <out.pdf|.epub>\tExport Markdown read from standard input\n"
         "\t(- for standard output)\n"
-        "  --book <in...> <out.pdf>\tOne PDF of several files (Books, below)\n"
+        "  --book <in...> <out.pdf|.epub>\tOne PDF or EPUB of several files (Books)\n"
         "  --batch <in-dir> <out-dir>\tExport a folder's .md and .markdown files\n"
         "  --stdin-batch <out-dir>\tExport each Markdown path read from stdin\n"
         "  --serve <out-dir>\tStay running: export each path read from\n"
@@ -67,8 +68,10 @@ constexpr const char kHelpSource[] = RAYOMD_HELP_TITLE " " RAYOMD_VERSION ", Mar
         "  --serve --json\tThe same, for JSON requests (Serve, below)\n"
 #endif
         "  --bench <in.md> <out-dir> <n>\tTime n warm exports of one file\n"
+#if RAYOMD_FORMAT_PDF
         "  --inspect-source <in.pdf>\tCheck the Markdown source a PDF carries\n"
         "  --recover-source <in.pdf> <out.md>\tWrite that source out, byte for byte\n"
+#endif
         "  --doctor\tCheck fonts, image support and an export\n"
         "  --version, -v\tPrint the version\n"
         "  --help, -h\tPrint this help\n"
@@ -78,6 +81,9 @@ constexpr const char kHelpSource[] = RAYOMD_HELP_TITLE " " RAYOMD_VERSION ", Mar
         "  margin=0.75in, margin=54pt or margin=1.5cm (in, pt, cm, mm)\n"
         "\n"
         "Output:\n"
+        "  --format=pdf|epub\tOutput format; without it the output's name\n"
+        "\tdecides (.epub), else pdf\n"
+        "  --embed-fonts\tEPUB: embed the theme's font files whole\n"
         "  --compress\tSmaller files (FlateDecode), slower export\n"
         "  --pdfa\tPDF/A-3b, every font embedded (formulas' too)\n"
         "  --pdfua\tPDF/UA-1, tagged for screen readers; language\n"
@@ -170,7 +176,7 @@ constexpr const char kHelpSource[] = RAYOMD_HELP_TITLE " " RAYOMD_VERSION ", Mar
         "\tsuch as Chinese, Japanese or Korean\n"
         "\n"
         "Exit status: 0 done; 1 --doctor found a problem; 2 bad arguments; 3 input\n"
-        "  not read, or a PDF; 12 output not written; 14-18 the export failed;\n"
+        "  not read, or a PDF; 12 output not written; 14-20 the export failed;\n"
         "  30-34 --inspect-source, --recover-source (the wiki's CLI Reference)\n"
         "\n"
         "Examples:\n"
@@ -178,6 +184,7 @@ constexpr const char kHelpSource[] = RAYOMD_HELP_TITLE " " RAYOMD_VERSION ", Mar
         "  " RAYOMD_HELP_PROGRAM " --export notes.md notes.pdf modern wide --toc --page-numbers\n"
         "  " RAYOMD_HELP_PROGRAM " --batch notes pdfs --recursive --workers=4\n"
         "  " RAYOMD_HELP_PROGRAM " --book SUMMARY.md book.pdf --toc\n"
+        "  " RAYOMD_HELP_PROGRAM " --export notes.md notes.epub\n"
         "\n"
         "Documentation and issues: https://github.com/Butterski/rayomd\n";
 
@@ -210,7 +217,7 @@ inline bool IsCommand(std::string_view argument) {
 // The options that take a value, as `--name=VALUE` or as the next argument (`--theme FILE`).
 inline bool TakesValue(std::string_view argument) {
     for (const std::string_view option : { "--toc-depth", "--page-break-before", "--dialect", "--footnotes", "--vault",
-             "--embeds", "--theme", "--page-size", "--report", "--workers" }) {
+             "--embeds", "--theme", "--page-size", "--report", "--workers", "--format" }) {
         if (EqualsIgnoringCase(argument, option)) return true;
     }
     return false;

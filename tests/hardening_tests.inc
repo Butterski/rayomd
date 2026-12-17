@@ -838,7 +838,7 @@ bool CheckInvalidUtf8Names() {
         listed.chapters[0].markdown == "# A\n");
     std::vector<RayoMd::Batch::File> files;
     std::string listError;
-    check("a batch folder", RayoMd::Batch::CollectMarkdown(folder, root / "out", false, files, listError) && files.size() == 2);
+    check("a batch folder", RayoMd::Batch::CollectMarkdown(folder, root / "out", false, ".pdf", files, listError) && files.size() == 2);
 #endif
     fs::remove_all(root);
     return ok;

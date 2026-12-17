@@ -15,6 +15,8 @@ import struct
 import subprocess
 import sys
 import tempfile
+import xml.etree.ElementTree as ElementTree
+import zipfile
 import zlib
 
 
@@ -617,14 +619,24 @@ def verify_serve_json(binary: Path, root: Path) -> None:
     run(binary, "--serve", "--json", "--report=-", stdin="", expect=2)
 
 
+def built_formats(binary: Path) -> set[str]:
+    """The output formats the build has, from --doctor's formats= line."""
+    found = re.search(rb"^formats=([a-z,]+)", run(binary, "--doctor").stdout, re.M)
+    if not found:
+        raise AssertionError("--doctor printed no formats= line")
+    return set(found.group(1).decode("ascii").split(","))
+
+
 def verify_help(binary: Path) -> None:
     """--help and -h print the help on standard output and exit 0. It names every command and
     option the command line takes (each "--name" string literal of main_cli.cpp, but the old
-    spelling --unsafe-local-images and --serve's --json), --serve --json where the build has it,
-    and no line is wider than 79 columns."""
+    spelling --unsafe-local-images and --serve's --json, and without PDF output the PDF source
+    commands), --serve --json where the build has it, and no line is wider than 79 columns."""
     source = (Path(__file__).resolve().parents[1] / "src" / "cli" / "main_cli.cpp").read_text(encoding="utf-8")
-    names = sorted({name.rstrip("=") for name in re.findall(r'"(--[a-z0-9-]+=?)"', source)}
-                   - {"--json", "--unsafe-local-images"})
+    left_out = {"--json", "--unsafe-local-images"}
+    if "pdf" not in built_formats(binary):
+        left_out |= {"--inspect-source", "--recover-source"}
+    names = sorted({name.rstrip("=") for name in re.findall(r'"(--[a-z0-9-]+=?)"', source)} - left_out)
     serve_json = b"serve_json=disabled" not in run(binary, "--doctor").stdout
     for flag in ("--help", "-h"):
         shown = subprocess.run([str(binary), flag], stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
@@ -836,6 +848,98 @@ def verify_errors(binary: Path, root: Path) -> None:
         raise AssertionError(f"--serve did not reply ERR and OK, the error on standard error, and exit 3: {served!r}")
 
 
+def check_epub(path: Path) -> dict[str, bytes]:
+    """An EPUB as readers take it: mimetype first, stored and without an extra field; every XML
+    entry well formed; every manifest item there. Its entries by name."""
+    data = path.read_bytes()
+    with zipfile.ZipFile(path) as archive:
+        infos = archive.infolist()
+        first = infos[0]
+        if (first.filename != "mimetype" or first.compress_type != zipfile.ZIP_STORED or first.extra
+                or archive.read("mimetype") != b"application/epub+zip"):
+            raise AssertionError(f"{path}: mimetype is not first, stored, without an extra field")
+        if data[:4] != b"PK\x03\x04" or data[26:30] != b"\x08\x00\x00\x00" or data[30:38] != b"mimetype":
+            raise AssertionError(f"{path}: the first local header is not mimetype's without an extra field")
+        entries = {info.filename: archive.read(info.filename) for info in infos}
+    for name, content in entries.items():
+        if name.endswith((".xhtml", ".opf", ".ncx", ".svg", ".xml")):
+            try:
+                ElementTree.fromstring(content)
+            except ElementTree.ParseError as error:
+                raise AssertionError(f"{path}: {name} is not well formed: {error}") from error
+    package = ElementTree.fromstring(entries["OEBPS/content.opf"])
+    for item in package.iter("{http://www.idpf.org/2007/opf}item"):
+        if "OEBPS/" + item.get("href", "") not in entries:
+            raise AssertionError(f"{path}: the manifest item {item.get('href')} is missing")
+    return entries
+
+
+def verify_epub(binary: Path, root: Path) -> None:
+    """EPUB output: tester.md as an EPUB readers and epubcheck (EPUBCHECK_JAR) accept, the same
+    bytes twice; --format and the output's name choose the format, a contradiction is refused;
+    batches skip EPUBs that are up to date; --serve --json and --bench take --format=epub."""
+    folder = root / "epub"
+    folder.mkdir()
+    tester = Path(__file__).resolve().parents[1] / "tester.md"
+    out = folder / "out.epub"
+    run(binary, "--export", str(tester), str(out), "--no-image-cache")
+    entries = check_epub(out)
+    if "OEBPS/nav.xhtml" not in entries or "OEBPS/c0001.xhtml" not in entries:
+        raise AssertionError("the EPUB lacks its navigation or first chapter")
+    again = folder / "again.epub"
+    run(binary, "--export", str(tester), str(again), "--no-image-cache")
+    if again.read_bytes() != out.read_bytes():
+        raise AssertionError("two exports of one document gave different EPUBs")
+    jar = os.environ.get("EPUBCHECK_JAR")
+    if jar:
+        checked = subprocess.run(["java", "-jar", jar, str(out)], capture_output=True, check=False, timeout=300)
+        if checked.returncode != 0 or b"No errors or warnings detected" not in checked.stdout + checked.stderr:
+            raise AssertionError(f"epubcheck refused the EPUB: {checked.stdout!r} {checked.stderr!r}")
+
+    note = folder / "note.md"
+    note.write_text("# Note\n\nText $x^2$.\n", encoding="utf-8")
+    run(binary, "--export", str(note), "--format=epub")
+    check_epub(folder / "note.epub")
+    if "pdf" not in built_formats(binary):
+        (folder / "note.epub").unlink()
+        run(binary, "--export", str(note))
+        check_epub(folder / "note.epub")
+    refused = run(binary, "--export", str(note), str(folder / "x.pdf"), "--format=epub", expect=2)
+    if b"but the output is named .pdf" not in refused.stdout or (folder / "x.pdf").exists():
+        raise AssertionError(f"--format=epub with a .pdf output was not refused: {refused.stdout!r}")
+    run(binary, "--export", str(note), str(folder / "named"), "--format=epub")
+    check_epub(folder / "named.epub")
+
+    batch_in = folder / "in"
+    batch_in.mkdir()
+    (batch_in / "a.md").write_text("# A\n", encoding="utf-8")
+    (batch_in / "b.markdown").write_text("# B\n", encoding="utf-8")
+    batch_out = folder / "out"
+    run(binary, "--batch", str(batch_in), str(batch_out), "--format=epub")
+    check_epub(batch_out / "a.epub")
+    check_epub(batch_out / "b.epub")
+    skipped = run(binary, "--batch", str(batch_in), str(batch_out), "--format=epub", "--skip-unchanged", "--report=-")
+    records = report_records(skipped.stdout.decode("utf-8"))
+    if {record["status"] for record in records.values()} != {"skipped"} or len(records) != 2:
+        raise AssertionError(f"up-to-date EPUBs were not skipped: {records}")
+
+    if b"serve_json=enabled" in run(binary, "--doctor").stdout:
+        request = json.dumps({"id": "e", "input": str(note), "output": str(folder / "served" / "b"), "args": ["--format=epub"]})
+        (folder / "served").mkdir()
+        served = run(binary, "--serve", "--json", stdin=request + "\n")
+        answer = json.loads(served.stdout.decode("utf-8").splitlines()[1])
+        if answer["code"] != 0 or not answer["output"].endswith("b.epub"):
+            raise AssertionError(f"--serve --json did not write an EPUB: {answer!r}")
+        check_epub(folder / "served" / "b.epub")
+
+    bench = folder / "bench"
+    run(binary, "--bench", str(note), str(bench), "3", "--format=epub")
+    results = (bench / "bench-results.txt").read_text(encoding="utf-8")
+    if "avg_epub_bytes=" not in results or "path=epub" not in results:
+        raise AssertionError(f"--bench --format=epub: {results!r}")
+    check_epub(bench / "sample.epub")
+
+
 def verify(binary: Path, keep: Path | None) -> None:
     binary = binary.resolve()
     if not binary.is_file():
@@ -852,6 +956,18 @@ def verify(binary: Path, keep: Path | None) -> None:
         if b"Usage:" not in usage.stdout:
             raise AssertionError("no arguments did not print the usage")
         verify_help(binary)
+        formats = built_formats(binary)
+        if "epub" in formats:
+            verify_epub(binary, root)
+        else:
+            note = root / "no-epub.md"
+            note.write_text("# Note\n", encoding="utf-8")
+            refused = run(binary, "--export", str(note), str(root / "no-epub.epub"), expect=2)
+            if b"this build has no EPUB output" not in refused.stdout:
+                raise AssertionError(f"a build without EPUB did not refuse an .epub output: {refused.stdout!r}")
+        if "pdf" not in formats:
+            print(f"RayoMD CLI verification passed: {binary}")
+            return
         verify_errors(binary, root)
         verify_output_paths(binary, root)
         verify_arguments(binary, root)
@@ -1093,7 +1209,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         verify(args.binary, args.keep_output)
-    except (AssertionError, FileNotFoundError, OSError) as exc:
+    except (AssertionError, FileNotFoundError, OSError, zipfile.BadZipFile) as exc:
         print(f"verification failed: {exc}", file=sys.stderr)
         return 1
     return 0

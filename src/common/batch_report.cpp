@@ -201,7 +201,7 @@ void AppendJsonString(std::string& out, std::string_view text) {
     }
 }
 
-bool OutputUpToDate(const RayoMd::File::Path& input, const RayoMd::File::Path& output) {
+bool OutputUpToDate(const RayoMd::File::Path& input, const RayoMd::File::Path& output, bool epub) {
     RayoMd::File::FileStatus outputStatus;
     RayoMd::File::FileStatus inputStatus;
     if (!RayoMd::File::StatusOf(output, outputStatus) || !RayoMd::File::StatusOf(input, inputStatus) ||
@@ -213,9 +213,11 @@ bool OutputUpToDate(const RayoMd::File::Path& input, const RayoMd::File::Path& o
     const long long size = RayoMd::File::SizeOf(file);
     const long long tail = std::min<long long>(size, 32);
     char bytes[32];
-    const bool read = tail >= 5 && RayoMd::File::SeekTo(file, size - tail) &&
+    const bool read = tail >= (epub ? 22 : 5) && RayoMd::File::SeekTo(file, size - tail) &&
         std::fread(bytes, 1, static_cast<size_t>(tail), file) == static_cast<size_t>(tail);
     std::fclose(file);
+    // An EPUB has no ZIP comment: its last 22 bytes are the end record.
+    if (epub) return read && std::memcmp(bytes + tail - 22, "PK\x05\x06", 4) == 0;
     return read && std::string_view(bytes, static_cast<size_t>(tail)).find("%%EOF") != std::string_view::npos;
 }
 
@@ -233,19 +235,19 @@ static bool IsMarkdownExtension(RayoMd::File::PathView extension) {
 }
 
 bool CollectMarkdown(const RayoMd::File::Path& inputDir, const RayoMd::File::Path& outputDir, bool recursive,
-    std::vector<File>& files, std::string& error) {
+    const char* extension, std::vector<File>& files, std::string& error) {
     using RayoMd::File::Entry;
     using RayoMd::File::Path;
     files.clear();
-    // A regular file (through a link too) named *.md or *.markdown in any letter case, its PDF at
-    // the same place below `outputDir`.
+    // A regular file (through a link too) named *.md or *.markdown in any letter case, its output
+    // at the same place below `outputDir`.
     const auto add = [&](const Entry& entry, const Path& path) {
         if (entry.type != RayoMd::File::FileType::Regular || !IsMarkdownExtension(RayoMd::File::ExtensionOf(entry.name))) {
             return;
         }
         Path output = outputDir;
         RayoMd::File::AppendPath(output, RayoMd::File::RelativePath(path, inputDir));
-        RayoMd::File::ReplaceExtension(output, RayoMd::File::PathOfAscii(".pdf"));
+        RayoMd::File::ReplaceExtension(output, RayoMd::File::PathOfAscii(extension));
         files.push_back({ path, std::move(output) });
     };
     int code = 0;

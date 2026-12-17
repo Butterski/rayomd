@@ -33,9 +33,10 @@ inline std::string Reason(const std::string& why) {
 inline std::string UnreadableFontVariables();
 
 // "Error: native PDF export failed for <label> (code N)." and what the code means; no line break.
+// `format`: "PDF" or "EPUB".
 inline std::string ExportFailure(const TinyPdf::BuildResult& result, const std::string& inputLabel,
-    const TinyPdf::PdfTheme& theme) {
-    std::string message = "Error: native PDF export failed";
+    const TinyPdf::PdfTheme& theme, const char* format) {
+    std::string message = std::string("Error: native ") + format + " export failed";
     if (!inputLabel.empty()) message += " for " + inputLabel;
     message += " (code " + std::to_string(10 + static_cast<int>(result.error)) + ").";
     if (result.error == TinyPdf::BuildError::ThemeFontUnavailable) {
@@ -52,6 +53,7 @@ inline std::string ExportFailure(const TinyPdf::BuildResult& result, const std::
         message += " PDF/A embeds every font, but no TrueType/OpenType font was found; set RAYOMD_FONT to one." +
             UnreadableFontVariables();
     }
+    if (result.error == TinyPdf::BuildError::OutputTooLarge) message += std::string(" The ") + format + " would pass 1 GiB.";
     return message;
 }
 
@@ -91,8 +93,10 @@ inline std::string FailedImagesWarning(const std::string& inputLabel, uint32_t c
     return message;
 }
 
-// The warning when standard input held nothing: the PDF is blank.
-constexpr const char kEmptyInputWarning[] = "Warning: standard input was empty, so the PDF is blank.\n";
+// The warning when standard input held nothing: the PDF (or EPUB) is blank.
+inline std::string EmptyInputWarning(const char* format) {
+    return std::string("Warning: standard input was empty, so the ") + format + " is blank.\n";
+}
 
 // The warning of a batch whose folder holds no Markdown file; with its line break.
 inline std::string NoMarkdownWarning(const std::string& folder, bool recursive) {
@@ -235,9 +239,11 @@ inline std::string PdfGivenAsMarkdown(const std::string& inputLabel) {
 }
 
 // The argument error for "-" as the output while standard output is a terminal, where a PDF's
-// bytes would only scramble the screen.
-constexpr const char kTerminalOutput[] =
-    "a PDF is not written to a terminal: redirect standard output (> out.pdf) or name a file.";
+// bytes would only scramble the screen. `format`: "PDF" or "EPUB", `extension` its ".pdf".
+inline std::string TerminalOutput(const char* format, const char* extension) {
+    return std::string(format[0] == 'E' ? "an " : "a ") + format + " is not written to a terminal: redirect standard " +
+        "output (> out" + extension + ") or name a file.";
+}
 
 // Why `path` is no folder to read files from: empty when it is one.
 inline std::string NotAFolder(const RayoMd::File::Path& path) {

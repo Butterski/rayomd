@@ -41,8 +41,9 @@ No browser. No LaTeX. No Pandoc. No runtime.
 
 RayoMD parses Markdown and writes PDF bytes directly, in its own C++17 code: a small
 command-line tool for Linux and Windows, and an exporter you can embed through the
-[C++ API](https://github.com/Butterski/rayomd/wiki/C++-API). The desktop app for Linux and
-Windows, [RayoMD GUI](https://github.com/Butterski/rayomd-gui), lives in its own repository.
+[C++ API](https://github.com/Butterski/rayomd/wiki/C++-API). The same parse also makes EPUB 3
+e-books (`--format=epub`, or an output named `.epub`). The desktop app for Linux and Windows,
+[RayoMD GUI](https://github.com/Butterski/rayomd-gui), lives in its own repository.
 
 ## Highlights
 
@@ -558,6 +559,22 @@ unless it ends in it, in any letter case.
 rayomd --export notes.md --toc                  # notes.pdf
 rayomd --export notes.md pdfs/                  # pdfs/notes.pdf
 cat notes.md | rayomd --stdin - > notes.pdf
+```
+
+### EPUB e-books
+
+An output named `.epub`, or `--format=epub`, writes an EPUB 3 that e-readers reflow: chapters
+split at page breaks, a navigation document of the headings, footnotes as pop-up notes, images
+as they are, Mermaid diagrams and formulas as SVG. The content flags apply as for a PDF (`--toc`,
+`--number-headings`, `--dialect=obsidian`, `--black-text`, a theme's colours and cover;
+`--embed-fonts` also embeds the theme's font files), page options do not, and `--book`, `--batch`,
+`--stdin`, `--serve` and `--serve --json` take the format. EPUBCheck accepts the test documents
+without errors or warnings; the details are in [native_epub.md](docs/development/native_epub.md).
+
+```sh
+rayomd --export notes.md notes.epub --toc
+rayomd --book docs/SUMMARY.md manual.epub
+rayomd --batch notes epub-out --format=epub --recursive
 ```
 
 ### Batch conversion

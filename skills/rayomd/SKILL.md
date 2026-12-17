@@ -125,6 +125,7 @@ Options go after the output path, in any order. Style and margin are bare words:
 | Images outside the Markdown's folder | `--allow-unsafe-local-images` |
 | HTTP/HTTPS images | `--allow-url-images` (Windows, and the Linux `-curl` build) |
 | Company look (font, colours, header, footer, cover) | `--theme=FILE` |
+| E-book that reflows (EPUB 3) | an output named `.epub`, or `--format=epub`; `--embed-fonts` embeds a theme's font files |
 
 Examples:
 
