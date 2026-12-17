@@ -10,6 +10,7 @@
 namespace epub_tests {
 
 using TinyPdf::Internal::XmlWellFormed;
+using TinyPdf::Internal::ZipPacked;
 using TinyPdf::Internal::ZipWriter;
 
 bool Fail(const char* what) {
@@ -93,13 +94,19 @@ bool CheckCrc32() {
         state = state * 1103515245u + 12345u;
         b = (uint8_t)(state >> 16);
     }
-    for (size_t size = 0; size <= bytes.size(); size += size < 64 ? 1 : 61) {
-        if (RayoMd::Crc32(bytes.data(), size) != hardening_tests::Crc32(bytes.data(), size)) return Fail("CRC-32");
-        // Continued over two pieces.
-        const size_t half = size / 3;
-        if (RayoMd::Crc32(bytes.data() + half, size - half, RayoMd::Crc32(bytes.data(), half)) !=
-            hardening_tests::Crc32(bytes.data(), size))
-            return Fail("CRC-32 in pieces");
+    // Every start within 16 bytes, so the folding's unaligned loads and its tail are covered, and
+    // slice-by-8 alone, which the folding hands its last bytes to.
+    for (size_t offset = 0; offset < 16; offset++) {
+        for (size_t size = 0; offset + size <= bytes.size(); size += size < 300 ? 1 : 61) {
+            const uint8_t* data = bytes.data() + offset;
+            const uint32_t expected = hardening_tests::Crc32(data, size);
+            if (RayoMd::Crc32(data, size) != expected || RayoMd::Crc32Portable(data, size) != expected)
+                return Fail("CRC-32");
+            // Continued over two pieces.
+            const size_t part = size / 3;
+            if (RayoMd::Crc32(data + part, size - part, RayoMd::Crc32(data, part)) != expected)
+                return Fail("CRC-32 in pieces");
+        }
     }
     return RayoMd::Crc32(reinterpret_cast<const uint8_t*>("123456789"), 9) == 0xCBF43926u || Fail("CRC-32 check value");
 }
@@ -132,13 +139,17 @@ bool CheckZipWriter() {
     if (entries[4].data != noise.substr(0, 100)) return Fail("stored entry");
     // Dated 1980-01-01 00:00.
     if (Le16(zip, 10) != 0 || Le16(zip, 12) != 0x21) return Fail("entry date");
-    // The same entries give the same bytes.
+    // The same entries give the same bytes, also packed once and added (deflated, stored as
+    // incompressible, empty).
+    ZipPacked packed[3];
+    if (!ZipWriter::Pack(text, packed[0]) || !ZipWriter::Pack(noise, packed[1]) || !ZipWriter::Pack("", packed[2]))
+        return Fail("ZipWriter::Pack");
     std::string again;
     ZipWriter second(again);
     second.AddStored("mimetype", "application/epub+zip");
-    second.AddDeflated("OEBPS/a.xhtml", text);
-    second.AddDeflated("OEBPS/noise.bin", noise);
-    second.AddDeflated("OEBPS/empty.css", "");
+    second.AddPacked("OEBPS/a.xhtml", packed[0]);
+    second.AddPacked("OEBPS/noise.bin", packed[1]);
+    second.AddPacked("OEBPS/empty.css", packed[2]);
     second.AddStored("OEBPS/img/i0.png", noise.substr(0, 100));
     second.Finish();
     return again == zip || Fail("ZIP bytes differ between equal builds");
@@ -201,8 +212,55 @@ bool CheckXmlWellFormed() {
     return true;
 }
 
+// Text as XML character data: random strings of pieces whose escaping does not depend on their
+// neighbours (no piece starts with a continuation byte), long plain runs among them so the
+// 16-byte scan meets every kind of byte at every place of a step.
+bool CheckXmlText() {
+    struct Piece {
+        const char* text;
+        const char* escaped;
+        const char* attribute;   // where it differs
+    };
+    const Piece pieces[] = {
+        { "a", "a", nullptr },
+        { "Plain words, more than sixteen bytes.", "Plain words, more than sixteen bytes.", nullptr },
+        { "&", "&amp;", nullptr }, { "<", "&lt;", nullptr }, { ">", "&gt;", nullptr },
+        { "\"", "\"", "&quot;" }, { "'", "'", nullptr },
+        { "\t", "\t", nullptr }, { "\n", "\n", nullptr }, { "\r", "\r", nullptr },
+        { "\x01", "", nullptr }, { "\x1F", "", nullptr }, { "\x7F", "", nullptr },
+        { "\xC3\xA9", "\xC3\xA9", nullptr }, { "\xC2\xA0", "\xC2\xA0", nullptr },
+        { "\xC2\x85", "", nullptr },                                   // a C1 control
+        { "\xEF\xBF\xBE", "", nullptr },                               // U+FFFE
+        { "\xEF\xBF\xBD", "\xEF\xBF\xBD", nullptr },
+        { "\xF0\x9F\x98\x80", "\xF0\x9F\x98\x80", nullptr },
+        { "\xFF", "\xEF\xBF\xBD", nullptr },
+        { "\xE2\x82", "\xEF\xBF\xBD\xEF\xBF\xBD", nullptr },           // cut short
+        { "\xED\xA0\x80", "\xEF\xBF\xBD\xEF\xBF\xBD\xEF\xBF\xBD", nullptr },   // a surrogate
+    };
+    uint32_t state = 99;
+    for (int round = 0; round < 3000; round++) {
+        state = state * 1103515245u + 12345u;
+        const unsigned count = (state >> 16) % 80;
+        std::string text, escaped, attribute;
+        for (unsigned k = 0; k < count; k++) {
+            state = state * 1103515245u + 12345u;
+            const Piece& piece = pieces[(state >> 16) % (sizeof(pieces) / sizeof(pieces[0]))];
+            text += piece.text;
+            escaped += piece.escaped;
+            attribute += piece.attribute ? piece.attribute : piece.escaped;
+        }
+        std::string out = "kept";
+        TinyPdf::Internal::Epub::AppendXmlText(out, text);
+        if (out != "kept" + escaped) return Fail("XML text");
+        out.clear();
+        TinyPdf::Internal::Epub::AppendXmlText(out, text, true);
+        if (out != attribute) return Fail("XML attribute");
+    }
+    return true;
+}
+
 bool CheckEpubPieces() {
-    return CheckCrc32() && CheckZipWriter() && CheckXmlWellFormed();
+    return CheckCrc32() && CheckZipWriter() && CheckXmlWellFormed() && CheckXmlText();
 }
 
 // ---- the writer ---------------------------------------------------------------------------------

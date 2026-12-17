@@ -13,6 +13,15 @@
 
 namespace TinyPdf::Internal {
 
+// An entry's bytes after its local header, with its CRC and sizes: what AddDeflated would write
+// of some data, made once (ZipWriter::Pack) to be added as often as that data comes.
+struct ZipPacked {
+    std::string bytes;
+    uint32_t crc = 0;
+    uint32_t size = 0;     // of the data
+    uint16_t method = 0;   // 0 stored, 8 deflated
+};
+
 class ZipWriter {
 public:
     static constexpr size_t kMaxEntries = 65000;   // no ZIP64: the end record counts 16 bits
@@ -24,12 +33,19 @@ public:
     bool AddStored(std::string_view name, std::string_view data);
     // Stored instead when deflating does not make the entry smaller.
     bool AddDeflated(std::string_view name, std::string_view data);
+    // The same bytes as AddDeflated(name, data) for the data `packed` was made of.
+    bool AddPacked(std::string_view name, const ZipPacked& packed);
     // The central directory and the end record.
     void Finish();
     size_t Entries() const { return entries; }
 
+    // False for data of 4 GiB or more.
+    static bool Pack(std::string_view data, ZipPacked& packed);
+
 private:
     bool Add(std::string_view name, std::string_view data, bool deflate);
+    // The local header at `at`, before the entry's bytes, and the directory's record.
+    void Record(std::string_view name, size_t at, uint16_t method, uint32_t crc, size_t packed, size_t size);
 
     std::string& out;
     std::string directory;   // the central directory's records, appended to `out` by Finish

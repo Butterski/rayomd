@@ -345,8 +345,11 @@ limits: `docs/development/native_epub.md`) writes the same parse as reflowing XH
 layout, its own units (`epub.cpp`, `epub_xhtml.cpp`), formulas through `MathFormula::EmitSvg`, the
 shared reads of `front_matter.cpp`, `anchors.cpp` and `image_source.cpp`. Links are written as
 target tokens and resolved once every element has its chapter; a new kind of link target goes into
-the index pass (`Builder::Impl::Index`). Every byte of text goes through `AppendXmlText`, and every
-EPUB passes `XmlWellFormed` in the tests and the `buildepub` fuzz target, and epubcheck in CI.
+the index pass (`Builder::Impl::Index`). Every byte of text goes through `AppendXmlText` (plain
+ASCII 16 bytes a step), and every EPUB passes `XmlWellFormed` in the tests and the `buildepub` fuzz
+target, and epubcheck in CI. Deflating is most of a build: `container.xml` and `style.css`
+(`EpubEntry::shared`, which only an entry that depends on the options alone may set) are deflated
+once a thread and added again while their bytes stay the same (`ZipWriter::Pack`, `AddPacked`).
 Native exports can opt into the `rayomd-source/1` reversible PDF profile.
 Embedding is disabled by default because it exposes the complete source,
 including content not visible on rendered pages. Recovery is byte-exact and
@@ -679,8 +682,8 @@ Important image/link details:
   `src/core/math_font_metrics.inc` and `src/core/math_glyphs.inc`. Cold code,
   compiled with `-Os`. Also exports `kStandardWordAdvances`, the exact AFM widths the
   standard-font renderer wraps and paints with. `EmitSvg` writes a formula as an SVG of paths
-  for EPUB (glyphs from their Type 2 charstrings, shapes through `EmitShapeTo`'s SVG sink; the
-  PDF sink keeps `PathOut` and its bytes).
+  for EPUB (glyphs from their Type 2 charstrings, read once a thread, `GlyphPathData`; shapes
+  through `EmitShapeTo`'s SVG sink; the PDF sink keeps `PathOut` and its bytes).
 
 - `scripts/generate_math_tables.py`
   Regenerates the math tables from the Adobe Core 14 AFM files and, with `--glyph-dir`,
@@ -897,8 +900,9 @@ Important image/link details:
 
 - `src/core/zip_writer.cpp`, `src/core/xml_check.cpp` and `src/common/crc32.cpp`
   The EPUB's container (`ZipWriter`: stored or deflated entries, fixed dates, no ZIP64), the
-  well-formedness check of XML (`XmlWellFormed`, linear, bounded) and the CRC-32 (slice-by-8,
-  tables made on first use; `-O2`).
+  well-formedness check of XML (`XmlWellFormed`, linear, bounded) and the CRC-32 (PCLMULQDQ
+  folding from 64 bytes where the CPU has it, else slice-by-8, its tables made on first use;
+  `-O2`; core check 139 holds both to a bitwise CRC at every start within 16 bytes).
 
 - `src/cli/terminate.cpp`
   The terminate handler in place of libstdc++'s (whose demangler is 61 KB) where `no_unwind.cpp`

@@ -23,5 +23,11 @@ inline bool HasAvx2(bool bmi = false) {
     return (b & bit_AVX2) && (!bmi || (b & bit_BMI));
 }
 
+// PCLMULQDQ: carry-less multiplication in the SSE registers, whose state every x86-64 system saves.
+inline bool HasPclmul() {
+    unsigned a = 0, b = 0, c = 0, d = 0;
+    return __get_cpuid(1, &a, &b, &c, &d) && (c & bit_PCLMUL);
+}
+
 } // namespace RayoMd::Cpu
 #endif

@@ -14,6 +14,7 @@
 #include "../common/exact_math.h"
 #include "../common/file_io.h"
 #include "../common/path.h"
+#include "../common/thread_object.h"
 
 #include <algorithm>
 #include <atomic>
@@ -587,11 +588,11 @@ BuildResult Assemble(const PdfOptions& options, Package& package, Builder& build
                         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
                         "<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\">\n"
                         "<rootfiles><rootfile full-path=\"OEBPS/content.opf\" media-type=\"application/oebps-package+xml\"/>"
-                        "</rootfiles>\n</container>\n", true });
+                        "</rootfiles>\n</container>\n", true, true });
     entries.push_back({ "OEBPS/content.opf", PackageDocument(package, builder, cover, titlePage), true });
     entries.push_back({ "OEBPS/nav.xhtml", NavDocument(package, builder), true });
     entries.push_back({ "OEBPS/toc.ncx", NcxDocument(package, builder), true });
-    entries.push_back({ "OEBPS/style.css", StyleSheet(colors, fontFaces), true });
+    entries.push_back({ "OEBPS/style.css", StyleSheet(colors, fontFaces), true, true });
     const auto page = [&](const char* name, const std::string& body) {
         std::string xhtml;
         xhtml.reserve(body.size() + 512);
@@ -758,6 +759,27 @@ BuildResult BuildBookEpubEntries(const Book& book, const PdfOptions& options, st
 
 namespace {
 
+// The entries the same in every EPUB of the same options (EpubEntry::shared), kept packed for the
+// thread while their bytes stay the same: a batch or --serve deflates them once.
+struct SharedEntry {
+    std::string name;
+    std::string data;
+    ZipPacked packed;
+    bool valid = false;
+};
+
+bool AddShared(ZipWriter& zip, const EpubEntry& entry) {
+    RAYOMD_THREAD_OBJECT(std::vector<SharedEntry>, kept);
+    auto slot = std::find_if(kept.begin(), kept.end(), [&](const SharedEntry& e) { return e.name == entry.name; });
+    if (slot == kept.end()) slot = kept.insert(kept.end(), SharedEntry{ entry.name, {}, {}, false });
+    if (!slot->valid || slot->data != entry.data) {
+        slot->valid = ZipWriter::Pack(entry.data, slot->packed);
+        if (!slot->valid) return false;
+        slot->data = entry.data;
+    }
+    return zip.AddPacked(entry.name, slot->packed);
+}
+
 // The entries zipped: mimetype first and stored, compressed images and fonts stored, the rest
 // deflated where that is smaller.
 BuildResult Zip(BuildResult result, std::vector<EpubEntry>& entries, std::string& epubBytes) {
@@ -768,7 +790,9 @@ BuildResult Zip(BuildResult result, std::vector<EpubEntry>& entries, std::string
     if (total > kMaxOutputBytes) return { BuildError::OutputTooLarge };
     ZipWriter zip(epubBytes);
     for (const EpubEntry& entry : entries) {
-        const bool added = entry.deflate ? zip.AddDeflated(entry.name, entry.data) : zip.AddStored(entry.name, entry.data);
+        const bool added = entry.shared    ? AddShared(zip, entry)
+                           : entry.deflate ? zip.AddDeflated(entry.name, entry.data)
+                                           : zip.AddStored(entry.name, entry.data);
         if (!added) {
             epubBytes.clear();
             return { BuildError::OutputTooLarge };

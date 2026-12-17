@@ -53,6 +53,32 @@ void PutCommon(char* at, uint16_t method, uint32_t crc, uint32_t packed, uint32_
     Put16(at + 22, (uint32_t)nameBytes);
 }
 
+// The entry's bytes of `data` at `body` in `target`, which ends after them: deflated where that is
+// smaller, else stored. Returns the method and sets `packed` to their length.
+uint16_t PackBody(std::string& target, size_t body, std::string_view data, bool deflate, size_t& packed) {
+    uint16_t method = 0;
+    packed = data.size();
+    if (deflate && !data.empty()) {
+        RAYOMD_THREAD_OBJECT(RayoMd::Flate::Scratch, scratch);
+        target.resize(body + RayoMd::Flate::ZlibBound(data.size()));
+        const size_t written =
+            RayoMd::Flate::ZlibCompress(data, reinterpret_cast<uint8_t*>(&target[body]), scratch);
+        // The raw DEFLATE data between zlib's 2-byte header and its Adler-32 trailer.
+        if (written >= 6 && written - 6 < data.size()) {
+            packed = written - 6;
+            std::memmove(&target[body], &target[body + 2], packed);
+            method = 8;
+        }
+    }
+    target.resize(body + packed);
+    if (method == 0) std::memcpy(&target[body], data.data(), data.size());
+    return method;
+}
+
+uint32_t CrcOf(std::string_view data) {
+    return RayoMd::Crc32(reinterpret_cast<const uint8_t*>(data.data()), data.size());
+}
+
 } // namespace
 
 ZipWriter::ZipWriter(std::string& target) : out(target) {
@@ -67,35 +93,45 @@ bool ZipWriter::AddDeflated(std::string_view name, std::string_view data) {
     return Add(name, data, data.size() <= RayoMd::Flate::kMaxInput);
 }
 
+bool ZipWriter::AddPacked(std::string_view name, const ZipPacked& packed) {
+    const size_t at = out.size();
+    if (entries >= kMaxEntries || name.size() > 0xFFFF ||
+        (uint64_t)at + kLocalHeaderBytes + name.size() + packed.bytes.size() > kMaxOffset)
+        return false;
+    out.resize(at + kLocalHeaderBytes + name.size());
+    out += packed.bytes;
+    Record(name, at, packed.method, packed.crc, packed.bytes.size(), packed.size);
+    return true;
+}
+
+bool ZipWriter::Pack(std::string_view data, ZipPacked& packed) {
+    if (data.size() > kMaxOffset) return false;
+    packed.crc = CrcOf(data);
+    packed.size = (uint32_t)data.size();
+    size_t length = 0;
+    packed.method = PackBody(packed.bytes, 0, data, data.size() <= RayoMd::Flate::kMaxInput, length);
+    return true;
+}
+
 bool ZipWriter::Add(std::string_view name, std::string_view data, bool deflate) {
-#ifndef NDEBUG
-    for (char c : name) assert((unsigned char)c >= 0x20 && (unsigned char)c < 0x7F);
-#endif
     const size_t at = out.size();
     if (entries >= kMaxEntries || name.size() > 0xFFFF || data.size() > kMaxOffset ||
         (uint64_t)at + kLocalHeaderBytes + name.size() + data.size() > kMaxOffset)
         return false;
-    const uint32_t crc = RayoMd::Crc32(reinterpret_cast<const uint8_t*>(data.data()), data.size());
-    const size_t body = at + kLocalHeaderBytes + name.size();
-    uint16_t method = 0;
-    size_t packed = data.size();
-    if (deflate && !data.empty()) {
-        RAYOMD_THREAD_OBJECT(RayoMd::Flate::Scratch, scratch);
-        out.resize(body + RayoMd::Flate::ZlibBound(data.size()));
-        const size_t written =
-            RayoMd::Flate::ZlibCompress(data, reinterpret_cast<uint8_t*>(&out[body]), scratch);
-        // The raw DEFLATE data between zlib's 2-byte header and its Adler-32 trailer.
-        if (written >= 6 && written - 6 < data.size()) {
-            packed = written - 6;
-            std::memmove(&out[body], &out[body + 2], packed);
-            method = 8;
-        }
-    }
-    out.resize(body + packed);
-    if (method == 0) std::memcpy(&out[body], data.data(), data.size());
+    const uint32_t crc = CrcOf(data);
+    size_t packed = 0;
+    const uint16_t method = PackBody(out, at + kLocalHeaderBytes + name.size(), data, deflate, packed);
+    Record(name, at, method, crc, packed, data.size());
+    return true;
+}
+
+void ZipWriter::Record(std::string_view name, size_t at, uint16_t method, uint32_t crc, size_t packed, size_t size) {
+#ifndef NDEBUG
+    for (char c : name) assert((unsigned char)c >= 0x20 && (unsigned char)c < 0x7F);
+#endif
     char* header = &out[at];
     Put32(header, 0x04034B50);
-    PutCommon(header + 4, method, crc, (uint32_t)packed, (uint32_t)data.size(), name.size());
+    PutCommon(header + 4, method, crc, (uint32_t)packed, (uint32_t)size, name.size());
     Put16(header + 28, 0);
     std::memcpy(header + kLocalHeaderBytes, name.data(), name.size());
 
@@ -104,7 +140,7 @@ bool ZipWriter::Add(std::string_view name, std::string_view data, bool deflate) 
     char* entry = &directory[record];
     Put32(entry, 0x02014B50);
     Put16(entry + 4, 20);   // made by: MS-DOS, 2.0
-    PutCommon(entry + 6, method, crc, (uint32_t)packed, (uint32_t)data.size(), name.size());
+    PutCommon(entry + 6, method, crc, (uint32_t)packed, (uint32_t)size, name.size());
     Put16(entry + 30, 0);   // extra field
     Put16(entry + 32, 0);   // comment
     Put16(entry + 34, 0);   // disk
@@ -113,7 +149,6 @@ bool ZipWriter::Add(std::string_view name, std::string_view data, bool deflate) 
     Put32(entry + 42, (uint32_t)at);
     directory.append(name.data(), name.size());
     entries += 1;
-    return true;
 }
 
 void ZipWriter::Finish() {

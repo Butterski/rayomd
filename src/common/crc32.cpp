@@ -4,6 +4,17 @@
 
 #include <cstring>
 
+// Folding where GCC or Clang can compile PCLMULQDQ for one function: the build stays baseline
+// x86-64 and the CPU is asked once.
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__x86_64__)
+#include "cpu_features.h"
+
+#include <emmintrin.h>
+#include <wmmintrin.h>
+#define RAYOMD_CRC_FOLD 1
+#define RAYOMD_PCLMUL __attribute__((target("pclmul")))
+#endif
+
 namespace RayoMd {
 namespace {
 
@@ -26,13 +37,11 @@ struct Crc32Tables {
     }
 };
 
-} // namespace
-
-uint32_t Crc32(const uint8_t* data, size_t size, uint32_t crc) {
+// The register (not complemented) after `size` more bytes.
+uint32_t Slice8(const uint8_t* data, size_t size, uint32_t crc) {
     // Made on first use, not 8 KB of .rodata in every binary.
     static const Crc32Tables tables;
     const auto& t = tables.table;
-    crc = ~crc;
     while (size >= 8) {
         uint32_t low;
         uint32_t high;
@@ -49,7 +58,71 @@ uint32_t Crc32(const uint8_t* data, size_t size, uint32_t crc) {
         size -= 8;
     }
     while (size-- > 0) crc = t[0][(crc ^ *data++) & 0xFF] ^ (crc >> 8);
-    return ~crc;
+    return crc;
+}
+
+#if RAYOMD_CRC_FOLD
+inline __m128i Load(const uint8_t* at) {
+    return _mm_loadu_si128(reinterpret_cast<const __m128i*>(at));
+}
+
+// 128 bits moved forward by the distance whose constants `k` holds, added to the next 128.
+RAYOMD_PCLMUL inline __m128i FoldInto(__m128i bits, __m128i k, __m128i next) {
+    return _mm_xor_si128(_mm_xor_si128(_mm_clmulepi64_si128(bits, k, 0x00), _mm_clmulepi64_si128(bits, k, 0x11)), next);
+}
+
+// The register after `size` bytes, a multiple of 16 and at least 64: four lanes of 128 bits
+// folded 64 bytes a step, then into one, then reduced to 32 bits by Barrett's method (Intel,
+// "Fast CRC Computation for Generic Polynomials Using PCLMULQDQ Instruction", 2009). The
+// constants are those of Linux's crc32-pclmul for this polynomial: x^n mod P for the distances
+// folded, then P and the quotient for the reduction.
+RAYOMD_PCLMUL uint32_t Fold(const uint8_t* data, size_t size, uint32_t crc) {
+    const __m128i k1k2 = _mm_set_epi64x(0x1C6E41596, 0x154442BD4);
+    const __m128i k3k4 = _mm_set_epi64x(0x0CCAA009E, 0x1751997D0);
+    const __m128i k5 = _mm_set_epi64x(0, 0x163CD6124);
+    const __m128i poly = _mm_set_epi64x(0x1F7011641, 0x1DB710641);
+    const __m128i low32 = _mm_set_epi32(0, 0, 0, -1);
+    __m128i x1 = _mm_xor_si128(Load(data), _mm_cvtsi32_si128(static_cast<int>(crc)));
+    __m128i x2 = Load(data + 16);
+    __m128i x3 = Load(data + 32);
+    __m128i x4 = Load(data + 48);
+    for (data += 64, size -= 64; size >= 64; data += 64, size -= 64) {
+        x1 = FoldInto(x1, k1k2, Load(data));
+        x2 = FoldInto(x2, k1k2, Load(data + 16));
+        x3 = FoldInto(x3, k1k2, Load(data + 32));
+        x4 = FoldInto(x4, k1k2, Load(data + 48));
+    }
+    x1 = FoldInto(x1, k3k4, x2);
+    x1 = FoldInto(x1, k3k4, x3);
+    x1 = FoldInto(x1, k3k4, x4);
+    for (; size >= 16; data += 16, size -= 16) x1 = FoldInto(x1, k3k4, Load(data));
+    // 128 bits to 96 (with the 32 zero bits a CRC appends), then to 64.
+    x1 = _mm_xor_si128(_mm_srli_si128(x1, 8), _mm_clmulepi64_si128(k3k4, x1, 0x01));
+    x1 = _mm_xor_si128(_mm_srli_si128(x1, 4), _mm_clmulepi64_si128(_mm_and_si128(x1, low32), k5, 0x00));
+    __m128i t = _mm_clmulepi64_si128(_mm_and_si128(x1, low32), poly, 0x10);
+    t = _mm_clmulepi64_si128(_mm_and_si128(t, low32), poly, 0x00);
+    return static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_srli_si128(_mm_xor_si128(x1, t), 4)));
+}
+#endif
+
+} // namespace
+
+uint32_t Crc32(const uint8_t* data, size_t size, uint32_t crc) {
+    crc = ~crc;
+#if RAYOMD_CRC_FOLD
+    static const bool fold = Cpu::HasPclmul();
+    if (fold && size >= 64) {
+        const size_t folded = size & ~size_t(15);
+        crc = Fold(data, folded, crc);
+        data += folded;
+        size -= folded;
+    }
+#endif
+    return ~Slice8(data, size, crc);
+}
+
+uint32_t Crc32Portable(const uint8_t* data, size_t size, uint32_t crc) {
+    return ~Slice8(data, size, ~crc);
 }
 
 } // namespace RayoMd

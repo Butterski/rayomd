@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <iterator>
 
 // Box layout and PDF emission of the native TeX-subset math module.
 // Contract: docs/development/native_math.md. All lengths are points; "s" is the font size
@@ -1751,6 +1752,27 @@ void AppendGlyphScale(std::string& out, double size) {
     out.append(digits, 7);
 }
 
+// The path data of each glyph program, read once a thread: EmitSvg draws a glyph in font units,
+// so its data is the same wherever and however large it is drawn.
+struct GlyphPaths {
+    std::vector<std::string> data;   // by index in kMathGlyphPrograms
+    std::vector<bool> read;
+};
+
+const std::string& GlyphPathData(const MathGlyphProgram& program) {
+    RAYOMD_THREAD_OBJECT(GlyphPaths, paths);
+    if (paths.data.empty()) {
+        paths.data.resize(std::size(kMathGlyphPrograms));
+        paths.read.resize(std::size(kMathGlyphPrograms));
+    }
+    const size_t index = static_cast<size_t>(&program - kMathGlyphPrograms);
+    if (!paths.read[index]) {
+        AppendCharstringPath(paths.data[index], kMathGlyphBytes + program.offset, program.length);
+        paths.read[index] = true;
+    }
+    return paths.data[index];
+}
+
 // One BT ... ET with every glyph: a run is a glyph item plus the joined items that follow it.
 void EmitText(OpWriter& out, const std::vector<MathItem>& items, double ox, double oy, long long& lineWidth,
               MathGlyphUse* use) {
@@ -2146,7 +2168,7 @@ bool MathFormula::EmitSvg(std::string& svg, uint32_t rgb) const {
             svg += "\" stroke-width=\"25\"";
         }
         svg += " d=\"";
-        AppendCharstringPath(svg, kMathGlyphBytes + program->offset, program->length);
+        svg += GlyphPathData(*program);
         svg += "\"/>";
     }
     SvgShapeSink sink{svg, rgb, {}};

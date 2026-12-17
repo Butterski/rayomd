@@ -34,6 +34,7 @@
 #include "../src/core/xml_check.h"
 #include "../src/core/zip_writer.h"
 #include "../src/core/epub.h"
+#include "../src/core/epub_xhtml.h"
 #include "../src/common/crc32.h"
 
 #include <algorithm>

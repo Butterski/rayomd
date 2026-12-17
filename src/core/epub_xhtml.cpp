@@ -18,6 +18,11 @@
 #include <charconv>
 #include <cstring>
 
+#if defined(__SSE2__) && (defined(__GNUC__) || defined(__clang__))
+#include <emmintrin.h>
+#define RAYOMD_EPUB_SSE2 1
+#endif
+
 // The chapters of an EPUB: the blocks of the parse as XHTML, their links as target tokens, and
 // the media they show (images, diagrams, formulas). Contract: docs/development/native_epub.md.
 
@@ -229,6 +234,31 @@ std::string GreySvgColors(const std::string& svg) {
     return out;
 }
 
+#if RAYOMD_EPUB_SSE2
+// How many bytes from `p` AppendXmlText may copy as they are, 16 a step: printable ASCII but
+// & < > (and " in an attribute). It stops at the step holding another byte, at that byte, or
+// before the last bytes that make no full step.
+size_t PlainAsciiRun(const unsigned char* p, size_t size, bool attribute) {
+    const __m128i space = _mm_set1_epi8(0x20);
+    const __m128i del = _mm_set1_epi8(0x7F);
+    const __m128i amp = _mm_set1_epi8('&');
+    const __m128i lt = _mm_set1_epi8('<');
+    const __m128i gt = _mm_set1_epi8('>');
+    const __m128i quote = _mm_set1_epi8(attribute ? '"' : '&');
+    size_t at = 0;
+    for (; at + 16 <= size; at += 16) {
+        const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + at));
+        // Signed: bytes from 0x80 are below the space too.
+        const __m128i other = _mm_or_si128(_mm_cmplt_epi8(v, space), _mm_cmpeq_epi8(v, del));
+        const __m128i markup = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, amp), _mm_cmpeq_epi8(v, quote)),
+                                            _mm_or_si128(_mm_cmpeq_epi8(v, lt), _mm_cmpeq_epi8(v, gt)));
+        const unsigned mask = static_cast<unsigned>(_mm_movemask_epi8(_mm_or_si128(other, markup)));
+        if (mask != 0) return at + static_cast<size_t>(__builtin_ctz(mask));
+    }
+    return at;
+}
+#endif
+
 } // namespace
 
 void AppendXmlText(std::string& out, std::string_view text, bool attribute) {
@@ -237,11 +267,20 @@ void AppendXmlText(std::string& out, std::string_view text, bool attribute) {
     size_t copied = 0;
     size_t at = 0;
     while (at < size) {
+#if RAYOMD_EPUB_SSE2
+        if (size - at >= 16) {
+            at += PlainAsciiRun(p + at, size - at, attribute);
+            if (at == size) break;
+        }
+#endif
         const unsigned char c = p[at];
         if (c >= 0x20 && c < 0x7F) {
             if (c == '&' || c == '<' || c == '>' || (attribute && c == '"')) {
+                static constexpr char kEntities[][7] = { "&amp;", "&lt;", "&gt;", "&quot;" };
+                static constexpr uint8_t kEntityBytes[] = { 5, 4, 4, 6 };
+                const int entity = c == '&' ? 0 : c == '<' ? 1 : c == '>' ? 2 : 3;
                 out.append(text.data() + copied, at - copied);
-                out += c == '&' ? "&amp;" : c == '<' ? "&lt;" : c == '>' ? "&gt;" : "&quot;";
+                out.append(kEntities[entity], kEntityBytes[entity]);
                 copied = ++at;
             } else {
                 at++;
@@ -373,6 +412,7 @@ public:
     size_t formulaBytes = 0;
     uint32_t formulaCount = 0;
     std::vector<uint8_t> codeClasses;
+    std::string codeText;   // a code block's text with CRLF line ends made LF
 
     bool Cancelled() {
         if (!b.cancelled && options.cancel != nullptr && options.cancel->load(std::memory_order_relaxed)) b.cancelled = true;
@@ -637,16 +677,23 @@ public:
     }
 
     void WriteCode(const Block& block) {
-        std::string_view body(block.text);
-        if (body.size() >= 3 && std::memcmp(body.data(), "\xEF\xBB\xBF", 3) == 0) body.remove_prefix(3);
-        std::string text;
-        text.reserve(body.size());
-        for (size_t at = 0; at < body.size(); at++) {
-            if (body[at] == '\r' && at + 1 < body.size() && body[at + 1] == '\n') continue;
-            text += body[at];
+        std::string_view text(block.text);
+        if (text.size() >= 3 && std::memcmp(text.data(), "\xEF\xBB\xBF", 3) == 0) text.remove_prefix(3);
+        // A CR before a LF goes: a copy, a line at a time, only of code that has one.
+        size_t crlf = text.find("\r\n");
+        if (crlf != std::string_view::npos) {
+            codeText.clear();
+            size_t from = 0;
+            do {
+                codeText.append(text.data() + from, crlf - from);
+                from = crlf + 1;
+                crlf = text.find("\r\n", from);
+            } while (crlf != std::string_view::npos);
+            codeText.append(text.data() + from, text.size() - from);
+            text = codeText;
         }
         // The line end of the last line: in <pre> it would only end the block.
-        if (!text.empty() && text.back() == '\n') text.pop_back();
+        if (!text.empty() && text.back() == '\n') text.remove_suffix(1);
         if (block.codeLanguage == kMermaidCode && options.diagrams && WriteDiagram(text)) return;
         *out += "<pre class=\"code\"><code>";
         const uint8_t language = block.codeLanguage;
@@ -660,21 +707,18 @@ public:
 
     // Each run of one colour a <span class="tN">, a UTF-8 character in the colour of its first
     // byte; a diff's added and removed lines tinted.
-    void WriteHighlighted(const std::string& text, uint8_t language) {
+    void WriteHighlighted(std::string_view text, uint8_t language) {
+        static constexpr size_t kSpanBytes = 17;   // <span class="t1">, <span class="li">
         codeClasses.resize(text.size());
         ClassifyCode(language, text, codeClasses.data());
         size_t line = 0;
         while (line < text.size()) {
             if (Cancelled()) return;
             size_t lineEnd = text.find('\n', line);
-            lineEnd = lineEnd == std::string::npos ? text.size() : lineEnd + 1;
+            lineEnd = lineEnd == std::string_view::npos ? text.size() : lineEnd + 1;
             const uint8_t first = codeClasses[line];
-            const char* tint = first == kCodeInserted ? "li" : first == kCodeDeleted ? "ld" : nullptr;
-            if (tint != nullptr) {
-                *out += "<span class=\"";
-                *out += tint;
-                *out += "\">";
-            }
+            const bool tinted = first == kCodeInserted || first == kCodeDeleted;
+            if (tinted) out->append(first == kCodeInserted ? "<span class=\"li\">" : "<span class=\"ld\">", kSpanBytes);
             for (size_t at = line; at < lineEnd;) {
                 const uint8_t color = kCodeColorOfClass[codeClasses[at] & 15];
                 size_t end = at + 1;
@@ -683,20 +727,20 @@ public:
                     end++;
                 }
                 if (color != 0) {
-                    *out += "<span class=\"t";
-                    *out += static_cast<char>('0' + color);
-                    *out += "\">";
+                    char open[] = "<span class=\"t0\">";
+                    open[14] = static_cast<char>('0' + color);
+                    out->append(open, kSpanBytes);
                 }
-                AppendXmlText(*out, std::string_view(text).substr(at, end - at));
-                if (color != 0) *out += "</span>";
+                AppendXmlText(*out, text.substr(at, end - at));
+                if (color != 0) out->append("</span>", 7);
                 at = end;
             }
-            if (tint != nullptr) *out += "</span>";
+            if (tinted) out->append("</span>", 7);
             line = lineEnd;
         }
     }
 
-    bool WriteDiagram(const std::string& source) {
+    bool WriteDiagram(std::string_view source) {
         if (Cancelled()) return false;
         DiagramHost host(options.cancel);
         std::string svg;

@@ -17,6 +17,7 @@ struct EpubEntry {
     std::string name;
     std::string data;
     bool deflate = true;   // false: stored (mimetype, and images and fonts, which are compressed)
+    bool shared = false;   // the same in every EPUB of these options: deflated once a thread
 };
 
 // Every entry of the EPUB in container order (mimetype first), uncompressed: BuildEpub zips them;
