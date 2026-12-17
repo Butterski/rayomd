@@ -93,7 +93,10 @@ tableOfContents, readingOrder (and alternativeText with the visual mode),
 Links: external targets are those the PDF links (every one has passed `Html::SafeUrl`) that name
 their scheme (`https:`, `mailto:`) and whose authority URL parsers take (a port of digits, a host
 without spaces or `<>[]\^|"{}` but an IPv6 address in brackets; `http://localhost:PORT/` keeps its
-text without a link); brackets after the authority are percent-encoded. A relative one that names
+text without a link); brackets after the authority are percent-encoded. Any scheme the PDF links
+stays a link: epubcheck warns (HTM-025) of schemes outside the URI scheme list it carries, which
+predates `sms:`, `geo:` and `magnet:` and lacks applications' own (`obsidian:`, `zotero:`), but a
+reader may hand them to the system; the test documents have none. A relative link that names
 no file of the book keeps its text without a link, as an EPUB holds no other files. A `#fragment`
 resolves by the PDF's rules (headings, HTML ids, notes) to `cNNNN.xhtml#id`; one that resolves to
 nothing keeps its text without a link. A book's links between files resolve through
