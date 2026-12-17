@@ -104,6 +104,11 @@ bool ZipWriter::AddPacked(std::string_view name, const ZipPacked& packed) {
     return true;
 }
 
+size_t ZipWriter::Bound(size_t nameBytes, size_t dataBytes, bool deflate) {
+    const size_t body = deflate && dataBytes <= RayoMd::Flate::kMaxInput ? RayoMd::Flate::ZlibBound(dataBytes) : dataBytes;
+    return kLocalHeaderBytes + kDirectoryHeaderBytes + 2 * nameBytes + body;
+}
+
 bool ZipWriter::Pack(std::string_view data, ZipPacked& packed) {
     if (data.size() > kMaxOffset) return false;
     packed.crc = CrcOf(data);

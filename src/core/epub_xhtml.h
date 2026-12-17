@@ -80,6 +80,7 @@ struct SourceFile {
     const Footnotes* notes = nullptr;
     std::string path;                   // a book's file (UTF-8), where its images resolve from; empty for a document
     size_t bookIndex = 0;               // its index in Book::chapters
+    size_t sourceBytes = 0;             // its Markdown's size: room taken for its first chapter
     uint32_t top = kNone;               // target: the top of its first chapter
     uint32_t firstChapter = kNone;
     uint32_t noteBase = 0;              // its notes' ids are n<noteBase + N>
@@ -102,6 +103,9 @@ public:
     void Write(size_t file);
     // Appends `text` with each target token replaced by the chapter and id it names.
     void AppendResolved(std::string& out, std::string_view text) const;
+    // `text` made `start`, itself with each target token replaced, then `end`, in place: a chapter
+    // becomes its XHTML file without a second buffer of its size.
+    void Resolve(std::string& text, std::string_view start, std::string_view end) const;
     // The target of a heading by the address of its text, kNone for none.
     uint32_t HeadingTarget(const char* text) const;
     void AppendTarget(std::string& out, uint32_t target) const;

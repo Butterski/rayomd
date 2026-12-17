@@ -593,31 +593,23 @@ BuildResult Assemble(const PdfOptions& options, Package& package, Builder& build
     entries.push_back({ "OEBPS/nav.xhtml", NavDocument(package, builder), true });
     entries.push_back({ "OEBPS/toc.ncx", NcxDocument(package, builder), true });
     entries.push_back({ "OEBPS/style.css", StyleSheet(colors, fontFaces), true, true });
-    const auto page = [&](const char* name, const std::string& body) {
-        std::string xhtml;
-        xhtml.reserve(body.size() + 512);
-        AppendXhtmlStart(xhtml, package);
-        builder.AppendResolved(xhtml, body);
-        xhtml += kXhtmlEnd;
-        entries.push_back({ name, std::move(xhtml), true });
+    std::string start;
+    AppendXhtmlStart(start, package);
+    const auto page = [&](std::string name, std::string body) {
+        builder.Resolve(body, start, kXhtmlEnd);
+        entries.push_back({ std::move(name), std::move(body), true });
     };
-    if (cover) page("OEBPS/cover.xhtml", coverBody);
+    if (cover) page("OEBPS/cover.xhtml", std::move(coverBody));
     if (titlePage) {
         std::string body = "<h1 class=\"title\">";
         AppendXmlText(body, package.bookTitle);
         body += "</h1>\n";
-        page("OEBPS/title.xhtml", body);
+        page("OEBPS/title.xhtml", std::move(body));
     }
     for (size_t index = 0; index < builder.chapters.size(); index++) {
         std::string name = "OEBPS/";
         AppendChapterName(name, index);
-        std::string xhtml;
-        xhtml.reserve(builder.chapters[index].size() + 512);
-        AppendXhtmlStart(xhtml, package);
-        builder.AppendResolved(xhtml, builder.chapters[index]);
-        xhtml += kXhtmlEnd;
-        std::string().swap(builder.chapters[index]);
-        entries.push_back({ std::move(name), std::move(xhtml), true });
+        page(std::move(name), std::move(builder.chapters[index]));
     }
     for (MediaFile& file : builder.media) entries.push_back({ "OEBPS/" + file.name, std::move(file.data), !file.stored });
     BuildResult result;
@@ -669,6 +661,7 @@ BuildResult BuildEpubEntries(const std::string& markdown, const PdfOptions& opti
     SourceFile file;
     file.blocks = &blocks;
     file.notes = &notes;
+    file.sourceBytes = markdown.size();
     builder.Write(builder.AddFile(std::move(file)));
     package.front = FrontMatterMetadata(markdown);
     std::string fallbackTitle;
@@ -735,6 +728,7 @@ BuildResult BuildBookEpubEntries(const Book& book, const PdfOptions& options, st
         file.notes = &files.footnotes[index];
         file.path = chapter.path;
         file.bookIndex = index;
+        file.sourceBytes = chapter.markdown.size();
         builder.sourceOfBookFile[index] = builder.AddFile(std::move(file));
     }
     for (size_t index = 0; index < builder.files.size() && !builder.cancelled; index++) builder.Write(index);
@@ -781,15 +775,21 @@ bool AddShared(ZipWriter& zip, const EpubEntry& entry) {
 }
 
 // The entries zipped: mimetype first and stored, compressed images and fonts stored, the rest
-// deflated where that is smaller.
+// deflated where that is smaller. The ZIP's room is taken once, and each entry is let go once it
+// is in, so the entries and the ZIP never both hold everything.
 BuildResult Zip(BuildResult result, std::vector<EpubEntry>& entries, std::string& epubBytes) {
     epubBytes.clear();
     if (!result.Ok()) return result;
     size_t total = 0;
-    for (const EpubEntry& entry : entries) total += entry.data.size() + entry.name.size() + 76;
-    if (total > kMaxOutputBytes) return { BuildError::OutputTooLarge };
-    ZipWriter zip(epubBytes);
+    size_t room = ZipWriter::kEndBytes;
     for (const EpubEntry& entry : entries) {
+        total += entry.data.size() + entry.name.size() + 76;
+        room += ZipWriter::Bound(entry.name.size(), entry.data.size(), entry.deflate);
+    }
+    if (total > kMaxOutputBytes) return { BuildError::OutputTooLarge };
+    epubBytes.reserve(room);
+    ZipWriter zip(epubBytes);
+    for (EpubEntry& entry : entries) {
         const bool added = entry.shared    ? AddShared(zip, entry)
                            : entry.deflate ? zip.AddDeflated(entry.name, entry.data)
                                            : zip.AddStored(entry.name, entry.data);
@@ -797,6 +797,7 @@ BuildResult Zip(BuildResult result, std::vector<EpubEntry>& entries, std::string
             epubBytes.clear();
             return { BuildError::OutputTooLarge };
         }
+        std::string().swap(entry.data);
     }
     zip.Finish();
     if (epubBytes.size() > kMaxOutputBytes) {

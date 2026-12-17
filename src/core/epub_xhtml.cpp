@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cassert>
 #include <charconv>
 #include <cstring>
 
@@ -46,6 +47,7 @@ constexpr double kMathSize = kBodySize * 1.08;
 constexpr size_t kMaxChapters = 10000;
 constexpr size_t kMaxAllImageBytes = size_t(256) << 20;
 constexpr size_t kMaxFormulaBytes = size_t(64) << 20;
+constexpr size_t kReserveFromBytes = size_t(256) << 10;   // Write: a chapter's room taken once
 
 // The length of the UTF-8 character at `p` and its code point, 0 for a byte that starts none.
 size_t Utf8At(const unsigned char* p, size_t left, uint32_t& codePoint) {
@@ -518,6 +520,11 @@ public:
         std::unique_ptr<FootnoteLabels> labels;
         if (noteCount != 0) labels.reset(new FootnoteLabels(f.notes->numbers));
         NewChapter();
+        // A chapter's XHTML is mostly 1.1 to 1.7 times its Markdown. From 256 KiB of Markdown room is
+        // taken once (mapped, so what is not written is not touched) instead of doubling the text
+        // again and again, each doubling holding the old text and the new at once; below, the
+        // doublings cost less than the room taken.
+        if (f.sourceBytes >= kReserveFromBytes) out->reserve(f.sourceBytes + f.sourceBytes / 2);
         f.firstChapter = chapter;
         b.targets[f.top].chapter = chapter;
         const std::vector<Block>& blocks = *f.blocks;
@@ -1235,6 +1242,42 @@ void Builder::AppendResolved(std::string& out, std::string_view text) const {
         at = token + 5;
     }
     out.append(text.data() + at, text.size() - at);
+}
+
+void Builder::Resolve(std::string& text, std::string_view start, std::string_view end) const {
+    // Each token's place and its href, all hrefs in one string.
+    std::vector<size_t> tokens, hrefEnds;
+    std::string hrefs;
+    for (size_t at = text.find(kTargetToken); at != std::string::npos && at + 5 <= text.size();
+         at = text.find(kTargetToken, at + 5)) {
+        uint32_t index = 0;
+        for (int k = 0; k < 4; k++) index |= static_cast<uint32_t>(static_cast<unsigned char>(text[at + 1 + k])) << (8 * k);
+        AppendTargetHref(hrefs, index);
+        assert(hrefs.size() - (hrefEnds.empty() ? 0 : hrefEnds.back()) >= 5);
+        tokens.push_back(at);
+        hrefEnds.push_back(hrefs.size());
+    }
+    // Every href is longer than its token ("c0001.xhtml" at least), so the text only moves right:
+    // from its end back, each piece lands at or after where it was, never on text not yet moved.
+    const size_t size = text.size();
+    const size_t total = start.size() + size - 5 * tokens.size() + hrefs.size() + end.size();
+    text.resize(total);
+    char* const p = &text[0];
+    size_t to = total - end.size();
+    std::memcpy(p + to, end.data(), end.size());
+    size_t from = size;   // text before here is not moved yet
+    for (size_t k = tokens.size(); k-- > 0;) {
+        const size_t after = tokens[k] + 5;
+        to -= from - after;
+        std::memmove(p + to, p + after, from - after);
+        const size_t href = k == 0 ? 0 : hrefEnds[k - 1];
+        to -= hrefEnds[k] - href;
+        std::memcpy(p + to, hrefs.data() + href, hrefEnds[k] - href);
+        from = tokens[k];
+    }
+    assert(to == start.size() + from);
+    std::memmove(p + start.size(), p, from);
+    std::memcpy(p, start.data(), start.size());
 }
 
 std::vector<Builder::NavItem> Builder::NavItems(const std::vector<ContentsEntry>& entries, bool nav) const {

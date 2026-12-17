@@ -25,6 +25,7 @@ struct ZipPacked {
 class ZipWriter {
 public:
     static constexpr size_t kMaxEntries = 65000;   // no ZIP64: the end record counts 16 bits
+    static constexpr size_t kEndBytes = 22;        // the end record
 
     explicit ZipWriter(std::string& out);          // clears `out`
 
@@ -41,6 +42,9 @@ public:
 
     // False for data of 4 GiB or more.
     static bool Pack(std::string_view data, ZipPacked& packed);
+    // The most an entry adds to the ZIP, its record in the central directory included, and the
+    // room it takes while it is written: reserved once, the output never moves.
+    static size_t Bound(size_t nameBytes, size_t dataBytes, bool deflate);
 
 private:
     bool Add(std::string_view name, std::string_view data, bool deflate);
