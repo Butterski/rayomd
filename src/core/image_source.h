@@ -125,4 +125,11 @@ struct UrlFetchBudget {
 bool FetchUrlBytes(const std::string& src, const PdfOptions& options, UrlFetchBudget& budget,
     std::vector<uint8_t>& bytes);
 
+// The bytes of a document image as the PDF's ImageRegistry reads them: a URL through
+// FetchUrlBytes (when options allow URL images), a local file through `policy` (on Windows its
+// direct open first), at most kMaxImageBytes. `key` is what tells the file or URL apart (the
+// resolved path or the URL). False when the policy refuses it or it cannot be read.
+bool ReadImageSource(LocalImagePolicy& policy, const PdfOptions& options, UrlFetchBudget& budget,
+    const std::string& src, uint32_t embedBase, std::string& key, std::vector<uint8_t>& bytes);
+
 } // namespace TinyPdf::Internal

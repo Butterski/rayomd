@@ -890,5 +890,25 @@ bool FetchUrlBytes(const std::string& src, const PdfOptions& options, UrlFetchBu
     return fetched;
 }
 
+bool ReadImageSource(LocalImagePolicy& policy, const PdfOptions& options, UrlFetchBudget& budget,
+    const std::string& src, uint32_t embedBase, std::string& key, std::vector<uint8_t>& bytes) {
+    bytes.clear();
+    key.clear();
+    if (IsHttpUrl(src)) {
+        if (!options.enableUrlImages) return false;
+        key = "url:" + src;
+        return FetchUrlBytes(src, options, budget, bytes) && bytes.size() <= kMaxImageBytes;
+    }
+#ifdef _WIN32
+    WinLocalImageFile file;
+    const DirectLocalImageResult direct = policy.TryOpenDirect(src, key, file, embedBase);
+    if (direct == DirectLocalImageResult::Rejected) return false;
+    if (direct == DirectLocalImageResult::Opened) return ReadLocalImageHandle(file, bytes) && bytes.size() <= kMaxImageBytes;
+#endif
+    std::string pathUtf8;
+    RayoMd::File::Stamp stamp;
+    if (!policy.Resolve(src, key, pathUtf8, embedBase, stamp)) return false;
+    return ReadLocalImageFile(pathUtf8, bytes, !options.allowUnsafeLocalImages) && bytes.size() <= kMaxImageBytes;
+}
 
 } // namespace TinyPdf::Internal

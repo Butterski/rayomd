@@ -139,6 +139,10 @@ std::vector<ContentsEntry> PlaceContents(std::vector<Block>& blocks, bool insert
     return ListedEntries(blocks, census, depth);
 }
 
+std::vector<ContentsEntry> ListContents(const std::vector<Block>& blocks, int depth) {
+    return ListedEntries(blocks, HeadingCensus(blocks), depth);
+}
+
 bool MarkContents(std::vector<Block>& blocks) {
     const size_t found = FirstMarker(blocks);
     if (found == kNone) return false;

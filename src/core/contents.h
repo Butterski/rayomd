@@ -31,6 +31,10 @@ struct ContentsEntry {
 // leaves out, as it does a heading of footnote references alone.
 std::vector<ContentsEntry> PlaceContents(std::vector<Block>& blocks, bool insert, int depth);
 
+// The entries PlaceContents would list for `blocks`, whether or not the document asks for a
+// table, changing nothing: an EPUB's navigation document.
+std::vector<ContentsEntry> ListContents(const std::vector<Block>& blocks, int depth);
+
 // A book's file (BuildBookPdf): makes its marker paragraphs Contents blocks, which draw the book's
 // table where the first of the book is reached; returns whether it has one.
 bool MarkContents(std::vector<Block>& blocks);
