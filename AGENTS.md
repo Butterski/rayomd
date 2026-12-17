@@ -340,6 +340,13 @@ text before `/Contents` must stay the same on every page of fixed size (`NotePag
 in-place replay trusts only bytes no laid-out block wrote near: keep it before the first one.
 Session-only code in `tiny_pdf.cpp` stays behind `RAYOMD_BUILD_SESSION`, with the command line's
 code unchanged (`cmp` of `rayomd` against master's build).
+EPUB 3 output (`BuildEpub`, `BuildBookEpub`; `--format=epub` or an output named `.epub`; contract and
+limits: `docs/development/native_epub.md`) writes the same parse as reflowing XHTML chapters: no PDF
+layout, its own units (`epub.cpp`, `epub_xhtml.cpp`), formulas through `MathFormula::EmitSvg`, the
+shared reads of `front_matter.cpp`, `anchors.cpp` and `image_source.cpp`. Links are written as
+target tokens and resolved once every element has its chapter; a new kind of link target goes into
+the index pass (`Builder::Impl::Index`). Every byte of text goes through `AppendXmlText`, and every
+EPUB passes `XmlWellFormed` in the tests and the `buildepub` fuzz target, and epubcheck in CI.
 Native exports can opt into the `rayomd-source/1` reversible PDF profile.
 Embedding is disabled by default because it exposes the complete source,
 including content not visible on rendered pages. Recovery is byte-exact and
@@ -477,8 +484,8 @@ Important image/link details:
   What every output format reads the same way, kept out of `tiny_pdf.cpp`: the front matter's
   metadata (`FrontMatterMetadata`), GitHub's heading anchors (`HeadingSlug`, `PercentDecoded`),
   and where images come from (`LocalImagePolicy`, `ReadLocalImageFile`, `FetchUrlBytes`, which
-  reads `PdfOptions::cancel` itself, and the Windows direct open). EPUB (planned:
-  `docs/development/native_epub.md`) uses them without the PDF engine. Built at `-Os`; on MinGW
+  reads `PdfOptions::cancel` itself, and the Windows direct open). EPUB
+  (`docs/development/native_epub.md`) uses them without the PDF engine. Built at `-Os`; on MinGW
   `image_source.cpp`'s calls of `std::wstring` members are in `string_instances.cpp`.
 
 - `src/core/markdown_parser.cpp`
@@ -671,7 +678,9 @@ Important image/link details:
   embedded formula fonts (`BuildMathFaceFont`). Uses the generated
   `src/core/math_font_metrics.inc` and `src/core/math_glyphs.inc`. Cold code,
   compiled with `-Os`. Also exports `kStandardWordAdvances`, the exact AFM widths the
-  standard-font renderer wraps and paints with.
+  standard-font renderer wraps and paints with. `EmitSvg` writes a formula as an SVG of paths
+  for EPUB (glyphs from their Type 2 charstrings, shapes through `EmitShapeTo`'s SVG sink; the
+  PDF sink keeps `PathOut` and its bytes).
 
 - `scripts/generate_math_tables.py`
   Regenerates the math tables from the Adobe Core 14 AFM files and, with `--glyph-dir`,
@@ -874,6 +883,23 @@ Important image/link details:
   standard input; a note when --stdin, --stdin-batch or --serve read a terminal
   (`TerminalInputNote`). A new message both say goes here.
 
+- `src/cli/output_format.h`
+  The formats a build has (`RAYOMD_FORMAT_PDF`, `RAYOMD_FORMAT_EPUB`), their extensions, the
+  choice of an export's format (`ResolveFormat`: `--format`, else the output's name, else the
+  build's first; a contradiction or a format the build lacks is exit 2) and the build dispatch
+  (`BuildDocument`, `BuildBook`) for both command lines.
+
+- `src/core/epub.h`, `src/core/epub.cpp`, `src/core/epub_xhtml.h` and `src/core/epub_xhtml.cpp`
+  EPUB output: `epub.cpp` the build, package documents, navigation, style sheet, fonts and ZIP;
+  `epub_xhtml.cpp` the chapters (blocks, inline runs, links as target tokens, notes, images,
+  diagrams, formulas). `epub.h` gives the entries (`BuildEpubEntries`) for the tests and the fuzz
+  target. Built at `-Os`; checked by `tests/epub_tests.inc` (core checks 139 and 140).
+
+- `src/core/zip_writer.cpp`, `src/core/xml_check.cpp` and `src/common/crc32.cpp`
+  The EPUB's container (`ZipWriter`: stored or deflated entries, fixed dates, no ZIP64), the
+  well-formedness check of XML (`XmlWellFormed`, linear, bounded) and the CRC-32 (slice-by-8,
+  tables made on first use; `-O2`).
+
 - `src/cli/terminate.cpp`
   The terminate handler in place of libstdc++'s (whose demangler is 61 KB) where `no_unwind.cpp`
   is not linked (Debug builds, other compilers): the same message with the exception's type as
@@ -1041,6 +1067,10 @@ session loop, behind `#if RAYOMD_SERVE_JSON` in both command lines): 12,360 byte
 exactly the binary without the protocol, every PDF the same. Such a build answers
 `--serve --json` with exit 2 and `--doctor` prints `serve_json=disabled`, which
 `tests/verify_cli.py` reads; CI builds and verifies it. Releases keep the default, ON.
+`-DRAYOMD_FORMATS=pdf` or `=epub` (default `pdf;epub`) compiles one output format: the other's
+sources are left out (`RAYOMD_PDF_ONLY_SOURCES`, `RAYOMD_EPUB_SOURCES` in `CMakeLists.txt`; an
+EPUB-only build has no session), the command lines refuse it (exit 2) and `--doctor` prints
+`formats=`. The core tests and fuzz targets need both; CI builds and verifies each edition.
 
 CMake 3.21 or newer can use the presets of `CMakePresets.json` instead: `release`
 (`build/linux`), `release-static`, `release-curl`, `asan` (AddressSanitizer and
