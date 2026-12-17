@@ -4,6 +4,7 @@
 
 #include <array>
 #include <cstring>
+#include <new>
 #include <thread>
 
 #if defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64)
@@ -521,6 +522,28 @@ uint32_t Adler32(const uint8_t* data, size_t size, uint32_t adler) {
     return b << 16 | a;
 }
 
+void HashTables::Reset() {
+    std::free(entries);
+    // As operator new would: the new-handler while calloc fails, without one the end of the
+    // process, as on the bad_alloc nothing catches.
+    while ((entries = static_cast<uint32_t*>(std::calloc(kLongEntries + kShortEntries, sizeof(uint32_t)))) == nullptr) {
+        const std::new_handler handler = std::get_new_handler();
+        if (!handler) std::abort();
+        handler();
+    }
+    touchedBits = 0;
+}
+
+void HashTables::Touch(unsigned bits) {
+    if (bits <= touchedBits) return;
+    // 2^bits buckets of two, and 2^(bits - 1) short slots.
+    const size_t longFrom = touchedBits == 0 ? 0 : size_t(2) << touchedBits;
+    const size_t shortFrom = touchedBits == 0 ? 0 : size_t(1) << (touchedBits - 1);
+    std::memset(Long() + longFrom, 0, ((size_t(2) << bits) - longFrom) * sizeof(uint32_t));
+    std::memset(Short() + shortFrom, 0, ((size_t(1) << (bits - 1)) - shortFrom) * sizeof(uint32_t));
+    touchedBits = bits;
+}
+
 namespace {
 
 // Tables sized to `size` input bytes, 2^bits buckets of two, so a small stream touches little of
@@ -530,11 +553,11 @@ namespace {
 uint32_t PrepareTables(size_t size, Scratch& scratch, unsigned& bits) {
     bits = 10;
     while (bits < 15 && (size_t(1) << bits) < size) bits++;
-    if (scratch.longTable.empty() || scratch.base > kBaseLimit) {
-        scratch.longTable.assign(size_t(2) << 15, 0);
-        scratch.shortTable.assign(size_t(1) << 14, 0);
+    if (scratch.tables.empty() || scratch.base > kBaseLimit) {
+        scratch.tables.Reset();
         scratch.base = kWindow + 1;
     }
+    scratch.tables.Touch(bits);
     const uint32_t base = scratch.base;
     scratch.base += (uint32_t)size + kWindow;
     const size_t tokenRoom = std::min(size, kBlockStart);
@@ -560,8 +583,8 @@ size_t ZlibCompress(std::string_view input, uint8_t* out, Scratch& scratch) {
 
     unsigned bits = 10;
     const uint32_t base = PrepareTables(size, scratch, bits);
-    uint32_t* const longTable = scratch.longTable.data();
-    uint32_t* const shortTable = scratch.shortTable.data();
+    uint32_t* const longTable = scratch.tables.Long();
+    uint32_t* const shortTable = scratch.tables.Short();
     uint32_t* const tokens = scratch.tokens.data();
     const unsigned longShift = 64 - bits;
     const unsigned shortShift = 33 - bits;
@@ -680,7 +703,7 @@ size_t DeflateImageSegmentImpl(const uint8_t* data, size_t history, size_t size,
     BitWriter writer{ out };
     unsigned bits = 10;
     const uint32_t base = PrepareTables(end, scratch, bits);
-    uint32_t* const longTable = scratch.longTable.data();
+    uint32_t* const longTable = scratch.tables.Long();
     uint32_t* const tokens = scratch.tokens.data();
     const unsigned longShift = 64 - bits;
     const auto insert = [&](size_t at, uint64_t sequence) {

@@ -12,6 +12,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <string_view>
 #include <vector>
 
@@ -24,10 +25,36 @@ inline size_t ZlibBound(size_t size) {
     return size + 5 * blocks + 6 + 8;
 }
 
+// The encoder's two hash tables in one block of zeros from calloc, 320 KB, large enough to be
+// mapped fresh (a block from the heap calloc clears itself, touching every page): the system maps
+// a page only as it is first written, and an input small enough to hash into the first entries
+// touches those alone. Filled vectors touched all 80 pages, of a fresh process too.
+class HashTables {
+public:
+    static constexpr size_t kLongEntries = size_t(2) << 15;   // 2^15 buckets of two
+    static constexpr size_t kShortEntries = size_t(1) << 14;
+
+    HashTables() = default;
+    HashTables(const HashTables&) = delete;
+    HashTables& operator=(const HashTables&) = delete;
+    ~HashTables() { std::free(entries); }
+    // All entries zero again (fresh ones; the old let go).
+    void Reset();
+    // The entries a call with 2^bits buckets reaches, written once (with zeros) before a call
+    // reads them: a page first read is mapped to the zero page and faults again when written.
+    void Touch(unsigned bits);
+    bool empty() const { return entries == nullptr; }
+    uint32_t* Long() const { return entries; }                   // two positions a bucket, 8-byte keys
+    uint32_t* Short() const { return entries + kLongEntries; }   // one position a slot, 4-byte keys
+
+private:
+    uint32_t* entries = nullptr;
+    unsigned touchedBits = 0;   // 0: none yet
+};
+
 // Working memory for ZlibCompress, kept from call to call: up to about 600 KB. One per thread.
 struct Scratch {
-    std::vector<uint32_t> longTable;    // two most recent positions per bucket, keyed on 8 bytes
-    std::vector<uint32_t> shortTable;   // most recent position per slot, keyed on 4 bytes
+    HashTables tables;
     std::vector<uint32_t> tokens;       // literal byte, or length << 16 | (distance - 1)
     uint32_t base = 0;                  // table position of the next input's first byte
 };
