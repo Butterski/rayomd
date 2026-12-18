@@ -6,7 +6,8 @@ no PDF layout runs: no fonts are measured, no pages are cut, and nothing of `tin
 renderers is used. Formulas are laid out by the PDF's math layout and written as SVG.
 
 This file is the engineering contract for the format. Keep it accurate when the writer, the
-CLI or the build change. DOCX is not built yet.
+CLI or the build change. DOCX, which shares the package code (`export_shared.cpp`), has its own:
+`native_docx.md`.
 
 ## Guarantees
 
@@ -186,12 +187,12 @@ holds the chapter count.
 
 ## Command line
 
-- `--format=pdf|epub`. Without it an output named `.pdf` or `.epub` (any case) decides, else the
-  build's first format (PDF where built, else EPUB). `--format=X` with an output named with the
-  other format's extension is exit 2 (`--format=epub, but the output is named .pdf`). Any other
-  extension gets the format's appended, as for PDF (`out.txt` becomes `out.txt.epub`). Default
-  outputs, folders and batches take the format's extension.
-- `--book`'s output is the first argument ending in `.pdf` or `.epub`.
+- `--format=pdf|epub|docx`. Without it an output named `.pdf`, `.epub` or `.docx` (any case)
+  decides, else the build's first format (PDF where built, else EPUB, else DOCX). `--format=X` with
+  an output named with another format's extension is exit 2 (`--format=epub, but the output is
+  named .pdf`). Any other extension gets the format's appended, as for PDF (`out.txt` becomes
+  `out.txt.epub`). Default outputs, folders and batches take the format's extension.
+- `--book`'s output is the first argument ending in `.pdf`, `.epub` or `.docx`.
 - `--stdin`, `--stdin-batch`, `--batch`, `--serve` and `--serve --json` (a request's `args` may
   hold `--format`) take the format. `--skip-unchanged` takes an EPUB as up to date when it is
   newer than its Markdown and ends in the ZIP end-of-central-directory record.
@@ -200,8 +201,9 @@ holds the chapter count.
 
 ## Build
 
-`RAYOMD_FORMATS` (CMake list, default `pdf;epub`) compiles a format's sources only when it is
-listed, and defines `RAYOMD_FORMAT_PDF` and `RAYOMD_FORMAT_EPUB` to 0 or 1. The selection is at compile time, as MinGW's linker keeps unused functions. A build without
+`RAYOMD_FORMATS` (CMake list, default `pdf;epub;docx`) compiles a format's sources only when it is
+listed, and defines `RAYOMD_FORMAT_PDF`, `RAYOMD_FORMAT_EPUB` and `RAYOMD_FORMAT_DOCX` to 0 or 1.
+The selection is at compile time, as MinGW's linker keeps unused functions. A build without
 PDF has no `BuildSession`, `--inspect-source` or `--recover-source`, but still compiles
 `rayomd_pdf_source.cpp` (SHA-256, UTF-8 checks) and the math units. CI builds the default, `pdf`
-alone and `epub` alone.
+alone, `epub` alone and `docx` alone.

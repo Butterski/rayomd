@@ -5,9 +5,11 @@
 // hold, so the fuzzer reports it as it reports a sanitizer's finding.
 
 #include "fuzz_targets.h"
+#include "../docx_checks.h"
 
 #include "rayomd/tiny_pdf.h"
 #include "core/cff.h"
+#include "core/docx.h"
 #include "core/epub.h"
 #include "core/xml_check.h"
 #include "core/export_options.h"
@@ -106,9 +108,9 @@ void Build(const std::string& markdown, const TinyPdf::PdfOptions& options) {
 }
 
 // What every EPUB is: mimetype first and stored, every XML entry well formed.
-void CheckEpubEntries(const std::vector<TinyPdf::Internal::EpubEntry>& entries) {
+void CheckEpubEntries(const std::vector<TinyPdf::Internal::PackageEntry>& entries) {
     if (entries.empty() || entries[0].name != "mimetype" || entries[0].deflate) Fail("the EPUB does not begin with mimetype");
-    for (const TinyPdf::Internal::EpubEntry& entry : entries) {
+    for (const TinyPdf::Internal::PackageEntry& entry : entries) {
         const std::string& name = entry.name;
         const auto ends = [&name](const char* end) {
             const std::string tail(end);
@@ -119,6 +121,16 @@ void CheckEpubEntries(const std::vector<TinyPdf::Internal::EpubEntry>& entries) 
             std::fprintf(stderr, "rayomd-fuzz: %s is not well-formed XML\n", name.c_str());
             std::abort();
         }
+    }
+}
+
+// What every DOCX is (docx_checks.h): the package complete, every part well formed, bookmarks,
+// links, lists, notes, pictures and Office Math as Word takes them.
+void CheckDocxEntries(const std::vector<TinyPdf::Internal::PackageEntry>& entries) {
+    const std::string problems = DocxChecks::Problems(entries);
+    if (!problems.empty()) {
+        std::fprintf(stderr, "rayomd-fuzz: DOCX: %s\n", problems.c_str());
+        std::abort();
     }
 }
 
@@ -162,7 +174,7 @@ int BuildEpub(const uint8_t* data, size_t size) {
     if (size < 2) return 0;
     const std::string markdown(reinterpret_cast<const char*>(data) + 2, size - 2);
     const TinyPdf::PdfOptions options = DocumentOptions(data, size);
-    std::vector<TinyPdf::Internal::EpubEntry> entries;
+    std::vector<TinyPdf::Internal::PackageEntry> entries;
     const TinyPdf::BuildResult result = TinyPdf::Internal::BuildEpubEntries(markdown, options, entries);
     if (!result.Ok()) {
         std::fprintf(stderr, "rayomd-fuzz: BuildEpubEntries error %d\n", static_cast<int>(result.error));
@@ -174,6 +186,26 @@ int BuildEpub(const uint8_t* data, size_t size) {
     if (!TinyPdf::BuildEpub(markdown, options, epub).Ok()) Fail("BuildEpub failed where BuildEpubEntries succeeded");
     if (epub.compare(0, 4, "PK\x03\x04") != 0 || epub.size() < 22 || epub.compare(epub.size() - 22, 4, "PK\x05\x06") != 0) {
         Fail("the EPUB's ZIP does not end in its end record");
+    }
+    return 0;
+}
+
+// BuildPdf's input and options as a DOCX (the PDF-only options do nothing there).
+int BuildDocx(const uint8_t* data, size_t size) {
+    if (size < 2) return 0;
+    const std::string markdown(reinterpret_cast<const char*>(data) + 2, size - 2);
+    const TinyPdf::PdfOptions options = DocumentOptions(data, size);
+    std::vector<TinyPdf::Internal::PackageEntry> entries;
+    const TinyPdf::BuildResult result = TinyPdf::Internal::BuildDocxEntries(markdown, options, entries);
+    if (!result.Ok()) {
+        std::fprintf(stderr, "rayomd-fuzz: BuildDocxEntries error %d\n", static_cast<int>(result.error));
+        std::abort();
+    }
+    CheckDocxEntries(entries);
+    std::string docx;
+    if (!TinyPdf::BuildDocx(markdown, options, docx).Ok()) Fail("BuildDocx failed where BuildDocxEntries succeeded");
+    if (docx.compare(0, 4, "PK\x03\x04") != 0 || docx.size() < 22 || docx.compare(docx.size() - 22, 4, "PK\x05\x06") != 0) {
+        Fail("the DOCX's ZIP does not end in its end record");
     }
     return 0;
 }
@@ -210,13 +242,19 @@ int BuildBook(const uint8_t* data, size_t size) {
         std::fprintf(stderr, "rayomd-fuzz: BuildBookPdf error %d\n", static_cast<int>(built.error));
         std::abort();
     }
-    std::vector<TinyPdf::Internal::EpubEntry> entries;
+    std::vector<TinyPdf::Internal::PackageEntry> entries;
     const TinyPdf::BuildResult epub = TinyPdf::Internal::BuildBookEpubEntries(book, options, entries);
     if (!epub.Ok()) {
         std::fprintf(stderr, "rayomd-fuzz: BuildBookEpubEntries error %d\n", static_cast<int>(epub.error));
         std::abort();
     }
     CheckEpubEntries(entries);
+    const TinyPdf::BuildResult docx = TinyPdf::Internal::BuildBookDocxEntries(book, options, entries);
+    if (!docx.Ok()) {
+        std::fprintf(stderr, "rayomd-fuzz: BuildBookDocxEntries error %d\n", static_cast<int>(docx.error));
+        std::abort();
+    }
+    CheckDocxEntries(entries);
     return 0;
 }
 

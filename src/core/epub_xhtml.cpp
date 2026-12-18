@@ -21,11 +21,6 @@
 #include <cstring>
 #include <unordered_set>
 
-#if defined(__SSE2__) && (defined(__GNUC__) || defined(__clang__))
-#include <emmintrin.h>
-#define RAYOMD_EPUB_SSE2 1
-#endif
-
 // The chapters of an EPUB: the blocks of the parse as XHTML, their links as target tokens, and
 // the media they show (images, diagrams, formulas). Contract: docs/development/native_epub.md.
 
@@ -46,128 +41,6 @@ void AppendInt(std::string& out, long long value) {
     char buffer[24];
     const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
     out.append(buffer, static_cast<size_t>(result.ptr - buffer));
-}
-
-// Whether a URL names its scheme ("https:", "mailto:"): one that does not is relative, and in an
-// EPUB would name a file of the publication.
-bool HasScheme(std::string_view url) {
-    if (url.empty() || !((url[0] | 0x20) >= 'a' && (url[0] | 0x20) <= 'z')) return false;
-    for (size_t at = 1; at < url.size(); at++) {
-        const char c = url[at];
-        if (c == ':') return true;
-        const char lower = static_cast<char>(c | 0x20);
-        if (!((lower >= 'a' && lower <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.')) return false;
-    }
-    return false;
-}
-
-bool IsHexDigit(char c) {
-    return (c >= '0' && c <= '9') || ((c | 0x20) >= 'a' && (c | 0x20) <= 'f');
-}
-
-// Where a URL's authority ("https://host:port") ends: at its path, query or fragment; 0 for a URL
-// without one ("mailto:", "urn:").
-size_t AuthorityEnd(std::string_view url) {
-    const size_t colon = url.find(':');
-    if (colon == std::string_view::npos || url.compare(colon + 1, 2, "//") != 0) return 0;
-    const size_t end = url.find_first_of("/?#", colon + 3);
-    return end == std::string_view::npos ? url.size() : end;
-}
-
-// Whether a URL's scheme is one the URL standard calls special, whose URLs need a host ("file:"
-// aside, which no link keeps).
-bool SpecialScheme(std::string_view url) {
-    const std::string_view scheme = url.substr(0, url.find(':'));
-    for (const std::string_view special : { "http", "https", "ftp", "ws", "wss" }) {
-        if (scheme.size() != special.size()) continue;
-        size_t at = 0;
-        while (at < scheme.size() && (scheme[at] | 0x20) == special[at]) at++;
-        if (at == scheme.size()) return true;
-    }
-    return false;
-}
-
-// Whether a URL's authority is one URL parsers take: a host without the bytes a host may not hold
-// (an IPv6 address in brackets), a port of digits, a host for a special scheme. EPUB checkers
-// refuse others ("http://localhost:PORT/" is no URL), so such a target stays text.
-bool UsableAuthority(std::string_view url) {
-    const size_t end = AuthorityEnd(url);
-    if (end == 0) return true;
-    const size_t start = url.find(':') + 3;
-    std::string_view authority = url.substr(start, end - start);
-    const size_t user = authority.rfind('@');
-    if (user != std::string_view::npos) authority.remove_prefix(user + 1);
-    std::string_view port;
-    if (!authority.empty() && authority[0] == '[') {
-        const size_t close = authority.find(']');
-        if (close == std::string_view::npos || close == 1) return false;
-        for (const char c : authority.substr(1, close - 1))
-            if (!IsHexDigit(c) && c != ':' && c != '.') return false;
-        const std::string_view rest = authority.substr(close + 1);
-        if (!rest.empty()) {
-            if (rest[0] != ':') return false;
-            port = rest.substr(1);
-        }
-    } else {
-        const size_t colon = authority.find(':');
-        if (colon != std::string_view::npos) port = authority.substr(colon + 1);
-        const std::string_view host = authority.substr(0, colon);
-        if (host.empty() && SpecialScheme(url)) return false;
-        for (const char c : host) {
-            const unsigned char u = static_cast<unsigned char>(c);
-            if (u <= 0x20 || u == 0x7F || std::strchr("<>[]\\^|\"`{}", c) != nullptr) return false;
-        }
-    }
-    for (const char c : port)
-        if (c < '0' || c > '9') return false;
-    return true;
-}
-
-// An external URL as an attribute value: what a URL may not hold percent-encoded (white space,
-// controls, bytes from 0x80, "<>\^`{|}", brackets after the authority, a '%' that starts no
-// escape, a second '#').
-void AppendExternalUrl(std::string& out, std::string_view url) {
-    static constexpr char kHex[] = "0123456789ABCDEF";
-    const size_t authorityEnd = AuthorityEnd(url);
-    bool fragment = false;
-    for (size_t at = 0; at < url.size(); at++) {
-        const unsigned char c = static_cast<unsigned char>(url[at]);
-        bool encode = c <= 0x20 || c >= 0x7F || c == '"' || c == '<' || c == '>' || c == '\\' || c == '^' ||
-            c == '`' || c == '{' || c == '|' || c == '}' || ((c == '[' || c == ']') && at >= authorityEnd);
-        if (c == '%' && !(at + 2 < url.size() && IsHexDigit(url[at + 1]) && IsHexDigit(url[at + 2]))) encode = true;
-        if (c == '#') {
-            encode = fragment;
-            fragment = true;
-        }
-        if (encode) {
-            out += '%';
-            out += kHex[c >> 4];
-            out += kHex[c & 15];
-        } else if (c == '&') {
-            Lit(out, "&amp;");
-        } else {
-            out += static_cast<char>(c);
-        }
-    }
-}
-
-// The note number of a heading or cell formula that is kNoteMark and digits, 0 for none.
-size_t NoteMarkNumber(std::string_view segment) {
-    if (segment.size() < 2 || segment.size() > 10 || segment[0] != kNoteMark) return 0;
-    size_t number = 0;
-    for (size_t at = 1; at < segment.size(); at++) {
-        if (segment[at] < '0' || segment[at] > '9') return 0;
-        number = number * 10 + static_cast<size_t>(segment[at] - '0');
-    }
-    return number;
-}
-
-template <typename Fn>
-void Walk(const std::vector<Block>& blocks, const Fn& fn) {
-    for (const Block& block : blocks) {
-        fn(block);
-        Walk(block.children, fn);
-    }
 }
 
 // Characters the formula fonts lack: measured roughly, never painted, so that such a formula shows
@@ -199,153 +72,12 @@ private:
     std::string latin;
 };
 
-uint32_t HexValue(const char* digits, size_t count) {
-    uint32_t value = 0;
-    for (size_t k = 0; k < count; k++) {
-        const char c = digits[k];
-        value = value * 16 + static_cast<uint32_t>(c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10);
-    }
-    return value;
-}
-
-// --black-text: the "#rrggbb" and "#rgb" colours in a diagram's attribute values as greys.
-std::string GreySvgColors(const std::string& svg) {
-    std::string out;
-    out.reserve(svg.size());
-    bool inTag = false;
-    char quote = 0;
-    for (size_t at = 0; at < svg.size(); at++) {
-        const char c = svg[at];
-        if (quote != 0 && c == '#') {
-            size_t digits = 0;
-            while (at + 1 + digits < svg.size() && digits < 7 && IsHexDigit(svg[at + 1 + digits])) digits++;
-            if (digits == 6 || digits == 3) {
-                uint32_t rgb = HexValue(svg.data() + at + 1, digits);
-                if (digits == 3) {
-                    rgb = ((rgb >> 8) & 15) * 0x110000 + ((rgb >> 4) & 15) * 0x1100 + (rgb & 15) * 0x11;
-                }
-                AppendColor(out, Grey(rgb));
-                at += digits;
-                continue;
-            }
-        }
-        out += c;
-        if (!inTag) {
-            if (c == '<') inTag = true;
-        } else if (quote != 0) {
-            if (c == quote) quote = 0;
-        } else if (c == '"' || c == '\'') {
-            quote = c;
-        } else if (c == '>') {
-            inTag = false;
-        }
-    }
-    return out;
-}
-
-#if RAYOMD_EPUB_SSE2
-// How many bytes from `p` AppendXmlText may copy as they are, 16 a step: printable ASCII but
-// & < > (and " in an attribute). It stops at the step holding another byte, at that byte, or
-// before the last bytes that make no full step.
-size_t PlainAsciiRun(const unsigned char* p, size_t size, bool attribute) {
-    const __m128i space = _mm_set1_epi8(0x20);
-    const __m128i del = _mm_set1_epi8(0x7F);
-    const __m128i amp = _mm_set1_epi8('&');
-    const __m128i lt = _mm_set1_epi8('<');
-    const __m128i gt = _mm_set1_epi8('>');
-    const __m128i quote = _mm_set1_epi8(attribute ? '"' : '&');
-    size_t at = 0;
-    for (; at + 16 <= size; at += 16) {
-        const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + at));
-        // Signed: bytes from 0x80 are below the space too.
-        const __m128i other = _mm_or_si128(_mm_cmplt_epi8(v, space), _mm_cmpeq_epi8(v, del));
-        const __m128i markup = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, amp), _mm_cmpeq_epi8(v, quote)),
-                                            _mm_or_si128(_mm_cmpeq_epi8(v, lt), _mm_cmpeq_epi8(v, gt)));
-        const unsigned mask = static_cast<unsigned>(_mm_movemask_epi8(_mm_or_si128(other, markup)));
-        if (mask != 0) return at + static_cast<size_t>(__builtin_ctz(mask));
-    }
-    return at;
-}
-#endif
-
 } // namespace
-
-void AppendXmlText(std::string& out, std::string_view text, bool attribute) {
-    const auto* p = reinterpret_cast<const unsigned char*>(text.data());
-    const size_t size = text.size();
-    size_t copied = 0;
-    size_t at = 0;
-    while (at < size) {
-#if RAYOMD_EPUB_SSE2
-        if (size - at >= 16) {
-            at += PlainAsciiRun(p + at, size - at, attribute);
-            if (at == size) break;
-        }
-#endif
-        const unsigned char c = p[at];
-        if (c >= 0x20 && c < 0x7F) {
-            if (c == '&' || c == '<' || c == '>' || (attribute && c == '"')) {
-                static constexpr char kEntities[][7] = { "&amp;", "&lt;", "&gt;", "&quot;" };
-                static constexpr uint8_t kEntityBytes[] = { 5, 4, 4, 6 };
-                const int entity = c == '&' ? 0 : c == '<' ? 1 : c == '>' ? 2 : 3;
-                out.append(text.data() + copied, at - copied);
-                out.append(kEntities[entity], kEntityBytes[entity]);
-                copied = ++at;
-            } else {
-                at++;
-            }
-            continue;
-        }
-        if (c == '\t' || c == '\n' || c == '\r') {
-            at++;
-            continue;
-        }
-        if (c < 0x80) {   // other controls, DEL
-            out.append(text.data() + copied, at - copied);
-            copied = ++at;
-            continue;
-        }
-        uint32_t codePoint = 0;
-        size_t length = 0;
-        if (!RayoMd::Text::DecodeUtf8(text, at, codePoint, length)) length = 0;
-        if (length != 0 && codePoint > 0x9F && codePoint != 0xFFFE && codePoint != 0xFFFF) {
-            at += length;
-            continue;
-        }
-        out.append(text.data() + copied, at - copied);
-        if (length == 0) {
-            Lit(out, "\xEF\xBF\xBD");
-            at++;
-        } else {
-            at += length;   // a C1 control or a noncharacter XML forbids
-        }
-        copied = at;
-    }
-    out.append(text.data() + copied, size - copied);
-}
-
-void AppendUnsigned(std::string& out, uint64_t value, int width) {
-    char buffer[24];
-    const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
-    const int length = static_cast<int>(result.ptr - buffer);
-    for (int pad = length; pad < width; pad++) out += '0';
-    out.append(buffer, static_cast<size_t>(length));
-}
 
 void AppendChapterName(std::string& out, size_t index) {
     out += 'c';
     AppendUnsigned(out, static_cast<uint64_t>(index + 1), 4);
     Lit(out, ".xhtml");
-}
-
-std::string HeadingText(const Block& block) {
-    if (!block.hasMath) return block.text;
-    std::string visible;
-    visible.reserve(block.text.size());
-    ForEachMathTextSegment(block.text, [&](std::string_view segment, bool isMath) {
-        if (!isMath || segment[0] != kNoteMark) visible.append(segment.data(), segment.size());
-    });
-    return visible;
 }
 
 namespace {
@@ -366,36 +98,6 @@ void AppendDecimal3(std::string& out, double value) {
     while (digits[length - 1] == '0') length--;
     out += '.';
     out.append(digits, length);
-}
-
-// The media type and extension of image bytes by their magic bytes (SVG: well-formed XML with an
-// <svg> root), or null for none an EPUB can show. `stored`: compressed already.
-const char* ImageType(std::string_view bytes, const char*& extension, bool& stored) {
-    stored = true;
-    const char* data = bytes.data();
-    if (bytes.size() >= 8 && std::memcmp(data, "\x89PNG\r\n\x1a\n", 8) == 0) {
-        extension = "png";
-        return "image/png";
-    }
-    if (bytes.size() >= 3 && std::memcmp(data, "\xFF\xD8\xFF", 3) == 0) {
-        extension = "jpg";
-        return "image/jpeg";
-    }
-    if (bytes.size() >= 6 && (std::memcmp(data, "GIF87a", 6) == 0 || std::memcmp(data, "GIF89a", 6) == 0)) {
-        extension = "gif";
-        return "image/gif";
-    }
-    if (bytes.size() >= 12 && std::memcmp(data, "RIFF", 4) == 0 && std::memcmp(data + 8, "WEBP", 4) == 0) {
-        extension = "webp";
-        return "image/webp";
-    }
-    bool svg = false;
-    if (XmlWellFormed(bytes, &svg) && svg) {
-        extension = "svg";
-        stored = false;
-        return "image/svg+xml";
-    }
-    return nullptr;
 }
 
 } // namespace
@@ -501,10 +203,10 @@ public:
             f.anchors.emplace(block.text, target);
         };
         const std::vector<Block>* noteBlocks = f.notes != nullptr ? &f.notes->notes : nullptr;
-        Walk(*f.blocks, heading);
-        if (noteBlocks != nullptr) Walk(*noteBlocks, heading);
-        Walk(*f.blocks, anchor);
-        if (noteBlocks != nullptr) Walk(*noteBlocks, anchor);
+        WalkBlocks(*f.blocks, heading);
+        if (noteBlocks != nullptr) WalkBlocks(*noteBlocks, heading);
+        WalkBlocks(*f.blocks, anchor);
+        if (noteBlocks != nullptr) WalkBlocks(*noteBlocks, anchor);
         const size_t count = noteBlocks != nullptr ? noteBlocks->size() : 0;
         for (size_t number = 1; number <= count; number++) {
             f.noteTargets.push_back(NewTarget("n" + std::to_string(notes + number), index));
@@ -952,7 +654,7 @@ public:
         for (const Shown& item : items) {
             const bool linked = !item.source->link.empty() && OpenLink(item.source->link);
             if (item.name.empty()) {
-                AppendXmlText(*out, FallbackText(*item.source, *item.alt));
+                AppendXmlText(*out, ImageFallbackText(*item.source, *item.alt));
             } else {
                 Lit(*out, "<img src=\"");
                 *out += item.name;
@@ -965,13 +667,6 @@ public:
             if (linked) Lit(*out, "</a>");
         }
         Lit(*out, "</div>\n");
-    }
-
-    // What stands for an image that cannot be shown: its alt text, else its source, else "image".
-    static std::string_view FallbackText(const ImageSource& source, const std::string& alt) {
-        if (!alt.empty()) return alt;
-        if (!source.src.empty()) return source.src;
-        return "image";
     }
 
     // An <img>'s width and height attributes as the PDF reads them (points, pixels times 0.75), in
@@ -1014,7 +709,7 @@ public:
         const auto item = [&](const ImageSource& source, const std::string& alt, bool first) {
             if (!first) Lit(*out, " \xC2\xB7 ");
             const bool linked = !source.link.empty() && OpenLink(source.link);
-            AppendXmlText(*out, FallbackText(source, alt));
+            AppendXmlText(*out, ImageFallbackText(source, alt));
             if (linked) Lit(*out, "</a>");
         };
         item(image, block.text, true);
@@ -1202,7 +897,8 @@ public:
     // "#fragment" of file `index` by the PDF's rules (HeadingTargets::ReserveFragment); with
     // `fileTop`, one it does not have goes to the file's top.
     bool AppendFragment(size_t index, std::string_view written, bool fileTop) {
-        const uint32_t target = FragmentTarget(index, written);
+        const uint32_t target =
+            FragmentTarget(b.files[index], b.contents, written, [this](const char* text) { return b.HeadingTarget(text); }, kNone);
         if (target != kNone) {
             b.AppendTarget(*out, target);
             return true;
@@ -1210,35 +906,6 @@ public:
         if (!fileTop) return false;
         b.AppendTarget(*out, b.files[index].top);
         return true;
-    }
-
-    uint32_t FragmentTarget(size_t index, std::string_view written) const {
-        const SourceFile& f = b.files[index];
-        const std::string fragment = PercentDecoded(written);
-        if (!f.noteTargets.empty() && !fragment.empty() && fragment[0] == '^') {
-            const bool back = fragment.size() > 1 && fragment[1] == 'r';
-            const std::string_view digits = std::string_view(fragment).substr(back ? 2 : 1);
-            size_t number = 0;
-            for (const char c : digits) {
-                if (c < '0' || c > '9' || number > 1000000) return kNone;
-                number = number * 10 + static_cast<size_t>(c - '0');
-            }
-            if (digits.empty() || number == 0 || number > f.noteTargets.size()) return kNone;
-            return back ? f.referenceTargets[number - 1] : f.noteTargets[number - 1];
-        }
-        if (b.contents != nullptr && !fragment.empty() && fragment[0] == '\x01') {
-            size_t entry = 0;
-            for (size_t at = 1; at < fragment.size() && fragment[at] >= '0' && fragment[at] <= '9' && entry < 100000000; at++) {
-                entry = entry * 10 + static_cast<size_t>(fragment[at] - '0');
-            }
-            return entry < b.contents->size() ? b.HeadingTarget((*b.contents)[entry].heading) : kNone;
-        }
-        auto found = f.anchors.find(fragment);
-        if (found == f.anchors.end()) found = f.anchors.find(HeadingSlug(fragment));
-        if (found != f.anchors.end()) return found->second;
-        const bool top = fragment.empty() || (fragment.size() == 3 && (fragment[0] | 0x20) == 't' &&
-            (fragment[1] | 0x20) == 'o' && (fragment[2] | 0x20) == 'p');
-        return top ? f.top : kNone;
     }
 
     // ---- formulas -------------------------------------------------------------------------------

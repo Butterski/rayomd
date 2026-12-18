@@ -36,6 +36,8 @@
 #include "../src/core/zip_writer.h"
 #include "../src/core/epub.h"
 #include "../src/core/epub_xhtml.h"
+#include "../src/core/docx.h"
+#include "docx_checks.h"
 #include "../src/common/crc32.h"
 
 #include <algorithm>
@@ -1034,6 +1036,7 @@ size_t PeakRssBytes() {
 #include "html_tests.inc"
 #include "hardening_tests.inc"
 #include "epub_tests.inc"
+#include "docx_tests.inc"
 #include "dialect_tests.inc"
 #include "embeds_tests.inc"
 #include "path_tests.inc"
@@ -4489,6 +4492,8 @@ int main() {
     if (!hardening_tests::CheckEditedMedia()) return 138;
     if (!epub_tests::CheckEpubPieces()) return 139;
     if (!epub_tests::CheckEpub()) return 140;
+    if (!docx_tests::CheckDocxPackage()) return 141;
+    if (!docx_tests::CheckDocx()) return 142;
 #ifdef _WIN32
     if (!CheckDirectImageLinks()) return 123;
 #endif

@@ -9,10 +9,11 @@
       theme files, Markdown and Mermaid diagrams, and, with --rayomd, PDFs of the reversible
       profile.
   seeds.py collect OUT
-      Makes OUT/<target>/ corpora for libFuzzer: the committed seeds (buildpdf's for buildepub as
-      well) plus the repository's Markdown (tester.md, docs/**/*.md) and the string literals of
-      the core tests, each Markdown file under a few option prefixes of the buildpdf and buildepub
-      targets, and the Markdown files up to eight at a time as books within -max_len (buildbook).
+      Makes OUT/<target>/ corpora for libFuzzer: the committed seeds (buildpdf's for buildepub and
+      builddocx as well) plus the repository's Markdown (tester.md, docs/**/*.md) and the string
+      literals of the core tests, each Markdown file under a few option prefixes of the buildpdf,
+      buildepub and builddocx targets, and the Markdown files up to eight at a time as books within
+      -max_len (buildbook).
 
 Only the standard library."""
 
@@ -638,7 +639,7 @@ def make_text_seeds(images):
         write(SEEDS / "notes" / name, text)
     for name, text in MARKDOWN.items():
         for index, prefix in enumerate(OPTION_PREFIXES[:4]):
-            # The buildepub target replays these too (replay_main.cpp, collect).
+            # The buildepub and builddocx targets replay these too (replay_main.cpp, collect).
             write(SEEDS / "buildpdf" / ("%s.%d" % (name, index)), prefix + text.encode("utf-8"))
 
 
@@ -1333,8 +1334,8 @@ def collect(args):
     out = pathlib.Path(args.out)
     for folder in SEEDS.iterdir():
         if folder.is_dir():
-            # The buildepub target takes the buildpdf seeds as they are (BuildPdf's input).
-            for target in [folder.name] + (["buildepub"] if folder.name == "buildpdf" else []):
+            # The buildepub and builddocx targets take the buildpdf seeds as they are (BuildPdf's input).
+            for target in [folder.name] + (["buildepub", "builddocx"] if folder.name == "buildpdf" else []):
                 (out / target).mkdir(parents=True, exist_ok=True)
                 for item in folder.iterdir():
                     shutil.copy(item, out / target / item.name)
@@ -1352,6 +1353,7 @@ def collect(args):
         prefix = OPTION_PREFIXES[index % len(OPTION_PREFIXES)]
         write(out / "buildpdf" / ("doc-%s" % digest[:16]), prefix + document)
         write(out / "buildepub" / ("doc-%s" % digest[:16]), prefix + document)
+        write(out / "builddocx" / ("doc-%s" % digest[:16]), prefix + document)
         if b"<svg" in document:
             write(out / "svg" / ("doc-%s" % digest[:16]), document[document.find(b"<svg"):])
     for document in markdown:

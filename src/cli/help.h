@@ -49,17 +49,17 @@ inline std::string LayOutHelp(std::string_view text) {
 constexpr const char kHelpHint[] = "Run '" RAYOMD_HELP_PROGRAM " --help' for the commands and options.\n";
 
 // The help before LayOutHelp, a tab before each description.
-constexpr const char kHelpSource[] = RAYOMD_HELP_TITLE " " RAYOMD_VERSION ", Markdown to PDF and EPUB\n"
+constexpr const char kHelpSource[] = RAYOMD_HELP_TITLE " " RAYOMD_VERSION ", Markdown to PDF, EPUB and DOCX\n"
         "\n"
         "Usage: " RAYOMD_HELP_PROGRAM " <command> [style] [margin] [options]\n"
         "\n"
         "Commands:\n"
-        "  --export <in.md> [out.pdf|.epub]\tExport one Markdown file; without an output\n"
+        "  --export <in.md> [out.pdf|.epub|.docx]\tExport one Markdown file; without an output\n"
         "\tto in.pdf beside it, into a folder given, or\n"
         "\twith - to standard output\n"
-        "  --stdin <out.pdf|.epub>\tExport Markdown read from standard input\n"
+        "  --stdin <out.pdf|.epub|.docx>\tExport Markdown read from standard input\n"
         "\t(- for standard output)\n"
-        "  --book <in...> <out.pdf|.epub>\tOne PDF or EPUB of several files (Books)\n"
+        "  --book <in...> <out.pdf|.epub|.docx>\tOne PDF, EPUB or DOCX of several files (Books)\n"
         "  --batch <in-dir> <out-dir>\tExport a folder's .md and .markdown files\n"
         "  --stdin-batch <out-dir>\tExport each Markdown path read from stdin\n"
         "  --serve <out-dir>\tStay running: export each path read from\n"
@@ -81,8 +81,8 @@ constexpr const char kHelpSource[] = RAYOMD_HELP_TITLE " " RAYOMD_VERSION ", Mar
         "  margin=0.75in, margin=54pt or margin=1.5cm (in, pt, cm, mm)\n"
         "\n"
         "Output:\n"
-        "  --format=pdf|epub\tOutput format; without it the output's name\n"
-        "\tdecides (.epub), else pdf\n"
+        "  --format=pdf|epub|docx\tOutput format; without it the output's name\n"
+        "\tdecides (.epub, .docx), else pdf\n"
         "  --embed-fonts\tEPUB: embed the theme's font files whole\n"
         "  --compress\tSmaller files (FlateDecode), slower export\n"
         "  --pdfa\tPDF/A-3b, every font embedded (formulas' too)\n"
@@ -185,6 +185,7 @@ constexpr const char kHelpSource[] = RAYOMD_HELP_TITLE " " RAYOMD_VERSION ", Mar
         "  " RAYOMD_HELP_PROGRAM " --batch notes pdfs --recursive --workers=4\n"
         "  " RAYOMD_HELP_PROGRAM " --book SUMMARY.md book.pdf --toc\n"
         "  " RAYOMD_HELP_PROGRAM " --export notes.md notes.epub\n"
+        "  " RAYOMD_HELP_PROGRAM " --export report.md report.docx --toc\n"
         "\n"
         "Documentation and issues: https://github.com/Butterski/rayomd\n";
 

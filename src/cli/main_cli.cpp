@@ -336,8 +336,9 @@ bool ParseExportOptions(int argc, char** argv, int start, CliExportOptions& opti
         }
         else if (value == "--format=pdf") options.format = OutputFormat::Pdf;
         else if (value == "--format=epub") options.format = OutputFormat::Epub;
+        else if (value == "--format=docx") options.format = OutputFormat::Docx;
         else if (value.rfind("--format=", 0) == 0) {
-            error = "--format must be pdf or epub";
+            error = "--format must be pdf, epub or docx";
             return false;
         }
         else if (value == "--embed-fonts") options.embedFonts = true;
@@ -470,7 +471,7 @@ bool NamesFormat(const Path& path, OutputFormat format) {
     return RayoMd::Cli::FormatOfPath(path) == format;
 }
 
-// "-": --export and --stdin write the PDF or EPUB to standard output.
+// "-": --export and --stdin write the PDF, EPUB or DOCX to standard output.
 bool IsStandardOutput(const Path& path) {
     return path.size() == 1 && path[0] == '-';
 }
@@ -514,7 +515,7 @@ Path ExportOutputPath(const Path& input, const char* named, OutputFormat format,
     return output;
 }
 
-// The PDF or EPUB to `path`, or to standard output for "-"; false, errno set, when it cannot be
+// The PDF, EPUB or DOCX to `path`, or to standard output for "-"; false, errno set, when it cannot be
 // written.
 bool WriteOutput(const Path& path, const std::string& bytes) {
     if (!IsStandardOutput(path)) return WriteBinaryFilePortable(path, bytes);
@@ -623,7 +624,7 @@ int BuildNativeFile(const Path& inputPath, const Path& outputPath, const CliExpo
     return result;
 }
 
-// A book (--book, --follow-links) as one PDF or EPUB.
+// A book (--book, --follow-links) as one PDF, EPUB or DOCX.
 int WriteBook(const TinyPdf::Book& book, const Path& outputPath, const CliExportOptions& options) {
     std::string pdf;
     const TinyPdf::BuildResult result = BuildBook(book, PdfOptionsFor(options, std::string()), options.format, pdf);
@@ -749,7 +750,7 @@ int ExecuteBatchJobs(std::vector<BatchJob>& jobs, const CliExportOptions& option
         [&](size_t index, std::string& outputBuffer) {
             BatchJob& job = jobs[index];
             if (job.result == 0 && options.skipUnchanged &&
-                RayoMd::Batch::OutputUpToDate(job.inputPath, job.outputPath, options.format == OutputFormat::Epub)) {
+                RayoMd::Batch::OutputUpToDate(job.inputPath, job.outputPath, options.format != OutputFormat::Pdf)) {
                 job.skipped = true;
                 job.bytes = FileSize(job.outputPath);
             } else if (job.result == 0) {
@@ -799,7 +800,7 @@ int RunBatchExport(const Path& inputDir, const Path& outputDir, const CliExportO
     if (files.empty()) Print(stderr, RayoMd::Cli::NoMarkdownWarning(PathToUtf8(inputDir), options.recursive));
     std::vector<BatchJob> jobs;
     jobs.reserve(files.size());
-    // a.md and a.markdown would write one PDF (or EPUB): the second is an error.
+    // a.md and a.markdown would write one PDF (EPUB, DOCX): the second is an error.
     std::set<std::string> outputs;
     // A subfolder's PDFs go to a subfolder of the output folder, made before the workers start, once
     // for each run of its files in the sorted list, not for every file (two stats each).
@@ -916,7 +917,7 @@ size_t ReadStandardInput(void*, char* buffer, size_t size) {
 }
 
 // One request of --serve --json into `record`: its options are the session's with the request's
-// `args`, and its PDF (or EPUB) the bytes --export writes with them.
+// `args`, and its PDF (EPUB, DOCX) the bytes --export writes with them.
 void ServeJsonRequest(const RayoMd::Serve::Request& request, const CliExportOptions& sessionOptions,
     std::string& outputBuffer, RayoMd::Batch::Record& record) {
     Path outputPath = RayoMd::File::PathFromUtf8(request.output);
@@ -1020,12 +1021,12 @@ int RunNativeBench(const Path& inputPath, const Path& outputDir, int iterations,
         return 3;
     }
 
-    std::string pdfBytes;
+    std::string outputBytes;
     // A benchmark measures the work: no image is read from or kept in the persistent cache.
     TinyPdf::PdfOptions options = PdfOptionsFor(cliOptions, PathToUtf8(inputPath));
     options.imageCacheDirectory.clear();
     const OutputFormat format = cliOptions.format;
-    const bool epub = format == OutputFormat::Epub;
+    const std::string sample = std::string("sample") + RayoMd::Cli::FormatExtension(format);
     // Made only on a failure: an allocation before the loop moves the heap the builds use.
     const auto failed = [&](const TinyPdf::BuildResult& result) {
         const int code = 10 + static_cast<int>(result.error);
@@ -1033,22 +1034,22 @@ int RunNativeBench(const Path& inputPath, const Path& outputDir, int iterations,
             PathToUtf8(inputPath) + " (code " + std::to_string(code) + ").");
         return code;
     };
-    TinyPdf::BuildResult buildResult = BuildDocument(markdown, options, format, pdfBytes);
+    TinyPdf::BuildResult buildResult = BuildDocument(markdown, options, format, outputBytes);
     if (!buildResult) return failed(buildResult);
-    if (!WriteBinaryFilePortable(Joined(outputDir, { epub ? "sample.epub" : "sample.pdf" }), pdfBytes)) {
+    if (!WriteBinaryFilePortable(Joined(outputDir, { sample.c_str() }), outputBytes)) {
         const int error = RayoMd::Cli::LastSystemError();
-        PrintError(RayoMd::Cli::WriteError(epub ? "benchmark sample EPUB" : "benchmark sample PDF",
-            Joined(outputDir, { epub ? "sample.epub" : "sample.pdf" }), error));
+        PrintError(RayoMd::Cli::WriteError((std::string("benchmark sample ") + RayoMd::Cli::FormatName(format)).c_str(),
+            Joined(outputDir, { sample.c_str() }), error));
         return 12;
     }
 
     auto start = std::chrono::steady_clock::now();
     size_t totalBytes = 0;
     for (int i = 0; i < iterations; i++) {
-        pdfBytes.clear();
-        buildResult = BuildDocument(markdown, options, format, pdfBytes);
+        outputBytes.clear();
+        buildResult = BuildDocument(markdown, options, format, outputBytes);
         if (!buildResult) return failed(buildResult);
-        totalBytes += pdfBytes.size();
+        totalBytes += outputBytes.size();
     }
     auto end = std::chrono::steady_clock::now();
     double totalMs = std::chrono::duration<double, std::milli>(end - start).count();
@@ -1058,8 +1059,9 @@ int RunNativeBench(const Path& inputPath, const Path& outputDir, int iterations,
     report += "iterations=" + std::to_string(iterations) + "\n";
     report += "total_ms=" + RayoMd::Text::FormatDouble(totalMs) + "\n";
     report += "avg_ms=" + RayoMd::Text::FormatDouble(avgMs) + "\n";
-    report += (epub ? "avg_epub_bytes=" : "avg_pdf_bytes=") + std::to_string(totalBytes / (size_t)iterations) + "\n";
-    report += std::string("path=") + (epub ? "epub" : RayoMd::Text::RendererPathName(markdown)) + "\n";
+    report += std::string("avg_") + RayoMd::Cli::FormatWord(format) + "_bytes=" + std::to_string(totalBytes / (size_t)iterations) + "\n";
+    report += std::string("path=") + (format != OutputFormat::Pdf ? RayoMd::Cli::FormatWord(format)
+                                                                   : RayoMd::Text::RendererPathName(markdown)) + "\n";
 
     if (!WriteUtf8FilePortable(Joined(outputDir, { "bench-results.txt" }), report)) {
         const int error = RayoMd::Cli::LastSystemError();
@@ -1099,14 +1101,14 @@ int RunDoctor() {
     Print(stdout, facts);
 
     TinyPdf::PdfOptions options;
-    std::string pdfBytes;
+    std::string outputBytes;
     // Polish letters are in every Unicode text font but not in WinAnsiEncoding, so they take
-    // the TrueType path; without a font they are counted as missing. An EPUB names no font.
+    // the TrueType path; without a font they are counted as missing. An EPUB or DOCX names no font.
     const OutputFormat format = RayoMd::Cli::DefaultFormat();
     TinyPdf::BuildResult result = BuildDocument(
-        "# RayoMD Doctor\n\nUnicode: Za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87.\n", options, format, pdfBytes);
+        "# RayoMD Doctor\n\nUnicode: Za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87.\n", options, format, outputBytes);
     bool fontOk = result.Ok() && result.missingCharacters == 0;
-    if (format == OutputFormat::Epub) Print(stdout, "unicode_font=not-needed\n");
+    if (format != OutputFormat::Pdf) Print(stdout, "unicode_font=not-needed\n");
     else Print(stdout, fontOk ? "unicode_font=ok\n" : "unicode_font=unavailable\n");
 
     const Path tempDir = RayoMd::File::TempDirectory();
@@ -1115,7 +1117,7 @@ int RunDoctor() {
         const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
         const Path smokePath = Joined(tempDir, { ("rayomd-doctor-" + std::to_string(stamp) +
             RayoMd::Cli::FormatExtension(format)).c_str() });
-        tempOk = WriteBinaryFilePortable(smokePath, pdfBytes);
+        tempOk = WriteBinaryFilePortable(smokePath, outputBytes);
         if (tempOk) {
             const uint64_t size = FileSize(smokePath);
             tempOk = size > 0 && size != UINT64_MAX;
@@ -1206,14 +1208,14 @@ int main(int argc, char** argv) {
         if (argc != 4) return PrintArgumentError("--recover-source requires <input.pdf> <output.md>.");
         return RunRecoverSource(argv[2], argv[3]);
 #else
-        PrintError("Error: this build has no PDF output (built with RAYOMD_FORMATS=epub).");
+        PrintError("Error: this build has no PDF output (built with RAYOMD_FORMATS=" + RayoMd::Cli::BuiltFormats() + ").");
         return 2;
 #endif
     }
 
     if (command == "--stdin") {
         if (argc < 3 || argv[2][0] == '\0' || IsOptionWord(argv[2])) {
-            return PrintArgumentError("--stdin requires <output.pdf|.epub>, or - for standard output.");
+            return PrintArgumentError("--stdin requires <output.pdf|.epub|.docx>, or - for standard output.");
         }
         std::string error;
         if (!ParseExportOptions(argc, argv, 3, options, error)) return PrintArgumentError(error);
@@ -1295,7 +1297,7 @@ int main(int argc, char** argv) {
     }
 
     if (command == "--export") {
-        if (argc < 3) return PrintArgumentError("--export requires <input.md> [output.pdf|.epub].");
+        if (argc < 3) return PrintArgumentError("--export requires <input.md> [output.pdf|.epub|.docx].");
         // The output may be left out, nothing or an option in its place: it goes beside the input.
         const bool named = argc > 3 && !IsOptionWord(argv[3]);
         std::string error;
@@ -1315,12 +1317,12 @@ int main(int argc, char** argv) {
     }
 
     if (command == "--book") {
-        // The inputs end at the output, the first argument that names a PDF or an EPUB; the options
-        // follow it.
+        // The inputs end at the output, the first argument that names a PDF, an EPUB or a DOCX; the
+        // options follow it.
         int output = 2;
         while (output < argc && RayoMd::Cli::FormatOfPath(Path(argv[output])) == OutputFormat::Unset) output++;
         if (output == 2 || output == argc) {
-            return PrintArgumentError("--book requires <SUMMARY.md | folder | files.md...> <output.pdf|.epub>.");
+            return PrintArgumentError("--book requires <SUMMARY.md | folder | files.md...> <output.pdf|.epub|.docx>.");
         }
         std::string error;
         if (!ParseExportOptions(argc, argv, output + 1, options, error)) return PrintArgumentError(error);

@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+// What the package formats share, EPUB (docs/development/native_epub.md) and DOCX
+// (docs/development/native_docx.md): the colours of the style, the external links a reader
+// takes, image types by their bytes, a package's date and identifier, and the ZIP of a package's
+// entries, deflated on the helper threads. Built at -Os.
+
+#include "rayomd/tiny_pdf.h"
+#include "anchors.h"
+#include "contents.h"
+#include "front_matter.h"
+#include "markdown_parser.h"
+#include "xml_text.h"
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace TinyPdf::Internal {
+
+// The Markdown a package is made of, as the PDF takes it (a book: its files together).
+constexpr size_t kMaxPackageSourceBytes = size_t(128) << 20;
+// What a package may hold: its entries' bytes before the ZIP (BuildError::OutputTooLarge past it),
+// and its media files (images, diagrams, formulas, fonts; past it a formula shows its source, a
+// diagram its code and an image its alt text), within the ZIP's 65,000 entries.
+constexpr size_t kMaxOutputBytes = size_t(1) << 30;
+constexpr size_t kMaxMediaFiles = 50000;
+
+// Whether a build's cancel flag (PdfOptions::cancel) is set.
+inline bool CancelSet(const std::atomic<bool>* cancel) {
+    return cancel != nullptr && cancel->load(std::memory_order_relaxed);
+}
+
+// ---- colours ----------------------------------------------------------------------------------
+// The style's colours as 0xRRGGBB (Appendix B of the EPUB contract): the style's, those a theme
+// sets, all greyed by --black-text.
+struct Colors {
+    uint32_t text, heading, link, rule, quoteBar, codeText, codeFill, codeTile, tableFill, border;
+    uint32_t quoteFill, quoteText, mark, mathTile, plainCode, inserted, deleted;
+    uint32_t alerts[8];       // [1] .. [7]: Block::alert's bars
+    uint32_t alertTitles[8];  // [1] .. [7]: their titles, 4.5:1 on quoteFill
+    uint32_t tokens[10];      // [1] .. [9]: kCodeColorOfClass's indices
+};
+Colors MakeColors(const PdfOptions& options);
+// --black-text: black below half luminance, else the grey of it.
+uint32_t Grey(uint32_t rgb);
+// "#rrggbb".
+void AppendColor(std::string& out, uint32_t rgb);
+// "RRGGBB", as WordprocessingML's colour values.
+void AppendHexColor(std::string& out, uint32_t rgb);
+// --black-text: the "#rrggbb" and "#rgb" colours in a diagram's attribute values as greys.
+std::string GreySvgColors(const std::string& svg);
+
+// ---- text -------------------------------------------------------------------------------------
+// A heading's text without footnote marks and formula delimiters: what its slug and a package's
+// fallback title are made of.
+std::string HeadingText(const Block& block);
+// Whether `text` keeps a character other than white space once written as XML (AppendXmlText
+// drops controls): a title, creator or subject may not be empty.
+bool HasText(std::string_view text);
+// The text of the first heading at any depth (HeadingText) that has some.
+bool FirstHeading(const std::vector<Block>& blocks, std::string& out);
+// The note number of a heading or cell formula that is kNoteMark and digits, 0 for none.
+size_t NoteMarkNumber(std::string_view segment);
+// fn(block) for each of `blocks` and, after each, its children, at any depth.
+template <typename Fn>
+void WalkBlocks(const std::vector<Block>& blocks, const Fn& fn) {
+    for (const Block& block : blocks) {
+        fn(block);
+        WalkBlocks(block.children, fn);
+    }
+}
+
+// ---- links ------------------------------------------------------------------------------------
+// Whether a URL names its scheme ("https:", "mailto:"): one that does not is relative, and in a
+// package would name a part of it.
+bool HasScheme(std::string_view url);
+// Whether a URL's authority is one URL parsers take: a host without the bytes a host may not hold
+// (an IPv6 address in brackets), a port of digits, a host for a special scheme. Checkers refuse
+// others ("http://localhost:PORT/" is no URL), so such a target stays text.
+bool UsableAuthority(std::string_view url);
+// An external URL as an attribute value: what a URL may not hold percent-encoded (white space,
+// controls, bytes from 0x80, "<>\^`{|}", brackets after the authority, a '%' that starts no
+// escape, a second '#').
+void AppendExternalUrl(std::string& out, std::string_view url);
+// What "#fragment" names in a file, by the PDF's rules (HeadingTargets::ReserveFragment): "^N" its
+// note N and "^rN" that note's first reference, "\x01N" entry N of the table of contents
+// (`contents`, whose heading `headingTarget` gives), a heading's slug or an HTML id (as written,
+// else as a slug), "" and "top" the file's top; `none` for anything else. `File` has `anchors` (by
+// slug and id), `noteTargets`, `referenceTargets` and `top`.
+template <typename File, typename HeadingTargetOf>
+uint32_t FragmentTarget(const File& f, const std::vector<ContentsEntry>* contents, std::string_view written,
+    const HeadingTargetOf& headingTarget, uint32_t none) {
+    const std::string fragment = PercentDecoded(written);
+    if (!f.noteTargets.empty() && !fragment.empty() && fragment[0] == '^') {
+        const bool back = fragment.size() > 1 && fragment[1] == 'r';
+        const std::string_view digits = std::string_view(fragment).substr(back ? 2 : 1);
+        size_t number = 0;
+        for (const char c : digits) {
+            if (c < '0' || c > '9' || number > 1000000) return none;
+            number = number * 10 + static_cast<size_t>(c - '0');
+        }
+        if (digits.empty() || number == 0 || number > f.noteTargets.size()) return none;
+        return back ? f.referenceTargets[number - 1] : f.noteTargets[number - 1];
+    }
+    if (contents != nullptr && !fragment.empty() && fragment[0] == '\x01') {
+        size_t entry = 0;
+        for (size_t at = 1; at < fragment.size() && fragment[at] >= '0' && fragment[at] <= '9' && entry < 100000000; at++) {
+            entry = entry * 10 + static_cast<size_t>(fragment[at] - '0');
+        }
+        return entry < contents->size() ? headingTarget((*contents)[entry].heading) : none;
+    }
+    auto found = f.anchors.find(fragment);
+    if (found == f.anchors.end()) found = f.anchors.find(HeadingSlug(fragment));
+    if (found != f.anchors.end()) return found->second;
+    const bool top = fragment.empty() || (fragment.size() == 3 && (fragment[0] | 0x20) == 't' &&
+        (fragment[1] | 0x20) == 'o' && (fragment[2] | 0x20) == 'p');
+    return top ? f.top : none;
+}
+
+// ---- images -----------------------------------------------------------------------------------
+// The media type and extension of image bytes by their magic bytes (SVG: well-formed XML with an
+// <svg> root, XmlWellFormed), or null for none a package can show. `stored`: compressed already.
+const char* ImageType(std::string_view bytes, const char*& extension, bool& stored);
+// What stands for an image that cannot be shown: its alt text, else its source, else "image".
+std::string_view ImageFallbackText(const ImageSource& source, const std::string& alt);
+
+// ---- metadata ---------------------------------------------------------------------------------
+// A package's date, YYYY-MM-DDThh:mm:ssZ: the front matter's when it reads as a date, else
+// SOURCE_DATE_EPOCH, else 2000-01-01T00:00:00Z. No clock enters a package.
+std::string PackageDate(const DocumentMetadata& front);
+// A version-5-style UUID of `source`'s SHA-256, "xxxxxxxx-xxxx-5xxx-[89ab]xxx-xxxxxxxxxxxx": the
+// same source, the same identifier.
+std::string NameBasedUuid(std::string_view source);
+
+// ---- the ZIP ----------------------------------------------------------------------------------
+// A file of a package, before the ZIP.
+struct PackageEntry {
+    std::string name;
+    std::string data;
+    bool deflate = true;   // false: stored (EPUB's mimetype, and images and fonts, which are compressed)
+    bool shared = false;   // the same in every package of these options: deflated once a thread
+};
+
+// `entries` zipped into `bytes`, in their order, when `result` is Ok: those to deflate deflated
+// where that is smaller, on the helper threads (helper_pool.h) when there is enough of them, the
+// shared ones taken packed from the thread's last build that had them, until `cancel` is set
+// (Cancelled, no bytes). The bytes are the same on any number of CPUs. Each entry's data is let go
+// once it is in. OutputTooLarge past kMaxOutputBytes.
+BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, std::string& bytes,
+    const std::atomic<bool>* cancel);
+
+} // namespace TinyPdf::Internal

@@ -7,9 +7,11 @@ import argparse
 import hashlib
 import json
 import os
+import posixpath
 from pathlib import Path
 import random
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -952,6 +954,146 @@ def verify_epub(binary: Path, root: Path) -> None:
     check_epub(bench / "sample.epub")
 
 
+def check_docx(path: Path) -> dict[str, bytes]:
+    """A DOCX as Word takes it: [Content_Types].xml first, every XML part well formed, every part
+    of a content type, every internal relationship's target there. Its parts by name."""
+    with zipfile.ZipFile(path) as archive:
+        infos = archive.infolist()
+        if infos[0].filename != "[Content_Types].xml":
+            raise AssertionError(f"{path}: [Content_Types].xml is not the first entry")
+        entries = {info.filename: archive.read(info.filename) for info in infos}
+    for name, content in entries.items():
+        if name.endswith((".xml", ".rels")):
+            try:
+                ElementTree.fromstring(content)
+            except ElementTree.ParseError as error:
+                raise AssertionError(f"{path}: {name} is not well formed: {error}") from error
+    types = ElementTree.fromstring(entries["[Content_Types].xml"])
+    namespace = "{http://schemas.openxmlformats.org/package/2006/content-types}"
+    overrides = {item.get("PartName") for item in types.iter(namespace + "Override")}
+    defaults = {item.get("Extension") for item in types.iter(namespace + "Default")}
+    for name in entries:
+        if name != "[Content_Types].xml" and "/" + name not in overrides and name.rsplit(".", 1)[-1] not in defaults:
+            raise AssertionError(f"{path}: {name} has no content type")
+    for name, content in entries.items():
+        if not name.endswith(".rels"):
+            continue
+        folder = name[:name.index("_rels/")]
+        for relationship in ElementTree.fromstring(content):
+            target = relationship.get("Target", "")
+            if relationship.get("TargetMode") == "External":
+                continue
+            part = target[1:] if target.startswith("/") else posixpath.normpath(folder + target)
+            if part not in entries:
+                raise AssertionError(f"{path}: {name} names {target}, which the package lacks")
+    if "word/document.xml" not in entries:
+        raise AssertionError(f"{path}: no word/document.xml")
+    return entries
+
+
+def check_docx_tools(path: Path) -> None:
+    """The DOCX through the Open XML SDK's validator (DOCX_VALIDATOR, a command line that takes
+    the files: tests/docx_validator) and LibreOffice (SOFFICE, which must make a PDF of it)."""
+    validator = os.environ.get("DOCX_VALIDATOR")
+    if validator:
+        checked = subprocess.run(shlex.split(validator) + [str(path)], capture_output=True, check=False, timeout=600)
+        if checked.returncode != 0:
+            raise AssertionError(f"the Open XML SDK refused {path}: {checked.stdout!r} {checked.stderr!r}")
+    soffice = os.environ.get("SOFFICE")
+    if soffice:
+        out = path.parent / "soffice"
+        out.mkdir(exist_ok=True)
+        converted = subprocess.run([soffice, "--headless", "--convert-to", "pdf", "--outdir", str(out), str(path)],
+                                   capture_output=True, check=False, timeout=600)
+        made = out / (path.stem + ".pdf")
+        if converted.returncode != 0 or not made.is_file() or not made.read_bytes().startswith(b"%PDF-"):
+            raise AssertionError(f"LibreOffice made no PDF of {path}: {converted.stdout!r} {converted.stderr!r}")
+
+
+def verify_docx(binary: Path, root: Path) -> None:
+    """DOCX output: tester.md as a DOCX the Open XML SDK and LibreOffice take (check_docx_tools),
+    the same bytes twice; --format and the output's name choose the format, a contradiction is
+    refused; books, standard input and output, batches that skip DOCXs that are up to date;
+    --serve --json and --bench take --format=docx."""
+    folder = root / "docx"
+    folder.mkdir()
+    tester = Path(__file__).resolve().parents[1] / "tester.md"
+    out = folder / "tester.docx"
+    run(binary, "--export", str(tester), str(out), "--no-image-cache")
+    entries = check_docx(out)
+    if b"<w:tbl>" not in entries["word/document.xml"] or not any(name.startswith("word/media/") for name in entries):
+        raise AssertionError("tester.md's DOCX lacks its tables or pictures")
+    again = folder / "again.docx"
+    run(binary, "--export", str(tester), str(again), "--no-image-cache")
+    if again.read_bytes() != out.read_bytes():
+        raise AssertionError("two exports of one document gave different DOCXs")
+    check_docx_tools(out)
+
+    note = folder / "note.md"
+    note.write_text("# Note\n\nText[^1] $x^2$.\n\n[^1]: A note.\n", encoding="utf-8")
+    run(binary, "--export", str(note), "--format=docx")
+    check_docx(folder / "note.docx")
+    if built_formats(binary) == {"docx"}:
+        (folder / "note.docx").unlink()
+        run(binary, "--export", str(note))
+        check_docx(folder / "note.docx")
+    for other in ("x.pdf", "x.epub"):
+        refused = run(binary, "--export", str(note), str(folder / other), "--format=docx", expect=2)
+        if f"but the output is named {other[1:]}".encode() not in refused.stdout or (folder / other).exists():
+            raise AssertionError(f"--format=docx with a {other[1:]} output was not refused: {refused.stdout!r}")
+    run(binary, "--export", str(note), str(folder / "named"), "--format=docx")
+    check_docx(folder / "named.docx")
+    run(binary, "--stdin", str(folder / "stdin.docx"), stdin="# In\n\nText.\n")
+    check_docx(folder / "stdin.docx")
+    piped = subprocess.run([str(binary), "--stdin", "-", "--format=docx"], input=b"# In\n\nText.\n", capture_output=True,
+                           check=False, timeout=60)
+    (folder / "piped.docx").write_bytes(piped.stdout)
+    if piped.returncode != 0 or check_docx(folder / "piped.docx") != check_docx(folder / "stdin.docx"):
+        raise AssertionError(f"--stdin - --format=docx did not write the DOCX to standard output: {piped.stderr!r}")
+    book = folder / "book.docx"
+    run(binary, "--book", str(note), str(tester), str(book), "--no-image-cache", "--toc")
+    document = check_docx(book)["word/document.xml"]
+    if document.count(b"<w:pageBreakBefore/>") < 2 or b"Table of Contents" not in document:
+        raise AssertionError("--book with a .docx output lacks its files' pages or its table of contents")
+    check_docx_tools(book)
+
+    batch_in = folder / "in"
+    batch_in.mkdir()
+    (batch_in / "a.md").write_text("# A\n", encoding="utf-8")
+    (batch_in / "b.markdown").write_text("# B\n", encoding="utf-8")
+    batch_out = folder / "out"
+    run(binary, "--batch", str(batch_in), str(batch_out), "--format=docx")
+    check_docx(batch_out / "a.docx")
+    check_docx(batch_out / "b.docx")
+    skipped = run(binary, "--batch", str(batch_in), str(batch_out), "--format=docx", "--skip-unchanged", "--report=-")
+    records = report_records(skipped.stdout.decode("utf-8"))
+    if {record["status"] for record in records.values()} != {"skipped"} or len(records) != 2:
+        raise AssertionError(f"up-to-date DOCXs were not skipped: {records}")
+    # A DOCX cut short (no ZIP end record) is not up to date.
+    (batch_out / "a.docx").write_bytes((batch_out / "a.docx").read_bytes()[:-30])
+    rebuilt = run(binary, "--batch", str(batch_in), str(batch_out), "--format=docx", "--skip-unchanged", "--report=-")
+    statuses = {name: record["status"] for name, record in report_records(rebuilt.stdout.decode("utf-8")).items()}
+    if statuses != {"a.md": "ok", "b.markdown": "skipped"}:
+        raise AssertionError(f"a DOCX cut short was taken as up to date: {statuses}")
+    check_docx(batch_out / "a.docx")
+
+    if b"serve_json=enabled" in run(binary, "--doctor").stdout:
+        request = json.dumps({"id": "d", "input": str(note), "output": str(folder / "served" / "b"), "args": ["--format=docx"]})
+        (folder / "served").mkdir()
+        served = run(binary, "--serve", "--json", stdin=request + "\n")
+        answer = json.loads(served.stdout.decode("utf-8").splitlines()[1])
+        if answer["code"] != 0 or not answer["output"].endswith("b.docx"):
+            raise AssertionError(f"--serve --json did not write a DOCX: {answer!r}")
+        check_docx(folder / "served" / "b.docx")
+
+    bench = folder / "bench"
+    run(binary, "--bench", str(note), str(bench), "3", "--format=docx")
+    results = (bench / "bench-results.txt").read_text(encoding="utf-8")
+    if "avg_docx_bytes=" not in results or "path=docx" not in results:
+        raise AssertionError(f"--bench --format=docx: {results!r}")
+    check_docx(bench / "sample.docx")
+
+
 SVG_BASES = [
     '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="red"/></svg>',
     '<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"'
@@ -1028,12 +1170,16 @@ def verify(binary: Path, keep: Path | None) -> None:
         if "epub" in formats:
             verify_epub(binary, root)
             verify_xml_differential(binary, root)
-        else:
-            note = root / "no-epub.md"
+        if "docx" in formats:
+            verify_docx(binary, root)
+        for word, name in (("epub", "EPUB"), ("docx", "DOCX")):
+            if word in formats:
+                continue
+            note = root / f"no-{word}.md"
             note.write_text("# Note\n", encoding="utf-8")
-            refused = run(binary, "--export", str(note), str(root / "no-epub.epub"), expect=2)
-            if b"this build has no EPUB output" not in refused.stdout:
-                raise AssertionError(f"a build without EPUB did not refuse an .epub output: {refused.stdout!r}")
+            refused = run(binary, "--export", str(note), str(root / f"no-{word}.{word}"), expect=2)
+            if f"this build has no {name} output".encode() not in refused.stdout:
+                raise AssertionError(f"a build without {name} did not refuse an .{word} output: {refused.stdout!r}")
         if "pdf" not in formats:
             print(f"RayoMD CLI verification passed: {binary}")
             return

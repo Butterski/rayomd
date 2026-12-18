@@ -27,6 +27,7 @@ namespace RayoMdFuzz {
 const NamedTarget kTargets[] = {
     { "buildpdf", BuildPdf },
     { "buildepub", BuildEpub },
+    { "builddocx", BuildDocx },
     { "buildbook", BuildBook },
     { "pdfsource", PdfSource },
     { "theme", Theme },

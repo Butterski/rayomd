@@ -1,0 +1,1 @@
+word/document.xml<w:footerReference w:type="default" r:id="rIdFooter"/><w:pgSz w:w="15840" w:h="12240" w:orient="landscape"/><w:pgMar w:top="1440"word/footer1.xml<w:instrText xml:space="preserve"> PAGE </w:instrText>word/styles.xml<w:sz w:val="21"/><w:szCs w:val="21"/>page size, margins, style and page numbers

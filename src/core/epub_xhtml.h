@@ -3,11 +3,12 @@
 #pragma once
 
 // What epub.cpp (the build and the package documents) and epub_xhtml.cpp (the chapters' XHTML)
-// share: the colours, XML text, link targets, media files and the writer of a build. Not part of
-// any interface beyond those two units.
+// share: link targets, media files and the writer of a build; what DOCX shares too is in
+// export_shared.h. Not part of any interface beyond those two units.
 
 #include "rayomd/tiny_pdf.h"
 #include "contents.h"
+#include "export_shared.h"
 #include "image_source.h"
 #include "inline_markdown.h"
 #include "markdown_parser.h"
@@ -23,56 +24,11 @@
 
 namespace TinyPdf::Internal::Epub {
 
-// What an EPUB may hold: its entries' bytes before the ZIP (BuildError::OutputTooLarge past it),
-// and its media files (images, diagrams, formulas, fonts; past it a formula shows its source, a
-// diagram its code and an image its alt text): with at most 10,000 chapters and the package's own
-// files, within the ZIP's 65,000 entries.
-constexpr size_t kMaxOutputBytes = size_t(1) << 30;
-constexpr size_t kMaxMediaFiles = 50000;
-
 // What a file without blocks shows, as a chapter must have a body (a book of parts alone, too).
 constexpr std::string_view kEmptyDocument = "<p>Empty document</p>\n";
 
-// Whether a build's cancel flag (PdfOptions::cancel) is set.
-inline bool CancelSet(const std::atomic<bool>* cancel) {
-    return cancel != nullptr && cancel->load(std::memory_order_relaxed);
-}
-
-// ---- colours --------------------------------------------------------------------------------
-// The style sheet's colours as 0xRRGGBB (Appendix B of the contract): the style's, those a theme
-// sets, all greyed by --black-text.
-struct Colors {
-    uint32_t text, heading, link, rule, quoteBar, codeText, codeFill, codeTile, tableFill, border;
-    uint32_t quoteFill, quoteText, mark, mathTile, plainCode, inserted, deleted;
-    uint32_t alerts[8];       // [1] .. [7]: Block::alert's bars
-    uint32_t alertTitles[8];  // [1] .. [7]: their titles, 4.5:1 on quoteFill
-    uint32_t tokens[10];      // [1] .. [9]: kCodeColorOfClass's indices
-};
-Colors MakeColors(const PdfOptions& options);
-// --black-text: black below half luminance, else the grey of it.
-uint32_t Grey(uint32_t rgb);
-// "#rrggbb".
-void AppendColor(std::string& out, uint32_t rgb);
-
-// ---- text -----------------------------------------------------------------------------------
-// `literal` appended with its length known when compiled: at -Os `out += "..."` calls strlen,
-// 3 % of a build of text.
-template <size_t N>
-inline void Lit(std::string& out, const char (&literal)[N]) {
-    out.append(literal, N - 1);
-}
-// `text` as XML character data, or in an attribute value with `attribute`: & < > (and ")
-// escaped, a byte that is not UTF-8 as U+FFFD, and what XML and HTML forbid or discourage left
-// out (C0 controls but tab, LF and CR, so the parser's \x01 to \x03 too; DEL, C1 controls,
-// U+FFFE, U+FFFF).
-void AppendXmlText(std::string& out, std::string_view text, bool attribute = false);
-// `value` in decimal, with leading zeros to `width` digits.
-void AppendUnsigned(std::string& out, uint64_t value, int width = 0);
 // "c0001.xhtml": chapter `index` (from 0).
 void AppendChapterName(std::string& out, size_t index);
-// A heading's text without footnote marks and formula delimiters: what its slug and an EPUB's
-// fallback title are made of.
-std::string HeadingText(const Block& block);
 
 // ---- targets --------------------------------------------------------------------------------
 // The place a link goes to: an element id in the chapter that holds it, or with no id the top of

@@ -24,6 +24,7 @@ def main() -> int:
         ("fresh", "compare two RayoMD binaries as fresh processes"),
         ("competitors", "compare supported Markdown-to-PDF tools"),
         ("competitors-epub", "compare supported Markdown-to-EPUB tools"),
+        ("competitors-docx", "compare supported Markdown-to-DOCX tools"),
         ("reversible", "benchmark and validate the reversible PDF profile"),
     ):
         command = sub.add_parser(name, help=help_text)
@@ -35,6 +36,7 @@ def main() -> int:
         "fresh": "fresh_process_ab.py",
         "competitors": "compare_markdown_pdf_tools.py",
         "competitors-epub": "compare_markdown_epub_tools.py",
+        "competitors-docx": "compare_markdown_docx_tools.py",
         "reversible": "reversible_pdf_benchmark.py",
     }
     forwarded = args.arguments

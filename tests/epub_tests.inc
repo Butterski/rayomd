@@ -314,10 +314,10 @@ bool CheckXmlText() {
             attribute += piece.attribute ? piece.attribute : piece.escaped;
         }
         std::string out = "kept";
-        TinyPdf::Internal::Epub::AppendXmlText(out, text);
+        TinyPdf::Internal::AppendXmlText(out, text);
         if (out != "kept" + escaped) return Fail("XML text");
         out.clear();
-        TinyPdf::Internal::Epub::AppendXmlText(out, text, true);
+        TinyPdf::Internal::AppendXmlText(out, text, true);
         if (out != attribute) return Fail("XML attribute");
     }
     return true;
@@ -329,10 +329,10 @@ bool CheckEpubPieces() {
 
 // ---- the writer ---------------------------------------------------------------------------------
 namespace fs = std::filesystem;
-using TinyPdf::Internal::EpubEntry;
+using TinyPdf::Internal::PackageEntry;
 
-const std::string* Find(const std::vector<EpubEntry>& entries, std::string_view name) {
-    for (const EpubEntry& entry : entries)
+const std::string* Find(const std::vector<PackageEntry>& entries, std::string_view name) {
+    for (const PackageEntry& entry : entries)
         if (entry.name == name) return &entry.data;
     return nullptr;
 }
@@ -350,11 +350,11 @@ bool EndsWith(std::string_view text, std::string_view end) {
 // What every EPUB must be: mimetype first, every XML entry well formed, every manifest item
 // there, no target token left, ids unique in each chapter, and every link into the publication
 // at an id its chapter has.
-bool CheckEntries(const std::vector<EpubEntry>& entries, const char* what) {
+bool CheckEntries(const std::vector<PackageEntry>& entries, const char* what) {
     const auto fail = [what](const std::string& why) { return Fail((std::string(what) + ": " + why).c_str()); };
     if (entries.empty() || entries[0].name != "mimetype" || entries[0].data != "application/epub+zip" || entries[0].deflate)
         return fail("mimetype is not first and stored");
-    for (const EpubEntry& entry : entries) {
+    for (const PackageEntry& entry : entries) {
         const bool xml = EndsWith(entry.name, ".xhtml") || EndsWith(entry.name, ".opf") || EndsWith(entry.name, ".ncx") ||
             EndsWith(entry.name, ".svg") || EndsWith(entry.name, ".xml");
         if (xml && !XmlWellFormed(entry.data)) return fail("not well-formed: " + entry.name);
@@ -372,7 +372,7 @@ bool CheckEntries(const std::vector<EpubEntry>& entries, const char* what) {
         const size_t end = opf->find('"', at + 7);
         if (Find(entries, "OEBPS/" + opf->substr(at + 7, end - at - 7)) == nullptr) return fail("a manifest item is missing");
     }
-    for (const EpubEntry& entry : entries) {
+    for (const PackageEntry& entry : entries) {
         if (!EndsWith(entry.name, ".xhtml")) continue;
         for (size_t at = entry.data.find("href=\"c"); at != std::string::npos; at = entry.data.find("href=\"c", at + 1)) {
             const size_t end = entry.data.find('"', at + 6);
@@ -387,14 +387,14 @@ bool CheckEntries(const std::vector<EpubEntry>& entries, const char* what) {
     return true;
 }
 
-TinyPdf::BuildResult Entries(const std::string& markdown, std::vector<EpubEntry>& entries,
+TinyPdf::BuildResult Entries(const std::string& markdown, std::vector<PackageEntry>& entries,
                              const TinyPdf::PdfOptions& options = TinyPdf::PdfOptions()) {
     return TinyPdf::Internal::BuildEpubEntries(markdown, options, entries);
 }
 
-size_t Chapters(const std::vector<EpubEntry>& entries) {
+size_t Chapters(const std::vector<PackageEntry>& entries) {
     size_t count = 0;
-    for (const EpubEntry& entry : entries) {
+    for (const PackageEntry& entry : entries) {
         if (entry.name.compare(0, 7, "OEBPS/c") == 0 && EndsWith(entry.name, ".xhtml") && entry.name != "OEBPS/cover.xhtml")
             count++;
     }
@@ -421,7 +421,7 @@ fs::path TempFolder() {
 }
 
 bool CheckEpubWriter() {
-    std::vector<EpubEntry> entries;
+    std::vector<PackageEntry> entries;
     // A link to a heading by GitHub's anchor goes to its generated id.
     if (!Entries("# A\n\n[x](#a)\n", entries).Ok() || !CheckEntries(entries, "heading link")) return false;
     if (Find(entries, "OEBPS/c0001.xhtml")->find("<h1 id=\"h0\">A</h1>") == std::string::npos ||
@@ -497,7 +497,7 @@ bool CheckEpubWriter() {
     book.chapters.push_back({ "# One\n\nSee [two](b.md#second) and [three](c.md).\n", (folder / "a.md").string(), "", 0, false });
     book.chapters.push_back({ "# Two\n\n## Second\n\n[back](a.md)\n", (folder / "b.md").string(), "", 0, false });
     book.chapters.push_back({ "# Three\n\n![dot](dot.png)\n", (folder / "c.md").string(), "", 0, false });
-    std::vector<EpubEntry> bookEntries;
+    std::vector<PackageEntry> bookEntries;
     const TinyPdf::BuildResult bookResult = TinyPdf::Internal::BuildBookEpubEntries(book, TinyPdf::PdfOptions(), bookEntries);
     std::error_code ignored;
     fs::remove_all(folder, ignored);
@@ -556,7 +556,7 @@ bool CheckEpubWriter() {
 
 // The findings of the correctness and security review (run C1), each as the input that showed it.
 bool CheckEpubReview() {
-    std::vector<EpubEntry> entries;
+    std::vector<PackageEntry> entries;
     // Brackets after a URL's authority are percent-encoded (an IPv6 host keeps its own); a target
     // whose port or host no URL parser takes stays text.
     if (!Entries("[r](https://x.org/app/[id]/p?f[n]=1) [six](http://[::1]:8080/a) [p](http://localhost:PORT/) "
@@ -595,9 +595,9 @@ bool CheckEpubReview() {
     if (!Entries(diagrams, entries).Ok() || entries.size() != 8) return Fail("66,000 diagrams of one source");
     // A build holds 50,000 media files at most.
     const TinyPdf::PdfOptions defaults;
-    const TinyPdf::Internal::Epub::Colors colors = TinyPdf::Internal::Epub::MakeColors(defaults);
+    const TinyPdf::Internal::Colors colors = TinyPdf::Internal::MakeColors(defaults);
     TinyPdf::Internal::Epub::Builder builder(defaults, colors);
-    for (size_t k = 0; k < TinyPdf::Internal::Epub::kMaxMediaFiles; k++)
+    for (size_t k = 0; k < TinyPdf::Internal::kMaxMediaFiles; k++)
         if (!builder.AddMedia({ "img/x" + std::to_string(k), "x", "image/png", true })) return Fail("media files refused early");
     if (builder.AddMedia({ "img/last", "x", "image/png", true }) || builder.media.size() != 50000 ||
         builder.writtenBytes != 50000)
@@ -679,7 +679,7 @@ const ZipEntry* FindZipped(const std::vector<ZipEntry>& zip, std::string_view na
 // (run C3). Not built here: an output past 1 GiB (OutputTooLarge), which takes more than 1 GiB of
 // memory, and diagram SVGs past 64 MiB, more than a second of layout (the formulas' rule, below).
 bool CheckEpubContract() {
-    std::vector<EpubEntry> entries;
+    std::vector<PackageEntry> entries;
     TinyPdf::BuildResult result;
     const TinyPdf::PdfOptions defaults;
     // dcterms:modified: the front matter's date, else SOURCE_DATE_EPOCH, else 2000-01-01.
@@ -774,7 +774,7 @@ bool CheckEpubContract() {
 
     // Options of the PDF alone change nothing; footnotes at the foot of the page are notes as ever.
     const std::string sample = "# T\n\nText[^1] $x$.\n\n```mermaid\ngraph TD; A-->B\n```\n\n[^1]: Note.\n";
-    std::vector<EpubEntry> pdfOnly;
+    std::vector<PackageEntry> pdfOnly;
     TinyPdf::PdfOptions pdf;
     pdf.style = TinyPdf::PdfStyle::Tech;
     pdf.margin = TinyPdf::PdfMargin::Wide();
@@ -919,7 +919,7 @@ bool CheckEpubContract() {
     }
     if (!TinyPdf::Internal::BuildBookEpubEntries(symbolBook, defaults, entries).Ok() || Chapters(entries) != 8)
         return Fail("a book of status symbols");
-    for (const EpubEntry& entry : entries) {
+    for (const PackageEntry& entry : entries) {
         if (EndsWith(entry.name, ".xhtml") && entry.data.find("[OK]") != std::string::npos)
             return Fail(("status symbols in a book parsed on several threads: " + entry.name).c_str());
     }
@@ -940,7 +940,7 @@ bool CheckEpubContract() {
     for (int k = 0; k < 30000; k++) formulas += "$x_{" + std::to_string(k) + "}$\n\n";
     result = Entries(formulas, entries);
     size_t mathFiles = 0, mathBytes = 0;
-    for (const EpubEntry& entry : entries) {
+    for (const PackageEntry& entry : entries) {
         if (entry.name.compare(0, 11, "OEBPS/math/") != 0) continue;
         mathFiles++;
         mathBytes += entry.data.size();
@@ -954,7 +954,7 @@ bool CheckEpubContract() {
 // The findings of the code review (run R1), each as the input that showed it.
 bool CheckEpubCodeReview() {
     using parse_limits_tests::Bounded;
-    std::vector<EpubEntry> entries;
+    std::vector<PackageEntry> entries;
     TinyPdf::BuildResult result;
     const fs::path folder = TempFolder();
     const auto write = [&](const char* name, const std::string& bytes) {
@@ -1049,7 +1049,7 @@ bool CheckEpubCodeReview() {
     if (!TinyPdf::BuildEpub(formulas, TinyPdf::PdfOptions(), epub).Ok() || !Entries(formulas, entries).Ok())
         return Fail("the formulas' EPUB");
     ZipWriter zip(zipped);
-    for (const EpubEntry& entry : entries) {
+    for (const PackageEntry& entry : entries) {
         if (!(entry.deflate ? zip.AddDeflated(entry.name, entry.data) : zip.AddStored(entry.name, entry.data)))
             return Fail("the formulas' entries zipped");
     }

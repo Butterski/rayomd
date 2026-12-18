@@ -1,0 +1,443 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Needs what epub_tests.inc needs, epub_tests itself (ReadZip, DotPng, TempFolder, WriteSized,
+// SetEnvironment, OnlyGreys), tests/docx_checks.h and src/core/docx.h.
+// DOCX output: the package and its parts (core check 141), and the writer's blocks, notes, links,
+// pictures, page setup, books and limits (core check 142). Included inside the anonymous namespace
+// of tests/core_tests.cpp.
+
+namespace docx_tests {
+
+namespace fs = std::filesystem;
+using TinyPdf::Internal::PackageEntry;
+
+bool Fail(const std::string& what) {
+    std::cerr << "DOCX: " << what << std::endl;
+    return false;
+}
+
+TinyPdf::BuildResult Entries(const std::string& markdown, std::vector<PackageEntry>& entries,
+                             const TinyPdf::PdfOptions& options = TinyPdf::PdfOptions()) {
+    return TinyPdf::Internal::BuildDocxEntries(markdown, options, entries);
+}
+
+const std::string& Part(const std::vector<PackageEntry>& entries, std::string_view name) {
+    static const std::string none;
+    const std::string* part = DocxChecks::Part(entries, name);
+    return part != nullptr ? *part : none;
+}
+
+bool Has(const std::string& text, std::string_view needle) {
+    return text.find(needle) != std::string::npos;
+}
+
+// A build that must succeed and give a DOCX as docx_checks.h holds it.
+bool Built(const std::string& markdown, std::vector<PackageEntry>& entries, const char* what,
+           const TinyPdf::PdfOptions& options = TinyPdf::PdfOptions()) {
+    const TinyPdf::BuildResult result = Entries(markdown, entries, options);
+    if (!result.Ok()) return Fail(std::string(what) + ": build failed, error " + std::to_string(static_cast<int>(result.error)));
+    const std::string problems = DocxChecks::Problems(entries);
+    return problems.empty() || Fail(std::string(what) + ": " + problems);
+}
+
+// ---- the package --------------------------------------------------------------------------------
+bool CheckDocxPackage() {
+    std::vector<PackageEntry> entries;
+    // The parts a plain document has, in order, and no others.
+    if (!Built("# A\n\n[x](#a)\n", entries, "heading link")) return false;
+    const char* const parts[] = { "[Content_Types].xml", "_rels/.rels", "word/document.xml", "word/_rels/document.xml.rels",
+                                  "word/styles.xml", "word/settings.xml", "docProps/core.xml", "docProps/app.xml" };
+    if (entries.size() != sizeof(parts) / sizeof(parts[0])) return Fail("the parts of a plain document");
+    for (size_t k = 0; k < entries.size(); k++)
+        if (entries[k].name != parts[k]) return Fail("part order: " + entries[k].name);
+    const std::string& document = Part(entries, "word/document.xml");
+    if (!Has(document, "<w:pStyle w:val=\"Heading1\"/></w:pPr><w:bookmarkStart w:id=\"0\" w:name=\"_f0\"/>") ||
+        !Has(document, "<w:bookmarkStart w:id=\"1\" w:name=\"_h0\"/><w:r><w:t>A</w:t></w:r><w:bookmarkEnd w:id=\"1\"/>") ||
+        !Has(document, "<w:hyperlink w:anchor=\"_h0\">"))
+        return Fail("a #slug link goes to the heading's bookmark");
+    // Settings: Word 2013's compatibility mode; the section: the PDF's A4 and normal margins.
+    if (!Has(Part(entries, "word/settings.xml"), "w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" "
+                                                 "w:val=\"15\"") ||
+        !Has(document, "<w:pgSz w:w=\"11900\" w:h=\"16840\"/><w:pgMar w:top=\"1080\" w:right=\"1080\" w:bottom=\"1080\" "
+                       "w:left=\"1080\""))
+        return Fail("settings and the section");
+    // The app's version (none in the core tests).
+    if (!Has(Part(entries, "docProps/app.xml"), "<Application>RayoMD 0.0.0</Application>")) return Fail("app.xml");
+
+    // Metadata from the front matter; the dates: the front matter's, else SOURCE_DATE_EPOCH, else 2000.
+    const char* const epochSet = std::getenv("SOURCE_DATE_EPOCH");
+    const std::string epochSaved = epochSet != nullptr ? epochSet : "";
+    epub_tests::SetEnvironment("SOURCE_DATE_EPOCH", "");
+    const std::string front = "---\ntitle: T & U\nauthor: A; B\nsubject: S\nkeywords: k1, k2\nlang: pl\ndate: 2024-02-29\n---\n# H\n";
+    const bool dated = Built(front, entries, "metadata");
+    const std::string core = Part(entries, "docProps/core.xml");
+    const std::string styles = Part(entries, "word/styles.xml");
+    const bool undated = Built("Text\n", entries, "undated");
+    const std::string plainCore = Part(entries, "docProps/core.xml");
+    epub_tests::SetEnvironment("SOURCE_DATE_EPOCH", "86400");
+    const bool epoch = Built("Text\n", entries, "epoch");
+    const std::string epochCore = Part(entries, "docProps/core.xml");
+    epub_tests::SetEnvironment("SOURCE_DATE_EPOCH", epochSaved);
+    if (!dated || !undated || !epoch) return false;
+    for (const char* value : { "<dc:title>T &amp; U</dc:title>", "<dc:subject>S</dc:subject>", "<dc:creator>A; B</dc:creator>",
+                               "<cp:keywords>k1, k2</cp:keywords>", "<dc:language>pl</dc:language>",
+                               "<dcterms:created xsi:type=\"dcterms:W3CDTF\">2024-02-29T00:00:00Z</dcterms:created>" }) {
+        if (!Has(core, value)) return Fail(std::string("core properties: ") + value);
+    }
+    if (!Has(styles, "<w:lang w:val=\"pl\"/>") || !Has(plainCore, ">2000-01-01T00:00:00Z<") ||
+        !Has(epochCore, ">1970-01-02T00:00:00Z<") || Has(plainCore, "<dc:creator>"))
+        return Fail("the language, the dates without a front matter, no empty properties");
+    // The first heading is the title without one.
+    if (!Built("Intro\n\n## First *one*\n", entries, "fallback title") ||
+        !Has(Part(entries, "docProps/core.xml"), "<dc:title>First one</dc:title>"))
+        return Fail("the first heading as the title");
+
+    // The same input gives the same bytes, a ZIP readers take: [Content_Types].xml first, text
+    // parts deflated, pictures stored.
+    const fs::path folder = epub_tests::TempFolder();
+    const std::string png = epub_tests::DotPng();
+    RayoMd::File::WriteAll(RayoMd::File::PathFromUtf8((folder / "dot.png").string()), png);
+    TinyPdf::PdfOptions local;
+    local.sourcePath = (folder / "doc.md").string();
+    const std::string sample = "# Doc\n\nText[^1] with **more**.\n\n![dot](dot.png)\n\n- a\n- b\n\n[^1]: Note.\n";
+    std::string first, again, other;
+    const bool zipped = TinyPdf::BuildDocx(sample, local, first).Ok() && TinyPdf::BuildDocx(sample, local, again).Ok() &&
+        TinyPdf::BuildDocx(sample + "More.\n", local, other).Ok();
+    std::error_code ignored;
+    fs::remove_all(folder, ignored);
+    std::vector<epub_tests::ZipEntry> zip;
+    if (!zipped || first != again || first == other || !epub_tests::ReadZip(first, zip)) return Fail("BuildDocx");
+    if (zip[0].name != "[Content_Types].xml" || epub_tests::FindZipped(zip, "word/media/image1.png") == nullptr ||
+        epub_tests::FindZipped(zip, "word/media/image1.png")->method != 0 ||
+        epub_tests::FindZipped(zip, "word/media/image1.png")->data != png ||
+        epub_tests::FindZipped(zip, "word/document.xml")->method != 8)
+        return Fail("BuildDocx's ZIP");
+    std::vector<PackageEntry> unzipped;
+    for (const epub_tests::ZipEntry& entry : zip) unzipped.push_back({ entry.name, entry.data, true, false });
+    const std::string problems = DocxChecks::Problems(unzipped);
+    if (!problems.empty()) return Fail("the zipped DOCX: " + problems);
+    if (!Has(Part(unzipped, "[Content_Types].xml"), "<Default Extension=\"png\" ContentType=\"image/png\"/>") ||
+        !Has(Part(unzipped, "[Content_Types].xml"), "/word/numbering.xml") ||
+        !Has(Part(unzipped, "[Content_Types].xml"), "/word/endnotes.xml"))
+        return Fail("content types of pictures, numbering and notes");
+
+    // Cancelled: no bytes. Past 128 MiB of Markdown: SourceTooLarge.
+    std::atomic<bool> cancel{ true };
+    TinyPdf::PdfOptions cancelled;
+    cancelled.cancel = &cancel;
+    std::string bytes = "old";
+    if (TinyPdf::BuildDocx("# A\n", cancelled, bytes).error != TinyPdf::BuildError::Cancelled || !bytes.empty())
+        return Fail("a cancelled build gives no DOCX");
+    bytes = "old";
+    if (TinyPdf::BuildDocx(std::string((size_t(128) << 20) + 1, 'a'), TinyPdf::PdfOptions(), bytes).error !=
+            TinyPdf::BuildError::SourceTooLarge ||
+        !bytes.empty())
+        return Fail("128 MiB of Markdown at most");
+    // An empty document is a paragraph, which holds its top's bookmark.
+    if (!Built("", entries, "empty") ||
+        !Has(Part(entries, "word/document.xml"),
+             "<w:body><w:p><w:bookmarkStart w:id=\"0\" w:name=\"_f0\"/><w:bookmarkEnd w:id=\"0\"/></w:p><w:sectPr>"))
+        return Fail("an empty document");
+    return true;
+}
+
+// ---- the writer ---------------------------------------------------------------------------------
+bool CheckDocxBlocks() {
+    std::vector<PackageEntry> entries;
+    if (!Built("<p align=\"center\">Centred</p>\n\n3. three\n4. four\n9. nine\n\n- [ ] open\n- [x] done\n\n> quoted\n\n"
+               "| L | C | R |\n|:--|:-:|--:|\n| a<sup>2</sup> | H<sub>2</sub>O | c |\n\n---\n\n<a id=\"here\"></a>\n\n"
+               "**b** *i* ~~s~~ <u>u</u> <mark>m</mark> `c` line<br>break [to here](#here) [away](other.md) "
+               "[web](https://example.com/a?b=1&c=2).\n",
+               entries, "blocks"))
+        return false;
+    const std::string& blocks = Part(entries, "word/document.xml");
+    const std::string& numbering = Part(entries, "word/numbering.xml");
+    for (const char* markup :
+         { "<w:pStyle w:val=\"BodyText\"/><w:jc w:val=\"center\"/></w:pPr><w:bookmarkStart w:id=\"0\" w:name=\"_f0\"/>"
+           "<w:bookmarkEnd w:id=\"0\"/><w:r><w:t>Centred</w:t>",
+           "<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr><w:r><w:t>three</w:t>",
+           "<w:numId w:val=\"2\"/></w:numPr></w:pPr><w:r><w:t>nine</w:t>",
+           "<w:t xml:space=\"preserve\">\xE2\x98\x90 </w:t></w:r><w:r><w:t>open</w:t>", "\xE2\x98\x91 ",
+           "<w:pStyle w:val=\"Quote\"/></w:pPr><w:r><w:t>quoted</w:t>", "<w:tr><w:trPr><w:tblHeader/></w:trPr>",
+           "<w:pStyle w:val=\"TableHeading\"/><w:jc w:val=\"center\"/></w:pPr><w:r><w:t>C</w:t>",
+           "<w:vertAlign w:val=\"superscript\"/></w:rPr><w:t>2</w:t>", "<w:vertAlign w:val=\"subscript\"/></w:rPr><w:t>2</w:t>",
+           "<w:pStyle w:val=\"HorizontalRule\"/>", "<w:bookmarkStart w:id=\"1\" w:name=\"_a0\"/>",
+           "<w:rPr><w:b/><w:bCs/></w:rPr><w:t>b</w:t>", "<w:rPr><w:i/><w:iCs/></w:rPr><w:t>i</w:t>",
+           "<w:rPr><w:strike/></w:rPr><w:t>s</w:t>", "<w:rPr><w:u w:val=\"single\"/></w:rPr><w:t>u</w:t>",
+           "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"FFF8C5\"/></w:rPr><w:t>m</w:t>",
+           "<w:rStyle w:val=\"VerbatimChar\"/></w:rPr><w:t>c</w:t>",
+           "<w:t xml:space=\"preserve\"> line</w:t></w:r><w:r><w:br/></w:r><w:r><w:t xml:space=\"preserve\">break </w:t>",
+           "<w:hyperlink w:anchor=\"_a0\"><w:r><w:rPr><w:rStyle w:val=\"Hyperlink\"/></w:rPr><w:t>to here</w:t>",
+           "</w:hyperlink><w:r><w:t xml:space=\"preserve\"> </w:t></w:r><w:r><w:t>away</w:t></w:r>",
+           "<w:hyperlink r:id=\"rId1\" w:history=\"1\">" }) {
+        if (!Has(blocks, markup)) return Fail(std::string("block markup: ") + markup);
+    }
+    if (!Has(numbering, "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"1\"/><w:lvlOverride w:ilvl=\"0\"><w:startOverride "
+                        "w:val=\"3\"/></w:lvlOverride></w:num>") ||
+        !Has(numbering, "<w:startOverride w:val=\"9\"/>") ||
+        !Has(Part(entries, "word/_rels/document.xml.rels"), "Target=\"https://example.com/a?b=1&amp;c=2\" TargetMode=\"External\""))
+        return Fail("numbering instances and the link's relationship");
+
+    // A quote of more than paragraphs is a box, its bar the alert's; two tables in a row stay two.
+    if (!Built("> [!WARNING]\n> Careful:\n> - one\n>   - two\n\n> [!TIP]\n> - three\n", entries, "boxes")) return false;
+    const std::string& boxes = Part(entries, "word/document.xml");
+    if (!Has(boxes, "<w:left w:val=\"single\" w:sz=\"18\" w:space=\"0\" w:color=\"996600\"/>") ||
+        !Has(boxes, "<w:pStyle w:val=\"QuoteText\"/><w:keepNext/></w:pPr><w:r><w:rPr><w:b/><w:bCs/><w:color "
+                    "w:val=\"197D37\"/></w:rPr><w:t>Tip</w:t>") ||
+        !Has(boxes, "</w:tbl><w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"20\" w:lineRule=\"exact\"/>"))
+        return Fail("a quote of a list as a box, two boxes apart");
+
+    // Code: a paragraph a line, highlighted runs, tabs, a diff's tinted lines; --no-highlight plain.
+    if (!Built("```python\ndef f():\n\treturn \"s\"\n```\n\n```diff\n+ in\n- out\n```\n", entries, "code")) return false;
+    const std::string& code = Part(entries, "word/document.xml");
+    if (!Has(code, "<w:rStyle w:val=\"CodeToken4\"/></w:rPr><w:t>def</w:t>") ||
+        !Has(code, "<w:r><w:tab/></w:r><w:r><w:rPr><w:rStyle w:val=\"CodeToken4\"/></w:rPr><w:t>return</w:t>") ||
+        !Has(code, "<w:pStyle w:val=\"SourceCode\"/><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"DAFBE1\"/>") ||
+        !Has(code, "w:fill=\"FFEBE9\""))
+        return Fail("highlighted code");
+    TinyPdf::PdfOptions plain;
+    plain.highlightCode = false;
+    plain.diagrams = false;
+    if (!Built("```python\ndef f(): pass\n```\n\n```mermaid\ngraph TD; A-->B\n```\n", entries, "plain code", plain) ||
+        Has(Part(entries, "word/document.xml"), "CodeToken") ||
+        !Has(Part(entries, "word/document.xml"), "<w:t>graph TD; A--&gt;B</w:t>"))
+        return Fail("--no-highlight and --no-diagrams: one colour");
+
+    // Page breaks start pages where something follows them, after something.
+    if (!Built("\\pagebreak\n\nOne\n\n\\pagebreak\n\nTwo\n\n\\newpage\n", entries, "page breaks") ||
+        epub_tests::Occurrences(Part(entries, "word/document.xml"), "<w:pageBreakBefore/>") != 1 ||
+        !Has(Part(entries, "word/document.xml"), "<w:pageBreakBefore/></w:pPr><w:r><w:t>Two</w:t>"))
+        return Fail("page breaks");
+
+    // Text XML cannot hold: a byte that is no UTF-8 becomes U+FFFD, controls go; spaces at the
+    // edges of a run are kept.
+    if (!Built("Bad \xC3 byte \x01\x02\x03\x07 here \xEF\xBF\xBE.\n", entries, "bytes") ||
+        !Has(Part(entries, "word/document.xml"), "<w:t>Bad \xEF\xBF\xBD byte  here .</w:t>"))
+        return Fail("bytes XML cannot hold");
+    return true;
+}
+
+bool CheckDocxNotes() {
+    std::vector<PackageEntry> entries;
+    // Endnotes by default: Word's reference at the first reference, the note's number linking to it
+    // at the others; a note only a note refers to goes with that note, numbered after Word's.
+    const std::string text = "One[^a] two[^b] again[^a].\n\n[^a]: Note A with **bold**.\n[^b]: Note B[^c].\n[^c]: Note C.\n";
+    if (!Built(text, entries, "endnotes")) return false;
+    const std::string& body = Part(entries, "word/document.xml");
+    const std::string& endnotes = Part(entries, "word/endnotes.xml");
+    if (Part(entries, "word/footnotes.xml") != "" || epub_tests::Occurrences(body, "<w:endnoteReference ") != 2 ||
+        !Has(body, "<w:endnoteReference w:id=\"1\"/>") || !Has(body, "<w:endnoteReference w:id=\"2\"/>") ||
+        !Has(body, "<w:hyperlink w:anchor=\"_n1\"><w:r><w:rPr><w:rStyle w:val=\"EndnoteReference\"/></w:rPr><w:t>1</w:t>") ||
+        !Has(endnotes, "<w:endnote w:type=\"separator\" w:id=\"-1\">") ||
+        !Has(endnotes, "<w:endnote w:type=\"continuationSeparator\" w:id=\"0\">") ||
+        !Has(endnotes, "<w:endnoteRef/></w:r><w:bookmarkEnd w:id=\"") ||
+        !Has(endnotes, "<w:t>Note B</w:t></w:r><w:hyperlink w:anchor=\"_n3\"><w:r><w:rPr><w:rStyle w:val=\"EndnoteReference\"/>"
+                       "</w:rPr><w:t>3</w:t>") ||
+        !Has(endnotes, "w:name=\"_n3\"/><w:r><w:rPr><w:rStyle w:val=\"EndnoteReference\"/></w:rPr>"
+                       "<w:t>3</w:t>") ||
+        Has(body, "Note C") ||
+        !Has(Part(entries, "word/settings.xml"),
+             "<w:endnotePr><w:numFmt w:val=\"decimal\"/><w:endnote w:id=\"-1\"/><w:endnote w:id=\"0\"/></w:endnotePr>"))
+        return Fail("endnotes");
+    // --footnotes=page: footnotes.
+    TinyPdf::PdfOptions page;
+    page.footnotes = TinyPdf::FootnotePlacement::Page;
+    if (!Built(text, entries, "footnotes", page) || Part(entries, "word/endnotes.xml") != "" ||
+        !Has(Part(entries, "word/document.xml"), "<w:rStyle w:val=\"FootnoteReference\"/></w:rPr><w:footnoteReference w:id=\"1\"/>") ||
+        !Has(Part(entries, "word/footnotes.xml"), "<w:pStyle w:val=\"FootnoteText\"/>") ||
+        !Has(Part(entries, "word/settings.xml"), "<w:footnotePr><w:footnote w:id=\"-1\"/><w:footnote w:id=\"0\"/></w:footnotePr>"))
+        return Fail("--footnotes=page");
+    // A link in a note has its relationship in the notes' part; a note's list keeps its numbering.
+    if (!Built("Text[^1].\n\n[^1]: See [it](https://note.example).\n\n    - item\n", entries, "a note's link") ||
+        !Has(Part(entries, "word/_rels/endnotes.xml.rels"), "Target=\"https://note.example\"") ||
+        Has(Part(entries, "word/_rels/document.xml.rels"), "note.example"))
+        return Fail("a link in a note");
+    return true;
+}
+
+bool CheckDocxContents() {
+    std::vector<PackageEntry> entries;
+    // [TOC]: a dirty TOC field from the levels it lists, its result the entries linking to their
+    // headings; --number-headings in the headings and the table alike.
+    TinyPdf::PdfOptions numbered;
+    numbered.tocDepth = 2;
+    numbered.numberHeadings = 3;
+    if (!Built("# A\n\n[TOC]\n\n## B\n\n### C\n\n## D\n", entries, "contents", numbered)) return false;
+    const std::string& toc = Part(entries, "word/document.xml");
+    if (!Has(toc, "<w:docPartGallery w:val=\"Table of Contents\"/>") ||
+        !Has(toc, "<w:fldChar w:fldCharType=\"begin\" w:dirty=\"true\"/></w:r><w:r><w:instrText xml:space=\"preserve\"> TOC \\o "
+                  "\"2-3\" \\h \\z \\u </w:instrText>") ||
+        !Has(toc, "<w:pStyle w:val=\"TOC2\"/></w:pPr><w:r><w:fldChar") ||
+        !Has(toc, "<w:hyperlink w:anchor=\"_h1\" w:history=\"1\"><w:r><w:t>1 B</w:t></w:r></w:hyperlink>") ||
+        !Has(toc, "<w:t>2 D</w:t></w:r></w:hyperlink><w:r><w:fldChar w:fldCharType=\"end\"/>") ||
+        !Has(toc, "<w:r><w:t>1.1</w:t></w:r><w:r><w:t xml:space=\"preserve\"> </w:t></w:r><w:r><w:t>C</w:t>") ||
+        !Has(Part(entries, "word/styles.xml"), "<w:style w:type=\"paragraph\" w:styleId=\"TOC3\"><w:name w:val=\"toc 3\"/>"
+                                               "<w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/><w:pPr><w:spacing "
+                                               "w:after=\"60\"/><w:ind w:left=\"220\"/>"))
+        return Fail("the table of contents");
+    TinyPdf::PdfOptions toc2;
+    toc2.toc = true;
+    if (!Built("# A\n\nText\n\n## B\n", entries, "--toc", toc2) ||
+        !Has(Part(entries, "word/document.xml"), "<w:bookmarkEnd w:id=\"1\"/></w:p><w:sdt>"))
+        return Fail("--toc after the title heading");
+    return true;
+}
+
+bool CheckDocxPictures() {
+    std::vector<PackageEntry> entries;
+    const fs::path folder = epub_tests::TempFolder();
+    const std::string png = epub_tests::DotPng();
+    const std::string jpeg("\xFF\xD8\xFF\xE0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+                           "\xFF\xC0\x00\x11\x08\x00\x02\x00\x03\x03\x01\x22\x00\x02\x11\x01\x03\x11\x01\xFF\xD9", 41);
+    const std::string webp = std::string("RIFF\x10\0\0\0WEBPVP8 ", 16);
+    RayoMd::File::WriteAll(RayoMd::File::PathFromUtf8((folder / "dot.png").string()), png);
+    RayoMd::File::WriteAll(RayoMd::File::PathFromUtf8((folder / "photo.jpg").string()), jpeg);
+    RayoMd::File::WriteAll(RayoMd::File::PathFromUtf8((folder / "pic.webp").string()), webp);
+    TinyPdf::PdfOptions local;
+    local.sourcePath = (folder / "doc.md").string();
+    std::vector<PackageEntry> pictures;
+    const bool built = Built("![A dot](dot.png)\n\n![again](./dot.png)\n\n![photo](photo.jpg)\n\n![w](pic.webp)\n\n"
+                             "![gone](missing.png)\n\n<img src=\"dot.png\" width=\"40\" alt=\"wide\">\n\n"
+                             "[![linked](dot.png)](https://example.com)\n\n![u](https://example.com/u.png)\n",
+                             pictures, "pictures", local);
+    const TinyPdf::BuildResult counted = Entries("![A dot](dot.png)\n\n![w](pic.webp)\n\n![gone](missing.png)\n", entries, local);
+    std::error_code ignored;
+    fs::remove_all(folder, ignored);
+    if (!built || !counted.Ok() || counted.failedImages != 2) return Fail("pictures: failures counted");
+    const std::string& document = Part(pictures, "word/document.xml");
+    // 1 pixel is 0.75 points, 9,525 EMU; a JPEG 3 by 2 pixels; width="40" 30 points.
+    if (Part(pictures, "word/media/image1.png") != png || Part(pictures, "word/media/image2.jpg") != jpeg ||
+        DocxChecks::Part(pictures, "word/media/image3.png") != nullptr ||
+        epub_tests::Occurrences(document, "r:embed=\"rId1\"") != 4 ||
+        !Has(document, "<wp:extent cx=\"9525\" cy=\"9525\"/>") || !Has(document, "<wp:extent cx=\"28575\" cy=\"19050\"/>") ||
+        !Has(document, "<wp:extent cx=\"381000\" cy=\"381000\"/>") ||
+        !Has(document, "<wp:docPr id=\"1\" name=\"Picture 1\" descr=\"A dot\"/>") ||
+        !Has(document, "<w:pStyle w:val=\"BodyText\"/></w:pPr><w:r><w:t>w</w:t>") ||
+        !Has(document, "<w:pStyle w:val=\"BodyText\"/></w:pPr><w:r><w:t>gone</w:t>") ||
+        !Has(document, "<w:hyperlink r:id=\"rId3\" w:history=\"1\"><w:r><w:drawing>") ||
+        !Has(Part(pictures, "[Content_Types].xml"), "<Default Extension=\"jpg\" ContentType=\"image/jpeg\"/>"))
+        return Fail("pictures stored as they are, sized as the PDF sizes them");
+    return true;
+}
+
+bool CheckDocxPages() {
+    std::vector<PackageEntry> entries;
+    // The page: letter landscape, wide margins, the Tech style's size; --page-numbers a footer.
+    TinyPdf::PdfOptions options;
+    options.pageSize = TinyPdf::PdfPageSize::Letter();
+    std::swap(options.pageSize.width, options.pageSize.height);
+    options.margin = TinyPdf::PdfMargin::Wide();
+    options.style = TinyPdf::PdfStyle::Tech;
+    options.pageNumbers = true;
+    if (!Built("Text\n", entries, "page setup", options)) return false;
+    if (!Has(Part(entries, "word/document.xml"), "<w:footerReference w:type=\"default\" r:id=\"rIdFooter\"/><w:pgSz w:w=\"15840\" "
+                                                 "w:h=\"12240\" w:orient=\"landscape\"/><w:pgMar w:top=\"1440\"") ||
+        !Has(Part(entries, "word/footer1.xml"), "<w:instrText xml:space=\"preserve\"> PAGE </w:instrText>") ||
+        !Has(Part(entries, "word/styles.xml"), "<w:sz w:val=\"21\"/><w:szCs w:val=\"21\"/>"))
+        return Fail("page size, margins, style and page numbers");
+    // A long page takes the nominal height, width times the square root of 2.
+    TinyPdf::PdfOptions longPage;
+    longPage.pageSize.autoHeight = true;
+    if (!Built("Text\n", entries, "long page", longPage) ||
+        !Has(Part(entries, "word/document.xml"), "<w:pgSz w:w=\"11900\" w:h=\"16829\"/>"))
+        return Fail("a long page's nominal height");
+
+    // Options of the PDF alone change nothing.
+    const std::string sample = "# T\n\nText[^1] $x$.\n\n[^1]: Note.\n";
+    std::vector<PackageEntry> pdfOnly;
+    TinyPdf::PdfOptions pdf;
+    pdf.compress = pdf.fastImages = pdf.pdfa = pdf.pdfua = pdf.embedSource = true;
+    if (!Built(sample, entries, "defaults") || !Built(sample, pdfOnly, "PDF options", pdf) || entries.size() != pdfOnly.size())
+        return Fail("options of the PDF alone");
+    for (size_t k = 0; k < entries.size(); k++) {
+        if (entries[k].name != pdfOnly[k].name || entries[k].data != pdfOnly[k].data)
+            return Fail("options of the PDF alone changed " + entries[k].name);
+    }
+    // --black-text: the styles' colours greys.
+    TinyPdf::PdfOptions black;
+    black.blackText = true;
+    black.theme.linkColor = 0x123456;
+    if (!Built("Text\n", entries, "black text", black)) return false;
+    std::string colors;
+    const std::string& styles = Part(entries, "word/styles.xml");
+    for (size_t at = styles.find("w:color=\""); at != std::string::npos; at = styles.find("w:color=\"", at + 1)) {
+        if (styles.compare(at + 9, 4, "auto") != 0) colors += '#' + styles.substr(at + 9, 6) + ' ';
+    }
+    for (size_t at = styles.find("w:fill=\""); at != std::string::npos; at = styles.find("w:fill=\"", at + 1))
+        colors += '#' + styles.substr(at + 8, 6) + ' ';
+    if (colors.empty() || !epub_tests::OnlyGreys(colors)) return Fail("--black-text: greys");
+    return true;
+}
+
+bool CheckDocxBook() {
+    std::vector<PackageEntry> entries;
+    const fs::path folder = epub_tests::TempFolder();
+    RayoMd::File::WriteAll(RayoMd::File::PathFromUtf8((folder / "dot.png").string()), epub_tests::DotPng());
+    TinyPdf::Book book;
+    book.title = "The Book";
+    book.directory = folder.string();
+    book.chapters.push_back({ "# One\n\nSee [two](b.md#second) and [three](c.md)[^1].\n\n[^1]: First file's note.\n",
+                              (folder / "a.md").string(), "", 0, false });
+    book.chapters.push_back({ "# Two\n\n## Second\n\n[back](a.md)[^1]\n\n[^1]: Second file's note.\n",
+                              (folder / "b.md").string(), "", 0, false });
+    book.chapters.push_back({ "# Three\n\n![dot](dot.png)\n", (folder / "c.md").string(), "", 0, false });
+    TinyPdf::PdfOptions toc;
+    toc.toc = true;
+    const TinyPdf::BuildResult result = TinyPdf::Internal::BuildBookDocxEntries(book, toc, entries);
+    std::error_code ignored;
+    fs::remove_all(folder, ignored);
+    if (!result.Ok()) return Fail("the book");
+    const std::string problems = DocxChecks::Problems(entries);
+    if (!problems.empty()) return Fail("the book: " + problems);
+    const std::string& document = Part(entries, "word/document.xml");
+    // The title page, the table on a page of its own, each file from a new page; links between the
+    // files to their bookmarks; the notes of both files numbered as Word numbers them.
+    if (!Has(document, "<w:pStyle w:val=\"Title\"/></w:pPr><w:r><w:t>The Book</w:t>") ||
+        !Has(document, "<w:pStyle w:val=\"TOCHeading\"/><w:pageBreakBefore/>") ||
+        epub_tests::Occurrences(document, "<w:pageBreakBefore/>") != 4 ||
+        !Has(document, "<w:hyperlink w:anchor=\"_h2\"><w:r><w:rPr><w:rStyle w:val=\"Hyperlink\"/></w:rPr><w:t>two</w:t>") ||
+        !Has(document, "<w:hyperlink w:anchor=\"_f2\">") || !Has(document, "<w:hyperlink w:anchor=\"_f0\">") ||
+        !Has(document, "<w:endnoteReference w:id=\"2\"/>") || DocxChecks::Part(entries, "word/media/image1.png") == nullptr)
+        return Fail("a book's title, table, files and links");
+    return true;
+}
+
+// The findings of hostile input: link targets Word refuses stay text, a long link is one link.
+bool CheckDocxLimits() {
+    std::vector<PackageEntry> entries;
+    const std::string target(3000, 'y');
+    if (!Built("[long](https://x.org/" + target + ") [p](http://localhost:PORT/) [ok](https://ok.example)\n", entries, "targets") ||
+        epub_tests::Occurrences(Part(entries, "word/document.xml"), "<w:hyperlink ") != 1)
+        return Fail("targets Word refuses stay text");
+    std::string label;
+    for (int k = 0; k < 50000; k++) label += "*a* b ";
+    if (!parse_limits_tests::Bounded("a link of 100,000 runs to a 1 MB fragment", 3.0, 512, [&]() {
+            const std::string fragment(1 << 20, 'z');
+            if (!Built("[" + label + "](#" + fragment + ")\n\n[" + label + "](https://x.org/)\n", entries, "long links")) return false;
+            const std::string& links = Part(entries, "word/document.xml");
+            return epub_tests::Occurrences(links, "<w:hyperlink ") == 1 && epub_tests::Occurrences(links, "<w:i/>") == 100000;
+        }))
+        return false;
+    // Obsidian's syntax, as for the PDF.
+    TinyPdf::PdfOptions obsidian;
+    obsidian.dialect = TinyPdf::MarkdownDialect::Obsidian;
+    obsidian.hideTags = true;
+    if (!Built("# Head\n\n==m== %%gone%% [[#Head]] #tag\n\n> [!tip] Title\n> body\n", entries, "obsidian", obsidian)) return false;
+    const std::string& vault = Part(entries, "word/document.xml");
+    if (!Has(vault, "w:fill=\"FFF8C5\"/></w:rPr><w:t>m</w:t>") || Has(vault, "gone") || Has(vault, "#tag") ||
+        !Has(vault, "<w:hyperlink w:anchor=\"_h0\">") || !Has(vault, "<w:t>Title</w:t>"))
+        return Fail("Obsidian's syntax");
+    // Every option profile on this thread's warm state gives a fresh build's bytes.
+    const std::string sample = "# A\n\n- x\n\nText[^1] ![i](none.png)\n\n| a |\n|---|\n| b |\n\n[^1]: N.\n";
+    std::string warm, fresh;
+    if (!TinyPdf::BuildDocx(sample, TinyPdf::PdfOptions(), warm).Ok()) return Fail("warm build");
+    std::thread([&]() { TinyPdf::BuildDocx(sample, TinyPdf::PdfOptions(), fresh); }).join();
+    return warm == fresh || Fail("a warm thread's DOCX differs from a fresh one's");
+}
+
+bool CheckDocx() {
+    return CheckDocxBlocks() && CheckDocxNotes() && CheckDocxContents() && CheckDocxPictures() && CheckDocxPages() &&
+        CheckDocxBook() && CheckDocxLimits();
+}
+
+} // namespace docx_tests

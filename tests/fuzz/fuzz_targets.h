@@ -21,10 +21,15 @@ int BuildPdf(const uint8_t* data, size_t size);
 // The same input through TinyPdf::Internal::BuildEpubEntries and TinyPdf::BuildEpub: every XML
 // entry well formed, mimetype first, the ZIP ending in its end record.
 int BuildEpub(const uint8_t* data, size_t size);
+// The same input through TinyPdf::Internal::BuildDocxEntries and TinyPdf::BuildDocx: the package
+// as tests/docx_checks.h holds it (parts, relationships, bookmarks, ids, Office Math), the ZIP
+// ending in its end record.
+int BuildDocx(const uint8_t* data, size_t size);
 // Several Markdown files as a book through TinyPdf::BuildBookPdf and
-// TinyPdf::Internal::BuildBookEpubEntries: the files are separated by NUL bytes (at most eight),
-// named f0.md to f7.md, every third in sub/; a file whose text begins with "\x01" is a part, its
-// title the rest. The options are BuildPdf's. A PDF that ends in %%EOF, well-formed EPUB entries.
+// TinyPdf::Internal::BuildBookEpubEntries and BuildBookDocxEntries: the files are separated by NUL
+// bytes (at most eight), named f0.md to f7.md, every third in sub/; a file whose text begins with
+// "\x01" is a part, its title the rest. The options are BuildPdf's. A PDF that ends in %%EOF,
+// well-formed EPUB entries, a DOCX as BuildDocx checks it.
 int BuildBook(const uint8_t* data, size_t size);
 // A PDF through RayoMd::PdfSource::Inspect, with and without recovering the source.
 int PdfSource(const uint8_t* data, size_t size);

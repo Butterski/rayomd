@@ -214,9 +214,10 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "Usage: rayomd-fuzz-replay DIR... | --target NAME FILE... | --expand FILE.rep OUT\n");
         return 2;
     }
-    // buildepub takes BuildPdf's input: it replays buildpdf's folders as well as its own.
+    // buildepub and builddocx take BuildPdf's input: they replay buildpdf's folders as well as their own.
     const auto folders = [](std::string_view target) -> std::vector<std::string_view> {
         if (target == "buildepub") return { "buildepub", "buildpdf" };
+        if (target == "builddocx") return { "builddocx", "buildpdf" };
         return { target };
     };
     size_t inputs = 0;

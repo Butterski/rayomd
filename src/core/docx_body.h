@@ -1,0 +1,129 @@
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+// What docx.cpp (the build and the package's parts) and docx_body.cpp (the document's body and
+// notes) share: the page's measures, the relationships of a part, media files and the writer of a
+// build. Not part of any interface beyond those two units. Contract: docs/development/native_docx.md.
+
+#include "rayomd/tiny_pdf.h"
+#include "contents.h"
+#include "export_shared.h"
+#include "markdown_parser.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace TinyPdf::Internal::Docx {
+
+constexpr uint32_t kNone = 0xFFFFFFFFu;
+
+// The page and the sizes of a build, as the PDF has them: twentieths of a point (twips) for the
+// page, half-points for type.
+struct Layout {
+    int pageWidth = 0;     // twips
+    int pageHeight = 0;
+    int margin = 0;
+    int textWidth = 0;     // the page less both margins
+    double fitWidth = 0;   // points: what an image is fitted to (the PDF's maxW and maxH)
+    double fitHeight = 0;
+    int bodySize = 23;     // half-points: 11.5 pt, Tech 10.5 pt
+};
+Layout MakeLayout(const PdfOptions& options);
+
+// The relationships of a part (the document's, or its notes'): ids "rId1", "rId2", ... in the
+// order they were asked for, a link target or a media file once each.
+struct Relationships {
+    std::string xml;   // the <Relationship/> elements
+    std::unordered_map<std::string, uint32_t> links;
+    std::unordered_map<uint32_t, uint32_t> media;   // media index -> id
+    uint32_t count = 0;
+};
+
+// A picture of the package (word/media/imageN.ext).
+struct MediaFile {
+    std::string name;        // "media/image1.png", relative to word/
+    std::string data;
+    const char* extension = "";
+    const char* type = "";   // its content type
+    uint32_t width = 0;      // pixels
+    uint32_t height = 0;
+};
+
+// A numbering instance of numbering.xml: a list's w:num, of the bullets' or the numbers' abstract
+// definition, starting at `start` on level `level`.
+struct ListInstance {
+    bool ordered = false;
+    int level = 0;
+    int start = 1;
+};
+
+// One Markdown file of a build: the document, or a file of a book.
+struct SourceFile {
+    const std::vector<Block>* blocks = nullptr;
+    const Footnotes* notes = nullptr;
+    std::string path;                   // a book's file (UTF-8), where its images resolve from; empty for a document
+    size_t bookIndex = 0;               // its index in Book::chapters
+    size_t sourceBytes = 0;             // its Markdown's size: room taken for the body
+    uint32_t top = kNone;               // target: the top of the file
+    std::unordered_map<std::string, uint32_t> anchors;   // heading slugs and HTML ids
+    std::vector<uint32_t> noteTargets;  // note N at [N - 1]
+    std::vector<uint32_t> referenceTargets;
+    std::vector<uint32_t> noteLabels;   // the number note N shows, Word's for the notes the text refers to
+};
+
+// Writes the body and the notes of a build. Files are indexed first (Index: their headings, HTML
+// ids and notes become bookmarks), then written in order (Write), each after a page break.
+class Builder {
+public:
+    Builder(const PdfOptions& options, const Colors& colors, const Layout& layout);
+    ~Builder();
+    Builder(const Builder&) = delete;
+    Builder& operator=(const Builder&) = delete;
+
+    size_t AddFile(SourceFile file);
+    void Write(size_t file);
+    // A book's title page, the next block on a new page.
+    void WriteTitlePage(std::string_view title);
+    // A book's --toc: the table of contents, the next block on a new page.
+    void WriteContentsPage();
+
+    // What the build made.
+    std::string body;                 // the document: the build puts its head first, the body follows
+    std::string notes;                // the notes' <w:endnote> (<w:footnote>) elements
+    Relationships bodyRelationships, noteRelationships;
+    std::vector<MediaFile> media;
+    std::vector<ListInstance> lists;  // w:num 1, 2, ... in order
+    std::vector<SourceFile> files;
+    uint32_t failedImages = 0;
+    uint32_t noteCount = 0;           // the notes Word numbers (<w:endnote w:id="1"> ...)
+    bool math = false;                // a formula was written as OMML (settings.xml's m:mathPr)
+    bool cancelled = false;
+    bool tooLarge = false;            // writing stopped past kMaxOutputBytes
+    size_t writtenBytes = 0;          // media
+    // A TOC field was written, its top the level of the headings it lists first, which Word's TOC
+    // field and the "toc N" styles start from (a document's title heading, which the table leaves
+    // out, makes it 2).
+    bool tableOfContents = false;
+    int contentsTop = 1;
+
+    // Set by the build before Write.
+    bool footnotes = false;           // --footnotes=page: notes at the foot of the page, else endnotes
+    std::unordered_map<const char*, std::string> numbers;   // --number-headings, by heading text
+    const std::vector<ContentsEntry>* contents = nullptr;   // the table of contents' entries
+    const Book* book = nullptr;                             // a book's, for links between its files
+    std::vector<std::string> bookPaths;                     // its files' paths, normalized
+    std::vector<uint32_t> sourceOfBookFile;                 // Book::chapters index -> files index, kNone for a part
+    bool contentsPage = false;        // the table of contents has a page of its own (a book's --toc)
+
+private:
+    class Impl;
+    std::unique_ptr<Impl> impl;
+};
+
+} // namespace TinyPdf::Internal::Docx

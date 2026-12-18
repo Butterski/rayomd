@@ -9,91 +9,22 @@
 #include "dialect.h"
 #include "embeds.h"
 #include "front_matter.h"
-#include "helper_pool.h"
-#include "rayomd_pdf_source.h"
-#include "zip_writer.h"
-#include "../common/exact_math.h"
 #include "../common/file_io.h"
 #include "../common/path.h"
-#include "../common/thread_object.h"
 
 #include <algorithm>
 #include <atomic>
-#include <charconv>
-#include <cstdlib>
 #include <cstring>
 
 // An EPUB's build: the parse, the chapters (epub_xhtml.cpp), the package documents, navigation,
 // style sheet and fonts, and the ZIP. Contract: docs/development/native_epub.md.
 
 namespace TinyPdf::Internal {
-namespace Epub {
-
-uint32_t Grey(uint32_t rgb) {
-    const double r = ((rgb >> 16) & 255) / 255.0;
-    const double g = ((rgb >> 8) & 255) / 255.0;
-    const double b = (rgb & 255) / 255.0;
-    const long long luminance = RayoMd::ExactMath::LlRound((0.299 * r + 0.587 * g + 0.114 * b) * 1000.0);
-    if (luminance < 500) return 0;
-    const uint32_t level = static_cast<uint32_t>(RayoMd::ExactMath::LlRound(static_cast<double>(luminance) / 1000.0 * 255.0));
-    return std::min<uint32_t>(level, 255) * 0x010101u;
-}
-
-void AppendColor(std::string& out, uint32_t rgb) {
-    static constexpr char kHex[] = "0123456789abcdef";
-    out += '#';
-    for (int shift = 20; shift >= 0; shift -= 4) out += kHex[(rgb >> shift) & 15];
-}
-
-Colors MakeColors(const PdfOptions& options) {
-    const PdfTheme& theme = options.theme;
-    const auto pick = [](int32_t themed, uint32_t style) { return themed >= 0 ? static_cast<uint32_t>(themed) : style; };
-    Colors c{};
-    c.text = pick(theme.palette.fg, 0x141414);
-    c.heading = pick(theme.headingColor, 0x050505);
-    c.link = pick(theme.linkColor, 0x0D4DAD);
-    c.rule = pick(theme.accentColor, 0xADADAD);
-    c.quoteBar = pick(theme.accentColor, 0x739EB8);
-    c.codeText = pick(theme.palette.fg, 0x2E2E2B);
-    c.codeFill = pick(theme.palette.surface, 0xF0F0EB);
-    c.codeTile = pick(theme.palette.surface, 0xF2F2ED);
-    c.tableFill = pick(theme.palette.surface, 0xE8EDF2);
-    c.border = pick(theme.palette.border, 0xB8B8B8);
-    c.quoteFill = 0xF0F2F5;
-    c.quoteText = 0x2E383F;
-    c.mark = 0xFFF8C5;
-    c.mathTile = pick(theme.palette.surface, 0xF7F7F2);
-    c.plainCode = 0x1F1F1F;
-    c.inserted = 0xDAFBE1;
-    c.deleted = 0xFFEBE9;
-    const uint32_t alerts[8] = { 0x739EB8, 0x0A69D9, 0x1A8038, 0x824FDE, 0x996600, 0xD1242E, 0x00949E, 0x808080 };
-    // The titles: the bars' colours, darkened where they had less than WCAG's 4.5:1 on quoteFill.
-    const uint32_t titles[8] = { 0x739EB8, 0x0A69D9, 0x197D37, 0x824FDE, 0x946300, 0xD1242E, 0x007982, 0x6D6D6D };
-    const uint32_t tokens[10] = { 0x1F1F1F, 0x59636E, 0x0A3069, 0x0550AE, 0xCF222E, 0x6639BA, 0x953800, 0x116329,
-                                  0x82071E, 0x8250DF };
-    std::memcpy(c.alerts, alerts, sizeof(alerts));
-    std::memcpy(c.alertTitles, titles, sizeof(titles));
-    std::memcpy(c.tokens, tokens, sizeof(tokens));
-    if (options.blackText) {
-        for (uint32_t* color : { &c.text, &c.heading, &c.link, &c.rule, &c.quoteBar, &c.codeText, &c.codeFill, &c.codeTile,
-                                 &c.tableFill, &c.border, &c.quoteFill, &c.quoteText, &c.mark, &c.mathTile, &c.plainCode,
-                                 &c.inserted, &c.deleted }) {
-            *color = Grey(*color);
-        }
-        for (uint32_t& color : c.alerts) color = Grey(color);
-        for (uint32_t& color : c.alertTitles) color = Grey(color);
-        for (uint32_t& color : c.tokens) color = Grey(color);
-    }
-    return c;
-}
-
-} // namespace Epub
 
 using namespace Epub;
 
 namespace {
 
-constexpr size_t kMaxSourceBytes = size_t(128) << 20;
 constexpr size_t kMaxFontBytes = size_t(32) << 20;
 
 bool Cancelled(const PdfOptions& options) {
@@ -110,138 +41,6 @@ struct Package {
     std::vector<ContentsEntry> nav;
     std::string bookTitle;    // a book's title page; empty without
 };
-
-// A version-5-style UUID of the source's SHA-256: the same source, the same identifier.
-std::string Identifier(std::string_view source) {
-    std::string hex = RayoMd::PdfSource::Sha256Hex(source);
-    hex[12] = '5';
-    const char variant = hex[16];
-    const int value = variant <= '9' ? variant - '0' : variant - 'a' + 10;
-    hex[16] = "89ab"[value & 3];
-    std::string id = "urn:uuid:";
-    id.append(hex, 0, 8);
-    id += '-';
-    id.append(hex, 8, 4);
-    id += '-';
-    id.append(hex, 12, 4);
-    id += '-';
-    id.append(hex, 16, 4);
-    id += '-';
-    id.append(hex, 20, 12);
-    return id;
-}
-
-bool Digits(std::string_view text, size_t at, size_t count, int& value) {
-    if (at + count > text.size()) return false;
-    value = 0;
-    for (size_t k = at; k < at + count; k++) {
-        if (text[k] < '0' || text[k] > '9') return false;
-        value = value * 10 + (text[k] - '0');
-    }
-    return true;
-}
-
-int DaysInMonth(int year, int month) {
-    static constexpr int kDays[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
-    const bool leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
-    return month == 2 && leap ? 29 : kDays[month - 1];
-}
-
-void AppendDateTime(std::string& out, int year, int month, int day, int hour, int minute, int second) {
-    AppendUnsigned(out, static_cast<uint64_t>(year), 4);
-    out += '-';
-    AppendUnsigned(out, static_cast<uint64_t>(month), 2);
-    out += '-';
-    AppendUnsigned(out, static_cast<uint64_t>(day), 2);
-    out += 'T';
-    AppendUnsigned(out, static_cast<uint64_t>(hour), 2);
-    out += ':';
-    AppendUnsigned(out, static_cast<uint64_t>(minute), 2);
-    out += ':';
-    AppendUnsigned(out, static_cast<uint64_t>(second), 2);
-    out += 'Z';
-}
-
-// The front matter's date when it reads as YYYY-MM-DD[THH:MM[:SS]][Z].
-bool FrontMatterDate(std::string_view date, std::string& out) {
-    int year, month, day, hour = 0, minute = 0, second = 0;
-    if (!Digits(date, 0, 4, year) || date.size() < 10 || date[4] != '-' || !Digits(date, 5, 2, month) ||
-        date[7] != '-' || !Digits(date, 8, 2, day)) {
-        return false;
-    }
-    size_t at = 10;
-    if (at < date.size() && date[at] == 'T') {
-        if (!Digits(date, at + 1, 2, hour) || at + 3 >= date.size() || date[at + 3] != ':' ||
-            !Digits(date, at + 4, 2, minute)) {
-            return false;
-        }
-        at += 6;
-        if (at < date.size() && date[at] == ':') {
-            if (!Digits(date, at + 1, 2, second)) return false;
-            at += 3;
-        }
-    }
-    if (at < date.size() && date[at] == 'Z') at++;
-    if (at != date.size() || year < 1 || month < 1 || month > 12 || day < 1 || day > DaysInMonth(year, month) ||
-        hour > 23 || minute > 59 || second > 59) {
-        return false;
-    }
-    AppendDateTime(out, year, month, day, hour, minute, second);
-    return true;
-}
-
-// SOURCE_DATE_EPOCH, seconds from 1970 to the end of year 9999.
-bool SourceDateEpoch(std::string& out) {
-    const char* value = std::getenv("SOURCE_DATE_EPOCH");
-    if (value == nullptr || *value == '\0') return false;
-    uint64_t seconds = 0;
-    for (const char* at = value; *at != '\0'; at++) {
-        if (*at < '0' || *at > '9' || seconds > 253402300799ull) return false;
-        seconds = seconds * 10 + static_cast<uint64_t>(*at - '0');
-    }
-    if (seconds > 253402300799ull) return false;
-    // Howard Hinnant's civil_from_days.
-    const long long days = static_cast<long long>(seconds / 86400);
-    const long long rest = static_cast<long long>(seconds % 86400);
-    const long long z = days + 719468;
-    const long long era = z / 146097;
-    const long long dayOfEra = z - era * 146097;
-    const long long yearOfEra = (dayOfEra - dayOfEra / 1460 + dayOfEra / 36524 - dayOfEra / 146096) / 365;
-    const long long dayOfYear = dayOfEra - (365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100);
-    const long long monthPart = (5 * dayOfYear + 2) / 153;
-    const int day = static_cast<int>(dayOfYear - (153 * monthPart + 2) / 5 + 1);
-    const int month = static_cast<int>(monthPart < 10 ? monthPart + 3 : monthPart - 9);
-    const int year = static_cast<int>(yearOfEra + era * 400 + (month <= 2 ? 1 : 0));
-    AppendDateTime(out, year, month, day, static_cast<int>(rest / 3600), static_cast<int>(rest / 60 % 60),
-                   static_cast<int>(rest % 60));
-    return true;
-}
-
-std::string Modified(const DocumentMetadata& front) {
-    std::string modified;
-    if (FrontMatterDate(front.date, modified) || SourceDateEpoch(modified)) return modified;
-    return "2000-01-01T00:00:00Z";
-}
-
-// The text of the first heading at any depth (HeadingText).
-bool FirstHeading(const std::vector<Block>& blocks, std::string& out) {
-    for (const Block& block : blocks) {
-        if (block.type == BlockType::Heading && !block.text.empty()) {
-            out = HeadingText(block);
-            if (!out.empty()) return true;
-        }
-        if (FirstHeading(block.children, out)) return true;
-    }
-    return false;
-}
-
-// Whether `text` keeps a character other than white space once written as XML (AppendXmlText
-// drops controls): a title, creator or subject may not be empty.
-bool HasText(std::string_view text) {
-    std::string written;
-    AppendXmlText(written, text);
-    return written.find_first_not_of(" \t\r\n") != std::string::npos;
-}
 
 // Splits `text` at `separator`, each piece trimmed, empty ones (HasText) left out.
 std::vector<std::string> Split(const std::string& text, std::string_view separator) {
@@ -588,7 +387,7 @@ std::string PackageDocument(const Package& package, const Builder& builder, bool
 
 // The entries of the EPUB once its chapters are written in `colors`.
 BuildResult Assemble(const PdfOptions& options, const Colors& colors, Package& package, Builder& builder,
-    std::vector<EpubEntry>& entries) {
+    std::vector<PackageEntry>& entries) {
     if (builder.cancelled || Cancelled(options)) return { BuildError::Cancelled };
     if (builder.tooLarge) return { BuildError::OutputTooLarge };
     const bool cover = options.theme.cover;
@@ -642,19 +441,19 @@ BuildResult Assemble(const PdfOptions& options, const Colors& colors, Package& p
 
 // The language and title of a package, its identifier and date.
 void Describe(Package& package, const std::string& identifierSource, const std::string& fallbackTitle) {
-    package.identifier = Identifier(identifierSource);
+    package.identifier = "urn:uuid:" + NameBasedUuid(identifierSource);
     package.language = package.front.lang.empty() ? "und" : package.front.lang;   // well-formed (IsLanguageTag)
     package.title = HasText(package.front.title) ? package.front.title
                   : HasText(fallbackTitle)       ? fallbackTitle
                                                  : "Untitled";
-    package.modified = Modified(package.front);
+    package.modified = PackageDate(package.front);
 }
 
 } // namespace
 
-BuildResult BuildEpubEntries(const std::string& markdown, const PdfOptions& options, std::vector<EpubEntry>& entries) {
+BuildResult BuildEpubEntries(const std::string& markdown, const PdfOptions& options, std::vector<PackageEntry>& entries) {
     entries.clear();
-    if (markdown.size() > kMaxSourceBytes) return { BuildError::SourceTooLarge };
+    if (markdown.size() > kMaxPackageSourceBytes) return { BuildError::SourceTooLarge };
     if (Cancelled(options)) return { BuildError::Cancelled };
     const DialectScope dialect(options.dialect, options.hideTags);
     const KeepSymbolsScope symbols(true);   // the reader's fonts show U+2705, U+26A0 and U+274C
@@ -694,11 +493,11 @@ BuildResult BuildEpubEntries(const std::string& markdown, const PdfOptions& opti
     return Assemble(options, colors, package, builder, entries);
 }
 
-BuildResult BuildBookEpubEntries(const Book& book, const PdfOptions& options, std::vector<EpubEntry>& entries) {
+BuildResult BuildBookEpubEntries(const Book& book, const PdfOptions& options, std::vector<PackageEntry>& entries) {
     entries.clear();
     size_t total = 0;
     for (const BookChapter& chapter : book.chapters) total += chapter.markdown.size();
-    if (total > kMaxSourceBytes) return { BuildError::SourceTooLarge };
+    if (total > kMaxPackageSourceBytes) return { BuildError::SourceTooLarge };
     if (Cancelled(options)) return { BuildError::Cancelled };
     const DialectScope dialect(options.dialect, options.hideTags);
     const KeepSymbolsScope symbols(true);
@@ -777,159 +576,22 @@ BuildResult BuildBookEpubEntries(const Book& book, const PdfOptions& options, st
     return Assemble(bookOptions, colors, package, builder, entries);
 }
 
-namespace {
-
-// The entries the same in every EPUB of the same options (EpubEntry::shared), kept packed for the
-// thread while their bytes stay the same: a batch or --serve deflates them once.
-struct SharedEntry {
-    std::string name;
-    std::string data;
-    ZipPacked packed;
-    bool valid = false;
-};
-
-bool AddShared(ZipWriter& zip, const EpubEntry& entry) {
-    RAYOMD_THREAD_OBJECT(std::vector<SharedEntry>, kept);
-    auto slot = std::find_if(kept.begin(), kept.end(), [&](const SharedEntry& e) { return e.name == entry.name; });
-    if (slot == kept.end()) slot = kept.insert(kept.end(), SharedEntry{ entry.name, {}, {}, false });
-    if (!slot->valid || slot->data != entry.data) {
-        slot->valid = ZipWriter::Pack(entry.data, slot->packed);
-        if (!slot->valid) return false;
-        slot->data = entry.data;
-    }
-    return zip.AddPacked(entry.name, slot->packed);
-}
-
-// Entries deflated ahead of the ZIP, largest first, each on its own, by the building thread and
-// the process's helpers (helper_pool.h), until the build is cancelled. ZipWriter::AddPacked then
-// writes what AddDeflated would, in the entries' order: the EPUB is the same with any number of
-// helpers.
-class PackJob final : public HelperJob {
-public:
-    PackJob(const std::vector<EpubEntry>& entries, std::vector<size_t>&& order, const std::atomic<bool>* cancel)
-        : entries_(entries), order_(std::move(order)), cancel_(cancel), packed_(entries.size()), valid_(entries.size()) {}
-
-    void Work() override {
-        for (size_t at; !CancelSet(cancel_) && (at = next_.fetch_add(1, std::memory_order_relaxed)) < order_.size();) {
-            const size_t index = order_[at];
-            valid_[index] = ZipWriter::Pack(entries_[index].data, packed_[index]);
-        }
-    }
-    // Entry `index` packed (once Work returned on the building thread and the helpers left).
-    const ZipPacked* Packed(size_t index) const { return valid_[index] ? &packed_[index] : nullptr; }
-    void Release(size_t index) { ZipPacked().bytes.swap(packed_[index].bytes); }
-
-private:
-    const std::vector<EpubEntry>& entries_;
-    const std::vector<size_t> order_;
-    const std::atomic<bool>* const cancel_;
-    std::vector<ZipPacked> packed_;
-    std::vector<char> valid_;   // not vector<bool>: threads write neighbouring entries
-    std::atomic<size_t> next_{ 0 };
-};
-
-// Below this much deflate input besides the largest entry, waking helpers costs more than they
-// take over (a wake about 5 µs, a new helper's thread and tables some tens; 16 KiB about 90 µs to
-// deflate).
-constexpr size_t kSharedPackBytes = size_t(16) << 10;
-
-// The helpers to ask for an EPUB's entries: as many as the input besides the largest entry, which
-// one thread deflates alone, keeps as busy as that one (README.md: one, beside its chapter; a
-// document of formulas: all), one for each CPU the process may run on that no other EPUB being
-// zipped holds, within its share of the pool.
-unsigned PackHelpers(size_t entries, size_t sharedBytes, size_t largest, unsigned zips) {
-    static const unsigned cpus = RayoMd::Thread::UsableCpus();
-    if (entries < 2 || sharedBytes < kSharedPackBytes || cpus <= zips) return 0;
-    const size_t balanced = (sharedBytes + largest - 1) / largest;
-    return (unsigned)std::min<size_t>({ cpus - zips, kMaxHelpers / zips, entries - 1, balanced });
-}
-
-// The entries zipped: mimetype first and stored, compressed images and fonts stored, the rest
-// deflated where that is smaller, until `cancel` is set. The ZIP's room is taken once, and each
-// entry is let go once it is in. With helpers, the deflated entries are packed first (PackJob)
-// and held packed until they are written.
-BuildResult Zip(BuildResult result, std::vector<EpubEntry>& entries, std::string& epubBytes,
-    const std::atomic<bool>* cancel) {
-    epubBytes.clear();
-    if (!result.Ok()) return result;
-    size_t total = 0;
-    size_t room = ZipWriter::kEndBytes;
-    std::vector<size_t> order;
-    size_t packBytes = 0, largest = 0;
-    for (size_t index = 0; index < entries.size(); index++) {
-        const EpubEntry& entry = entries[index];
-        total += entry.data.size() + entry.name.size() + 76;
-        room += ZipWriter::Bound(entry.name.size(), entry.data.size(), entry.deflate);
-        if (entry.deflate && !entry.shared && !entry.data.empty()) {
-            order.push_back(index);
-            packBytes += entry.data.size();
-            largest = std::max(largest, entry.data.size());
-        }
-    }
-    if (total > kMaxOutputBytes) return { BuildError::OutputTooLarge };
-    static std::atomic<unsigned> zipping{ 0 };
-    const unsigned zips = ++zipping;
-    struct Leave {
-        ~Leave() { zipping--; }
-    } leave;
-    std::unique_ptr<PackJob> job;
-    if (const unsigned helpers = PackHelpers(order.size(), packBytes - largest, largest, zips)) {
-        std::stable_sort(order.begin(), order.end(),
-            [&](size_t a, size_t b) { return entries[a].data.size() > entries[b].data.size(); });
-        job.reset(new PackJob(entries, std::move(order), cancel));
-        RequestHelpers(*job, helpers);
-        job->Work();
-        LeaveHelpers(*job);
-    }
-    epubBytes.reserve(room);
-    ZipWriter zip(epubBytes);
-    const auto stopped = [&]() {
-        if (!CancelSet(cancel)) return false;
-        epubBytes.clear();
-        return true;
-    };
-    for (size_t index = 0; index < entries.size(); index++) {
-        if (stopped()) return { BuildError::Cancelled };
-        EpubEntry& entry = entries[index];
-        const ZipPacked* packed = job ? job->Packed(index) : nullptr;
-        const bool added = packed         ? zip.AddPacked(entry.name, *packed)
-                           : entry.shared  ? AddShared(zip, entry)
-                           : entry.deflate ? zip.AddDeflated(entry.name, entry.data)
-                                           : zip.AddStored(entry.name, entry.data);
-        if (!added) {
-            epubBytes.clear();
-            return { BuildError::OutputTooLarge };
-        }
-        if (packed) job->Release(index);
-        std::string().swap(entry.data);
-    }
-    if (stopped()) return { BuildError::Cancelled };   // the last entry, often the chapter, may run long
-    zip.Finish();
-    if (epubBytes.size() > kMaxOutputBytes) {
-        epubBytes.clear();
-        return { BuildError::OutputTooLarge };
-    }
-    return result;
-}
-
-} // namespace
-
 } // namespace TinyPdf::Internal
 
 namespace TinyPdf {
 
 BuildResult BuildEpub(const std::string& markdown, const PdfOptions& options, std::string& epubBytes) {
-    std::vector<Internal::EpubEntry> entries;
+    std::vector<Internal::PackageEntry> entries;
     if (&markdown == &epubBytes) {
         const std::string source = markdown;
-        return Internal::Zip(Internal::BuildEpubEntries(source, options, entries), entries, epubBytes, options.cancel);
+        return Internal::ZipPackage(Internal::BuildEpubEntries(source, options, entries), entries, epubBytes, options.cancel);
     }
-    return Internal::Zip(Internal::BuildEpubEntries(markdown, options, entries), entries, epubBytes, options.cancel);
+    return Internal::ZipPackage(Internal::BuildEpubEntries(markdown, options, entries), entries, epubBytes, options.cancel);
 }
 
 BuildResult BuildBookEpub(const Book& book, const PdfOptions& options, std::string& epubBytes) {
-    std::vector<Internal::EpubEntry> entries;
-    return Internal::Zip(Internal::BuildBookEpubEntries(book, options, entries), entries, epubBytes, options.cancel);
+    std::vector<Internal::PackageEntry> entries;
+    return Internal::ZipPackage(Internal::BuildBookEpubEntries(book, options, entries), entries, epubBytes, options.cancel);
 }
 
 } // namespace TinyPdf

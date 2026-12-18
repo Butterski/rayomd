@@ -38,25 +38,30 @@ endif()
 # libFuzzer targets of the engine's untrusted-input entry points (tests/fuzz/), clang only. The
 # normal build never builds them; a test build runs their regression inputs without libFuzzer.
 option(RAYOMD_FUZZ "Build the libFuzzer targets of tests/fuzz (clang, ASan and UBSan)" OFF)
-# The output formats compiled in (docs/development/native_epub.md): pdf, epub or both. A format
-# left out leaves its sources out, as MinGW's linker keeps functions nothing calls.
-set(RAYOMD_FORMATS "pdf;epub" CACHE STRING "Output formats compiled in: pdf, epub")
+# The output formats compiled in (docs/development/native_epub.md, native_docx.md): any of pdf,
+# epub and docx. A format left out leaves its sources out, as MinGW's linker keeps functions
+# nothing calls.
+set(RAYOMD_FORMATS "pdf;epub;docx" CACHE STRING "Output formats compiled in: pdf, epub, docx")
 set(RAYOMD_FORMAT_PDF 0)
 set(RAYOMD_FORMAT_EPUB 0)
+set(RAYOMD_FORMAT_DOCX 0)
 foreach(format IN LISTS RAYOMD_FORMATS)
     if(format STREQUAL "pdf")
         set(RAYOMD_FORMAT_PDF 1)
     elseif(format STREQUAL "epub")
         set(RAYOMD_FORMAT_EPUB 1)
+    elseif(format STREQUAL "docx")
+        set(RAYOMD_FORMAT_DOCX 1)
     else()
-        message(FATAL_ERROR "RAYOMD_FORMATS: '${format}' is no format; use pdf, epub or both (\"pdf;epub\").")
+        message(FATAL_ERROR "RAYOMD_FORMATS: '${format}' is no format; use pdf, epub, docx or a list (\"pdf;epub;docx\").")
     endif()
 endforeach()
-if(NOT RAYOMD_FORMAT_PDF AND NOT RAYOMD_FORMAT_EPUB)
-    message(FATAL_ERROR "RAYOMD_FORMATS: no format; use pdf, epub or both (\"pdf;epub\").")
+if(NOT RAYOMD_FORMAT_PDF AND NOT RAYOMD_FORMAT_EPUB AND NOT RAYOMD_FORMAT_DOCX)
+    message(FATAL_ERROR "RAYOMD_FORMATS: no format; use pdf, epub, docx or a list (\"pdf;epub;docx\").")
 endif()
 function(rayomd_format_definitions target scope)
-    target_compile_definitions(${target} ${scope} RAYOMD_FORMAT_PDF=${RAYOMD_FORMAT_PDF} RAYOMD_FORMAT_EPUB=${RAYOMD_FORMAT_EPUB})
+    target_compile_definitions(${target} ${scope} RAYOMD_FORMAT_PDF=${RAYOMD_FORMAT_PDF} RAYOMD_FORMAT_EPUB=${RAYOMD_FORMAT_EPUB}
+        RAYOMD_FORMAT_DOCX=${RAYOMD_FORMAT_DOCX})
 endfunction()
 
 function(rayomd_release_flags target)
@@ -257,8 +262,13 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/build_session.cpp
         src/core/page_numbers.cpp
         src/core/zip_writer.cpp
+        src/core/xml_text.cpp
+        src/core/export_shared.cpp
         src/core/epub.cpp
         src/core/epub_xhtml.cpp
+        src/core/image_info.cpp
+        src/core/docx.cpp
+        src/core/docx_body.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-Os>")
     # A formula is parsed and laid out a node at a time, and a document such as tester.md has
     # thousands: at -Os GCC copies and zeroes the layout's 64-byte boxes with `rep movs`/`rep stos`,
@@ -373,13 +383,21 @@ set(RAYOMD_PDF_ONLY_SOURCES
     src/core/print_colors.cpp
     src/core/word_bounds.cpp
     src/core/page_numbers.cpp)
-# EPUB output, after the shared sources: the PDF build's link order stays as it was.
-set(RAYOMD_EPUB_SOURCES
+# What EPUB and DOCX share, their ZIP and XML, then each format's own, after the shared sources:
+# the PDF build's link order stays as it was.
+set(RAYOMD_PACKAGE_SOURCES
     src/common/crc32.cpp
     src/core/zip_writer.cpp
     src/core/xml_check.cpp
+    src/core/xml_text.cpp
+    src/core/export_shared.cpp)
+set(RAYOMD_EPUB_SOURCES
     src/core/epub.cpp
     src/core/epub_xhtml.cpp)
+set(RAYOMD_DOCX_SOURCES
+    src/core/image_info.cpp
+    src/core/docx.cpp
+    src/core/docx_body.cpp)
 # The engine of this build's formats.
 if(RAYOMD_FORMAT_PDF)
     set(RAYOMD_ENGINE_SOURCES ${RAYOMD_CORE_SOURCES})
@@ -387,8 +405,14 @@ else()
     set(RAYOMD_ENGINE_SOURCES ${RAYOMD_CORE_SOURCES})
     list(REMOVE_ITEM RAYOMD_ENGINE_SOURCES ${RAYOMD_PDF_ONLY_SOURCES})
 endif()
+if(RAYOMD_FORMAT_EPUB OR RAYOMD_FORMAT_DOCX)
+    list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_PACKAGE_SOURCES})
+endif()
 if(RAYOMD_FORMAT_EPUB)
     list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_EPUB_SOURCES})
+endif()
+if(RAYOMD_FORMAT_DOCX)
+    list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_DOCX_SOURCES})
 endif()
 # BuildSession (incremental builds for an editor's preview): only the engine library and the core
 # tests have it, compiled with RAYOMD_BUILD_SESSION; the command lines make no session and carry
@@ -515,8 +539,8 @@ if(RAYOMD_BUILD_CLI)
     rayomd_format_definitions(rayomd PRIVATE)
 endif()
 
-# The tests and the fuzz targets cover both formats: a build of one has neither.
-if(RAYOMD_TOP_LEVEL AND RAYOMD_FORMAT_PDF AND RAYOMD_FORMAT_EPUB)
+# The tests and the fuzz targets cover every format: a build without one has neither.
+if(RAYOMD_TOP_LEVEL AND RAYOMD_FORMAT_PDF AND RAYOMD_FORMAT_EPUB AND RAYOMD_FORMAT_DOCX)
     include(CTest)
     if(BUILD_TESTING)
         find_package(Python3 COMPONENTS Interpreter QUIET)

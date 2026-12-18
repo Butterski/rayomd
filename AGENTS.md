@@ -6,7 +6,7 @@ between sessions.
 
 ## Product Goal
 
-RayoMD is a tiny native converter of Markdown to PDF and EPUB 3. The default value is:
+RayoMD is a tiny native converter of Markdown to PDF, EPUB 3 and DOCX. The default value is:
 
 - very small packaged binaries
 - fast startup and conversion
@@ -348,11 +348,24 @@ target tokens and resolved once every element has its chapter; a new kind of lin
 the index pass (`Builder::Impl::Index`). Every byte of text goes through `AppendXmlText` (plain
 ASCII 16 bytes a step), and every EPUB passes `XmlWellFormed` in the tests and the `buildepub` fuzz
 target, and epubcheck in CI. Deflating is most of a build: `container.xml` and `style.css`
-(`EpubEntry::shared`, which only an entry that depends on the options alone may set) are deflated
-once a thread and added again while their bytes stay the same (`ZipWriter::Pack`, `AddPacked`).
+(`PackageEntry::shared`, which only an entry that depends on the options alone may set) are deflated
+once a thread and added again while their bytes stay the same (`ZipWriter::Pack`, `AddPacked`,
+through `ZipPackage` in `export_shared.cpp`, which EPUB and DOCX share).
 An EPUB's parse keeps the status symbols U+2705, U+26A0 and U+274C (`KeepSymbolsScope`, read by
 `ParseInlineRuns` only for text with a 0xE2), which the PDF turns into `[OK]`, `[!]` and `[X]`.
 A book's PDF and EPUB key a file's image sources by its folder (`ImageRegistry::SetChapter`).
+DOCX output (`BuildDocx`, `BuildBookDocx`; `--format=docx` or an output named `.docx`; contract and
+limits: `docs/development/native_docx.md`) writes the same parse as WordprocessingML in one pass,
+its own units (`docx.cpp`: the package's parts and the build; `docx_body.cpp`: blocks, runs, lists,
+tables, pictures, notes, the TOC field), no PDF layout and nothing of `tiny_pdf.cpp`. What it shares
+with EPUB lives in `xml_text.cpp` (`AppendXmlText`) and `export_shared.cpp` (colours, external
+URLs, `WalkBlocks`, `FragmentTarget`, image types and fallbacks, dates, `ZipPackage`); moving code
+there must keep the EPUB bytes. Every DOCX passes `DocxChecks::Problems` (`tests/docx_checks.h`:
+parts, relationships, bookmarks, ids, Office Math placement) in the tests and the `builddocx` fuzz
+target, and the Open XML SDK's validator (`tests/docx_validator`) and LibreOffice in CI. Bookmarks
+nest (a heading's holds a note reference's): each takes its id from `BookmarkStart`. Formulas are
+their TeX source, diagrams their code, SVG and WebP images their alt text, until the OMML writer
+and the PNG fallback exist.
 Native exports can opt into the `rayomd-source/1` reversible PDF profile.
 Embedding is disabled by default because it exposes the complete source,
 including content not visible on rendered pages. Recovery is byte-exact and
@@ -906,14 +919,31 @@ Important image/link details:
   (`BuildDocument`, `BuildBook`) for both command lines.
 
 - `src/core/epub.h`, `src/core/epub.cpp`, `src/core/epub_xhtml.h` and `src/core/epub_xhtml.cpp`
-  EPUB output: `epub.cpp` the build, package documents, navigation, style sheet, fonts and ZIP;
+  EPUB output: `epub.cpp` the build, package documents, navigation, style sheet and fonts;
   `epub_xhtml.cpp` the chapters (blocks, inline runs, links as target tokens, notes, images,
   diagrams, formulas). `epub.h` gives the entries (`BuildEpubEntries`) for the tests and the fuzz
-  target. Built at `-Os`; checked by `tests/epub_tests.inc` (core checks 139 and 140). The ZIP's
-  deflated entries are packed on the helper threads (`PackJob`, largest first, as many helpers as
-  the input besides the largest entry keeps as busy as that one, from 16 KiB of it) and written in
-  order with `ZipWriter::AddPacked`, the bytes of a sequential build: on four CPUs tester.md's EPUB
-  38 % faster, README.md's 15 %, a fresh export of README.md 6 %.
+  target. Built at `-Os`; checked by `tests/epub_tests.inc` (core checks 139 and 140).
+
+- `src/core/xml_text.h`, `src/core/xml_text.cpp`, `src/core/export_shared.h` and
+  `src/core/export_shared.cpp`
+  What EPUB and DOCX share: `AppendXmlText` (plain ASCII 16 bytes a step), `AppendUnsigned`;
+  `MakeColors` (the PDF's colours, a theme's, `--black-text`'s greys), external URLs
+  (`UsableAuthority`, `AppendExternalUrl`), `WalkBlocks`, `FragmentTarget`, image types and fallback
+  text, `PackageDate`, `NameBasedUuid`, and `ZipPackage`: the deflated entries packed on the helper
+  threads (`PackJob`, largest first, as many helpers as the input besides the largest entry keeps
+  as busy as that one, from 16 KiB of it) and written in order with `ZipWriter::AddPacked`, the
+  bytes of a sequential build: on four CPUs tester.md's EPUB 38 % faster, README.md's 15 %, a fresh
+  export of README.md 6 %. Built at `-Os`.
+
+- `src/core/docx.h`, `src/core/docx.cpp`, `src/core/docx_body.h`, `src/core/docx_body.cpp`,
+  `src/core/image_info.h` and `src/core/image_info.cpp`
+  DOCX output: `docx.cpp` the build and the package's parts (content types, relationships,
+  styles, settings, numbering, notes, footer, core and app properties); `docx_body.cpp` the body
+  and the notes (bookmarks, links, lists through numbering instances, quotes and alert boxes,
+  code a paragraph a line, tables, inline pictures, Word's notes, the TOC field); `image_info.cpp`
+  the pixel size of a PNG, JPEG or GIF from its header. `docx.h` gives the entries
+  (`BuildDocxEntries`) for the tests and the fuzz target. Built at `-Os`; checked by
+  `tests/docx_tests.inc` (core checks 141 and 142) through `tests/docx_checks.h`.
 
 - `src/core/zip_writer.cpp`, `src/core/xml_check.cpp` and `src/common/crc32.cpp`
   The EPUB's container (`ZipWriter`: stored or deflated entries, fixed dates, no ZIP64), the
@@ -1025,12 +1055,14 @@ Important image/link details:
   `tests/page_notes_tests.inc` footnotes at the foot of the page in both renderers (each note
   on its reference's page, by the links' destinations; tables, books, PDF/UA, the source map),
   and `tests/print_tests.inc` print output (`--black-text` against the default PDF in both
-  renderers, `--hide-tags`).
+  renderers, `--hide-tags`); `tests/epub_tests.inc` and `tests/docx_tests.inc` the EPUB and DOCX
+  writers, the latter through `tests/docx_checks.h`, which the fuzz targets share.
 
 - `tests/fuzz/`
   libFuzzer targets of the engine's untrusted-input entry points (`fuzz_targets.h`): Markdown
   through `BuildPdf` (the first two bytes choose the options, the third, the text's first, more)
-  and as an EPUB (`buildepub`), books of up to eight files through both formats (`buildbook`:
+  and as an EPUB (`buildepub`) and a DOCX (`builddocx`), books of up to eight files through all
+  three formats (`buildbook`:
   files split at NUL bytes, every third in a subfolder, parts), `PdfSource::Inspect`, `ParseTheme`
   and a build with its theme, TrueType and OpenType fonts loaded and subset as a theme's font,
   bare CFF, image decoding, SVG through both hosts, Mermaid diagrams through `Mermaid::ToSvg`
@@ -1040,8 +1072,8 @@ Important image/link details:
   clang builds `rayomd-fuzz-<target>` (ASan, UBSan); `tests/fuzz/run.sh BUILD SECONDS` runs them on
   the corpus `seeds.py collect` makes (-timeout=10, -rss_limit_mb=2048). Every test build on Linux
   builds `rayomd-fuzz-replay`, the ctest entry that runs `tests/fuzz/regressions/<target>/` and
-  `tests/fuzz/seeds/<target>/` through the same targets without libFuzzer (`buildepub` also those
-  of `buildpdf`, whose input it takes); a `.rep` regression
+  `tests/fuzz/seeds/<target>/` through the same targets without libFuzzer (`buildepub` and
+  `builddocx` also those of `buildpdf`, whose input they take); a `.rep` regression
   describes a large input in a few lines (`replay_main.cpp`). Add each input a fuzzer finds there,
   minimized, with the fix. The seeds are synthetic (`seeds.py generate`: no third-party font data).
 
@@ -1096,10 +1128,11 @@ session loop, behind `#if RAYOMD_SERVE_JSON` in both command lines): 12,360 byte
 exactly the binary without the protocol, every PDF the same. Such a build answers
 `--serve --json` with exit 2 and `--doctor` prints `serve_json=disabled`, which
 `tests/verify_cli.py` reads; CI builds and verifies it. Releases keep the default, ON.
-`-DRAYOMD_FORMATS=pdf` or `=epub` (default `pdf;epub`) compiles one output format: the other's
-sources are left out (`RAYOMD_PDF_ONLY_SOURCES`, `RAYOMD_EPUB_SOURCES` in `CMakeLists.txt`; an
-EPUB-only build has no session), the command lines refuse it (exit 2) and `--doctor` prints
-`formats=`. The core tests and fuzz targets need both; CI builds and verifies each edition.
+`-DRAYOMD_FORMATS=pdf`, `=epub` or `=docx` (default `pdf;epub;docx`) compiles some output formats:
+the others' sources are left out (`RAYOMD_PDF_ONLY_SOURCES`, `RAYOMD_EPUB_SOURCES`,
+`RAYOMD_DOCX_SOURCES`, `RAYOMD_PACKAGE_SOURCES` in `CMakeLists.txt`; a build without PDF has no
+session), the command lines refuse them (exit 2) and `--doctor` prints `formats=`. The core tests
+and fuzz targets need all three; CI builds and verifies each edition.
 
 CMake 3.21 or newer can use the presets of `CMakePresets.json` instead: `release`
 (`build/linux`), `release-static`, `release-curl`, `asan` (AddressSanitizer and

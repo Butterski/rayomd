@@ -201,7 +201,7 @@ void AppendJsonString(std::string& out, std::string_view text) {
     }
 }
 
-bool OutputUpToDate(const RayoMd::File::Path& input, const RayoMd::File::Path& output, bool epub) {
+bool OutputUpToDate(const RayoMd::File::Path& input, const RayoMd::File::Path& output, bool zip) {
     RayoMd::File::FileStatus outputStatus;
     RayoMd::File::FileStatus inputStatus;
     if (!RayoMd::File::StatusOf(output, outputStatus) || !RayoMd::File::StatusOf(input, inputStatus) ||
@@ -213,11 +213,11 @@ bool OutputUpToDate(const RayoMd::File::Path& input, const RayoMd::File::Path& o
     const long long size = RayoMd::File::SizeOf(file);
     const long long tail = std::min<long long>(size, 32);
     char bytes[32];
-    const bool read = tail >= (epub ? 22 : 5) && RayoMd::File::SeekTo(file, size - tail) &&
+    const bool read = tail >= (zip ? 22 : 5) && RayoMd::File::SeekTo(file, size - tail) &&
         std::fread(bytes, 1, static_cast<size_t>(tail), file) == static_cast<size_t>(tail);
     std::fclose(file);
-    // An EPUB has no ZIP comment: its last 22 bytes are the end record.
-    if (epub) return read && std::memcmp(bytes + tail - 22, "PK\x05\x06", 4) == 0;
+    // RayoMD's packages have no ZIP comment: their last 22 bytes are the end record.
+    if (zip) return read && std::memcmp(bytes + tail - 22, "PK\x05\x06", 4) == 0;
     return read && std::string_view(bytes, static_cast<size_t>(tail)).find("%%EOF") != std::string_view::npos;
 }
 

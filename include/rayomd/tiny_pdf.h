@@ -122,7 +122,7 @@ enum class BuildError : uint8_t {
     PdfaFontUnavailable = 8,
     // PdfOptions::cancel was set: the build was abandoned, and no PDF made.
     Cancelled = 9,
-    // BuildEpub: the EPUB would pass 1 GiB.
+    // BuildEpub, BuildDocx: the package would pass 1 GiB.
     OutputTooLarge = 10,
 };
 
@@ -346,6 +346,15 @@ BuildResult BuildBookPdf(const Book& book, const PdfOptions& options, std::strin
 BuildResult BuildEpub(const std::string& markdown, const PdfOptions& options, std::string& epubBytes);
 // A book's files as one EPUB, each beginning a chapter, as BuildBookPdf reads them.
 BuildResult BuildBookEpub(const Book& book, const PdfOptions& options, std::string& epubBytes);
+
+// A DOCX of `markdown` (docs/development/native_docx.md): the same parse as WordprocessingML in
+// named styles (headings, lists, quotes, code, tables, notes, links, pictures, a table of contents
+// as Word's TOC field), on the options' page size and margins, with --page-numbers as a footer.
+// Word lays out the pages: BuildResult::pages is 0. PDF/A, PDF/UA, compression and the embedded
+// source do not apply.
+BuildResult BuildDocx(const std::string& markdown, const PdfOptions& options, std::string& docxBytes);
+// A book's files as one DOCX, each from a new page, as BuildBookPdf reads them.
+BuildResult BuildBookDocx(const Book& book, const PdfOptions& options, std::string& docxBytes);
 
 // Compatibility entry points for the pre-typed C++ API. They intentionally
 // keep their established success/error behavior while all in-tree callers use

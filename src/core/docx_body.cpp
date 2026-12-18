@@ -1,0 +1,1441 @@
+// SPDX-License-Identifier: Apache-2.0
+
+#include "docx_body.h"
+
+#include "anchors.h"
+#include "book.h"
+#include "embeds.h"
+#include "export_options.h"
+#include "highlight.h"
+#include "image_info.h"
+#include "image_source.h"
+#include "inline_markdown.h"
+#include "../common/exact_math.h"
+#include "../common/path.h"
+
+#include <algorithm>
+#include <charconv>
+#include <cstring>
+
+// The body of a DOCX and its notes: the blocks of the parse as WordprocessingML paragraphs and
+// tables in named styles (docx.cpp's styles.xml), inline runs as w:r, links and bookmarks, lists
+// through numbering.xml's instances, pictures as inline drawings. Contract:
+// docs/development/native_docx.md.
+
+namespace TinyPdf::Internal::Docx {
+namespace {
+
+constexpr size_t kMaxAllImageBytes = size_t(256) << 20;
+constexpr size_t kReserveFromBytes = size_t(256) << 10;   // Write: the body's room taken once
+// Word refuses hyperlink targets much longer than a browser's 2,083 characters: longer ones keep
+// their text without a link.
+constexpr size_t kMaxLinkBytes = 2048;
+constexpr int kQuoteIndent = 280;   // twips a quote moves its text right (the PDF's 14 points)
+constexpr int kListStep = 360;      // twips a list level moves right (18 points)
+constexpr double kEmuPerPoint = 12700.0;
+
+// The left edge of the text of a list item of level `level`, its marker `kListStep` before it.
+int ListTextIndent(int level) {
+    return kListStep * (level + 2);
+}
+
+void AppendInt(std::string& out, long long value) {
+    char buffer[24];
+    const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
+    out.append(buffer, static_cast<size_t>(result.ptr - buffer));
+}
+
+// The style of a note's text and its number, by where the notes are.
+const char* NoteTextStyle(bool footnotes) {
+    return footnotes ? "FootnoteText" : "EndnoteText";
+}
+const char* NoteReferenceStyle(bool footnotes) {
+    return footnotes ? "FootnoteReference" : "EndnoteReference";
+}
+
+// "[N.](#^rN)", in front of note N's first paragraph (footnotes.cpp), which Word's own note number
+// stands for: what follows it, a space less.
+std::string_view NoteBody(const Block& note, size_t number) {
+    std::string prefix = "[" + std::to_string(number) + ".](#^r" + std::to_string(number) + ")";
+    std::string_view text = note.text;
+    if (text.compare(0, prefix.size(), prefix) != 0) return text;
+    text.remove_prefix(prefix.size());
+    if (!text.empty() && text[0] == ' ') text.remove_prefix(1);
+    return text;
+}
+
+// The paragraph properties of one paragraph, written in the schema's order.
+struct Para {
+    const char* style = nullptr;
+    bool keepNext = false;
+    uint32_t numId = 0;          // a list item's numbering instance, 0 for none
+    int level = 0;               // and its level
+    bool bar = false;            // a quote's bar at the left
+    uint32_t barColor = 0;
+    bool fill = false;           // a shading
+    uint32_t fillColor = 0;
+    bool box = false;            // a box around (code), not the bar
+    int indent = -1;             // the left indent in twips, -1 for the style's
+    int hanging = 0;
+    int spaceBefore = -1;        // twips, -1 for the style's
+    int spaceAfter = -1;
+    uint8_t align = 0;           // Block::align: 1 left, 2 centred, 3 right; 0 the style's
+};
+
+// A run's properties beyond its paragraph's.
+struct RunProps {
+    const char* style = nullptr;
+    bool bold = false;
+    bool italic = false;
+    bool strike = false;
+    bool underline = false;
+    bool mark = false;
+    bool mono = false;           // inline code in a link, whose style is Hyperlink: the code's font and fill
+    uint8_t script = 0;          // 1 superscript, 2 subscript
+    uint32_t color = kNone;
+};
+
+} // namespace
+
+Layout MakeLayout(const PdfOptions& options) {
+    const PdfPageSize page = ResolvePageSize(options.pageSize);
+    const double margin = ResolveMarginPoints(options.margin, page);
+    const auto twips = [](double points) { return static_cast<int>(RayoMd::ExactMath::LlRound(points * 20.0)); };
+    Layout layout;
+    layout.pageWidth = twips(page.width);
+    layout.pageHeight = twips(page.height);
+    layout.margin = twips(margin);
+    layout.textWidth = layout.pageWidth - 2 * layout.margin;
+    layout.fitWidth = page.width - margin * 2.0;
+    layout.fitHeight = page.height - margin * 2.0;
+    layout.bodySize = options.style == PdfStyle::Tech ? 21 : 23;
+    return layout;
+}
+
+class Builder::Impl {
+public:
+    Impl(Builder& owner, const PdfOptions& buildOptions, const Colors& buildColors, const Layout& buildLayout)
+        : b(owner), options(buildOptions), colors(buildColors), layout(buildLayout), policy(buildOptions) {}
+
+    Builder& b;
+    const PdfOptions& options;
+    const Colors& colors;
+    const Layout& layout;
+    LocalImagePolicy policy;
+    UrlFetchBudget urlBudget;
+    InlineRuns runs;
+
+    // Every bookmark a link may go to, by the index files keep: its name ("_h3"), whether it was
+    // placed, and for a note's first reference its note's bookmark. Headings and HTML ids by their
+    // block, notes and their first references.
+    std::vector<std::string> targets;
+    std::vector<bool> placed;
+    std::vector<uint32_t> noteOfReference;
+    std::unordered_map<const char*, uint32_t> headingTargets;
+    std::unordered_map<const char*, int> headingLevels;
+    std::unordered_map<const Block*, uint32_t> anchorTargets;
+    uint32_t headings = 0;
+    uint32_t anchorCount = 0;
+    uint32_t noteNames = 0;
+    uint32_t bookmarks = 0;           // w:id of the next bookmark
+    uint32_t referencedNotes = 0;     // the notes all files' text refers to
+
+    // Where writing goes: the body or the notes, with that part's relationships.
+    std::string* out = nullptr;
+    Relationships* rels = nullptr;
+    size_t file = 0;
+    bool anyContent = false;          // a block was written: a new file or a page break starts a page
+    bool pendingBreak = false;        // the next paragraph starts a page
+    std::vector<uint32_t> pending;    // bookmarks for the start of the next paragraph
+    bool contentsWritten = false;
+
+    // The container the blocks being written are in.
+    struct Context {
+        int quotes = 0;               // quotes around, drawn as paragraphs with a bar
+        int quoteIndent = 0;          // twips they move the text
+        uint32_t bar = 0;             // the innermost quote's bar colour
+        int listLevel = -1;           // the list item around, -1 for none
+        bool note = false;            // a note's text
+        bool box = false;             // in a quote's box (WriteQuoteBox)
+        int inset = 0;                // twips of the text width the boxes around take
+    };
+    Context ctx;
+
+    // The left indent of a block in the current container, in twips.
+    int Indent() const {
+        return ctx.quoteIndent + (ctx.listLevel >= 0 ? ListTextIndent(ctx.listLevel) : 0);
+    }
+    // The width a table or box at `indent` may take.
+    int AvailableWidth(int indent) const {
+        return std::max(720, layout.textWidth - ctx.inset - indent);
+    }
+
+    // The notes of the file being written: the label each shows (0 until it has one), the Word note
+    // of those the text refers to, written after the file's body in that order (queue), and those
+    // appended to the note being written (appended).
+    std::vector<uint32_t> labels;
+    std::vector<uint32_t> wordIds;
+    std::vector<uint8_t> written;     // the note's text is written (or queued to be)
+    std::vector<size_t> queue;
+    std::vector<size_t> appended;
+    uint32_t appendedLabels = 0;      // labels given to notes no Word note holds
+
+    // Pictures by what they were read as (the resolved path or URL; kNone those that cannot be
+    // shown), and by source as a document names them.
+    std::unordered_map<std::string, uint32_t> imageIndices;
+    std::unordered_map<std::string, uint32_t> sourceIndices;
+    size_t imageBytes = 0;
+    uint32_t drawings = 0;            // wp:docPr ids
+    std::vector<uint8_t> codeClasses;
+    std::string codeText;             // a code block's text with CRLF line ends made LF
+
+    // Whether writing ends: the build was cancelled, or what was written passed kMaxOutputBytes.
+    bool Stopped() {
+        if (!b.cancelled && CancelSet(options.cancel)) b.cancelled = true;
+        if (!b.tooLarge && b.writtenBytes + b.body.size() + b.notes.size() > kMaxOutputBytes) b.tooLarge = true;
+        return b.cancelled || b.tooLarge;
+    }
+
+    uint32_t NewTarget(std::string name) {
+        targets.push_back(std::move(name));
+        placed.push_back(false);
+        noteOfReference.push_back(kNone);
+        return static_cast<uint32_t>(targets.size() - 1);
+    }
+
+    uint32_t HeadingTarget(const char* text) const {
+        const auto found = headingTargets.find(text);
+        return found == headingTargets.end() ? kNone : found->second;
+    }
+
+    // ---- index ----------------------------------------------------------------------------------
+    // Every heading's anchor by GitHub's rules, a repeated one numbered "-1", "-2", ... skipping one
+    // another heading has (as the EPUB's and the PDF's); then every HTML id no heading has; then the
+    // notes and their first references. Bookmark names are short and unique ("_h12"), far below
+    // Word's 40 characters; their leading '_' hides them in Word's list of bookmarks.
+    void Index(size_t index) {
+        SourceFile& f = b.files[index];
+        f.top = NewTarget("_f" + std::to_string(index));
+        std::unordered_map<std::string, int> repeats;
+        const auto heading = [&](const Block& block) {
+            if (block.type != BlockType::Heading) return;
+            const uint32_t target = NewTarget("_h" + std::to_string(headings++));
+            headingTargets.emplace(block.text.data(), target);
+            headingLevels.emplace(block.text.data(), std::clamp(block.level, 1, 6));
+            std::string anchor = HeadingSlug(HeadingText(block));
+            if (f.anchors.count(anchor) != 0) {
+                const std::string base = std::move(anchor);
+                int& repeat = repeats[base];
+                do {
+                    anchor = base + '-' + std::to_string(++repeat);
+                } while (f.anchors.count(anchor) != 0);
+            }
+            f.anchors.emplace(std::move(anchor), target);
+        };
+        const auto anchor = [&](const Block& block) {
+            if (block.type != BlockType::Anchor || block.text.empty() || f.anchors.count(block.text) != 0) return;
+            const uint32_t target = NewTarget("_a" + std::to_string(anchorCount++));
+            anchorTargets.emplace(&block, target);
+            f.anchors.emplace(block.text, target);
+        };
+        const std::vector<Block>* noteBlocks = f.notes != nullptr ? &f.notes->notes : nullptr;
+        WalkBlocks(*f.blocks, heading);
+        if (noteBlocks != nullptr) WalkBlocks(*noteBlocks, heading);
+        WalkBlocks(*f.blocks, anchor);
+        if (noteBlocks != nullptr) WalkBlocks(*noteBlocks, anchor);
+        const size_t count = noteBlocks != nullptr ? noteBlocks->size() : 0;
+        for (size_t number = 1; number <= count; number++) {
+            noteNames++;
+            f.noteTargets.push_back(NewTarget("_n" + std::to_string(noteNames)));
+            f.referenceTargets.push_back(NewTarget("_r" + std::to_string(noteNames)));
+            noteOfReference.back() = f.noteTargets.back();
+        }
+        if (f.notes != nullptr) referencedNotes += static_cast<uint32_t>(std::min(f.notes->referenced, count));
+    }
+
+    // ---- files ----------------------------------------------------------------------------------
+    void Write(size_t index) {
+        file = index;
+        SourceFile& f = b.files[index];
+        out = &b.body;
+        rels = &b.bodyRelationships;
+        ctx = Context();
+        if (b.book != nullptr) policy.SetChapter(f.path);   // as the PDF does, for every file
+        const size_t noteCount = f.notes != nullptr ? f.notes->notes.size() : 0;
+        labels.assign(noteCount, 0);
+        wordIds.assign(noteCount, 0);
+        written.assign(noteCount, 0);
+        queue.clear();
+        std::unique_ptr<FootnoteLabels> footnoteLabels;
+        if (noteCount != 0) footnoteLabels.reset(new FootnoteLabels(f.notes->numbers));
+        // WordprocessingML is several times its Markdown: from 256 KiB of it room is taken once.
+        if (f.sourceBytes >= kReserveFromBytes) b.body.reserve(b.body.size() + f.sourceBytes * 4);
+        if (anyContent) pendingBreak = true;   // a book's file begins a page
+        pending.push_back(f.top);
+        const std::vector<Block>& blocks = *f.blocks;
+        // A page break begins a page where something follows it, after something; blocks that write
+        // nothing count as neither.
+        bool content = false;
+        for (size_t at = 0; at < blocks.size();) {
+            if (Stopped()) return;
+            if (blocks[at].type == BlockType::PageBreak) {
+                if (content) pendingBreak = true;
+                at++;
+                continue;
+            }
+            if (!Writes(blocks[at])) {
+                at++;
+                continue;
+            }
+            content = true;
+            at = WriteBlockAt(blocks, at);
+        }
+        if (!pending.empty()) {
+            // A file without a block: its top on an empty paragraph.
+            StartParagraph(Para());
+            EndParagraph();
+        }
+        // The Word notes of the file, then the notes no written reference placed, after its text
+        // each with its number (those only a Word note refers to went with it).
+        WriteQueuedNotes();
+        ctx = Context();
+        ctx.note = true;
+        for (size_t number = 1; number <= noteCount && !Stopped(); number++) {
+            if (written[number - 1] == 0) WriteNoteParagraphs(number);
+        }
+    }
+
+    // Whether a top-level block writes anything: a table of contents once in the flow, an anchor
+    // with its target.
+    bool Writes(const Block& block) const {
+        if (block.type == BlockType::Contents) {
+            return !contentsWritten && !b.contentsPage && b.contents != nullptr && !b.contents->empty();
+        }
+        if (block.type == BlockType::Anchor) return anchorTargets.count(&block) != 0;
+        return true;
+    }
+
+    void WriteBlocks(const std::vector<Block>& blocks) {
+        for (size_t at = 0; at < blocks.size() && !Stopped();) at = WriteBlockAt(blocks, at);
+    }
+
+    // The block at `at`, or the list its item begins; the index after what it wrote.
+    size_t WriteBlockAt(const std::vector<Block>& blocks, size_t at) {
+        const Block& block = blocks[at];
+        switch (block.type) {
+        case BlockType::Bullet:
+        case BlockType::Numbered: return WriteList(blocks, at);
+        case BlockType::Heading: WriteHeading(block); break;
+        case BlockType::Paragraph: WriteParagraph(block.text, block.align); break;
+        case BlockType::Quote: WriteQuote(block); break;
+        case BlockType::Code: WriteCode(block); break;
+        case BlockType::MathBlock: WriteMathBlock(block); break;
+        case BlockType::Table: WriteTable(block); break;
+        case BlockType::Rule: WriteRule(); break;
+        case BlockType::PageBreak: break;
+        case BlockType::Image: WriteImage(block); break;
+        case BlockType::Contents: WriteContents(); break;
+        case BlockType::Anchor: {
+            const auto found = anchorTargets.find(&block);
+            if (found != anchorTargets.end()) pending.push_back(found->second);
+            break;
+        }
+        }
+        return at + 1;
+    }
+
+    // ---- paragraphs -----------------------------------------------------------------------------
+    // The paragraph style of text in the current container.
+    const char* TextStyle() const {
+        return ctx.note ? NoteTextStyle(b.footnotes) : ctx.quotes > 0 ? "Quote" : ctx.box ? "QuoteText" : "BodyText";
+    }
+
+    // Moves a paragraph into its container: its list item's text edge, the quotes' indent, their
+    // bar and fill (not for a code box, which keeps its own). The Quote style has one plain quote's.
+    void Contain(Para& p, bool barAllowed) {
+        int indent = ctx.quoteIndent + (ctx.listLevel >= 0 ? ListTextIndent(ctx.listLevel) : 0);
+        if (p.numId != 0 || p.hanging != 0) indent = ctx.quoteIndent + ListTextIndent(p.level);
+        const bool quoteStyle = p.style != nullptr && std::strcmp(p.style, "Quote") == 0;
+        if (quoteStyle && ctx.quotes == 1 && ctx.bar == colors.quoteBar && ctx.listLevel < 0 && p.numId == 0 &&
+            p.hanging == 0) {
+            return;   // the style's own
+        }
+        if (indent != 0 || quoteStyle) p.indent = indent;
+        if (ctx.quotes > 0 && barAllowed && !p.box) {
+            p.bar = true;
+            p.barColor = ctx.bar;
+            if (!p.fill) {
+                p.fill = true;
+                p.fillColor = colors.quoteFill;
+            }
+        }
+    }
+
+    // A bookmark's start, its id the next one; BookmarkEnd(id) ends it. Bookmarks nest: a heading's
+    // holds the bookmark of a note reference in its text.
+    uint32_t BookmarkStart(uint32_t target) {
+        placed[target] = true;
+        const uint32_t id = bookmarks++;
+        Lit(*out, "<w:bookmarkStart w:id=\"");
+        AppendUnsigned(*out, id);
+        Lit(*out, "\" w:name=\"");
+        *out += targets[target];
+        Lit(*out, "\"/>");
+        return id;
+    }
+    void BookmarkEnd(uint32_t id) {
+        Lit(*out, "<w:bookmarkEnd w:id=\"");
+        AppendUnsigned(*out, id);
+        Lit(*out, "\"/>");
+    }
+
+    bool AfterTable() const {
+        return out->size() >= 8 && out->compare(out->size() - 8, 8, "</w:tbl>") == 0;
+    }
+
+    void StartParagraph(const Para& p) {
+        // The PDF's 9 points below a table.
+        const int spaceBefore = p.spaceBefore < 0 && AfterTable() ? 180 : p.spaceBefore;
+        Lit(*out, "<w:p>");
+        const bool pageBreak = pendingBreak && !ctx.note;
+        if (p.style != nullptr || p.keepNext || pageBreak || p.numId != 0 || p.bar || p.box || p.fill || p.indent >= 0 ||
+            spaceBefore >= 0 || p.spaceAfter >= 0 || p.align != 0) {
+            Lit(*out, "<w:pPr>");
+            if (p.style != nullptr) {
+                Lit(*out, "<w:pStyle w:val=\"");
+                *out += p.style;
+                Lit(*out, "\"/>");
+            }
+            if (p.keepNext) Lit(*out, "<w:keepNext/>");
+            if (pageBreak) Lit(*out, "<w:pageBreakBefore/>");
+            if (p.numId != 0) {
+                Lit(*out, "<w:numPr><w:ilvl w:val=\"");
+                AppendUnsigned(*out, static_cast<uint64_t>(p.level));
+                Lit(*out, "\"/><w:numId w:val=\"");
+                AppendUnsigned(*out, p.numId);
+                Lit(*out, "\"/></w:numPr>");
+            }
+            if (p.bar) {
+                Lit(*out, "<w:pBdr><w:left w:val=\"single\" w:sz=\"18\" w:space=\"8\" w:color=\"");
+                AppendHexColor(*out, p.barColor);
+                Lit(*out, "\"/></w:pBdr>");
+            }
+            if (p.fill) {
+                Lit(*out, "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"");
+                AppendHexColor(*out, p.fillColor);
+                Lit(*out, "\"/>");
+            }
+            if (spaceBefore >= 0 || p.spaceAfter >= 0) {
+                Lit(*out, "<w:spacing");
+                if (spaceBefore >= 0) {
+                    Lit(*out, " w:before=\"");
+                    AppendInt(*out, spaceBefore);
+                    *out += '"';
+                }
+                if (p.spaceAfter >= 0) {
+                    Lit(*out, " w:after=\"");
+                    AppendInt(*out, p.spaceAfter);
+                    *out += '"';
+                }
+                Lit(*out, "/>");
+            }
+            if (p.indent >= 0) {
+                Lit(*out, "<w:ind w:left=\"");
+                AppendInt(*out, p.indent);
+                *out += '"';
+                if (p.hanging > 0) {
+                    Lit(*out, " w:hanging=\"");
+                    AppendInt(*out, p.hanging);
+                    *out += '"';
+                }
+                Lit(*out, "/>");
+            }
+            if (p.align != 0) {
+                *out += p.align == 2 ? "<w:jc w:val=\"center\"/>" : p.align == 3 ? "<w:jc w:val=\"right\"/>"
+                                                                   : "<w:jc w:val=\"left\"/>";
+            }
+            Lit(*out, "</w:pPr>");
+        }
+        if (pageBreak) pendingBreak = false;
+        // Bookmarks of the place: HTML ids and a file's top before it.
+        for (const uint32_t target : pending) {
+            BookmarkEnd(BookmarkStart(target));
+        }
+        pending.clear();
+        anyContent = true;
+    }
+
+    void EndParagraph() {
+        Lit(*out, "</w:p>");
+    }
+
+    void WriteParagraph(std::string_view text, uint8_t align) {
+        Para p;
+        p.style = TextStyle();
+        p.align = align;
+        Contain(p, true);
+        StartParagraph(p);
+        WriteInlineText(text, RunProps());
+        EndParagraph();
+    }
+
+    void WriteHeading(const Block& block) {
+        const int level = std::clamp(block.level, 1, 6);
+        static constexpr const char kStyles[][9] = { "Heading1", "Heading2", "Heading3", "Heading4", "Heading5", "Heading6" };
+        Para p;
+        p.style = kStyles[level - 1];
+        p.align = block.align;
+        Contain(p, true);
+        StartParagraph(p);
+        const uint32_t target = HeadingTarget(block.text.data());
+        const uint32_t id = target != kNone ? BookmarkStart(target) : 0;
+        const auto number = b.numbers.find(block.text.data());
+        if (number != b.numbers.end()) {
+            WriteTextRun(number->second, RunProps());
+            WriteTextRun(" ", RunProps());
+        }
+        if (block.hasMath) WriteMathText(block.text, RunProps());
+        else WriteTextRun(block.text, RunProps());
+        if (target != kNone) BookmarkEnd(id);
+        EndParagraph();
+    }
+
+    // A quote of paragraphs as Quote paragraphs, each with the bar; one that holds other blocks
+    // (lists, code, tables, quotes) as a box around them, so that the bar stays where it is beside
+    // their indents. A GitHub alert or Obsidian callout the same, under its title, in its colour.
+    void WriteQuote(const Block& block) {
+        const unsigned alert = std::min<unsigned>(block.alert, 7);
+        const uint32_t bar = alert == 0 ? colors.quoteBar : colors.alerts[alert];
+        for (const Block& child : block.children) {
+            if (child.type != BlockType::Paragraph) {
+                WriteQuoteBox(block, alert, bar);
+                return;
+            }
+        }
+        const Context saved = ctx;
+        ctx.quotes++;
+        ctx.quoteIndent += kQuoteIndent;
+        ctx.bar = bar;
+        WriteQuoteContent(block, alert);
+        ctx = saved;
+    }
+
+    void WriteQuoteContent(const Block& block, unsigned alert) {
+        if (alert != 0) {
+            // The title in the alert's colour, bold, kept with what follows.
+            Para title;
+            title.style = TextStyle();
+            title.keepNext = true;
+            Contain(title, true);
+            StartParagraph(title);
+            RunProps props;
+            props.bold = true;
+            props.color = colors.alertTitles[alert];
+            if (block.text.empty()) WriteTextRun(kAlertTitles[alert], props);
+            else WriteRuns(block.text, props);   // a callout's title: its emphasis, links and note references
+            EndParagraph();
+            if (block.text.empty() || CalloutHasBody(block)) WriteBlocks(block.children);
+        } else if (block.children.empty()) {
+            if (!block.text.empty()) WriteParagraph(block.text, 0);
+        } else {
+            WriteBlocks(block.children);
+        }
+    }
+
+    // A one-cell table on the quote's fill, its left border the bar: its blocks inside as they are
+    // anywhere, their paragraphs in the quote's text colour (QuoteText).
+    void WriteQuoteBox(const Block& block, unsigned alert, uint32_t bar) {
+        BreakBeforeTable();
+        const int indent = Indent();
+        const int width = AvailableWidth(indent);
+        Lit(*out, "<w:tbl><w:tblPr><w:tblW w:w=\"");
+        AppendInt(*out, width);
+        Lit(*out, "\" w:type=\"dxa\"/>");
+        if (indent != 0) {
+            Lit(*out, "<w:tblInd w:w=\"");
+            AppendInt(*out, indent);
+            Lit(*out, "\" w:type=\"dxa\"/>");
+        }
+        Lit(*out, "<w:tblBorders><w:top w:val=\"nil\"/><w:left w:val=\"single\" w:sz=\"18\" w:space=\"0\" w:color=\"");
+        AppendHexColor(*out, bar);
+        Lit(*out, "\"/><w:bottom w:val=\"nil\"/><w:right w:val=\"nil\"/><w:insideH w:val=\"nil\"/><w:insideV w:val=\"nil\"/>"
+                  "</w:tblBorders><w:tblLayout w:type=\"fixed\"/><w:tblCellMar><w:top w:w=\"80\" w:type=\"dxa\"/>"
+                  "<w:left w:w=\"200\" w:type=\"dxa\"/><w:bottom w:w=\"80\" w:type=\"dxa\"/><w:right w:w=\"160\" w:type=\"dxa\"/>"
+                  "</w:tblCellMar><w:tblLook w:val=\"0000\" w:firstRow=\"0\" w:lastRow=\"0\" w:firstColumn=\"0\" "
+                  "w:lastColumn=\"0\" w:noHBand=\"1\" w:noVBand=\"1\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"");
+        AppendInt(*out, width);
+        Lit(*out, "\"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w=\"");
+        AppendInt(*out, width);
+        Lit(*out, "\" w:type=\"dxa\"/><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"");
+        AppendHexColor(*out, colors.quoteFill);
+        Lit(*out, "\"/></w:tcPr>");
+        const Context saved = ctx;
+        ctx = Context();
+        ctx.note = saved.note;
+        ctx.box = true;
+        ctx.inset = saved.inset + indent + 400;   // the cell's margins and the bar
+        WriteQuoteContent(block, alert);
+        EndWithParagraph();
+        ctx = saved;
+        Lit(*out, "</w:tc></w:tr></w:tbl>");
+    }
+
+    // A table takes no page break of its own: a paragraph before it does. Two tables in a row would
+    // be one in Word and LibreOffice: a hairline paragraph keeps them apart.
+    void BreakBeforeTable() {
+        if (pendingBreak && !ctx.note) {
+            StartParagraph(Para());
+            EndParagraph();
+        } else if (AfterTable()) {
+            Lit(*out, "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"20\" w:lineRule=\"exact\"/><w:rPr>"
+                      "<w:sz w:val=\"2\"/></w:rPr></w:pPr></w:p>");
+        }
+    }
+
+    // A table cell, a note and the body end with a paragraph, as Word requires.
+    void EndWithParagraph() {
+        const size_t size = out->size();
+        if ((size >= 6 && out->compare(size - 6, 6, "</w:p>") == 0) || (size >= 6 && out->compare(size - 6, 6, "<w:p/>") == 0))
+            return;
+        Lit(*out, "<w:p/>");
+    }
+
+    void WriteRule() {
+        Para p;
+        p.style = "HorizontalRule";
+        Contain(p, false);
+        StartParagraph(p);
+        EndParagraph();
+    }
+
+    // ---- lists ----------------------------------------------------------------------------------
+    // A numbering instance of numbering.xml (w:numId, from 1).
+    uint32_t NewList(bool ordered, int level, int start) {
+        b.lists.push_back({ ordered, level, start });
+        return static_cast<uint32_t>(b.lists.size());
+    }
+
+    // Consecutive items of one kind as one list, its items numbered paragraphs at the list's level;
+    // an item's other blocks follow it at its text's edge, nested lists a level down. A numbered
+    // item whose number does not follow the one before starts an instance at its number. Task
+    // items are ☐ and ☑ in the text, without a list marker.
+    size_t WriteList(const std::vector<Block>& blocks, size_t begin) {
+        const Block& first = blocks[begin];
+        const bool task = first.task != 0;
+        const bool ordered = first.type == BlockType::Numbered && !task;
+        size_t end = begin + 1;
+        while (end < blocks.size() && blocks[end].type == first.type && (blocks[end].task != 0) == task) end++;
+        const int level = std::min(ctx.listLevel + 1, 8);
+        uint32_t numId = task ? 0 : NewList(ordered, level, ordered ? first.number : 1);
+        long long expected = first.number;
+        for (size_t at = begin; at < end && !Stopped(); at++) {
+            const Block& item = blocks[at];
+            if (ordered && item.number != expected) numId = NewList(true, level, item.number);
+            expected = static_cast<long long>(item.number) + 1;
+            Para p;
+            p.style = ctx.note ? NoteTextStyle(b.footnotes) : "ListParagraph";
+            p.numId = numId;
+            p.level = level;
+            p.hanging = kListStep;
+            Contain(p, true);
+            if (numId != 0 && ctx.quoteIndent == 0) p.indent = -1;   // the numbering level's own
+            StartParagraph(p);
+            if (task) WriteTextRun(item.task == 2 ? "\xE2\x98\x91 " : "\xE2\x98\x90 ", RunProps());
+            WriteInlineText(item.text, RunProps());
+            EndParagraph();
+            if (!item.children.empty()) {
+                const int saved = ctx.listLevel;
+                ctx.listLevel = level;
+                WriteBlocks(item.children);
+                ctx.listLevel = saved;
+            }
+        }
+        return end;
+    }
+
+    // ---- code -----------------------------------------------------------------------------------
+    // A paragraph a line in the code style, so that a diff's added and removed lines take their
+    // tint; highlighted code as a run a stretch of one colour, in the token styles.
+    void WriteCode(const Block& block) {
+        std::string_view text(block.text);
+        if (text.size() >= 3 && std::memcmp(text.data(), "\xEF\xBB\xBF", 3) == 0) text.remove_prefix(3);
+        // A CR before a LF goes: a copy, a line at a time, only of code that has one.
+        size_t crlf = text.find("\r\n");
+        if (crlf != std::string_view::npos) {
+            codeText.clear();
+            size_t from = 0;
+            do {
+                codeText.append(text.data() + from, crlf - from);
+                from = crlf + 1;
+                crlf = text.find("\r\n", from);
+            } while (crlf != std::string_view::npos);
+            codeText.append(text.data() + from, text.size() - from);
+            text = codeText;
+        }
+        if (!text.empty() && text.back() == '\n') text.remove_suffix(1);
+        const uint8_t language = block.codeLanguage;
+        const bool highlight = language != 0 && language != kMermaidCode && options.highlightCode && !text.empty();
+        if (highlight) {
+            codeClasses.resize(text.size());
+            ClassifyCode(language, text, codeClasses.data());
+        }
+        WriteCodeLines(text, highlight, "SourceCode");
+    }
+
+    void WriteCodeLines(std::string_view text, bool highlight, const char* style) {
+        size_t line = 0;
+        for (;;) {
+            if (Stopped()) return;
+            size_t lineEnd = text.find('\n', line);
+            const bool last = lineEnd == std::string_view::npos;
+            if (last) lineEnd = text.size();
+            Para p;
+            p.style = style;
+            p.box = true;
+            if (last) p.spaceAfter = 160;
+            if (highlight && lineEnd > line) {
+                const uint8_t first = codeClasses[line];
+                if (first == kCodeInserted || first == kCodeDeleted) {
+                    p.fill = true;
+                    p.fillColor = first == kCodeInserted ? colors.inserted : colors.deleted;
+                }
+            }
+            Contain(p, false);
+            StartParagraph(p);
+            if (!highlight) {
+                WriteTextRun(text.substr(line, lineEnd - line), RunProps());
+            } else {
+                for (size_t at = line; at < lineEnd;) {
+                    const uint8_t color = kCodeColorOfClass[codeClasses[at] & 15];
+                    size_t end = at + 1;
+                    while (end < lineEnd && ((static_cast<unsigned char>(text[end]) & 0xC0) == 0x80 ||
+                                             kCodeColorOfClass[codeClasses[end] & 15] == color)) {
+                        end++;
+                    }
+                    static constexpr const char kTokens[][11] = { "", "CodeToken1", "CodeToken2", "CodeToken3", "CodeToken4",
+                                                                  "CodeToken5", "CodeToken6", "CodeToken7", "CodeToken8",
+                                                                  "CodeToken9" };
+                    RunProps props;
+                    if (color != 0) props.style = kTokens[color];
+                    WriteTextRun(text.substr(at, end - at), props);
+                    at = end;
+                }
+            }
+            EndParagraph();
+            if (last) return;
+            line = lineEnd + 1;
+        }
+    }
+
+    // ---- formulas -------------------------------------------------------------------------------
+    // A formula's TeX, its delimiters kept, as inline code.
+    void WriteFormulaSource(std::string_view tex, bool display) {
+        RunProps props;
+        props.style = "VerbatimChar";
+        WriteTextRun(display ? "$$" : "$", props);
+        WriteTextRun(tex, props);
+        WriteTextRun(display ? "$$" : "$", props);
+    }
+
+    // A display formula's TeX, a paragraph a line in the formula style.
+    void WriteMathBlock(const Block& block) {
+        std::string_view tex = block.text;
+        while (!tex.empty() && tex.back() == '\n') tex.remove_suffix(1);
+        WriteCodeLines(tex, false, "MathSource");
+    }
+
+    // Heading and cell text with formulas (Block::hasMath): plain text, formulas and note marks.
+    void WriteMathText(std::string_view text, const RunProps& base) {
+        ForEachMathTextSegment(text, [&](std::string_view segment, bool isMath) {
+            if (!isMath) {
+                WriteTextRun(segment, base);
+            } else if (segment[0] == kNoteMark) {
+                WriteNoteReference(NoteMarkNumber(segment));
+            } else {
+                WriteFormulaSource(segment, false);
+            }
+        });
+    }
+
+    // ---- tables ---------------------------------------------------------------------------------
+    // Columns of equal width across the text, as the PDF draws them; the header row repeats on each
+    // page; cell alignment by column.
+    void WriteTable(const Block& block) {
+        if (block.rows.empty()) return;
+        size_t columns = 0;
+        for (const auto& row : block.rows) columns = std::max(columns, row.size());
+        if (columns == 0) return;
+        BreakBeforeTable();
+        const int indent = Indent();
+        const int width = std::max(static_cast<int>(columns), AvailableWidth(indent));
+        const int column = width / static_cast<int>(columns);
+        Lit(*out, "<w:tbl><w:tblPr><w:tblStyle w:val=\"Table\"/><w:tblW w:w=\"");
+        AppendInt(*out, column * static_cast<int>(columns));
+        Lit(*out, "\" w:type=\"dxa\"/>");
+        if (indent != 0) {
+            Lit(*out, "<w:tblInd w:w=\"");
+            AppendInt(*out, indent);
+            Lit(*out, "\" w:type=\"dxa\"/>");
+        }
+        Lit(*out, "<w:tblBorders>");
+        for (const char* side : { "top", "left", "bottom", "right", "insideH", "insideV" }) {
+            Lit(*out, "<w:");
+            *out += side;
+            Lit(*out, " w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"");
+            AppendHexColor(*out, colors.border);
+            Lit(*out, "\"/>");
+        }
+        Lit(*out, "</w:tblBorders><w:tblLayout w:type=\"fixed\"/><w:tblCellMar><w:top w:w=\"60\" w:type=\"dxa\"/>"
+                  "<w:left w:w=\"100\" w:type=\"dxa\"/><w:bottom w:w=\"60\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/>"
+                  "</w:tblCellMar><w:tblLook w:val=\"0020\" w:firstRow=\"1\" w:lastRow=\"0\" w:firstColumn=\"0\" "
+                  "w:lastColumn=\"0\" w:noHBand=\"1\" w:noVBand=\"1\"/></w:tblPr><w:tblGrid>");
+        for (size_t k = 0; k < columns; k++) {
+            Lit(*out, "<w:gridCol w:w=\"");
+            AppendInt(*out, column);
+            Lit(*out, "\"/>");
+        }
+        Lit(*out, "</w:tblGrid>");
+        const Context saved = ctx;
+        ctx.quotes = 0;   // cells are no quote's paragraphs
+        ctx.quoteIndent = 0;
+        ctx.listLevel = -1;
+        for (size_t row = 0; row < block.rows.size() && !Stopped(); row++) {
+            const bool header = row == 0;
+            *out += header ? "<w:tr><w:trPr><w:tblHeader/></w:trPr>" : "<w:tr>";
+            const std::vector<std::string>& cells = block.rows[row];
+            for (size_t c = 0; c < columns; c++) {
+                Lit(*out, "<w:tc><w:tcPr><w:tcW w:w=\"");
+                AppendInt(*out, column);
+                Lit(*out, "\" w:type=\"dxa\"/>");
+                if (header) {
+                    Lit(*out, "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"");
+                    AppendHexColor(*out, colors.tableFill);
+                    Lit(*out, "\"/>");
+                }
+                Lit(*out, "</w:tcPr>");
+                const int align = c < block.aligns.size() ? block.aligns[c] : -1;
+                Para p;
+                p.style = header ? "TableHeading" : "TableText";
+                p.align = align == 0 ? 2 : align == 1 ? 3 : 0;
+                StartParagraph(p);
+                if (c < cells.size()) {
+                    if (block.hasMath) WriteMathText(cells[c], RunProps());
+                    else WriteInlineText(cells[c], RunProps());
+                }
+                EndParagraph();
+                Lit(*out, "</w:tc>");
+            }
+            Lit(*out, "</w:tr>");
+        }
+        Lit(*out, "</w:tbl>");
+        ctx = saved;
+    }
+
+    // ---- table of contents ----------------------------------------------------------------------
+    void WriteContents() {
+        if (contentsWritten || b.contentsPage || b.contents == nullptr || b.contents->empty()) return;
+        contentsWritten = true;
+        WriteContentsField();
+    }
+
+    // Word's table of contents: a TOC field whose result already lists the entries, each a link to
+    // its heading's bookmark, marked dirty so that Word offers to update it and adds the page
+    // numbers; readers that do not update fields show the entries as they are. Its levels are the
+    // headings' from the table's top (b.contentsTop), styled "toc N".
+    void WriteContentsField() {
+        const std::vector<ContentsEntry>& entries = *b.contents;
+        // The table's top: the level of the headings it lists first.
+        for (const ContentsEntry& entry : entries) {
+            const auto found = headingLevels.find(entry.heading);
+            if (found == headingLevels.end()) continue;
+            b.contentsTop = std::max(1, found->second - entry.level + 1);
+            break;
+        }
+        b.tableOfContents = true;
+        const int top = b.contentsTop;
+        const int depth = std::clamp(options.tocDepth, 1, 6);
+        Lit(*out, "<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val=\"Table of Contents\"/><w:docPartUnique/>"
+                  "</w:docPartObj></w:sdtPr><w:sdtContent>");
+        Para heading;
+        heading.style = "TOCHeading";
+        StartParagraph(heading);
+        WriteTextRun("Contents", RunProps());
+        EndParagraph();
+        int previous = 0;
+        for (size_t index = 0; index < entries.size(); index++) {
+            const ContentsEntry& entry = entries[index];
+            const int level = std::max(1, std::min(entry.level, previous + 1));
+            previous = level;
+            static constexpr const char kStyles[][5] = { "TOC1", "TOC2", "TOC3", "TOC4", "TOC5", "TOC6", "TOC7", "TOC8", "TOC9" };
+            Para p;
+            p.style = kStyles[std::min(top + level - 1, 9) - 1];
+            StartParagraph(p);
+            if (index == 0) {
+                Lit(*out, "<w:r><w:fldChar w:fldCharType=\"begin\" w:dirty=\"true\"/></w:r><w:r><w:instrText "
+                          "xml:space=\"preserve\"> TOC \\o \"");
+                AppendInt(*out, top);
+                *out += '-';
+                AppendInt(*out, std::min(top + depth - 1, 9));
+                Lit(*out, "\" \\h \\z \\u </w:instrText></w:r><w:r><w:fldChar w:fldCharType=\"separate\"/></w:r>");
+            }
+            const uint32_t target = HeadingTarget(entry.heading);
+            if (target != kNone) {
+                Lit(*out, "<w:hyperlink w:anchor=\"");
+                *out += targets[target];
+                Lit(*out, "\" w:history=\"1\">");
+            }
+            WriteTextRun(entry.text.empty() ? std::string_view("Untitled") : std::string_view(entry.text), RunProps());
+            if (target != kNone) Lit(*out, "</w:hyperlink>");
+            if (index + 1 == entries.size()) Lit(*out, "<w:r><w:fldChar w:fldCharType=\"end\"/></w:r>");
+            EndParagraph();
+        }
+        Lit(*out, "</w:sdtContent></w:sdt>");
+    }
+
+    // ---- pictures -------------------------------------------------------------------------------
+    // The media file of `source`'s image (its index), added the first time; kNone when it cannot be
+    // shown. A file is read once a build however its path is spelled, as in the EPUB.
+    uint32_t ShowImage(const ImageSource& source) {
+        if (Stopped()) return kNone;
+        const uint32_t base = EmbedImageBase(source);
+        std::string sourceKey = std::to_string(base);
+        sourceKey += '\0';
+        if (!IsHttpUrl(source.src)) sourceKey += RayoMd::File::ParentOf(b.files[file].path);
+        sourceKey += '\0';
+        sourceKey += source.src;
+        const auto known = sourceIndices.find(sourceKey);
+        if (known != sourceIndices.end()) return known->second;
+        uint32_t index = kNone;
+        ResolvedImage resolved;
+        if (ResolveImageSource(policy, options, source.src, base, resolved)) {
+            const auto added = imageIndices.find(resolved.key);
+            if (added != imageIndices.end()) {
+                index = added->second;
+            } else {
+                std::vector<uint8_t> bytes;
+                const bool read = ReadResolvedImage(resolved, options, urlBudget, source.src, bytes);
+                if (Stopped()) return kNone;   // a cancelled read is no failure to keep
+                if (read) index = AddPicture(std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+                imageIndices.emplace(resolved.key, index);
+            }
+        }
+        sourceIndices.emplace(std::move(sourceKey), index);
+        return index;
+    }
+
+    // A PNG, JPEG or GIF of a size its header tells, within the build's 256 MiB of images and the
+    // package's media files; its media index, or kNone.
+    uint32_t AddPicture(std::string&& bytes) {
+        const char* extension = "";
+        bool stored = true;
+        const char* type = ImageType(bytes, extension, stored);
+        uint32_t width = 0, height = 0;
+        if (type == nullptr || std::strcmp(extension, "webp") == 0 || std::strcmp(extension, "svg") == 0 ||
+            !ImagePixelSize(bytes, width, height) || imageBytes + bytes.size() > kMaxAllImageBytes ||
+            b.media.size() >= kMaxMediaFiles) {
+            return kNone;
+        }
+        imageBytes += bytes.size();
+        MediaFile media;
+        media.name = "media/image" + std::to_string(b.media.size() + 1) + '.' + extension;
+        media.extension = extension;
+        media.type = type;
+        media.width = width;
+        media.height = height;
+        b.writtenBytes += bytes.size();
+        media.data = std::move(bytes);
+        b.media.push_back(std::move(media));
+        return static_cast<uint32_t>(b.media.size() - 1);
+    }
+
+    // An image block: its pictures side by side, one of a row that cannot be shown as its alt text
+    // among them; with none to show, the PDF's fallback paragraph. Each counts in failedImages.
+    void WriteImage(const Block& block) {
+        const ImageSource& image = *block.image;
+        struct Shown {
+            const ImageSource* source;
+            const std::string* alt;
+            uint32_t media;
+        };
+        std::vector<Shown> items;
+        items.push_back({ &image, &block.text, ShowImage(image) });
+        for (const ImageSource& item : image.row) {
+            if (Stopped()) return;
+            items.push_back({ &item, &item.alt, ShowImage(item) });
+        }
+        size_t shown = 0;
+        for (const Shown& item : items) {
+            if (item.media == kNone) b.failedImages++;
+            else shown++;
+        }
+        if (shown == 0) {
+            WriteImageFallback(block);
+            return;
+        }
+        Para p;
+        p.style = "Figure";
+        p.align = block.align == 1 ? 1 : block.align == 3 ? 3 : 0;
+        Contain(p, false);
+        StartParagraph(p);
+        const double maxW = std::max(36.0, std::min(layout.fitWidth, (layout.textWidth - ctx.inset - Indent()) / 20.0));
+        bool firstItem = true;
+        for (const Shown& item : items) {
+            if (!firstItem) WriteTextRun(" ", RunProps());
+            firstItem = false;
+            const bool linked = !item.source->link.empty() && OpenLink(item.source->link);
+            if (item.media == kNone) WriteTextRun(ImageFallbackText(*item.source, *item.alt), RunProps());
+            else WriteDrawing(item.media, *item.source, *item.alt, maxW);
+            if (linked) Lit(*out, "</w:hyperlink>");
+        }
+        EndParagraph();
+    }
+
+    // An inline picture at the PDF's size: 96 pixels to the inch, an <img>'s width and height
+    // (ApplySizeHints), then fitted to the text width and the page's height.
+    void WriteDrawing(uint32_t media, const ImageSource& source, const std::string& alt, double maxW) {
+        const MediaFile& picture = b.media[media];
+        double w = picture.width * 0.75;
+        double h = picture.height * 0.75;
+        const double wantW = source.widthPercent ? source.widthHint * maxW : source.widthHint;
+        const double wantH = source.heightHint;
+        if (wantW > 0.0 && wantH > 0.0) {
+            w = wantW;
+            h = wantH;
+        } else if (wantW > 0.0) {
+            h *= wantW / w;
+            w = wantW;
+        } else if (wantH > 0.0) {
+            w *= wantH / h;
+            h = wantH;
+        }
+        const double scale = std::min(1.0, std::min(maxW / w, layout.fitHeight / h));
+        const long long cx = std::max(1LL, RayoMd::ExactMath::LlRound(w * scale * kEmuPerPoint));
+        const long long cy = std::max(1LL, RayoMd::ExactMath::LlRound(h * scale * kEmuPerPoint));
+        const uint32_t relationship = MediaRelationship(media);
+        const uint32_t id = ++drawings;
+        Lit(*out, "<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"");
+        AppendInt(*out, cx);
+        Lit(*out, "\" cy=\"");
+        AppendInt(*out, cy);
+        Lit(*out, "\"/><wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/><wp:docPr id=\"");
+        AppendUnsigned(*out, id);
+        Lit(*out, "\" name=\"Picture ");
+        AppendUnsigned(*out, id);
+        Lit(*out, "\" descr=\"");
+        AppendXmlText(*out, alt, true);
+        Lit(*out, "\"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect=\"1\"/></wp:cNvGraphicFramePr>"
+                  "<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic>"
+                  "<pic:nvPicPr><pic:cNvPr id=\"0\" name=\"");
+        *out += picture.name.c_str() + 6;   // "imageN.ext", without "media/"
+        Lit(*out, "\" descr=\"");
+        AppendXmlText(*out, alt, true);
+        Lit(*out, "\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"rId");
+        AppendUnsigned(*out, relationship);
+        Lit(*out, "\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/>"
+                  "<a:ext cx=\"");
+        AppendInt(*out, cx);
+        Lit(*out, "\" cy=\"");
+        AppendInt(*out, cy);
+        Lit(*out, "\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData>"
+                  "</a:graphic></wp:inline></w:drawing></w:r>");
+    }
+
+    // What the PDF shows for an image it cannot: its alt text, else its source, as a paragraph;
+    // a row's items joined by " · ", linked ones as links.
+    void WriteImageFallback(const Block& block) {
+        const ImageSource& image = *block.image;
+        Para p;
+        p.style = TextStyle();
+        p.align = block.align;
+        Contain(p, true);
+        StartParagraph(p);
+        if (image.row.empty() && image.link.empty()) {
+            std::string fallback = block.text.empty() ? image.src : block.text;
+            if (fallback.empty()) fallback = "image";
+            WriteInlineText(fallback, RunProps());
+        } else {
+            const auto item = [&](const ImageSource& source, const std::string& alt, bool first) {
+                if (!first) WriteTextRun(" \xC2\xB7 ", RunProps());
+                const bool linked = !source.link.empty() && OpenLink(source.link);
+                RunProps props;
+                if (linked) props.style = "Hyperlink";
+                WriteTextRun(ImageFallbackText(source, alt), props);
+                if (linked) Lit(*out, "</w:hyperlink>");
+            };
+            item(image, block.text, true);
+            for (const ImageSource& source : image.row) item(source, source.alt, false);
+        }
+        EndParagraph();
+    }
+
+    // ---- relationships --------------------------------------------------------------------------
+    uint32_t MediaRelationship(uint32_t media) {
+        const auto found = rels->media.find(media);
+        if (found != rels->media.end()) return found->second;
+        const uint32_t id = ++rels->count;
+        rels->media.emplace(media, id);
+        Lit(rels->xml, "<Relationship Id=\"rId");
+        AppendUnsigned(rels->xml, id);
+        Lit(rels->xml, "\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"");
+        rels->xml += b.media[media].name;
+        Lit(rels->xml, "\"/>");
+        return id;
+    }
+
+    uint32_t LinkRelationship(std::string_view url) {
+        const std::string key(url);
+        const auto found = rels->links.find(key);
+        if (found != rels->links.end()) return found->second;
+        const uint32_t id = ++rels->count;
+        rels->links.emplace(key, id);
+        Lit(rels->xml, "<Relationship Id=\"rId");
+        AppendUnsigned(rels->xml, id);
+        Lit(rels->xml, "\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"");
+        AppendExternalUrl(rels->xml, url);
+        Lit(rels->xml, "\" TargetMode=\"External\"/>");
+        return id;
+    }
+
+    // ---- inline text ----------------------------------------------------------------------------
+    // Paragraph text: inline Markdown, its line feeds line breaks, each line parsed on its own as
+    // the PDF's renderers parse it.
+    void WriteInlineText(std::string_view text, const RunProps& base) {
+        size_t start = 0;
+        for (;;) {
+            const size_t end = text.find('\n', start);
+            WriteRuns(text.substr(start, end == std::string_view::npos ? std::string_view::npos : end - start), base);
+            if (end == std::string_view::npos) return;
+            Lit(*out, "<w:r><w:br/></w:r>");
+            start = end + 1;
+        }
+    }
+
+    // As the EPUB's: a link's runs in one w:hyperlink, its target compared and asked for once a
+    // link; a note reference closes the link around it. Runs of one format that follow each other
+    // in the text are one w:r: the parser splits text at syntax that turned out to be literal, at a
+    // character reference or a link that is dropped.
+    void WriteRuns(std::string_view text, const RunProps& base) {
+        if (text.empty()) return;
+        ParseInlineRuns(text, runs);
+        std::string_view open;
+        size_t openBegin = 0, openEnd = 0;
+        bool asked = false, linked = false, refused = false;
+        for (size_t k = 0; k < runs.runs.size(); k++) {
+            if (Stopped()) break;
+            InlineRun run = runs.runs[k];
+            if (run.math == InlineMath::None && !run.lineBreak) {
+                while (k + 1 < runs.runs.size() && SameFormat(run, runs.runs[k + 1])) run.end = runs.runs[++k].end;
+            }
+            const std::string_view url = runs.Url(run);
+            const bool note = run.math == InlineMath::Note;
+            const bool same = asked && run.urlBegin == openBegin && run.urlEnd == openEnd;
+            if (linked && (note || (!same && url != open))) {
+                Lit(*out, "</w:hyperlink>");
+                linked = false;
+            }
+            if (!note && !url.empty() && !same) {
+                if (!linked && (!asked || url != open || !refused)) {
+                    linked = OpenLink(url);
+                    refused = !linked;
+                }
+                open = url;
+                openBegin = run.urlBegin;
+                openEnd = run.urlEnd;
+                asked = true;
+            } else if (!note && same && !linked && !refused) {
+                linked = OpenLink(url);   // the link a footnote reference closed
+            }
+            WriteRun(run, base, linked);
+        }
+        if (linked) Lit(*out, "</w:hyperlink>");
+    }
+
+    // `next` continues `run`'s text in its format and link.
+    static bool SameFormat(const InlineRun& run, const InlineRun& next) {
+        return next.begin == run.end && next.math == InlineMath::None && !next.lineBreak && next.bold == run.bold &&
+            next.italic == run.italic && next.strike == run.strike && next.code == run.code && next.decor == run.decor &&
+            ((next.urlBegin == run.urlBegin && next.urlEnd == run.urlEnd) ||
+             (next.urlBegin == next.urlEnd && run.urlBegin == run.urlEnd));
+    }
+
+    void WriteRun(const InlineRun& run, const RunProps& base, bool linked) {
+        const std::string_view text = runs.Text(run);
+        switch (run.math) {
+        case InlineMath::Note: {
+            if (const Footnotes* footnotes = b.files[file].notes) {
+                const auto found = footnotes->numbers.find(NormalizeReferenceLabel(text));
+                if (found != footnotes->numbers.end() && found->second > 0) {
+                    WriteNoteReference(static_cast<size_t>(found->second));
+                    return;
+                }
+            }
+            RunProps props = base;
+            if (linked) props.style = "Hyperlink";
+            WriteTextRun("[^", props);
+            WriteTextRun(text, props);
+            WriteTextRun("]", props);
+            return;
+        }
+        case InlineMath::Inline:
+        case InlineMath::Display:
+            WriteFormulaSource(text, run.math == InlineMath::Display);
+            return;
+        default:
+            break;
+        }
+        if (run.lineBreak) {
+            Lit(*out, "<w:r><w:br/></w:r>");
+            return;
+        }
+        if (text.empty()) return;
+        RunProps props = base;
+        props.bold = props.bold || run.bold;
+        props.italic = props.italic || run.italic;
+        props.strike = run.strike;
+        props.underline = (run.decor & kDecorUnderline) != 0;
+        props.mark = (run.decor & kDecorMark) != 0;
+        props.script = run.math == InlineMath::Sup ? 1 : run.math == InlineMath::Sub ? 2 : 0;
+        if (linked) {
+            props.style = "Hyperlink";
+            props.mono = run.code;
+            props.color = kNone;
+        } else if (run.code) {
+            props.style = "VerbatimChar";
+        }
+        WriteTextRun(text, props);
+    }
+
+    // One w:r of `text` in `props`: tabs as w:tab, the edges' spaces kept.
+    void WriteTextRun(std::string_view text, const RunProps& props) {
+        if (text.empty()) return;
+        Lit(*out, "<w:r>");
+        const bool any = props.style != nullptr || props.bold || props.italic || props.strike || props.underline ||
+            props.mark || props.mono || props.script != 0 || props.color != kNone;
+        if (any) {
+            Lit(*out, "<w:rPr>");
+            if (props.style != nullptr) {
+                Lit(*out, "<w:rStyle w:val=\"");
+                *out += props.style;
+                Lit(*out, "\"/>");
+            }
+            if (props.mono) Lit(*out, "<w:rFonts w:ascii=\"Courier New\" w:hAnsi=\"Courier New\" w:cs=\"Courier New\"/>");
+            if (props.bold) Lit(*out, "<w:b/><w:bCs/>");
+            if (props.italic) Lit(*out, "<w:i/><w:iCs/>");
+            if (props.strike) Lit(*out, "<w:strike/>");
+            if (props.color != kNone) {
+                Lit(*out, "<w:color w:val=\"");
+                AppendHexColor(*out, props.color);
+                Lit(*out, "\"/>");
+            }
+            if (props.underline) Lit(*out, "<w:u w:val=\"single\"/>");
+            if (props.mark || props.mono) {
+                Lit(*out, "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"");
+                AppendHexColor(*out, props.mark ? colors.mark : colors.codeFill);
+                Lit(*out, "\"/>");
+            }
+            if (props.script != 0) *out += props.script == 1 ? "<w:vertAlign w:val=\"superscript\"/>"
+                                                             : "<w:vertAlign w:val=\"subscript\"/>";
+            Lit(*out, "</w:rPr>");
+        }
+        // find_first_of would call memchr on the three separators for every byte of the text.
+        size_t from = 0;
+        while (from < text.size()) {
+            size_t stop = from;
+            while (stop < text.size() && text[stop] != '\t' && text[stop] != '\n' && text[stop] != '\r') stop++;
+            if (stop > from) {
+                const std::string_view piece = text.substr(from, stop - from);
+                const bool edges = piece.front() == ' ' || piece.back() == ' ';
+                *out += edges ? "<w:t xml:space=\"preserve\">" : "<w:t>";
+                AppendXmlText(*out, piece);
+                Lit(*out, "</w:t>");
+            }
+            if (stop < text.size() && text[stop] != '\r') *out += text[stop] == '\t' ? "<w:tab/>" : "<w:br/>";
+            from = stop + 1;
+        }
+        Lit(*out, "</w:r>");
+    }
+
+    // ---- notes ----------------------------------------------------------------------------------
+    // A reference to note `number` of the file. The first in the text is Word's note reference,
+    // which numbers the note itself; a later one, and one in a note, the note's number raised,
+    // linking to it. A note that no reference in the text holds is appended to the note that first
+    // refers to it, numbered after all those Word numbers.
+    void WriteNoteReference(size_t number) {
+        const SourceFile& f = b.files[file];
+        if (number == 0 || number > f.noteTargets.size()) return;
+        const size_t index = number - 1;
+        const char* style = NoteReferenceStyle(b.footnotes);
+        if (!ctx.note && labels[index] == 0 && index < f.notes->referenced) {
+            labels[index] = ++b.noteCount;
+            wordIds[index] = b.noteCount;
+            written[index] = 1;
+            queue.push_back(number);
+            const uint32_t id = BookmarkStart(f.referenceTargets[index]);
+            Lit(*out, "<w:r><w:rPr><w:rStyle w:val=\"");
+            *out += style;
+            *out += b.footnotes ? "\"/></w:rPr><w:footnoteReference w:id=\"" : "\"/></w:rPr><w:endnoteReference w:id=\"";
+            AppendUnsigned(*out, wordIds[index]);
+            Lit(*out, "\"/></w:r>");
+            BookmarkEnd(id);
+            return;
+        }
+        if (labels[index] == 0) {
+            labels[index] = referencedNotes + ++appendedLabels;
+            if (written[index] == 0) {
+                written[index] = 1;
+                appended.push_back(number);
+            }
+        }
+        Lit(*out, "<w:hyperlink w:anchor=\"");
+        *out += targets[f.noteTargets[index]];
+        Lit(*out, "\">");
+        RunProps props;
+        props.style = style;
+        WriteTextRun(std::to_string(labels[index]), props);
+        Lit(*out, "</w:hyperlink>");
+    }
+
+    // The Word notes of the file, in the order their references were written, each with the notes
+    // only it refers to after its own blocks.
+    void WriteQueuedNotes() {
+        if (queue.empty()) return;
+        out = &b.notes;
+        rels = &b.noteRelationships;
+        ctx = Context();
+        ctx.note = true;
+        const SourceFile& f = b.files[file];
+        const char* element = b.footnotes ? "footnote" : "endnote";
+        for (size_t at = 0; at < queue.size() && !Stopped(); at++) {
+            const size_t number = queue[at];
+            const Block& note = f.notes->notes[number - 1];
+            Lit(*out, "<w:");
+            *out += element;
+            Lit(*out, " w:id=\"");
+            AppendUnsigned(*out, wordIds[number - 1]);
+            Lit(*out, "\">");
+            Para p;
+            p.style = NoteTextStyle(b.footnotes);
+            StartParagraph(p);
+            const uint32_t id = BookmarkStart(f.noteTargets[number - 1]);
+            Lit(*out, "<w:r><w:rPr><w:rStyle w:val=\"");
+            *out += NoteReferenceStyle(b.footnotes);
+            *out += b.footnotes ? "\"/></w:rPr><w:footnoteRef/></w:r>" : "\"/></w:rPr><w:endnoteRef/></w:r>";
+            BookmarkEnd(id);
+            WriteTextRun(" ", RunProps());
+            WriteInlineText(NoteBody(note, number), RunProps());
+            EndParagraph();
+            WriteBlocks(note.children);
+            WriteAppended();
+            EndWithParagraph();
+            Lit(*out, "</w:");
+            *out += element;
+            *out += '>';
+        }
+        queue.clear();
+        out = &b.body;
+        rels = &b.bodyRelationships;
+    }
+
+    // Note `number` as paragraphs where it stands: its number, raised, its text and blocks; then
+    // the notes only it refers to.
+    void WriteNoteParagraphs(size_t number) {
+        const SourceFile& f = b.files[file];
+        const size_t index = number - 1;
+        written[index] = 1;
+        if (labels[index] == 0) labels[index] = referencedNotes + ++appendedLabels;
+        Para p;
+        p.style = NoteTextStyle(b.footnotes);
+        StartParagraph(p);
+        const uint32_t id = BookmarkStart(f.noteTargets[index]);
+        RunProps props;
+        props.style = NoteReferenceStyle(b.footnotes);
+        WriteTextRun(std::to_string(labels[index]), props);
+        BookmarkEnd(id);
+        WriteTextRun(" ", RunProps());
+        WriteInlineText(NoteBody(f.notes->notes[index], number), RunProps());
+        EndParagraph();
+        WriteBlocks(f.notes->notes[index].children);
+        WriteAppended();
+    }
+
+    void WriteAppended() {
+        while (!appended.empty() && !Stopped()) {
+            const size_t number = appended.front();
+            appended.erase(appended.begin());
+            WriteNoteParagraphs(number);
+        }
+    }
+
+    // ---- links ----------------------------------------------------------------------------------
+    // Writes "<w:hyperlink ...>" and returns true, or nothing when `url` leads nowhere the document
+    // has or Word opens.
+    bool OpenLink(std::string_view url) {
+        if (url.empty()) return false;
+        uint32_t target = kNone;
+        if (url[0] == '#') {
+            target = FragmentTargetOf(file, url.substr(1));
+        } else if (b.book != nullptr) {
+            const size_t hash = url.find('#');
+            const size_t other = BookFileOfLink(b.book->chapters, b.bookPaths, b.files[file].bookIndex, url.substr(0, hash));
+            if (other != std::string::npos && other < b.sourceOfBookFile.size() && b.sourceOfBookFile[other] != kNone) {
+                const size_t index = b.sourceOfBookFile[other];
+                target = hash == std::string_view::npos ? b.files[index].top : FragmentTargetOf(index, url.substr(hash + 1));
+                if (target == kNone) target = b.files[index].top;
+            }
+        }
+        if (target != kNone) {
+            Lit(*out, "<w:hyperlink w:anchor=\"");
+            *out += targets[target];
+            Lit(*out, "\">");
+            return true;
+        }
+        if (url[0] == '#' || url.size() > kMaxLinkBytes || !HasScheme(url) || !UsableAuthority(url)) return false;
+        Lit(*out, "<w:hyperlink r:id=\"rId");
+        AppendUnsigned(*out, LinkRelationship(url));
+        Lit(*out, "\" w:history=\"1\">");
+        return true;
+    }
+
+    // A fragment's bookmark in file `index`; a note's first reference not written (yet) goes to
+    // the note, which every build writes.
+    uint32_t FragmentTargetOf(size_t index, std::string_view fragment) {
+        const uint32_t target =
+            FragmentTarget(b.files[index], b.contents, fragment, [this](const char* text) { return HeadingTarget(text); }, kNone);
+        if (target == kNone || noteOfReference[target] == kNone || placed[target]) return target;
+        return noteOfReference[target];
+    }
+};
+
+Builder::Builder(const PdfOptions& options, const Colors& colors, const Layout& layout)
+    : impl(new Impl(*this, options, colors, layout)) {}
+
+Builder::~Builder() = default;
+
+size_t Builder::AddFile(SourceFile file) {
+    files.push_back(std::move(file));
+    impl->Index(files.size() - 1);
+    return files.size() - 1;
+}
+
+void Builder::Write(size_t file) {
+    if (cancelled || tooLarge) return;
+    impl->Write(file);
+}
+
+void Builder::WriteTitlePage(std::string_view title) {
+    impl->out = &body;
+    Para p;
+    p.style = "Title";
+    impl->StartParagraph(p);
+    impl->WriteTextRun(title, RunProps());
+    impl->EndParagraph();
+}
+
+void Builder::WriteContentsPage() {
+    if (contents == nullptr || contents->empty()) return;
+    impl->out = &body;
+    if (impl->anyContent) impl->pendingBreak = true;
+    impl->WriteContentsField();
+}
+
+} // namespace TinyPdf::Internal::Docx

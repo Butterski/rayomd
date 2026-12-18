@@ -68,10 +68,10 @@ void AppendJsonString(std::string& out, std::string_view text);
 // Appends `record` to `out` as a line of the report, its line break included.
 void AppendRecord(std::string& out, const Record& record);
 
-// Whether `output` is a complete PDF (with `epub`, EPUB) at least as new as `input`, the check
-// --skip-unchanged makes, as make does. A PDF that a stopped run left cut short does not end with
-// %%EOF, an EPUB not with the ZIP's end of central directory record.
-bool OutputUpToDate(const RayoMd::File::Path& input, const RayoMd::File::Path& output, bool epub = false);
+// Whether `output` is a complete PDF (with `zip`, an EPUB or DOCX) at least as new as `input`, the
+// check --skip-unchanged makes, as make does. A PDF that a stopped run left cut short does not end
+// with %%EOF, a package not with the ZIP's end of central directory record.
+bool OutputUpToDate(const RayoMd::File::Path& input, const RayoMd::File::Path& output, bool zip = false);
 
 struct File {
     RayoMd::File::Path input;
@@ -80,7 +80,7 @@ struct File {
 
 // The Markdown files of `inputDir` (.md and .markdown, in any letter case), with `recursive` also
 // those of its subfolders except hidden ones (".git"), sorted by path, each with its output (named
-// with `extension`, ".pdf" or ".epub") at the same relative place under `outputDir` (a.md and
+// with `extension`, ".pdf", ".epub" or ".docx") at the same relative place under `outputDir` (a.md and
 // a.markdown share one). False, with `error`, when the folder cannot be read.
 bool CollectMarkdown(const RayoMd::File::Path& inputDir, const RayoMd::File::Path& outputDir, bool recursive,
     const char* extension, std::vector<File>& files, std::string& error);

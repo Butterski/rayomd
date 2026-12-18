@@ -32,6 +32,15 @@ jobs:
         run: |
           curl -sSL -o /tmp/epubcheck.zip https://github.com/w3c/epubcheck/releases/download/v5.4.0/epubcheck-5.4.0.zip
           unzip -q /tmp/epubcheck.zip -d /tmp && echo "EPUBCHECK_JAR=/tmp/epubcheck-5.4.0/epubcheck.jar" >> "$GITHUB_ENV"
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Open XML SDK validator and LibreOffice
+        run: |
+          sudo apt-get install -y --no-install-recommends libreoffice-writer-nogui
+          dotnet build tests/docx_validator -c Release -o /tmp/docx-validator
+          echo "DOCX_VALIDATOR=dotnet /tmp/docx-validator/Validator.dll" >> "$GITHUB_ENV"
+          echo "SOFFICE=$(command -v soffice)" >> "$GITHUB_ENV"
       - name: Verify CLI
         run: python3 -B tests/verify_cli.py --binary build/linux/rayomd
       - name: Core tests
@@ -67,6 +76,11 @@ jobs:
           cmake -S . -B build/linux-epub -DCMAKE_BUILD_TYPE=Release -DRAYOMD_FORMATS=epub
           cmake --build build/linux-epub --config Release --target rayomd
           python3 -B tests/verify_cli.py --binary build/linux-epub/rayomd
+      - name: Build and verify the DOCX-only edition
+        run: |
+          cmake -S . -B build/linux-docx -DCMAKE_BUILD_TYPE=Release -DRAYOMD_FORMATS=docx
+          cmake --build build/linux-docx --config Release --target rayomd
+          python3 -B tests/verify_cli.py --binary build/linux-docx/rayomd
       - name: Build and verify fully static edition
         run: |
           cmake -S . -B build/linux-static -DCMAKE_BUILD_TYPE=Release -DRAYOMD_STATIC=ON

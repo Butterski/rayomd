@@ -1,0 +1,554 @@
+// SPDX-License-Identifier: Apache-2.0
+
+#include "export_shared.h"
+
+#include "helper_pool.h"
+#include "rayomd_pdf_source.h"
+#include "xml_check.h"
+#include "zip_writer.h"
+#include "../common/exact_math.h"
+#include "../common/thread_object.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+
+namespace TinyPdf::Internal {
+
+// ---- colours ----------------------------------------------------------------------------------
+uint32_t Grey(uint32_t rgb) {
+    const double r = ((rgb >> 16) & 255) / 255.0;
+    const double g = ((rgb >> 8) & 255) / 255.0;
+    const double b = (rgb & 255) / 255.0;
+    const long long luminance = RayoMd::ExactMath::LlRound((0.299 * r + 0.587 * g + 0.114 * b) * 1000.0);
+    if (luminance < 500) return 0;
+    const uint32_t level = static_cast<uint32_t>(RayoMd::ExactMath::LlRound(static_cast<double>(luminance) / 1000.0 * 255.0));
+    return std::min<uint32_t>(level, 255) * 0x010101u;
+}
+
+void AppendColor(std::string& out, uint32_t rgb) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    out += '#';
+    for (int shift = 20; shift >= 0; shift -= 4) out += kHex[(rgb >> shift) & 15];
+}
+
+void AppendHexColor(std::string& out, uint32_t rgb) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    for (int shift = 20; shift >= 0; shift -= 4) out += kHex[(rgb >> shift) & 15];
+}
+
+Colors MakeColors(const PdfOptions& options) {
+    const PdfTheme& theme = options.theme;
+    const auto pick = [](int32_t themed, uint32_t style) { return themed >= 0 ? static_cast<uint32_t>(themed) : style; };
+    Colors c{};
+    c.text = pick(theme.palette.fg, 0x141414);
+    c.heading = pick(theme.headingColor, 0x050505);
+    c.link = pick(theme.linkColor, 0x0D4DAD);
+    c.rule = pick(theme.accentColor, 0xADADAD);
+    c.quoteBar = pick(theme.accentColor, 0x739EB8);
+    c.codeText = pick(theme.palette.fg, 0x2E2E2B);
+    c.codeFill = pick(theme.palette.surface, 0xF0F0EB);
+    c.codeTile = pick(theme.palette.surface, 0xF2F2ED);
+    c.tableFill = pick(theme.palette.surface, 0xE8EDF2);
+    c.border = pick(theme.palette.border, 0xB8B8B8);
+    c.quoteFill = 0xF0F2F5;
+    c.quoteText = 0x2E383F;
+    c.mark = 0xFFF8C5;
+    c.mathTile = pick(theme.palette.surface, 0xF7F7F2);
+    c.plainCode = 0x1F1F1F;
+    c.inserted = 0xDAFBE1;
+    c.deleted = 0xFFEBE9;
+    const uint32_t alerts[8] = { 0x739EB8, 0x0A69D9, 0x1A8038, 0x824FDE, 0x996600, 0xD1242E, 0x00949E, 0x808080 };
+    // The titles: the bars' colours, darkened where they had less than WCAG's 4.5:1 on quoteFill.
+    const uint32_t titles[8] = { 0x739EB8, 0x0A69D9, 0x197D37, 0x824FDE, 0x946300, 0xD1242E, 0x007982, 0x6D6D6D };
+    const uint32_t tokens[10] = { 0x1F1F1F, 0x59636E, 0x0A3069, 0x0550AE, 0xCF222E, 0x6639BA, 0x953800, 0x116329,
+                                  0x82071E, 0x8250DF };
+    std::memcpy(c.alerts, alerts, sizeof(alerts));
+    std::memcpy(c.alertTitles, titles, sizeof(titles));
+    std::memcpy(c.tokens, tokens, sizeof(tokens));
+    if (options.blackText) {
+        for (uint32_t* color : { &c.text, &c.heading, &c.link, &c.rule, &c.quoteBar, &c.codeText, &c.codeFill, &c.codeTile,
+                                 &c.tableFill, &c.border, &c.quoteFill, &c.quoteText, &c.mark, &c.mathTile, &c.plainCode,
+                                 &c.inserted, &c.deleted }) {
+            *color = Grey(*color);
+        }
+        for (uint32_t& color : c.alerts) color = Grey(color);
+        for (uint32_t& color : c.alertTitles) color = Grey(color);
+        for (uint32_t& color : c.tokens) color = Grey(color);
+    }
+    return c;
+}
+
+namespace {
+
+bool IsHexDigit(char c) {
+    return (c >= '0' && c <= '9') || ((c | 0x20) >= 'a' && (c | 0x20) <= 'f');
+}
+
+uint32_t HexValue(const char* digits, size_t count) {
+    uint32_t value = 0;
+    for (size_t k = 0; k < count; k++) {
+        const char c = digits[k];
+        value = value * 16 + static_cast<uint32_t>(c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10);
+    }
+    return value;
+}
+
+} // namespace
+
+std::string GreySvgColors(const std::string& svg) {
+    std::string out;
+    out.reserve(svg.size());
+    bool inTag = false;
+    char quote = 0;
+    for (size_t at = 0; at < svg.size(); at++) {
+        const char c = svg[at];
+        if (quote != 0 && c == '#') {
+            size_t digits = 0;
+            while (at + 1 + digits < svg.size() && digits < 7 && IsHexDigit(svg[at + 1 + digits])) digits++;
+            if (digits == 6 || digits == 3) {
+                uint32_t rgb = HexValue(svg.data() + at + 1, digits);
+                if (digits == 3) {
+                    rgb = ((rgb >> 8) & 15) * 0x110000 + ((rgb >> 4) & 15) * 0x1100 + (rgb & 15) * 0x11;
+                }
+                AppendColor(out, Grey(rgb));
+                at += digits;
+                continue;
+            }
+        }
+        out += c;
+        if (!inTag) {
+            if (c == '<') inTag = true;
+        } else if (quote != 0) {
+            if (c == quote) quote = 0;
+        } else if (c == '"' || c == '\'') {
+            quote = c;
+        } else if (c == '>') {
+            inTag = false;
+        }
+    }
+    return out;
+}
+
+// ---- text -------------------------------------------------------------------------------------
+std::string HeadingText(const Block& block) {
+    if (!block.hasMath) return block.text;
+    std::string visible;
+    visible.reserve(block.text.size());
+    ForEachMathTextSegment(block.text, [&](std::string_view segment, bool isMath) {
+        if (!isMath || segment[0] != kNoteMark) visible.append(segment.data(), segment.size());
+    });
+    return visible;
+}
+
+bool HasText(std::string_view text) {
+    std::string written;
+    AppendXmlText(written, text);
+    return written.find_first_not_of(" \t\r\n") != std::string::npos;
+}
+
+bool FirstHeading(const std::vector<Block>& blocks, std::string& out) {
+    for (const Block& block : blocks) {
+        if (block.type == BlockType::Heading && !block.text.empty()) {
+            out = HeadingText(block);
+            if (!out.empty()) return true;
+        }
+        if (FirstHeading(block.children, out)) return true;
+    }
+    return false;
+}
+
+size_t NoteMarkNumber(std::string_view segment) {
+    if (segment.size() < 2 || segment.size() > 10 || segment[0] != kNoteMark) return 0;
+    size_t number = 0;
+    for (size_t at = 1; at < segment.size(); at++) {
+        if (segment[at] < '0' || segment[at] > '9') return 0;
+        number = number * 10 + static_cast<size_t>(segment[at] - '0');
+    }
+    return number;
+}
+
+// ---- links ------------------------------------------------------------------------------------
+bool HasScheme(std::string_view url) {
+    if (url.empty() || !((url[0] | 0x20) >= 'a' && (url[0] | 0x20) <= 'z')) return false;
+    for (size_t at = 1; at < url.size(); at++) {
+        const char c = url[at];
+        if (c == ':') return true;
+        const char lower = static_cast<char>(c | 0x20);
+        if (!((lower >= 'a' && lower <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '-' || c == '.')) return false;
+    }
+    return false;
+}
+
+namespace {
+
+// Where a URL's authority ("https://host:port") ends: at its path, query or fragment; 0 for a URL
+// without one ("mailto:", "urn:").
+size_t AuthorityEnd(std::string_view url) {
+    const size_t colon = url.find(':');
+    if (colon == std::string_view::npos || url.compare(colon + 1, 2, "//") != 0) return 0;
+    const size_t end = url.find_first_of("/?#", colon + 3);
+    return end == std::string_view::npos ? url.size() : end;
+}
+
+// Whether a URL's scheme is one the URL standard calls special, whose URLs need a host ("file:"
+// aside, which no link keeps).
+bool SpecialScheme(std::string_view url) {
+    const std::string_view scheme = url.substr(0, url.find(':'));
+    for (const std::string_view special : { "http", "https", "ftp", "ws", "wss" }) {
+        if (scheme.size() != special.size()) continue;
+        size_t at = 0;
+        while (at < scheme.size() && (scheme[at] | 0x20) == special[at]) at++;
+        if (at == scheme.size()) return true;
+    }
+    return false;
+}
+
+} // namespace
+
+bool UsableAuthority(std::string_view url) {
+    const size_t end = AuthorityEnd(url);
+    if (end == 0) return true;
+    const size_t start = url.find(':') + 3;
+    std::string_view authority = url.substr(start, end - start);
+    const size_t user = authority.rfind('@');
+    if (user != std::string_view::npos) authority.remove_prefix(user + 1);
+    std::string_view port;
+    if (!authority.empty() && authority[0] == '[') {
+        const size_t close = authority.find(']');
+        if (close == std::string_view::npos || close == 1) return false;
+        for (const char c : authority.substr(1, close - 1))
+            if (!IsHexDigit(c) && c != ':' && c != '.') return false;
+        const std::string_view rest = authority.substr(close + 1);
+        if (!rest.empty()) {
+            if (rest[0] != ':') return false;
+            port = rest.substr(1);
+        }
+    } else {
+        const size_t colon = authority.find(':');
+        if (colon != std::string_view::npos) port = authority.substr(colon + 1);
+        const std::string_view host = authority.substr(0, colon);
+        if (host.empty() && SpecialScheme(url)) return false;
+        for (const char c : host) {
+            const unsigned char u = static_cast<unsigned char>(c);
+            if (u <= 0x20 || u == 0x7F || std::strchr("<>[]\\^|\"`{}", c) != nullptr) return false;
+        }
+    }
+    for (const char c : port)
+        if (c < '0' || c > '9') return false;
+    return true;
+}
+
+void AppendExternalUrl(std::string& out, std::string_view url) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    const size_t authorityEnd = AuthorityEnd(url);
+    bool fragment = false;
+    for (size_t at = 0; at < url.size(); at++) {
+        const unsigned char c = static_cast<unsigned char>(url[at]);
+        bool encode = c <= 0x20 || c >= 0x7F || c == '"' || c == '<' || c == '>' || c == '\\' || c == '^' ||
+            c == '`' || c == '{' || c == '|' || c == '}' || ((c == '[' || c == ']') && at >= authorityEnd);
+        if (c == '%' && !(at + 2 < url.size() && IsHexDigit(url[at + 1]) && IsHexDigit(url[at + 2]))) encode = true;
+        if (c == '#') {
+            encode = fragment;
+            fragment = true;
+        }
+        if (encode) {
+            out += '%';
+            out += kHex[c >> 4];
+            out += kHex[c & 15];
+        } else if (c == '&') {
+            Lit(out, "&amp;");
+        } else {
+            out += static_cast<char>(c);
+        }
+    }
+}
+
+// ---- images -----------------------------------------------------------------------------------
+const char* ImageType(std::string_view bytes, const char*& extension, bool& stored) {
+    stored = true;
+    const char* data = bytes.data();
+    if (bytes.size() >= 8 && std::memcmp(data, "\x89PNG\r\n\x1a\n", 8) == 0) {
+        extension = "png";
+        return "image/png";
+    }
+    if (bytes.size() >= 3 && std::memcmp(data, "\xFF\xD8\xFF", 3) == 0) {
+        extension = "jpg";
+        return "image/jpeg";
+    }
+    if (bytes.size() >= 6 && (std::memcmp(data, "GIF87a", 6) == 0 || std::memcmp(data, "GIF89a", 6) == 0)) {
+        extension = "gif";
+        return "image/gif";
+    }
+    if (bytes.size() >= 12 && std::memcmp(data, "RIFF", 4) == 0 && std::memcmp(data + 8, "WEBP", 4) == 0) {
+        extension = "webp";
+        return "image/webp";
+    }
+    bool svg = false;
+    if (XmlWellFormed(bytes, &svg) && svg) {
+        extension = "svg";
+        stored = false;
+        return "image/svg+xml";
+    }
+    return nullptr;
+}
+
+std::string_view ImageFallbackText(const ImageSource& source, const std::string& alt) {
+    if (!alt.empty()) return alt;
+    if (!source.src.empty()) return source.src;
+    return "image";
+}
+
+// ---- metadata ---------------------------------------------------------------------------------
+namespace {
+
+bool Digits(std::string_view text, size_t at, size_t count, int& value) {
+    if (at + count > text.size()) return false;
+    value = 0;
+    for (size_t k = at; k < at + count; k++) {
+        if (text[k] < '0' || text[k] > '9') return false;
+        value = value * 10 + (text[k] - '0');
+    }
+    return true;
+}
+
+int DaysInMonth(int year, int month) {
+    static constexpr int kDays[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    const bool leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    return month == 2 && leap ? 29 : kDays[month - 1];
+}
+
+void AppendDateTime(std::string& out, int year, int month, int day, int hour, int minute, int second) {
+    AppendUnsigned(out, static_cast<uint64_t>(year), 4);
+    out += '-';
+    AppendUnsigned(out, static_cast<uint64_t>(month), 2);
+    out += '-';
+    AppendUnsigned(out, static_cast<uint64_t>(day), 2);
+    out += 'T';
+    AppendUnsigned(out, static_cast<uint64_t>(hour), 2);
+    out += ':';
+    AppendUnsigned(out, static_cast<uint64_t>(minute), 2);
+    out += ':';
+    AppendUnsigned(out, static_cast<uint64_t>(second), 2);
+    out += 'Z';
+}
+
+// The front matter's date when it reads as YYYY-MM-DD[THH:MM[:SS]][Z].
+bool FrontMatterDate(std::string_view date, std::string& out) {
+    int year, month, day, hour = 0, minute = 0, second = 0;
+    if (!Digits(date, 0, 4, year) || date.size() < 10 || date[4] != '-' || !Digits(date, 5, 2, month) ||
+        date[7] != '-' || !Digits(date, 8, 2, day)) {
+        return false;
+    }
+    size_t at = 10;
+    if (at < date.size() && date[at] == 'T') {
+        if (!Digits(date, at + 1, 2, hour) || at + 3 >= date.size() || date[at + 3] != ':' ||
+            !Digits(date, at + 4, 2, minute)) {
+            return false;
+        }
+        at += 6;
+        if (at < date.size() && date[at] == ':') {
+            if (!Digits(date, at + 1, 2, second)) return false;
+            at += 3;
+        }
+    }
+    if (at < date.size() && date[at] == 'Z') at++;
+    if (at != date.size() || year < 1 || month < 1 || month > 12 || day < 1 || day > DaysInMonth(year, month) ||
+        hour > 23 || minute > 59 || second > 59) {
+        return false;
+    }
+    AppendDateTime(out, year, month, day, hour, minute, second);
+    return true;
+}
+
+// SOURCE_DATE_EPOCH, seconds from 1970 to the end of year 9999.
+bool SourceDateEpoch(std::string& out) {
+    const char* value = std::getenv("SOURCE_DATE_EPOCH");
+    if (value == nullptr || *value == '\0') return false;
+    uint64_t seconds = 0;
+    for (const char* at = value; *at != '\0'; at++) {
+        if (*at < '0' || *at > '9' || seconds > 253402300799ull) return false;
+        seconds = seconds * 10 + static_cast<uint64_t>(*at - '0');
+    }
+    if (seconds > 253402300799ull) return false;
+    // Howard Hinnant's civil_from_days.
+    const long long days = static_cast<long long>(seconds / 86400);
+    const long long rest = static_cast<long long>(seconds % 86400);
+    const long long z = days + 719468;
+    const long long era = z / 146097;
+    const long long dayOfEra = z - era * 146097;
+    const long long yearOfEra = (dayOfEra - dayOfEra / 1460 + dayOfEra / 36524 - dayOfEra / 146096) / 365;
+    const long long dayOfYear = dayOfEra - (365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100);
+    const long long monthPart = (5 * dayOfYear + 2) / 153;
+    const int day = static_cast<int>(dayOfYear - (153 * monthPart + 2) / 5 + 1);
+    const int month = static_cast<int>(monthPart < 10 ? monthPart + 3 : monthPart - 9);
+    const int year = static_cast<int>(yearOfEra + era * 400 + (month <= 2 ? 1 : 0));
+    AppendDateTime(out, year, month, day, static_cast<int>(rest / 3600), static_cast<int>(rest / 60 % 60),
+                   static_cast<int>(rest % 60));
+    return true;
+}
+
+} // namespace
+
+std::string PackageDate(const DocumentMetadata& front) {
+    std::string date;
+    if (FrontMatterDate(front.date, date) || SourceDateEpoch(date)) return date;
+    return "2000-01-01T00:00:00Z";
+}
+
+std::string NameBasedUuid(std::string_view source) {
+    std::string hex = RayoMd::PdfSource::Sha256Hex(source);
+    hex[12] = '5';
+    const char variant = hex[16];
+    const int value = variant <= '9' ? variant - '0' : variant - 'a' + 10;
+    hex[16] = "89ab"[value & 3];
+    std::string id;
+    id.reserve(36);
+    id.append(hex, 0, 8);
+    id += '-';
+    id.append(hex, 8, 4);
+    id += '-';
+    id.append(hex, 12, 4);
+    id += '-';
+    id.append(hex, 16, 4);
+    id += '-';
+    id.append(hex, 20, 12);
+    return id;
+}
+
+// ---- the ZIP ----------------------------------------------------------------------------------
+namespace {
+
+// The entries the same in every package of the same options (PackageEntry::shared), kept packed
+// for the thread while their bytes stay the same: a batch or --serve deflates them once.
+struct SharedEntry {
+    std::string name;
+    std::string data;
+    ZipPacked packed;
+    bool valid = false;
+};
+
+bool AddShared(ZipWriter& zip, const PackageEntry& entry) {
+    RAYOMD_THREAD_OBJECT(std::vector<SharedEntry>, kept);
+    auto slot = std::find_if(kept.begin(), kept.end(), [&](const SharedEntry& e) { return e.name == entry.name; });
+    if (slot == kept.end()) slot = kept.insert(kept.end(), SharedEntry{ entry.name, {}, {}, false });
+    if (!slot->valid || slot->data != entry.data) {
+        slot->valid = ZipWriter::Pack(entry.data, slot->packed);
+        if (!slot->valid) return false;
+        slot->data = entry.data;
+    }
+    return zip.AddPacked(entry.name, slot->packed);
+}
+
+// Entries deflated ahead of the ZIP, largest first, each on its own, by the building thread and
+// the process's helpers (helper_pool.h), until the build is cancelled. ZipWriter::AddPacked then
+// writes what AddDeflated would, in the entries' order: the package is the same with any number of
+// helpers.
+class PackJob final : public HelperJob {
+public:
+    PackJob(const std::vector<PackageEntry>& entries, std::vector<size_t>&& order, const std::atomic<bool>* cancel)
+        : entries_(entries), order_(std::move(order)), cancel_(cancel), packed_(entries.size()), valid_(entries.size()) {}
+
+    void Work() override {
+        for (size_t at; !CancelSet(cancel_) && (at = next_.fetch_add(1, std::memory_order_relaxed)) < order_.size();) {
+            const size_t index = order_[at];
+            valid_[index] = ZipWriter::Pack(entries_[index].data, packed_[index]);
+        }
+    }
+    // Entry `index` packed (once Work returned on the building thread and the helpers left).
+    const ZipPacked* Packed(size_t index) const { return valid_[index] ? &packed_[index] : nullptr; }
+    void Release(size_t index) { ZipPacked().bytes.swap(packed_[index].bytes); }
+
+private:
+    const std::vector<PackageEntry>& entries_;
+    const std::vector<size_t> order_;
+    const std::atomic<bool>* const cancel_;
+    std::vector<ZipPacked> packed_;
+    std::vector<char> valid_;   // not vector<bool>: threads write neighbouring entries
+    std::atomic<size_t> next_{ 0 };
+};
+
+// Below this much deflate input besides the largest entry, waking helpers costs more than they
+// take over (a wake about 5 µs, a new helper's thread and tables some tens; 16 KiB about 90 µs to
+// deflate).
+constexpr size_t kSharedPackBytes = size_t(16) << 10;
+
+// The helpers to ask for a package's entries: as many as the input besides the largest entry,
+// which one thread deflates alone, keeps as busy as that one (README.md's EPUB: one, beside its
+// chapter; a document of formulas: all), one for each CPU the process may run on that no other
+// package being zipped holds, within its share of the pool.
+unsigned PackHelpers(size_t entries, size_t sharedBytes, size_t largest, unsigned zips) {
+    static const unsigned cpus = RayoMd::Thread::UsableCpus();
+    if (entries < 2 || sharedBytes < kSharedPackBytes || cpus <= zips) return 0;
+    const size_t balanced = (sharedBytes + largest - 1) / largest;
+    return (unsigned)std::min<size_t>({ cpus - zips, kMaxHelpers / zips, entries - 1, balanced });
+}
+
+} // namespace
+
+BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, std::string& bytes,
+    const std::atomic<bool>* cancel) {
+    bytes.clear();
+    if (!result.Ok()) return result;
+    size_t total = 0;
+    size_t room = ZipWriter::kEndBytes;
+    std::vector<size_t> order;
+    size_t packBytes = 0, largest = 0;
+    for (size_t index = 0; index < entries.size(); index++) {
+        const PackageEntry& entry = entries[index];
+        total += entry.data.size() + entry.name.size() + 76;
+        room += ZipWriter::Bound(entry.name.size(), entry.data.size(), entry.deflate);
+        if (entry.deflate && !entry.shared && !entry.data.empty()) {
+            order.push_back(index);
+            packBytes += entry.data.size();
+            largest = std::max(largest, entry.data.size());
+        }
+    }
+    if (total > kMaxOutputBytes) return { BuildError::OutputTooLarge };
+    static std::atomic<unsigned> zipping{ 0 };
+    const unsigned zips = ++zipping;
+    struct Leave {
+        ~Leave() { zipping--; }
+    } leave;
+    std::unique_ptr<PackJob> job;
+    if (const unsigned helpers = PackHelpers(order.size(), packBytes - largest, largest, zips)) {
+        std::stable_sort(order.begin(), order.end(),
+            [&](size_t a, size_t b) { return entries[a].data.size() > entries[b].data.size(); });
+        job.reset(new PackJob(entries, std::move(order), cancel));
+        RequestHelpers(*job, helpers);
+        job->Work();
+        LeaveHelpers(*job);
+    }
+    bytes.reserve(room);
+    ZipWriter zip(bytes);
+    const auto stopped = [&]() {
+        if (!CancelSet(cancel)) return false;
+        bytes.clear();
+        return true;
+    };
+    for (size_t index = 0; index < entries.size(); index++) {
+        if (stopped()) return { BuildError::Cancelled };
+        PackageEntry& entry = entries[index];
+        const ZipPacked* packed = job ? job->Packed(index) : nullptr;
+        const bool added = packed         ? zip.AddPacked(entry.name, *packed)
+                           : entry.shared  ? AddShared(zip, entry)
+                           : entry.deflate ? zip.AddDeflated(entry.name, entry.data)
+                                           : zip.AddStored(entry.name, entry.data);
+        if (!added) {
+            bytes.clear();
+            return { BuildError::OutputTooLarge };
+        }
+        if (packed) job->Release(index);
+        std::string().swap(entry.data);
+    }
+    if (stopped()) return { BuildError::Cancelled };   // the last entry, often the main document, may run long
+    zip.Finish();
+    if (bytes.size() > kMaxOutputBytes) {
+        bytes.clear();
+        return { BuildError::OutputTooLarge };
+    }
+    return result;
+}
+
+} // namespace TinyPdf::Internal
