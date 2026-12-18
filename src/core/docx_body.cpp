@@ -7,12 +7,16 @@
 #include "book.h"
 #include "embeds.h"
 #include "export_options.h"
+#include "form_raster.h"
 #include "highlight.h"
 #include "image_info.h"
 #include "image_source.h"
 #include "inline_markdown.h"
 #include "math_parser.h"
+#include "mermaid.h"
 #include "omml.h"
+#include "svg.h"
+#include "xml_check.h"
 #include "../common/exact_math.h"
 #include "../common/file_io.h"
 #include "../common/path.h"
@@ -39,6 +43,13 @@ constexpr int kListStep = 360;      // twips a list level moves right (18 points
 constexpr double kEmuPerPoint = 12700.0;
 // What a build's formulas may take as Office Math; past it they show their TeX.
 constexpr size_t kMaxOmmlBytes = size_t(64) << 20;
+// A build's diagrams as SVG, as the EPUB's; past it they are code.
+constexpr size_t kMaxDiagramBytes = size_t(64) << 20;
+// The PNG beside an SVG picture: two pixels a point.
+constexpr double kPixelsPerPoint = 2.0;
+// The extension of a blip that names its SVG (MS-ODRAWXML, CT_SVGBlip).
+constexpr char kSvgBlip[] = "<a:extLst><a:ext uri=\"{96DAC541-7B7A-43D3-8B79-37D633B846F1}\"><asvg:svgBlip "
+                            "xmlns:asvg=\"http://schemas.microsoft.com/office/drawing/2016/SVG/main\" r:embed=\"rId";
 
 // The left edge of the text of a list item of level `level`, its marker `kListStep` before it.
 int ListTextIndent(int level) {
@@ -194,6 +205,9 @@ public:
     uint32_t drawings = 0;            // wp:docPr ids, across all parts
     uint32_t logo = kNone;            // the theme's logo, once read (Builder::Logo)
     bool logoRead = false;
+    std::unique_ptr<FormRasterizer> raster;   // the PNGs beside SVG pictures, made on first use
+    std::unordered_map<std::string, uint32_t> diagrams;   // a diagram's picture by its source; kNone: code
+    size_t diagramBytes = 0;
     std::vector<uint8_t> codeClasses;
     std::string codeText;             // a code block's text with CRLF line ends made LF
     MathParseResult mathParse;        // a formula's parse, reused
@@ -276,13 +290,13 @@ public:
         rels = &b.bodyRelationships;
         ctx = Context();
         if (b.book != nullptr) policy.SetChapter(f.path);   // as the PDF does, for every file
-        const size_t noteCount = f.notes != nullptr ? f.notes->notes.size() : 0;
-        labels.assign(noteCount, 0);
-        wordIds.assign(noteCount, 0);
-        written.assign(noteCount, 0);
+        const size_t notesInFile = f.notes != nullptr ? f.notes->notes.size() : 0;
+        labels.assign(notesInFile, 0);
+        wordIds.assign(notesInFile, 0);
+        written.assign(notesInFile, 0);
         queue.clear();
         std::unique_ptr<FootnoteLabels> footnoteLabels;
-        if (noteCount != 0) footnoteLabels.reset(new FootnoteLabels(f.notes->numbers));
+        if (notesInFile != 0) footnoteLabels.reset(new FootnoteLabels(f.notes->numbers));
         // WordprocessingML is several times its Markdown: from 256 KiB of it room is taken once.
         if (f.sourceBytes >= kReserveFromBytes) b.body.reserve(b.body.size() + f.sourceBytes * 4);
         if (anyContent) pendingBreak = true;   // a book's file begins a page
@@ -315,7 +329,7 @@ public:
         WriteQueuedNotes();
         ctx = Context();
         ctx.note = true;
-        for (size_t number = 1; number <= noteCount && !Stopped(); number++) {
+        for (size_t number = 1; number <= notesInFile && !Stopped(); number++) {
             if (written[number - 1] == 0) WriteNoteParagraphs(number);
         }
     }
@@ -698,7 +712,47 @@ public:
             codeClasses.resize(text.size());
             ClassifyCode(language, text, codeClasses.data());
         }
+        if (language == kMermaidCode && options.diagrams && WriteDiagram(text)) return;
         WriteCodeLines(text, highlight, "SourceCode");
+    }
+
+    // A diagram as an SVG picture with its PNG (AddSvgPicture), drawn once a source, centred as the
+    // PDF draws it, its source the alternative text, as the EPUB's; past kMaxDiagramBytes of SVG,
+    // or when it cannot be drawn, its code.
+    bool WriteDiagram(std::string_view source) {
+        if (Stopped()) return false;
+        auto found = diagrams.find(std::string(source));
+        if (found == diagrams.end()) {
+            uint32_t picture = kNone;
+            std::string svg;
+            FormRasterizer& drawer = Raster();
+            if (diagramBytes < kMaxDiagramBytes &&
+                Mermaid::ToSvg(source, drawer.Host(), Mermaid::PaletteFor(options.theme, options.blackText), svg) &&
+                svg.compare(0, 4, "<svg") == 0) {
+                svg.insert(4, " font-family=\"Helvetica, Arial, sans-serif\"");
+                if (options.blackText) svg = GreySvgColors(svg);
+                if (XmlWellFormed(svg) && diagramBytes + svg.size() <= kMaxDiagramBytes) {
+                    diagramBytes += svg.size();
+                    picture = AddSvgPicture(std::move(svg), true);
+                }
+            }
+            if (Stopped()) return false;   // a cancelled drawing is no failure to keep
+            found = diagrams.emplace(std::string(source), picture).first;
+        }
+        if (found->second == kNone) return false;
+        Para p;
+        p.style = "Figure";
+        Contain(p, false);
+        StartParagraph(p);
+        const double maxW = std::max(36.0, std::min(layout.fitWidth, (layout.textWidth - ctx.inset - Indent()) / 20.0));
+        WriteDrawing(found->second, ImageSource(), std::string(source), maxW);
+        EndParagraph();
+        return true;
+    }
+
+    FormRasterizer& Raster() {
+        if (raster == nullptr) raster.reset(new FormRasterizer(options));
+        return *raster;
     }
 
     void WriteCodeLines(std::string_view text, bool highlight, const char* style) {
@@ -973,29 +1027,60 @@ public:
         return index;
     }
 
-    // A PNG, JPEG or GIF of a size its header tells, within the build's 256 MiB of images and the
-    // package's media files; its media index, or kNone.
+    // A PNG, JPEG or GIF of a size its header tells, or an SVG as the PDF takes one (LooksLikeSvg;
+    // AddSvgPicture), within the build's 256 MiB of images and the package's media files; its media
+    // index, or kNone.
     uint32_t AddPicture(std::string&& bytes) {
         const char* extension = "";
         bool stored = true;
         const char* type = ImageType(bytes, extension, stored);
+        if (type == nullptr ? LooksLikeSvg(bytes) : std::strcmp(extension, "svg") == 0)
+            return AddSvgPicture(std::move(bytes), type != nullptr);
         uint32_t width = 0, height = 0;
-        if (type == nullptr || std::strcmp(extension, "webp") == 0 || std::strcmp(extension, "svg") == 0 ||
-            !ImagePixelSize(bytes, width, height) || imageBytes + bytes.size() > kMaxAllImageBytes ||
-            b.media.size() >= kMaxMediaFiles) {
+        if (type == nullptr || std::strcmp(extension, "webp") == 0 || !ImagePixelSize(bytes, width, height) ||
+            imageBytes + bytes.size() > kMaxAllImageBytes || b.media.size() >= kMaxMediaFiles) {
             return kNone;
         }
+        return AddMedia(std::move(bytes), extension, type, width, height);
+    }
+
+    uint32_t AddMedia(std::string&& bytes, const char* extension, const char* type, uint32_t width, uint32_t height) {
         imageBytes += bytes.size();
-        MediaFile media;
-        media.name = "media/image" + std::to_string(b.media.size() + 1) + '.' + extension;
-        media.extension = extension;
-        media.type = type;
-        media.width = width;
-        media.height = height;
+        MediaFile entry;
+        entry.name = "media/image" + std::to_string(b.media.size() + 1) + '.' + extension;
+        entry.extension = extension;
+        entry.type = type;
+        entry.width = width;
+        entry.height = height;
         b.writtenBytes += bytes.size();
-        media.data = std::move(bytes);
-        b.media.push_back(std::move(media));
+        entry.data = std::move(bytes);
+        b.media.push_back(std::move(entry));
         return static_cast<uint32_t>(b.media.size() - 1);
+    }
+
+    // An SVG as a picture: the SVG part, which Word 2019 and later and LibreOffice 24.2 and later
+    // draw, and beside it the PNG of the form ConvertSvg makes of it (FormRasterizer), which older
+    // readers draw; an SVG that is not XML as the EPUB stores it (`wellFormed`, XmlWellFormed) as
+    // its PNG alone. The PNG's media index, or kNone when the SVG cannot be drawn (as in the PDF,
+    // which then shows the alt text) or its PNG not made.
+    uint32_t AddSvgPicture(std::string&& svg, bool wellFormed) {
+        if (Stopped()) return kNone;
+        FormRasterizer& drawer = Raster();
+        SvgForm form;
+        std::string png;
+        uint32_t width = 0, height = 0;
+        if (!ConvertSvg(svg, drawer.Host(), form) || !drawer.Draw(form, kPixelsPerPoint, png) ||
+            !ImagePixelSize(png, width, height)) {
+            return kNone;
+        }
+        if (!wellFormed) svg.clear();
+        if (imageBytes + svg.size() + png.size() > kMaxAllImageBytes || b.media.size() + 2 > kMaxMediaFiles) return kNone;
+        const uint32_t vector = svg.empty() ? kNone : AddMedia(std::move(svg), "svg", "image/svg+xml", 0, 0);
+        const uint32_t picture = AddMedia(std::move(png), "png", "image/png", width, height);
+        b.media[picture].svg = vector;
+        b.media[picture].pointWidth = form.width;
+        b.media[picture].pointHeight = form.height;
+        return picture;
     }
 
     // An image block: its pictures side by side, one of a row that cannot be shown as its alt text
@@ -1040,12 +1125,12 @@ public:
         EndParagraph();
     }
 
-    // An inline picture at the PDF's size: 96 pixels to the inch, an <img>'s width and height
-    // (ApplySizeHints), then fitted to the text width and the page's height.
-    void WriteDrawing(uint32_t media, const ImageSource& source, const std::string& alt, double maxW) {
-        const MediaFile& picture = b.media[media];
-        double w = picture.width * 0.75;
-        double h = picture.height * 0.75;
+    // An inline picture at the PDF's size: 96 pixels to the inch (an SVG's own size), an <img>'s
+    // width and height (ApplySizeHints), then fitted to the text width and the page's height.
+    void WriteDrawing(uint32_t index, const ImageSource& source, const std::string& alt, double maxW) {
+        const MediaFile& picture = b.media[index];
+        double w = picture.pointWidth > 0.0 ? picture.pointWidth : picture.width * 0.75;
+        double h = picture.pointWidth > 0.0 ? picture.pointHeight : picture.height * 0.75;
         const double wantW = source.widthPercent ? source.widthHint * maxW : source.widthHint;
         const double wantH = source.heightHint;
         if (wantW > 0.0 && wantH > 0.0) {
@@ -1061,14 +1146,14 @@ public:
         const double scale = std::min(1.0, std::min(maxW / w, layout.fitHeight / h));
         const long long cx = std::max(1LL, RayoMd::ExactMath::LlRound(w * scale * kEmuPerPoint));
         const long long cy = std::max(1LL, RayoMd::ExactMath::LlRound(h * scale * kEmuPerPoint));
-        AppendPicture(*out, *rels, media, cx, cy, alt);
+        AppendPicture(*out, *rels, index, cx, cy, alt);
     }
 
-    // An inline picture of media `media`, `cx` by `cy` EMUs, into `o`, the part whose relationships
-    // are `r`.
-    void AppendPicture(std::string& o, Relationships& r, uint32_t media, long long cx, long long cy, std::string_view alt) {
-        const MediaFile& picture = b.media[media];
-        const uint32_t relationship = MediaRelationship(r, media);
+    // An inline picture of media `index`, `cx` by `cy` EMUs, into `o`, the part whose relationships
+    // are `r`; the PNG of an SVG names the SVG in its blip's extension, which Office draws instead.
+    void AppendPicture(std::string& o, Relationships& r, uint32_t index, long long cx, long long cy, std::string_view alt) {
+        const MediaFile& picture = b.media[index];
+        const uint32_t relationship = MediaRelationship(r, index);
         const uint32_t id = ++drawings;
         Lit(o, "<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"");
         AppendInt(o, cx);
@@ -1088,7 +1173,15 @@ public:
         AppendXmlText(o, alt, true);
         Lit(o, "\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"rId");
         AppendUnsigned(o, relationship);
-        Lit(o, "\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/>"
+        if (picture.svg != kNone) {
+            Lit(o, "\">");
+            Lit(o, kSvgBlip);
+            AppendUnsigned(o, MediaRelationship(r, picture.svg));
+            Lit(o, "\"/></a:ext></a:extLst></a:blip>");
+        } else {
+            Lit(o, "\"/>");
+        }
+        Lit(o, "<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/>"
                "<a:ext cx=\"");
         AppendInt(o, cx);
         Lit(o, "\" cy=\"");
@@ -1126,15 +1219,15 @@ public:
     }
 
     // ---- relationships --------------------------------------------------------------------------
-    uint32_t MediaRelationship(Relationships& r, uint32_t media) {
-        const auto found = r.media.find(media);
+    uint32_t MediaRelationship(Relationships& r, uint32_t index) {
+        const auto found = r.media.find(index);
         if (found != r.media.end()) return found->second;
         const uint32_t id = ++r.count;
-        r.media.emplace(media, id);
+        r.media.emplace(index, id);
         Lit(r.xml, "<Relationship Id=\"rId");
         AppendUnsigned(r.xml, id);
         Lit(r.xml, "\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"");
-        r.xml += b.media[media].name;
+        r.xml += b.media[index].name;
         Lit(r.xml, "\"/>");
         return id;
     }
@@ -1219,9 +1312,9 @@ public:
         const std::string_view text = runs.Text(run);
         switch (run.math) {
         case InlineMath::Note: {
-            if (const Footnotes* footnotes = b.files[file].notes) {
-                const auto found = footnotes->numbers.find(NormalizeReferenceLabel(text));
-                if (found != footnotes->numbers.end() && found->second > 0) {
+            if (const Footnotes* fileNotes = b.files[file].notes) {
+                const auto found = fileNotes->numbers.find(NormalizeReferenceLabel(text));
+                if (found != fileNotes->numbers.end() && found->second > 0) {
                     WriteNoteReference(static_cast<size_t>(found->second));
                     return;
                 }

@@ -16,7 +16,8 @@ the build change.
   1980-01-01 00:00. `dcterms:created` and `dcterms:modified` are the front matter's `date` when it
   reads as a date, else `SOURCE_DATE_EPOCH`, else 2000-01-01T00:00:00Z (`PackageDate`, as the
   EPUB's). No clock and no file time enters a DOCX; the bytes do not depend on how many CPUs
-  deflate the parts.
+  deflate the parts. The PNG of a picture with text depends on the font the system offers for it
+  (see [SVG pictures](#svg-pictures)), as the PDF's Unicode text does.
 - **The PDF and the EPUB do not change.** DOCX touches no file of the PDF renderers; what it
   shares with EPUB (`xml_text.cpp`, `export_shared.cpp`) moved there with the EPUB corpus
   byte-identical and EPUB timings within noise.
@@ -48,7 +49,7 @@ word/footer1.xml              only with a theme's footer fields or --page-number
 word/fontTable.xml            only with --embed-fonts and a theme's TrueType font; its .rels
 word/fonts/fontN.odttf        the embedded faces, obfuscated
 docProps/core.xml, app.xml
-word/media/imageN.png|jpg|gif
+word/media/imageN.png|jpg|gif the pictures; an SVG as imageN.svg with the PNG of it after it
 ```
 
 Only the parts a document uses are written; relationship ids of the fixed parts are names
@@ -77,7 +78,7 @@ fa, he and ur). Properties that would write no text are left out. `app.xml` name
 | quotes | a quote of paragraphs as paragraphs in style `Quote`, the bar a left border on the quote's fill; a quote that holds other blocks (lists, code, tables, quotes) as a one-cell table whose left border is the bar, its paragraphs in `QuoteText`, so the bar stays beside the indents |
 | GitHub alerts, Obsidian callouts | the same in the alert's colour, under its title in bold (kept with what follows) |
 | code | style `SourceCode`, a paragraph a line (so a diff's added and removed lines take their tints), the code's fill as a box around the block; tabs as `w:tab` on stops every four columns; highlighted code as a run a stretch of one colour in nine character styles (`CodeToken1`..`9`, GitHub's light theme by `kCodeColorOfClass`); `--no-highlight` and unknown languages plain |
-| Mermaid | the code block (SVG pictures need a PNG beside them, not written yet) |
+| Mermaid | a picture (see [SVG pictures](#svg-pictures)): the EPUB's SVG of the diagram (`Mermaid::ToSvg`, labels on Helvetica's metrics, the theme's palette, greys with `--black-text`) with its PNG, centred in `Figure` as the PDF draws it, its source the alt text; a source is drawn once a build. `--no-diagrams`, a diagram the module refuses and one past the limits are the code block |
 | math | Office Math, see [Math](#math) |
 | tables | `w:tbl` in style `Table`, columns of equal width across the text as the PDF draws them, the header row (`w:tblHeader`) repeated on each page and filled, cell alignment as `w:jc`; two tables in a row stay two (a hairline paragraph between them, which Word and LibreOffice would otherwise join) |
 | rules | an empty paragraph with a bottom border (`HorizontalRule`) |
@@ -175,9 +176,40 @@ page, as the PDF does.
   the page's height. It is an inline `wp:inline` drawing (no floating objects), its alt text the
   `descr`, centred (`Figure`); a linked image inside `w:hyperlink`; image rows side by side in one
   paragraph.
-- WebP and SVG files (not yet), a picture that cannot be read, decoded or reached, and one past
-  the limits show their alt text, as the PDF does, and count in `failedImages`.
+- An SVG file, as the PDF takes one (`LooksLikeSvg`), is a picture at its own size in points (see
+  [SVG pictures](#svg-pictures)). WebP files, a picture that cannot be read, decoded or reached, an
+  SVG the converter refuses, and one past the limits show their alt text, as the PDF does, and count
+  in `failedImages`.
 - A file is read once a build however its path is spelled; the same file is one media part.
+
+## SVG pictures
+
+An SVG is written twice: as `word/media/imageN.svg`, which the blip names in Office 2016's
+drawing extension (`asvg:svgBlip`) and Word 2019 and later and LibreOffice 24.2 and later draw,
+and as the PNG after it, the blip's own picture, which older readers draw. An SVG file that the
+converter draws but that is not XML as the EPUB stores it (`XmlWellFormed`: an unbound prefix, a
+declared encoding other than UTF-8) is its PNG alone.
+
+RayoMD draws the PNG itself, at two pixels a point of the picture's own size (144 dpi when it is
+not made smaller): `ConvertSvg` makes of the SVG the form XObject the PDF draws, and
+`FormRasterizer` (`form_raster.cpp`) interprets that form's operators (paths, fills and strokes
+with dashes, clips, opacity, axial gradients, `data:` PNG images, text) on `src/raster/`'s
+anti-aliased scanline rasterizer, rayomd-gui's. Text is set in a TrueType face with Helvetica's
+metrics, each run stretched to its Helvetica width where the SVG's layout put it: the theme's
+font and its bold face, `RAYOMD_FONT`, else the first of Liberation Sans, Arial (macOS), DejaVu
+Sans, Noto Sans, FreeSans and Roboto that the system has (Arial, Segoe UI or Tahoma on Windows);
+without one a picture is drawn without its text. A diagram's labels are measured on Helvetica's
+metrics, as in the EPUB, and its SVG names `font-family="Helvetica, Arial, sans-serif"`, so
+Word's drawing of the SVG and the PNG show one layout. `data:` JPEG images and OpenType fonts
+with PostScript outlines are left out of the PNG.
+
+The PNG's pixels are unpremultiplied (four a step with SSE2 where they are clear or opaque), each
+row under the image encoder's filter heuristic, and deflated in the encoder's fast mode on the
+building thread. The canvas, the pixels, the rows and the stream are kept for the thread from
+picture to picture (`Kept`; what passes 8 MiB is let go after the picture), on 2 MB pages from
+1 MiB on Linux: with buffers of its own, a fresh export of README.md faulted 2,480 pages in, 1,900
+for its diagram of 0.6 megapixels (10.8 ms against 8.2, both without a font to draw text). With
+the system's fonts the diagram takes 4.8 ms of a fresh export's 8.7 and 3.5 of a warm build's 5.0.
 
 ## Style
 
@@ -223,8 +255,8 @@ PDF only, ignored for DOCX (so one set of batch flags serves all formats): `--co
   area. The text's section numbers its pages from 1 and `{pages}` is `SECTIONPAGES`, the PDF's
   count, which leaves the cover out; LibreOffice does not compute `SECTIONPAGES` and shows the
   field's stored value. A book's cover holds its title: no title page follows it.
-- **Logo.** PNG, JPEG or GIF, read once a build; one that cannot be read, and an SVG logo until
-  SVG pictures are written, count as a failed image, as in the PDF.
+- **Logo.** PNG, JPEG, GIF or SVG, read once a build; one that cannot be read or drawn counts as
+  a failed image, as in the PDF.
 
 ## Limits
 
@@ -237,6 +269,11 @@ PDF only, ignored for DOCX (so one set of batch flags serves all formats): `--co
 | link target | 2,048 bytes | text without a link |
 | output | 1 GiB of body and notes, counted as they are written | `OutputTooLarge` (`BuildError` 10, exit 20), writing stops there |
 | Office Math | 64 MiB a build | the formula's TeX as code |
+| diagrams | 64 MiB of SVG a build | the code |
+| one picture's PNG | 2^24 pixels and 16,384 a side | drawn smaller |
+| PNGs drawn | 2^28 pixels a build | alt text, a diagram its code |
+| drawing one | 2^21 operators, 2^18 glyphs, 2^22 path segments, painting 64 times its pixels and 16 Mi more, 2^18 dash pieces | alt text, a diagram its code: a picture is drawn whole or not at all |
+| `data:` images in an SVG | 2^30 pixels decoded a build, as the PDF's budget | left out of the PNG |
 
 `PdfOptions::cancel` is asked in the block loop, each inline run, image reads and the notes; a
 cancelled build returns `Cancelled` without bytes.
@@ -266,8 +303,12 @@ BuildResult BuildBookDocx(const Book& book, const PdfOptions& options, std::stri
 `RAYOMD_FORMATS` (CMake list, default `pdf;epub;docx`) compiles a format's sources only when it is
 listed and defines `RAYOMD_FORMAT_DOCX` to 0 or 1; `docx.cpp`, `docx_body.cpp` and `image_info.cpp`
 are built at `-Os`, `omml.cpp` with the math units' small-step options, with the EPUB's package
-code (`export_shared.cpp`, `xml_text.cpp`, `zip_writer.cpp`) when either format is built. The core
-tests and fuzz targets need all three formats. CI builds the default and each format alone.
+code (`export_shared.cpp`, `xml_text.cpp`, `zip_writer.cpp`) when either format is built. The
+rasterizer (`src/raster/`, `form_raster.cpp`) is DOCX's alone and built at `-Os`: at `-O2` it was
+32 KB larger and no faster on a diagram, whose time goes into its PNG. A build with DOCX and
+without PDF compiles the PDF's `svg.cpp`, `png_filter.cpp` and `inflate.cpp` for it
+(`RAYOMD_DOCX_PDF_SOURCES`). The core tests and fuzz targets need all three formats. CI builds the
+default and each format alone.
 
 ## Validation
 
@@ -277,13 +318,19 @@ tests and fuzz targets need all three formats. CI builds the default and each fo
   each construct's markup, the U+200B rules, a formula past the limits, every formula of
   `tester.md`); themes (`CheckDocxTheme`: the family from a name table, the faces embedded and
   their obfuscation undone independently, header and footer fields and their limit, the cover's
-  section, a logo that cannot be read, a book's cover).
+  section, a logo that cannot be read, a book's cover); SVG pictures (`CheckPngCodec`: the PNG
+  writer and decoder, palettes, 16-bit samples, what the decoder refuses; `CheckFormRaster`: fills,
+  a clip, opacity, a gradient, a picture drawn smaller, the operator limit; `CheckDocxSvg`:
+  diagrams, `--black-text`'s greys, SVG files with a `data:` image, one refused and one stored as
+  its PNG alone, an SVG logo).
 - Fuzz target `builddocx` (`tests/fuzz/fuzz_public.cpp`): BuildPdf's inputs and options as a DOCX
   through `DocxChecks::Problems`; `buildbook` builds each book as a DOCX too, `theme` its document
-  with each theme as a DOCX.
+  with each theme as a DOCX; `svg` draws each converted form with `FormRasterizer`, `image` takes
+  each PNG through `DecodePngPixels` and back through `EncodePngPixels`.
 - `tests/verify_cli.py`: format choice, books, standard input and output, batches and
-  `--skip-unchanged`, `--serve --json`, `--bench`, a theme; with `DOCX_VALIDATOR` and `SOFFICE`
-  set, the Open XML SDK's validator and LibreOffice on `tester.md`, a book and the themed DOCX.
+  `--skip-unchanged`, `--serve --json`, `--bench`, a theme, a diagram and an SVG image; with
+  `DOCX_VALIDATOR` and `SOFFICE` set, the Open XML SDK's validator and LibreOffice on `tester.md`,
+  a book, the themed DOCX and the pictures'.
 - By hand before a release: Word 365 (Windows, Mac), Word 2016, LibreOffice and Google Docs open
   the test documents without a repair prompt; LibreOffice's PDF of a DOCX that embeds a font no
   system has (DejaVu Serif renamed) names that font, and a fallback without `--embed-fonts` (its

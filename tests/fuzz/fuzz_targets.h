@@ -41,9 +41,11 @@ int Font(const uint8_t* data, size_t size);
 // A bare 'CFF ' table after a 2-byte big-endian glyph count: Cff::ParseCff, Desubroutinize and
 // WriteCidKeyedSubset.
 int Cff(const uint8_t* data, size_t size);
-// Image bytes through the engine's PNG and JPEG decoding (DecodeImageBytes).
+// Image bytes through the engine's PNG and JPEG decoding (DecodeImageBytes), and through DOCX's PNG
+// decoder and writer (DecodePngPixels, EncodePngPixels), whose round trip must give the pixels back.
 int Image(const uint8_t* data, size_t size);
-// SVG markup through ConvertSvg with both of the engine's hosts (standard and TrueType fonts).
+// SVG markup through ConvertSvg with both of the engine's hosts (standard and TrueType fonts) and
+// DOCX's (FormRasterizer), which then draws the form as a PNG that must decode.
 int Svg(const uint8_t* data, size_t size);
 // A Mermaid diagram through Mermaid::ToSvg with a host of fixed-width text, then the SVG it gives
 // through ConvertSvg, which must draw it.

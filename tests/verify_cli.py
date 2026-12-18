@@ -1013,8 +1013,9 @@ def check_docx_tools(path: Path) -> None:
 def verify_docx(binary: Path, root: Path) -> None:
     """DOCX output: tester.md as a DOCX the Open XML SDK and LibreOffice take (check_docx_tools),
     the same bytes twice; --format and the output's name choose the format, a contradiction is
-    refused; books, standard input and output, batches that skip DOCXs that are up to date;
-    --serve --json and --bench take --format=docx."""
+    refused; books, standard input and output, a theme, a diagram and an SVG image as an SVG and
+    the PNG RayoMD draws of it, batches that skip DOCXs that are up to date; --serve --json and
+    --bench take --format=docx."""
     folder = root / "docx"
     folder.mkdir()
     tester = Path(__file__).resolve().parents[1] / "tester.md"
@@ -1078,6 +1079,23 @@ def verify_docx(binary: Path, root: Path) -> None:
             (font is not None and "word/fonts/font1.odttf" not in entries)):
         raise AssertionError("a theme's header, footer, cover or font is missing from the DOCX")
     check_docx_tools(themed)
+
+    # A diagram and an SVG image: each an SVG part with the PNG RayoMD draws of it after it.
+    (folder / "chart.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60">'
+        '<rect width="120" height="60" fill="#36c"/><text x="10" y="40">Chart</text></svg>', encoding="utf-8")
+    pictures = folder / "pictures.md"
+    pictures.write_text("# Pictures\n\n```mermaid\nflowchart LR\n  A[Start] --> B[End]\n```\n\n![chart](chart.svg)\n",
+                        encoding="utf-8")
+    drawn = folder / "pictures.docx"
+    run(binary, "--export", str(pictures), str(drawn), "--no-image-cache")
+    entries = check_docx(drawn)
+    media = sorted(name for name in entries if name.startswith("word/media/"))
+    if (media != ["word/media/image1.svg", "word/media/image2.png", "word/media/image3.svg", "word/media/image4.png"] or
+            entries["word/document.xml"].count(b"<asvg:svgBlip ") != 2 or
+            not all(entries[name].startswith(b"\x89PNG\r\n\x1a\n") for name in media if name.endswith(".png"))):
+        raise AssertionError(f"a diagram and an SVG image are not an SVG and its PNG each: {media}")
+    check_docx_tools(drawn)
 
     batch_in = folder / "in"
     batch_in.mkdir()

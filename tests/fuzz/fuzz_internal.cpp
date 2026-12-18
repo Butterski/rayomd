@@ -14,6 +14,7 @@
 #undef mmap
 
 #include "fuzz_targets.h"
+#include "core/form_raster.h"
 
 #include <charconv>
 
@@ -133,6 +134,24 @@ int Image(const uint8_t* data, size_t size) {
         TinyPdf::PdfImage image;
         if (TinyPdf::DecodeImageBytes(bytes, image, std::string(), fast)) CheckImage(bytes, image);
     }
+    // The decoder of a DOCX's data: images in SVG pictures, and the PNG writer on what it gives.
+    RayoMd::Raster::Image pixels;
+    uint64_t budget = uint64_t(1) << 24;
+    if (TinyPdf::Internal::DecodePngPixels(std::string_view(reinterpret_cast<const char*>(data), size), pixels, budget)) {
+        if (pixels.width <= 0 || pixels.height <= 0 ||
+            pixels.pixels.size() != static_cast<size_t>(pixels.width) * static_cast<size_t>(pixels.height)) {
+            Fail("a decoded PNG of no size or the wrong number of pixels");
+        }
+        // Premultiplied pixels, unpremultiplied to the nearest and multiplied again, come back exact:
+        // the error of a channel is at most alpha / 510 before rounding.
+        std::string png;
+        RayoMd::Raster::Image again;
+        uint64_t more = uint64_t(1) << 24;
+        if (!TinyPdf::Internal::EncodePngPixels(pixels, png) || !TinyPdf::Internal::DecodePngPixels(png, again, more) ||
+            again.width != pixels.width || again.height != pixels.height || again.pixels != pixels.pixels) {
+            Fail("a decoded PNG written again does not decode to its pixels");
+        }
+    }
     return 0;
 }
 
@@ -155,6 +174,17 @@ int Svg(const uint8_t* data, size_t size) {
         TinyPdf::Internal::SvgForm form;
         if (TinyPdf::Internal::ConvertSvg(svg, host, form) && form.content.empty() && form.images.empty()) {
             Fail("an SVG converted to a form that draws nothing");
+        }
+    }
+    // DOCX's host, and the form drawn into a PNG beside the SVG (FormRasterizer).
+    {
+        TinyPdf::Internal::FormRasterizer rasterizer(options);
+        TinyPdf::Internal::SvgForm form;
+        std::string png;
+        if (TinyPdf::Internal::ConvertSvg(svg, rasterizer.Host(), form) && rasterizer.Draw(form, 2.0, png)) {
+            RayoMd::Raster::Image image;
+            uint64_t budget = uint64_t(1) << 26;
+            if (!TinyPdf::Internal::DecodePngPixels(png, image, budget)) Fail("the PNG of a form does not decode");
         }
     }
     return 0;

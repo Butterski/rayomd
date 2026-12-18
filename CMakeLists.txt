@@ -269,6 +269,14 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/image_info.cpp
         src/core/docx.cpp
         src/core/docx_body.cpp
+        src/core/form_raster.cpp
+        src/raster/path.cpp
+        src/raster/raster.cpp
+        src/raster/stroke.cpp
+        src/raster/canvas.cpp
+        src/raster/kernels.cpp
+        src/raster/sfnt.cpp
+        src/raster/glyf.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-Os>")
     # A formula is parsed and laid out a node at a time, and a document such as tester.md has
     # thousands: at -Os GCC copies and zeroes the layout's 64-byte boxes with `rep movs`/`rep stos`,
@@ -398,7 +406,21 @@ set(RAYOMD_DOCX_SOURCES
     src/core/image_info.cpp
     src/core/docx.cpp
     src/core/docx_body.cpp
-    src/core/omml.cpp)
+    src/core/omml.cpp
+    src/core/form_raster.cpp
+    src/raster/path.cpp
+    src/raster/raster.cpp
+    src/raster/stroke.cpp
+    src/raster/canvas.cpp
+    src/raster/kernels.cpp
+    src/raster/sfnt.cpp
+    src/raster/glyf.cpp)
+# What DOCX's SVG pictures take from PDF output's units (the SVG converter, PNG filters and the
+# inflater): added when PDF output is left out.
+set(RAYOMD_DOCX_PDF_SOURCES
+    src/core/svg.cpp
+    src/core/png_filter.cpp
+    src/core/inflate.cpp)
 # The engine of this build's formats.
 if(RAYOMD_FORMAT_PDF)
     set(RAYOMD_ENGINE_SOURCES ${RAYOMD_CORE_SOURCES})
@@ -414,6 +436,9 @@ if(RAYOMD_FORMAT_EPUB)
 endif()
 if(RAYOMD_FORMAT_DOCX)
     list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_DOCX_SOURCES})
+    if(NOT RAYOMD_FORMAT_PDF)
+        list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_DOCX_PDF_SOURCES})
+    endif()
 endif()
 # BuildSession (incremental builds for an editor's preview): only the engine library and the core
 # tests have it, compiled with RAYOMD_BUILD_SESSION; the command lines make no session and carry

@@ -37,6 +37,7 @@
 #include "../src/core/epub.h"
 #include "../src/core/epub_xhtml.h"
 #include "../src/core/docx.h"
+#include "../src/core/form_raster.h"
 #include "docx_checks.h"
 #include "../src/common/crc32.h"
 

@@ -616,13 +616,14 @@ An output named `.docx`, or `--format=docx`, writes a Word document in named sty
 on it: lists as Word's numbering, footnotes as Word's endnotes (`--footnotes=page`: footnotes),
 the table of contents as Word's TOC field already filled with linked entries (Word offers to
 update it and adds the page numbers), links to headings and anchors as bookmarks, code coloured
-as on GitHub, tables with a repeating header row, PNG, JPEG and GIF images at the PDF's size,
+as on GitHub, tables with a repeating header row, PNG, JPEG, GIF and SVG images at the PDF's size,
 and formulas as Word's own equations (Office Math: fractions, sums and integrals, matrices,
-accents, delimiters), which Word lets you edit and LibreOffice shows. Page size, margins, the
-style's text size and `--page-numbers` set the page; a theme gives its font (by name, the files
-embedded with `--embed-fonts`), colours, header and footer with page fields and the logo, and a
-cover page. Mermaid diagrams show their code. `--book`, `--batch`, `--stdin`, `--serve`,
-`--serve --json` and `--bench` take the format.
+accents, delimiters), which Word lets you edit and LibreOffice shows. Mermaid diagrams and SVG
+images are written as SVG, which Word 2019 and later draw, with a PNG that RayoMD draws of each
+for older readers. Page size, margins, the style's text size and `--page-numbers` set the page; a
+theme gives its font (by name, the files embedded with `--embed-fonts`), colours, header and
+footer with page fields and the logo, and a cover page. `--book`, `--batch`, `--stdin`,
+`--serve`, `--serve --json` and `--bench` take the format.
 
 Every test document passes the Open XML SDK's validator and opens in LibreOffice, which CI checks
 on every change. A fresh export of `tester.md` without images takes 1.2 ms, Pandoc 3.14's 674 ms;
@@ -755,10 +756,10 @@ copied exactly), or HTML/CSS layout (inline styles, classes and style sheets are
 page breaks). Under `--pdfua` a theme's cover page is tagged as decoration and an inline formula
 is text showing its TeX source. An EPUB leaves fonts and pages to the reading system, and shows
 formulas and diagrams as SVG images, not MathML; a DOCX leaves the layout to Word, writes formulas
-as Office Math from their TeX's structure and shows diagrams as their code. Missing or
-unsupported images and malformed math degrade to readable fallbacks instead of failing the
-export. The complete matrix is in
-[Native Markdown Support](https://github.com/Butterski/rayomd/wiki/Native-Markdown-Support).
+as Office Math from their TeX's structure and diagrams as SVG pictures whose PNG for older readers
+sets their text in a system font at Helvetica's widths. Missing or unsupported images and
+malformed math degrade to readable fallbacks instead of failing the export. The complete
+matrix is in [Native Markdown Support](https://github.com/Butterski/rayomd/wiki/Native-Markdown-Support).
 
 ## Documentation
 

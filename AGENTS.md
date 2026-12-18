@@ -370,8 +370,15 @@ new node kind of the parser goes there too. A theme's font is written by its fam
 font's name table) and, with `--embed-fonts`, its TrueType faces as obfuscated `word/fonts/*.odttf`
 (`Obfuscate`; LibreOffice's rendering of an embedded font no system has checks it); its header,
 footer and cover follow the PDF's (`Band`, `WriteCover`: a section of its own, the text's pages
-numbered after it). Diagrams are their code, SVG and WebP images their alt text, until the PNG
-fallback exists.
+numbered after it). Diagrams and SVG images are pictures: the SVG (a diagram's is the EPUB's) named
+by an `asvg:svgBlip` beside a PNG that `FormRasterizer` (`form_raster.cpp`) draws of the form
+`ConvertSvg` makes, interpreting exactly the operators `svg.cpp` writes on `src/raster/`'s
+rasterizer: a new operator or form resource in `svg.cpp` goes there too, or the PNG lacks it.
+Text is set in a TrueType face stretched to Helvetica's AFM widths, so the PNG keeps the SVG's
+layout. A picture is drawn whole or not at all (its limits and the build's 2^28 pixels give the
+alt text or a diagram's code). Its canvas, pixels, rows and stream are kept for the thread
+(`Kept`) on 2 MB pages: buffers of their own faulted 1,900 pages in for README.md's diagram, a
+fresh export 10.8 ms instead of 8.2. WebP images are their alt text.
 Native exports can opt into the `rayomd-source/1` reversible PDF profile.
 Embedding is disabled by default because it exposes the complete source,
 including content not visible on rendered pages. Recovery is byte-exact and
@@ -954,6 +961,26 @@ Important image/link details:
   the fuzz target. Built at `-Os` (`omml.cpp` with the math units' `small_step_options`); checked
   by `tests/docx_tests.inc` (core checks 141 and 142) through `tests/docx_checks.h`.
 
+- `src/core/form_raster.h` and `src/core/form_raster.cpp`
+  The PNGs of DOCX's SVG pictures: `FormRasterizer` draws a `ConvertSvg` form at two pixels a point
+  (an interpreter of the operators and resources `svg.cpp` writes, text stretched to Helvetica's
+  AFM widths, the fonts it finds: the theme's TrueType face, `RAYOMD_FONT`, the system's Arial or
+  Liberation Sans ...; mapped read-only as the PDF's), its `SvgHost` (Helvetica's metrics, `data:`
+  PNGs decoded within 2^30 pixels a build), `EncodePng` and `DecodePng` (also `EncodePngPixels`,
+  `DecodePngPixels` for the tests and the `image` fuzz target), the thread's kept buffers (`Kept`,
+  `Region`: 2 MB pages from 1 MiB on Linux, what passes 8 MiB let go). Its limits fail closed:
+  a picture is drawn whole or not at all. Built at `-Os`.
+
+- `src/raster/`
+  The rasterizer under `form_raster.cpp` (namespace `RayoMd::Raster`): rayomd-gui's `src/gfx` and
+  `src/text` core (Apache-2.0, the same authors), anti-aliased scanline rasterizing in bands of
+  cells, strokes and dashes, a canvas with clips, masks, opacity and linear gradients, TrueType
+  outlines (`sfnt.cpp`, `glyf.cpp`; no CFF), every step bounded by a `WorkBudget` (segments,
+  pixels painted, dash pieces, the cancel flag). Its kernels are scalar (SSE2 only under
+  `__SSE2__`), so it builds for every target; DOCX's alone, 88 KB of the Linux binary with
+  `form_raster.cpp`. Built at `-Os` (at `-O2` 32 KB more, no faster on a diagram). Keep it in step
+  with rayomd-gui's copy where a fix applies to both.
+
 - `src/core/zip_writer.cpp`, `src/core/xml_check.cpp` and `src/common/crc32.cpp`
   The EPUB's container (`ZipWriter`: stored or deflated entries, fixed dates, no ZIP64), the
   check of XML an EPUB may hold (`XmlWellFormed`: well-formed with namespaces, XML 1.0 in UTF-8,
@@ -1139,9 +1166,10 @@ exactly the binary without the protocol, every PDF the same. Such a build answer
 `tests/verify_cli.py` reads; CI builds and verifies it. Releases keep the default, ON.
 `-DRAYOMD_FORMATS=pdf`, `=epub` or `=docx` (default `pdf;epub;docx`) compiles some output formats:
 the others' sources are left out (`RAYOMD_PDF_ONLY_SOURCES`, `RAYOMD_EPUB_SOURCES`,
-`RAYOMD_DOCX_SOURCES`, `RAYOMD_PACKAGE_SOURCES` in `CMakeLists.txt`; a build without PDF has no
-session), the command lines refuse them (exit 2) and `--doctor` prints `formats=`. The core tests
-and fuzz targets need all three; CI builds and verifies each edition.
+`RAYOMD_DOCX_SOURCES`, `RAYOMD_PACKAGE_SOURCES` in `CMakeLists.txt`; DOCX without PDF takes the
+PDF's `svg.cpp`, `png_filter.cpp` and `inflate.cpp`, `RAYOMD_DOCX_PDF_SOURCES`; a build without
+PDF has no session), the command lines refuse them (exit 2) and `--doctor` prints `formats=`. The
+core tests and fuzz targets need all three; CI builds and verifies each edition.
 
 CMake 3.21 or newer can use the presets of `CMakePresets.json` instead: `release`
 (`build/linux`), `release-static`, `release-curl`, `asan` (AddressSanitizer and

@@ -53,6 +53,9 @@ struct MediaFile {
     const char* type = "";   // its content type
     uint32_t width = 0;      // pixels
     uint32_t height = 0;
+    uint32_t svg = kNone;    // a PNG of an SVG: the SVG's media index, whose blip names it, if stored
+    double pointWidth = 0;   // a PNG of an SVG: the SVG's size in points, which sizes the picture
+    double pointHeight = 0;
 };
 
 // A numbering instance of numbering.xml: a list's w:num, of the bullets' or the numbers' abstract

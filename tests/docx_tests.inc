@@ -669,9 +669,214 @@ bool CheckDocxTheme() {
     return true;
 }
 
+// ---- SVG pictures -------------------------------------------------------------------------------
+// A PNG of the given rows (each its filter byte, then its samples), chunks in order.
+std::string MakePng(uint32_t width, uint32_t height, uint8_t depth, uint8_t color, const std::string& rows,
+                    const std::string& palette = std::string(), const std::string& alpha = std::string(),
+                    uint8_t interlace = 0) {
+    const auto be32 = [](std::string& out, uint32_t value) {
+        for (int shift = 24; shift >= 0; shift -= 8) out += static_cast<char>(value >> shift & 0xFF);
+    };
+    const auto chunk = [&](std::string& png, const char* type, const std::string& data) {
+        be32(png, static_cast<uint32_t>(data.size()));
+        const std::string body = std::string(type, 4) + data;
+        png += body;
+        be32(png, RayoMd::Crc32(reinterpret_cast<const uint8_t*>(body.data()), body.size()));
+    };
+    std::string header;
+    be32(header, width);
+    be32(header, height);
+    header += static_cast<char>(depth);
+    header += static_cast<char>(color);
+    header += std::string(2, '\0');
+    header += static_cast<char>(interlace);
+    RayoMd::Flate::Scratch scratch;
+    std::string zlib(RayoMd::Flate::ZlibBound(rows.size()), '\0');
+    zlib.resize(RayoMd::Flate::ZlibCompress(rows, reinterpret_cast<uint8_t*>(&zlib[0]), scratch));
+    std::string png("\x89PNG\r\n\x1A\n", 8);
+    chunk(png, "IHDR", header);
+    if (!palette.empty()) chunk(png, "PLTE", palette);
+    if (!alpha.empty()) chunk(png, "tRNS", alpha);
+    chunk(png, "IDAT", zlib);
+    chunk(png, "IEND", std::string());
+    return png;
+}
+
+bool CheckPngCodec() {
+    using RayoMd::Raster::Image;
+    // The writer and the decoder: opaque pixels as RGB, translucent ones as RGBA, both back as they
+    // were (premultiplied).
+    Image image;
+    image.width = 3;
+    image.height = 2;
+    image.pixels = { 0xFFFF0000u, 0xFF00FF00u, 0xFF0000FFu, 0xFFFFFFFFu, 0xFF000000u, 0xFF808080u };
+    std::string png;
+    Image back;
+    uint64_t budget = 100;
+    bool ok = TinyPdf::Internal::EncodePngPixels(image, png) && png[25] == 2 &&
+        TinyPdf::Internal::DecodePngPixels(png, back, budget) && back.pixels == image.pixels && budget == 94 && back.opaque;
+    image.pixels[1] = 0x80800000u;   // red at half opacity
+    image.pixels[2] = 0;
+    ok = ok && TinyPdf::Internal::EncodePngPixels(image, png) && png[25] == 6 &&
+        TinyPdf::Internal::DecodePngPixels(png, back, budget) && back.pixels == image.pixels && !back.opaque;
+    if (!ok) return Fail("PNG writer and decoder: a round trip");
+    // Palettes of 1 bit with transparency, 16-bit grey with a transparent key, 16-bit RGBA.
+    const std::string palette("\xFF\x00\x00\x00\x00\xFF", 6);
+    const std::string bits = MakePng(3, 1, 1, 3, std::string("\x00\xA0", 2), palette, std::string("\xFF\x00", 2));
+    budget = 100;
+    ok = TinyPdf::Internal::DecodePngPixels(bits, back, budget) && back.width == 3 &&
+        back.pixels == std::vector<uint32_t>{ 0u, 0xFFFF0000u, 0u };
+    const std::string grey16 = MakePng(2, 1, 16, 0, std::string("\x00\x12\x34\xFF\xFF", 5), std::string(), std::string("\x12\x34", 2));
+    ok = ok && TinyPdf::Internal::DecodePngPixels(grey16, back, budget) && back.pixels == std::vector<uint32_t>{ 0u, 0xFFFFFFFFu };
+    const std::string rgba16 = MakePng(1, 1, 16, 6, std::string("\x00\xFF\x00\x80\x00\x00\x00\xFF\xFF", 9));
+    ok = ok && TinyPdf::Internal::DecodePngPixels(rgba16, back, budget) && back.pixels == std::vector<uint32_t>{ 0xFFFF8000u };
+    if (!ok) return Fail("PNG decoder: palettes, 16-bit grey with a key, 16-bit RGBA");
+    // Refused: interlacing, a palette index past the palette, a stream cut short, past the budget.
+    budget = 100;
+    ok = !TinyPdf::Internal::DecodePngPixels(MakePng(1, 1, 8, 2, std::string(4, '\0'), std::string(), std::string(), 1), back, budget) &&
+        !TinyPdf::Internal::DecodePngPixels(MakePng(1, 1, 8, 3, std::string("\x00\x05", 2), palette), back, budget) &&
+        !TinyPdf::Internal::DecodePngPixels(MakePng(2, 2, 8, 2, std::string(7, '\0')), back, budget);
+    uint64_t small = 3;
+    ok = ok && !TinyPdf::Internal::DecodePngPixels(MakePng(2, 2, 8, 2, std::string(14, '\0')), back, small) && small == 3;
+    if (!ok) return Fail("PNG decoder: what it refuses");
+    return true;
+}
+
+// The pixel (x, y) of a PNG, premultiplied; 0 when it does not decode.
+uint32_t PngPixel(const std::string& png, int x, int y, int* width = nullptr, int* height = nullptr) {
+    RayoMd::Raster::Image image;
+    uint64_t budget = uint64_t(1) << 26;
+    if (!TinyPdf::Internal::DecodePngPixels(png, image, budget) || x >= image.width || y >= image.height) return 0;
+    if (width != nullptr) *width = image.width;
+    if (height != nullptr) *height = image.height;
+    return image.pixels[static_cast<size_t>(y) * image.width + x];
+}
+
+bool CheckFormRaster() {
+    // A form drawn at two pixels a point: fills, a clip, an opacity, a dashed stroke, a gradient.
+    TinyPdf::PdfOptions options;
+    TinyPdf::Internal::FormRasterizer rasterizer(options);
+    rasterizer.Host();
+    TinyPdf::Internal::SvgForm form;
+    form.width = 10;
+    form.height = 10;
+    form.content = "1 0 0 rg\n0 0 10 10 re\nf\nq\n0 0 5 10 re\nW n\n0 0 1 rg\n/GS1 gs\n0 0 10 10 re\nf\nQ\n";
+    form.extGStates = "/GS1 << /ca 0.5 >>\n";
+    std::string png;
+    int width = 0, height = 0;
+    if (!rasterizer.Draw(form, 2.0, png) || PngPixel(png, 2, 10, &width, &height) != 0xFF7F0080u || width != 20 ||
+        height != 20 || PngPixel(png, 15, 10) != 0xFFFF0000u) {
+        return Fail("a form's fill, clip and opacity at two pixels a point");
+    }
+    // An axial gradient from red to blue across the form, through a clip of its top half.
+    form.content = "q\n0 5 10 5 re\nW n\n1 0 0 1 0 0 cm\n/Sh1 sh\nQ\n";
+    form.shadings = "/Sh1 << /ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 10 0] /Extend [true true] /Function "
+                    "<< /FunctionType 2 /Domain [0 1] /C0 [1 0 0] /C1 [0 0 1] /N 1 >> >>\n";
+    form.extGStates.clear();
+    if (!rasterizer.Draw(form, 2.0, png)) return Fail("a gradient");
+    const uint32_t left = PngPixel(png, 0, 2), right = PngPixel(png, 19, 2);
+    if ((left >> 16 & 0xFF) < 0xE0 || (left & 0xFF) > 0x20 || (right & 0xFF) < 0xE0 || (right >> 16 & 0xFF) > 0x20 ||
+        PngPixel(png, 10, 15) != 0) {
+        return Fail("a gradient: red to blue, the clip's bottom half left transparent");
+    }
+    // A picture wider than 16,384 pixels is drawn smaller.
+    form.content = "0 0 0 rg\n0 0 10 10 re\nf\n";
+    form.width = 100000;
+    form.height = 1;
+    if (!rasterizer.Draw(form, 2.0, png) || (PngPixel(png, 0, 0, &width, &height), width != 16384 || height != 1))
+        return Fail("a picture past 16,384 pixels wide drawn smaller");
+    // Drawn whole or not at all: a form of 2^21 operators, the limit, is no picture.
+    form.width = form.height = 10;
+    form.content.clear();
+    for (int k = 0; k < (1 << 21) - 1; k++) form.content += "n\n";
+    const bool below = rasterizer.Draw(form, 1.0, png);
+    form.content += "n\n";
+    if (!below || rasterizer.Draw(form, 1.0, png)) return Fail("a form of 2^21 operators is no picture");
+    return true;
+}
+
+bool CheckDocxSvg() {
+    std::vector<PackageEntry> entries;
+    // A diagram: its SVG and the PNG beside it, which the blip names; one pair for the same source.
+    const std::string diagram = "```mermaid\nflowchart LR\n  A[One] --> B[Two]\n```\n";
+    if (!Built(diagram + "\n" + diagram, entries, "diagrams")) return false;
+    const std::string& document = Part(entries, "word/document.xml");
+    const std::string& svg = Part(entries, "word/media/image1.svg");
+    const std::string& png = Part(entries, "word/media/image2.png");
+    int width = 0;
+    PngPixel(png, 0, 0, &width);
+    const size_t extent = document.find("<wp:extent cx=\"");
+    const long long cx = extent == std::string::npos ? 0 : std::stoll(document.substr(extent + 15));
+    if (svg.rfind("<svg font-family=\"Helvetica, Arial, sans-serif\"", 0) != 0 ||
+        DocxChecks::Part(entries, "word/media/image3.svg") != nullptr || width < 10 ||
+        std::llabs(static_cast<long long>(width) * 12700 / 2 - cx) > 12700 ||
+        epub_tests::Occurrences(document, "<asvg:svgBlip xmlns:asvg=\"http://schemas.microsoft.com/office/drawing/2016/SVG/main\" "
+                                          "r:embed=\"rId2\"/>") != 2 ||
+        !Has(document, "B[Two]\"") ||
+        !Has(Part(entries, "[Content_Types].xml"), "<Default Extension=\"svg\" ContentType=\"image/svg+xml\"/>"))
+        return Fail("a diagram as an SVG with its PNG");
+    // --black-text: every pixel of the PNG grey; a diagram that cannot be drawn is code.
+    TinyPdf::PdfOptions black;
+    black.blackText = true;
+    if (!Built("```mermaid\npie title T\n  \"A\" : 2\n  \"B\" : 1\n```\n\n```mermaid\nnot a diagram\n```\n", entries, "black", black))
+        return false;
+    RayoMd::Raster::Image pixels;
+    uint64_t budget = uint64_t(1) << 26;
+    if (!TinyPdf::Internal::DecodePngPixels(Part(entries, "word/media/image2.png"), pixels, budget)) return Fail("black: PNG");
+    for (const uint32_t pixel : pixels.pixels) {
+        if ((pixel >> 16 & 0xFF) != (pixel & 0xFF) || (pixel >> 8 & 0xFF) != (pixel & 0xFF)) return Fail("--black-text: a PNG of greys");
+    }
+    if (!Has(Part(entries, "word/document.xml"), ">not a diagram</w:t>")) return Fail("a diagram that cannot be drawn is code");
+
+    // SVG images: drawn with their data: images; one the converter refuses is its alt text.
+    const fs::path folder = epub_tests::TempFolder();
+    TinyPdf::PdfOptions local;
+    local.sourcePath = (folder / "doc.md").string();
+    std::string red = MakePng(1, 1, 8, 2, std::string("\x00\xFF\x00\x00", 4));
+    std::string base64;
+    static constexpr char kDigits[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    for (size_t at = 0; at < red.size(); at += 3) {
+        const uint32_t chunk = static_cast<uint8_t>(red[at]) << 16 | (at + 1 < red.size() ? static_cast<uint8_t>(red[at + 1]) << 8 : 0) |
+                               (at + 2 < red.size() ? static_cast<uint8_t>(red[at + 2]) : 0);
+        base64 += kDigits[chunk >> 18 & 63];
+        base64 += kDigits[chunk >> 12 & 63];
+        base64 += at + 1 < red.size() ? kDigits[chunk >> 6 & 63] : '=';
+        base64 += at + 2 < red.size() ? kDigits[chunk & 63] : '=';
+    }
+    RayoMd::File::WriteAll(RayoMd::File::PathFromUtf8((folder / "pic.svg").string()),
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\"><rect width=\"20\" height=\"20\" fill=\"#0000ff\"/>"
+        "<image x=\"20\" width=\"20\" height=\"20\" href=\"data:image/png;base64," + base64 + "\"/></svg>");
+    RayoMd::File::WriteAll(RayoMd::File::PathFromUtf8((folder / "script.svg").string()),
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><script>alert(1)</script></svg>");
+    // Drawn as the PDF draws it, its prefix bound to no namespace: its PNG alone.
+    RayoMd::File::WriteAll(RayoMd::File::PathFromUtf8((folder / "loose.svg").string()),
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><x:meta/><rect width=\"10\" height=\"10\"/></svg>");
+    const TinyPdf::BuildResult result = Entries("![pic](pic.svg)\n\n![refused](script.svg)\n\n![loose](loose.svg)\n", entries, local);
+    const std::string& picture = Part(entries, "word/media/image2.png");
+    const bool imagesOk = result.Ok() && result.failedImages == 1 && DocxChecks::Problems(entries).empty() &&
+        PngPixel(picture, 10, 20) == 0xFF0000FFu && PngPixel(picture, 45, 20) == 0xFFFF0000u &&
+        Has(Part(entries, "word/document.xml"), "<wp:extent cx=\"381000\" cy=\"190500\"/>") &&
+        Has(Part(entries, "word/document.xml"), "<w:t>refused</w:t>") &&
+        PngPixel(Part(entries, "word/media/image3.png"), 5, 5) == 0xFF000000u &&
+        DocxChecks::Part(entries, "word/media/image4.svg") == nullptr &&
+        epub_tests::Occurrences(Part(entries, "word/document.xml"), "<asvg:svgBlip") == 1;
+    // An SVG logo in the header: the header's relationships name both parts.
+    TinyPdf::PdfOptions logo;
+    logo.theme.logoPath = (folder / "pic.svg").string();
+    logo.theme.headerLeft = "{logo}";
+    const bool logoOk = Built("Text\n", entries, "SVG logo", logo) && Has(Part(entries, "word/header1.xml"), "<asvg:svgBlip") &&
+        epub_tests::Occurrences(Part(entries, "word/_rels/header1.xml.rels"), "<Relationship ") == 2;
+    std::error_code ignored;
+    fs::remove_all(folder, ignored);
+    if (!imagesOk) return Fail("an SVG image: its PNG with its data: image; a refused one its alt text");
+    if (!logoOk) return Fail("an SVG logo");
+    return true;
+}
+
 bool CheckDocx() {
     return CheckDocxBlocks() && CheckDocxNotes() && CheckDocxContents() && CheckDocxPictures() && CheckDocxPages() &&
-        CheckDocxBook() && CheckDocxLimits() && CheckDocxMath() && CheckDocxTheme();
+        CheckDocxBook() && CheckDocxLimits() && CheckDocxMath() && CheckDocxTheme() && CheckPngCodec() && CheckFormRaster() &&
+        CheckDocxSvg();
 }
 
 } // namespace docx_tests

@@ -996,7 +996,7 @@ std::string ContentTypes(const Builder& builder, bool numbering, const Theme& th
     Lit(s, "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
            "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
            "<Default Extension=\"xml\" ContentType=\"application/xml\"/>");
-    for (const char* extension : { "png", "jpg", "gif" }) {
+    for (const char* extension : { "png", "jpg", "gif", "svg" }) {
         for (const MediaFile& file : builder.media) {
             if (std::string_view(file.extension) != extension) continue;
             Lit(s, "<Default Extension=\"");
