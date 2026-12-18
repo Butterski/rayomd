@@ -103,6 +103,7 @@ public:
     uint32_t failedImages = 0;
     uint32_t noteCount = 0;           // the notes Word numbers (<w:endnote w:id="1"> ...)
     bool math = false;                // a formula was written as OMML (settings.xml's m:mathPr)
+    size_t ommlBytes = 0;             // of the formulas written as OMML, at most kMaxOmmlBytes
     bool cancelled = false;
     bool tooLarge = false;            // writing stopped past kMaxOutputBytes
     size_t writtenBytes = 0;          // media

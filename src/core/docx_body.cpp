@@ -10,6 +10,8 @@
 #include "image_info.h"
 #include "image_source.h"
 #include "inline_markdown.h"
+#include "math_parser.h"
+#include "omml.h"
 #include "../common/exact_math.h"
 #include "../common/path.h"
 
@@ -33,6 +35,8 @@ constexpr size_t kMaxLinkBytes = 2048;
 constexpr int kQuoteIndent = 280;   // twips a quote moves its text right (the PDF's 14 points)
 constexpr int kListStep = 360;      // twips a list level moves right (18 points)
 constexpr double kEmuPerPoint = 12700.0;
+// What a build's formulas may take as Office Math; past it they show their TeX.
+constexpr size_t kMaxOmmlBytes = size_t(64) << 20;
 
 // The left edge of the text of a list item of level `level`, its marker `kListStep` before it.
 int ListTextIndent(int level) {
@@ -188,6 +192,13 @@ public:
     uint32_t drawings = 0;            // wp:docPr ids
     std::vector<uint8_t> codeClasses;
     std::string codeText;             // a code block's text with CRLF line ends made LF
+    MathParseResult mathParse;        // a formula's parse, reused
+    std::string displayMath;          // a display formula's OMML before its paragraph is started
+    // What the paragraph being written holds: text (a run or a note's reference), an inline
+    // formula. One that holds only formulas gets a U+200B run, as Word shows such a paragraph's
+    // formula in display style.
+    bool paragraphText = false;
+    bool paragraphMath = false;
 
     // Whether writing ends: the build was cancelled, or what was written passed kMaxOutputBytes.
     bool Stopped() {
@@ -463,9 +474,13 @@ public:
         }
         pending.clear();
         anyContent = true;
+        paragraphText = false;
+        paragraphMath = false;
     }
 
     void EndParagraph() {
+        if (paragraphMath && !paragraphText) Lit(*out, "<w:r><w:t>\xE2\x80\x8B</w:t></w:r>");
+        paragraphMath = false;
         Lit(*out, "</w:p>");
     }
 
@@ -728,6 +743,23 @@ public:
     }
 
     // ---- formulas -------------------------------------------------------------------------------
+    // A formula as Office Math (omml.cpp) where it has a part: inline in its paragraph, a display
+    // formula as an m:oMathPara there. A formula past the parser's limits, or past the build's
+    // kMaxOmmlBytes, shows its TeX.
+    void WriteFormula(std::string_view tex, bool display) {
+        if (b.ommlBytes < kMaxOmmlBytes) {
+            const size_t before = out->size();
+            if (AppendOmml(*out, tex, display, mathParse)) {
+                b.ommlBytes += out->size() - before;
+                b.math = true;
+                if (!display) paragraphMath = true;
+                else paragraphText = true;   // an m:oMathPara is display by itself
+                return;
+            }
+        }
+        WriteFormulaSource(tex, display);
+    }
+
     // A formula's TeX, its delimiters kept, as inline code.
     void WriteFormulaSource(std::string_view tex, bool display) {
         RunProps props;
@@ -737,10 +769,24 @@ public:
         WriteTextRun(display ? "$$" : "$", props);
     }
 
-    // A display formula's TeX, a paragraph a line in the formula style.
+    // A display formula: a paragraph holding its m:oMathPara, centred; its TeX a paragraph a line
+    // in the formula style when it has no Office Math.
     void WriteMathBlock(const Block& block) {
         std::string_view tex = block.text;
         while (!tex.empty() && tex.back() == '\n') tex.remove_suffix(1);
+        displayMath.clear();
+        if (b.ommlBytes < kMaxOmmlBytes && AppendOmml(displayMath, tex, true, mathParse)) {
+            b.ommlBytes += displayMath.size();
+            b.math = true;
+            Para p;
+            p.style = TextStyle();
+            Contain(p, true);
+            StartParagraph(p);
+            *out += displayMath;
+            paragraphText = true;
+            EndParagraph();
+            return;
+        }
         WriteCodeLines(tex, false, "MathSource");
     }
 
@@ -752,7 +798,7 @@ public:
             } else if (segment[0] == kNoteMark) {
                 WriteNoteReference(NoteMarkNumber(segment));
             } else {
-                WriteFormulaSource(segment, false);
+                WriteFormula(segment, false);
             }
         });
     }
@@ -1178,7 +1224,7 @@ public:
         }
         case InlineMath::Inline:
         case InlineMath::Display:
-            WriteFormulaSource(text, run.math == InlineMath::Display);
+            WriteFormula(text, run.math == InlineMath::Display);
             return;
         default:
             break;
@@ -1208,6 +1254,7 @@ public:
     // One w:r of `text` in `props`: tabs as w:tab, the edges' spaces kept.
     void WriteTextRun(std::string_view text, const RunProps& props) {
         if (text.empty()) return;
+        paragraphText = true;
         Lit(*out, "<w:r>");
         const bool any = props.style != nullptr || props.bold || props.italic || props.strike || props.underline ||
             props.mark || props.mono || props.script != 0 || props.color != kNone;
@@ -1263,6 +1310,7 @@ public:
     void WriteNoteReference(size_t number) {
         const SourceFile& f = b.files[file];
         if (number == 0 || number > f.noteTargets.size()) return;
+        paragraphText = true;
         const size_t index = number - 1;
         const char* style = NoteReferenceStyle(b.footnotes);
         if (!ctx.note && labels[index] == 0 && index < f.notes->referenced) {

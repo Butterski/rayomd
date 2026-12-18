@@ -364,8 +364,10 @@ there must keep the EPUB bytes. Every DOCX passes `DocxChecks::Problems` (`tests
 parts, relationships, bookmarks, ids, Office Math placement) in the tests and the `builddocx` fuzz
 target, and the Open XML SDK's validator (`tests/docx_validator`) and LibreOffice in CI. Bookmarks
 nest (a heading's holds a note reference's): each takes its id from `BookmarkStart`. Formulas are
-their TeX source, diagrams their code, SVG and WebP images their alt text, until the OMML writer
-and the PNG fallback exist.
+Office Math written from the parser's node tree (`omml.cpp`, `AppendOmml`), with the characters
+`MathGlyphUnicode` and `MathCompositeUnicode` give (the composites' from the generator's `uni=`); a
+new node kind of the parser goes there too. Diagrams are their code, SVG and WebP images their alt
+text, until the PNG fallback exists.
 Native exports can opt into the `rayomd-source/1` reversible PDF profile.
 Embedding is disabled by default because it exposes the complete source,
 including content not visible on rendered pages. Recovery is byte-exact and
@@ -707,7 +709,8 @@ Important image/link details:
   Regenerates the math tables from the Adobe Core 14 AFM files and, with `--glyph-dir`,
   the formula glyphs from TeX Gyre Termes (fontTools; inputs not stored in the
   repository, pinned by SHA-256). TeX Gyre's GUST Font License is in
-  `third_party/tex-gyre/`.
+  `third_party/tex-gyre/`. Each composite names the character it stands for (`uni=`,
+  `kMathCompositeUnicode`), which DOCX's Office Math writes; a new composite needs one.
 
 - `src/core/export_options.cpp` and `src/common/text_utils.cpp`
   Shared typed style/margin conversion, CLI option parsing primitives (also theme
@@ -936,14 +939,16 @@ Important image/link details:
   export of README.md 6 %. Built at `-Os`.
 
 - `src/core/docx.h`, `src/core/docx.cpp`, `src/core/docx_body.h`, `src/core/docx_body.cpp`,
-  `src/core/image_info.h` and `src/core/image_info.cpp`
+  `src/core/omml.h`, `src/core/omml.cpp`, `src/core/image_info.h` and `src/core/image_info.cpp`
   DOCX output: `docx.cpp` the build and the package's parts (content types, relationships,
   styles, settings, numbering, notes, footer, core and app properties); `docx_body.cpp` the body
   and the notes (bookmarks, links, lists through numbering instances, quotes and alert boxes,
-  code a paragraph a line, tables, inline pictures, Word's notes, the TOC field); `image_info.cpp`
-  the pixel size of a PNG, JPEG or GIF from its header. `docx.h` gives the entries
-  (`BuildDocxEntries`) for the tests and the fuzz target. Built at `-Os`; checked by
-  `tests/docx_tests.inc` (core checks 141 and 142) through `tests/docx_checks.h`.
+  code a paragraph a line, tables, inline pictures, Word's notes, the TOC field); `omml.cpp`
+  formulas as Office Math from the parser's node tree (only what LibreOffice reads too, no empty
+  argument, arguments of operators in a row eight deep); `image_info.cpp` the pixel size of a PNG,
+  JPEG or GIF from its header. `docx.h` gives the entries (`BuildDocxEntries`) for the tests and
+  the fuzz target. Built at `-Os` (`omml.cpp` with the math units' `small_step_options`); checked
+  by `tests/docx_tests.inc` (core checks 141 and 142) through `tests/docx_checks.h`.
 
 - `src/core/zip_writer.cpp`, `src/core/xml_check.cpp` and `src/common/crc32.cpp`
   The EPUB's container (`ZipWriter`: stored or deflated entries, fixed dates, no ZIP64), the
@@ -1308,7 +1313,7 @@ GitHub CI entry points:
   that grows by pieces through `TailWriter`, not per-byte `push_back`. A `TailWriter` writes
   past the string's size until it ends: nothing else may append to that string meanwhile. Grow
   a string that is then written whole with `ResizeForOverwrite`, not `resize` (which fills it).
-- `math_parser.cpp`, `math_layout.cpp` and `cff.cpp` stay at `-Os` but take GCC's
+- `math_parser.cpp`, `math_layout.cpp`, `cff.cpp` and `omml.cpp` stay at `-Os` but take GCC's
   `small_step_options` (`CMakeLists.txt`): `-mstringop-strategy=vector_loop` and
   `--param=max-inline-insns-size=12`. At plain `-Os` their small struct copies and zeroing are
   `rep movs`/`rep stos` and every one-line helper a call (tester.md x700 10.8 % slower). A unit

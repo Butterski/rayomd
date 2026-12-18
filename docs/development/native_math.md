@@ -158,6 +158,7 @@ in one paragraph, for example 20,000 repetitions of `*a $b*c$ `.
 | `src/core/cff.{h,cpp}` | Writes the CFF font program of an embedded face (`WriteSimpleFont`). |
 | `src/core/inline_markdown.*`, `src/core/markdown_parser.*` | Which bytes are formulas (`InlineSpan::math`, `BlockType::MathBlock`, `Block::hasMath`). |
 | `src/core/tiny_pdf.cpp` | Renderer integration: the "Native math integration" section and the `RAYOMD_MATH_COLD` functions of both renderers. |
+| `src/core/omml.{h,cpp}` | DOCX: formulas as Office Math from the node tree (no layout); characters through `MathGlyphUnicode` and `MathCompositeUnicode` (`math_layout.cpp`, the composites' `uni=` in the generator). |
 | `tests/math_*_tests.inc`, `tests/no_math_golden.inc` | Parser, layout, Markdown and golden tests, included by `tests/core_tests.cpp`. |
 
 Both math translation units are compiled with `-Os`; they run only for documents with

@@ -2192,4 +2192,13 @@ bool MathFormula::EmitSvg(std::string& svg, uint32_t rgb) const {
     return true;
 }
 
+uint32_t MathGlyphUnicode(int face, unsigned code) {
+    const MathGlyphProgram* program = FindGlyphProgram(face, code);
+    return program != nullptr ? program->unicode : 0;
+}
+
+uint32_t MathCompositeUnicode(unsigned id) {
+    return id < static_cast<unsigned>(kMathCompositeCount) ? kMathCompositeUnicode[id] : 0;
+}
+
 } // namespace TinyPdf::Internal

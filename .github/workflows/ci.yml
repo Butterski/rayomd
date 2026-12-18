@@ -37,7 +37,7 @@ jobs:
           dotnet-version: 8.0.x
       - name: Open XML SDK validator and LibreOffice
         run: |
-          sudo apt-get install -y --no-install-recommends libreoffice-writer-nogui
+          sudo apt-get install -y --no-install-recommends libreoffice-writer-nogui libreoffice-math-nogui
           dotnet build tests/docx_validator -c Release -o /tmp/docx-validator
           echo "DOCX_VALIDATOR=dotnet /tmp/docx-validator/Validator.dll" >> "$GITHUB_ENV"
           echo "SOFFICE=$(command -v soffice)" >> "$GITHUB_ENV"

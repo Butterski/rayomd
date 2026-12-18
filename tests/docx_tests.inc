@@ -435,9 +435,99 @@ bool CheckDocxLimits() {
     return warm == fresh || Fail("a warm thread's DOCX differs from a fresh one's");
 }
 
+// Formulas as Office Math: the structure of the TeX, characters in their styles, n-ary operators
+// and functions with their arguments, matrices, the U+200B rules, and the TeX past a limit.
+bool CheckDocxMath() {
+    std::vector<PackageEntry> entries;
+    const auto body = [&](const std::string& markdown, const char* what) -> std::string {
+        if (!Built(markdown, entries, what)) return std::string();
+        return Part(entries, "word/document.xml");
+    };
+    struct Case {
+        const char* markdown;
+        const char* markup;
+    };
+    const Case cases[] = {
+        {"$x^2$ text\n", "<m:oMath><m:sSup><m:e><m:r><m:t>x</m:t></m:r></m:e><m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup>"
+                         "</m:oMath><w:r><w:t xml:space=\"preserve\"> text</w:t></w:r></w:p>"},
+        // A paragraph of only formulas gets U+200B, or Word sets it in display style.
+        {"$x$\n", "<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath><w:r><w:t>\xE2\x80\x8B</w:t></w:r></w:p>"},
+        {"$$\\sum_{i=1}^n i$$\n", "<m:oMathPara><m:oMathParaPr><m:jc m:val=\"center\"/></m:oMathParaPr><m:oMath><m:nary>"
+                                  "<m:naryPr><m:chr m:val=\"\xE2\x88\x91\"/><m:limLoc m:val=\"undOvr\"/></m:naryPr><m:sub>"
+                                  "<m:r><m:t>i=1</m:t></m:r></m:sub><m:sup><m:r><m:t>n</m:t></m:r></m:sup><m:e><m:r><m:t>i"
+                                  "</m:t></m:r></m:e></m:nary></m:oMath></m:oMathPara>"},
+        {"A $\\sum_{i}^{n} a_i$ and $\\int_0^1 f$.\n", "<m:limLoc m:val=\"subSup\"/></m:naryPr><m:sub><m:r><m:t>i</m:t>"},
+        {"A $\\int f$.\n", "<m:oMath><m:r><m:t>\xE2\x88\xAB" "f</m:t></m:r></m:oMath>"},
+        {"A $\\sin x$.\n", "<m:func><m:fName><m:r><m:rPr><m:sty m:val=\"p\"/></m:rPr><m:t>sin</m:t></m:r></m:fName><m:e>"
+                           "<m:r><m:t>x</m:t></m:r></m:e></m:func>"},
+        {"$$\\lim_{x \\to 0} y$$\n", "<m:func><m:fName><m:limLow><m:e><m:r><m:rPr><m:sty m:val=\"p\"/></m:rPr><m:t>lim"
+                                    "</m:t></m:r></m:e><m:lim><m:r><m:t>x\xE2\x86\x92" "0</m:t></m:r></m:lim></m:limLow>"},
+        {"A $a \\mp b \\ll c \\not\\leq d \\not\\in e$.\n", "<m:t>a\xE2\x88\x93" "b\xE2\x89\xAA" "c\xE2\x89\xB0"
+                                                        "d\xE2\x88\x89" "e</m:t>"},
+        {"A $\\mathbb{R} \\mathcal{L} \\mathbf{v} \\Gamma \\alpha$.\n",
+         "<m:r><m:rPr><m:scr m:val=\"double-struck\"/><m:sty m:val=\"p\"/></m:rPr><m:t>R</m:t></m:r><m:r><m:rPr>"
+         "<m:scr m:val=\"script\"/><m:sty m:val=\"p\"/></m:rPr><m:t>L</m:t></m:r><m:r><m:rPr><m:sty m:val=\"b\"/></m:rPr>"
+         "<m:t>v</m:t></m:r><m:r><m:rPr><m:sty m:val=\"p\"/></m:rPr><m:t>\xCE\x93</m:t></m:r><m:r><m:t>\xCE\xB1</m:t>"},
+        {"A $\\text{if } x$.\n", "<m:r><m:rPr><m:nor/></m:rPr><m:t xml:space=\"preserve\">if </m:t></m:r>"},
+        {"A $\\frac{}{x}$.\n", "<m:f><m:num><m:r><m:t xml:space=\"preserve\">\xE2\x80\x8B</m:t></m:r></m:num>"},
+        {"A $\\binom{n}{k}$.\n", "<m:d><m:dPr><m:begChr m:val=\"(\"/><m:endChr m:val=\")\"/></m:dPr><m:e><m:f><m:fPr>"
+                                 "<m:type m:val=\"noBar\"/></m:fPr>"},
+        {"A $\\sqrt{x} \\sqrt[3]{y}$.\n", "<m:rad><m:radPr><m:degHide m:val=\"1\"/></m:radPr><m:deg/><m:e><m:r><m:t>x"
+                                          "</m:t></m:r></m:e></m:rad><m:rad><m:deg><m:r><m:t>3</m:t></m:r></m:deg>"},
+        {"A $\\left( a \\middle| b \\right]$.\n", "<m:d><m:dPr><m:begChr m:val=\"(\"/><m:sepChr m:val=\"|\"/><m:endChr "
+                                                  "m:val=\"]\"/></m:dPr><m:e><m:r><m:t>a</m:t></m:r></m:e><m:e>"},
+        {"A $\\hat{a} \\overline{b} \\overbrace{c}^{n}$.\n",
+         "<m:acc><m:accPr><m:chr m:val=\"\xCC\x82\"/></m:accPr><m:e><m:r><m:t>a</m:t></m:r></m:e></m:acc><m:bar><m:barPr>"
+         "<m:pos m:val=\"top\"/></m:barPr><m:e><m:r><m:t>b</m:t></m:r></m:e></m:bar><m:limUpp><m:e><m:groupChr>"},
+        {"A $\\begin{pmatrix} 1 & 2 \\\\ 3 \\end{pmatrix}$.\n",
+         "<m:mr><m:e><m:r><m:t>3</m:t></m:r></m:e><m:e><m:r><m:t xml:space=\"preserve\">\xE2\x80\x8B</m:t></m:r></m:e></m:mr>"},
+        {"A $\\begin{aligned} a &= b \\\\ c &= d \\end{aligned}$.\n",
+         "<m:m><m:mPr><m:cGpRule m:val=\"3\"/><m:cGp m:val=\"0\"/><m:mcs><m:mc><m:mcPr><m:count m:val=\"1\"/><m:mcJc "
+         "m:val=\"right\"/></m:mcPr></m:mc><m:mc><m:mcPr><m:count m:val=\"1\"/><m:mcJc m:val=\"left\"/></m:mcPr></m:mc>"},
+        {"$$\\begin{gathered} a \\\\ b \\end{gathered}$$\n", "<m:eqArr><m:e><m:r><m:t>a</m:t></m:r></m:e><m:e>"},
+        {"$$x = 1 \\tag{2}$$\n", "<m:r><m:t xml:space=\"preserve\">x=1\xE2\x80\x81\xE2\x80\x81</m:t></m:r><m:r><m:rPr><m:nor/>"
+                                 "</m:rPr><m:t>(2)"},
+        {"# Head $x$\n", "<m:oMath><m:r><m:t>x</m:t></m:r></m:oMath><w:bookmarkEnd"},
+        {"| A | B |\n|---|---|\n| $y$ | z |\n",
+         "<m:oMath><m:r><m:t>y</m:t></m:r></m:oMath><w:r><w:t>\xE2\x80\x8B</w:t></w:r></w:p>"},
+        // Bars in pairs are delimiters (LibreOffice reads a lone | as "or"); \mid is the divides bar.
+        {"A $|x| + \\|v\\|$ and $\\{a \\mid b\\}$.\n",
+         "<m:d><m:dPr><m:begChr m:val=\"|\"/><m:endChr m:val=\"|\"/></m:dPr><m:e><m:r><m:t>x</m:t></m:r></m:e></m:d><m:r>"
+         "<m:t>+</m:t></m:r><m:d><m:dPr><m:begChr m:val=\"\xE2\x80\x96\"/><m:endChr m:val=\"\xE2\x80\x96\"/></m:dPr><m:e>"
+         "<m:r><m:t>v</m:t></m:r></m:e></m:d></m:oMath><w:r><w:t xml:space=\"preserve\"> and </w:t></w:r><m:oMath><m:r><m:t>"
+         "{a\xE2\x88\xA3" "b}</m:t>"},
+    };
+    for (const Case& test : cases) {
+        const std::string document = body(test.markdown, test.markdown);
+        if (!Has(document, test.markup)) return Fail(std::string("formula ") + test.markdown + ": " + test.markup);
+        if (!Has(Part(entries, "word/settings.xml"), "<m:mathPr><m:mathFont m:val=\"Cambria Math\"/></m:mathPr>"))
+            return Fail("settings without m:mathPr");
+    }
+    // A formula past the parser's limits shows its TeX (nodes: \pmod{} makes eight).
+    std::string over = "```math\n";
+    for (int k = 0; k < 1200; k++) over += "\\pmod{}";
+    over += "\n```\n";
+    const std::string fallback = body(over, "past the limits");
+    if (Has(fallback, "<m:oMath") || !Has(fallback, "<w:pStyle w:val=\"MathSource\"/>") ||
+        Has(Part(entries, "word/settings.xml"), "m:mathPr"))
+        return Fail("a formula past the limits shows its TeX");
+    // Operators in a row take their arguments only so deep; every formula of tester.md is OMML.
+    std::string chain = "$$";
+    for (int k = 0; k < 600; k++) chain += "\\sum_i \\sin ";
+    chain += "x$$\n";
+    if (!Has(body(chain, "a chain of operators"), "<m:nary>")) return Fail("a chain of operators");
+    std::ifstream file(std::string(RAYOMD_TEST_SOURCE_DIR) + "/tester.md", std::ios::binary);
+    const std::string tester((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    const std::string all = body(tester, "tester.md");
+    if (tester.empty() || epub_tests::Occurrences(all, "<m:oMath>") < 20 ||
+        Has(all, "<w:rStyle w:val=\"VerbatimChar\"/></w:rPr><w:t>$"))
+        return Fail("tester.md's formulas as Office Math");
+    return true;
+}
+
 bool CheckDocx() {
     return CheckDocxBlocks() && CheckDocxNotes() && CheckDocxContents() && CheckDocxPictures() && CheckDocxPages() &&
-        CheckDocxBook() && CheckDocxLimits();
+        CheckDocxBook() && CheckDocxLimits() && CheckDocxMath();
 }
 
 } // namespace docx_tests

@@ -75,7 +75,7 @@ fa, he and ur). Properties that would write no text are left out. `app.xml` name
 | GitHub alerts, Obsidian callouts | the same in the alert's colour, under its title in bold (kept with what follows) |
 | code | style `SourceCode`, a paragraph a line (so a diff's added and removed lines take their tints), the code's fill as a box around the block; tabs as `w:tab` on stops every four columns; highlighted code as a run a stretch of one colour in nine character styles (`CodeToken1`..`9`, GitHub's light theme by `kCodeColorOfClass`); `--no-highlight` and unknown languages plain |
 | Mermaid | the code block (SVG pictures need a PNG beside them, not written yet) |
-| math | the TeX source as code: inline formulas as `VerbatimChar`, display formulas a paragraph a line in `MathSource` (Office Math is the next step) |
+| math | Office Math, see [Math](#math) |
 | tables | `w:tbl` in style `Table`, columns of equal width across the text as the PDF draws them, the header row (`w:tblHeader`) repeated on each page and filled, cell alignment as `w:jc`; two tables in a row stay two (a hairline paragraph between them, which Word and LibreOffice would otherwise join) |
 | rules | an empty paragraph with a bottom border (`HorizontalRule`) |
 | images | see [Images](#images) |
@@ -100,6 +100,45 @@ targets much longer than a browser's 2,083 characters. A `#fragment` resolves by
 names no file of the book, keep their text without a link. A book's links between files resolve
 through `BookFileOfLink` to the file's heading, or to its top. Obsidian's dialect, embeds,
 `--hide-tags` and `--backlinks` work as for the PDF: they act in or before the parse.
+
+## Math
+
+A formula is written as Office Math (OMML) from the math parser's node tree (`ParseMath`, the
+PDF's parse, `omml.cpp`): the structure of the TeX, not a layout, so Word lays it out in its math
+font (`m:mathFont` Cambria Math in `settings.xml`) and the formula stays editable. An inline
+formula is an `m:oMath` in its paragraph; a display formula (`$$`, `\[`, a `math` fence) a
+paragraph holding one `m:oMathPara`, centred; one inside a sentence an `m:oMathPara` there. A
+paragraph, heading or cell that holds only inline formulas ends with a U+200B run, as Word sets
+the formula of a paragraph of nothing else in display style.
+
+| TeX | OMML |
+|---|---|
+| letters, digits, symbols | `m:r`, each glyph's character (`MathGlyphUnicode`: what its ToUnicode CMap maps it to; composites such as `\mp`, `\ll`, `\mapsto` by `kMathCompositeUnicode`, generated); runs of one style joined; italic letters plain, upright ones `m:sty p`, bold `b` or `bi`; `\mathbb` and `\mathcal` as `m:scr` double-struck and script |
+| `\not`, negated relations | the negated character where Unicode has one (≰, ∉, ⊄), else U+0338 after the character |
+| spaces | U+2001 em quads, then an en, three-per-em, four-per-em or thin space by width |
+| `^`, `_`, primes | `m:sSup`, `m:sSub`, `m:sSubSup`, primes (′) first in the superscript; limits above and below (display style, `\limits`) as `m:limUpp` and `m:limLow` |
+| ∫ ∬ ∭ ∮ ∯ ∰ ∏ ∐ ∑ with scripts | `m:nary` (`undOvr` with limits, else `subSup`), its argument the next item; other big operators keep their scripts, as LibreOffice reads `m:nary` of these nine only |
+| `\sin`, `\lim`, `\operatorname` | `m:func`, the name upright (and its limits) in `m:fName`, the next item its argument |
+| `\frac`, `\binom`, `\over`, `\choose` | `m:f` (`noBar` without a bar), a binomial in `m:d` |
+| `\sqrt`, `\sqrt[n]` | `m:rad` (`degHide` without an index) |
+| `\left`, `\middle`, `\right`; bars in pairs | `m:d` with its delimiters (empty for `.`), the parts between `\middle` delimiters of one kind an `m:e` each (`m:sepChr`); `|x|` and `\|v\|` as `m:d` too, as LibreOffice reads a lone `|` as "or"; `\mid` the divides bar U+2223 |
+| `\big` delimiters | the delimiter's character |
+| accents | `m:acc` with the combining character (hat, check, tilde, acute, grave, dot, two dots, breve, bar U+0305, ring, vector U+20D7, three dots) |
+| `\overline`, `\underline`; `\overrightarrow` and kin; braces | `m:bar`; `m:acc` with the arrow; `m:groupChr` ⏞ or ⏟, their scripts limits |
+| `\overset`, `\underset`, `\stackrel`, `\xrightarrow` | `m:limUpp`, `m:limLow` (the arrow its base) |
+| `\boxed`; `\cancel`, `\bcancel`, `\xcancel` | `m:borderBox`; one with its sides hidden and struck through |
+| `\phantom`, `\hphantom`, `\vphantom` | `m:phant` hidden (LibreOffice leaves it out) |
+| `\text` | `m:r` with `m:nor` (text in the text font), bold and italic as `w:b`, `w:i` |
+| environments | rows of one cell (`gather`, `equation`, `multline`) as `m:eqArr`; rows of several (`aligned`, `cases`, matrices, `array`) as `m:m` with their columns' alignment, aligned pairs without a gap between their columns; their delimiters as `m:d`. TeX's `&` is not Office Math's alignment mark in `m:eqArr`, which LibreOffice shows as "∧" and an error |
+| `\tag` | two em quads and "(n)" after the formula or its row (how Word stores its own equation numbers in OMML is not documented) |
+
+No argument is empty: an empty one, and TeX's empty group (`{}=`), is U+200B, kept with
+`xml:space="preserve"` (LibreOffice trims U+2000 to U+200B as white space and shows an empty
+argument as a placeholder). An `m:oMath` is never inside another. Operators in a row (∑∑∑,
+`\sin\sin x`) take their arguments only eight deep, so the writer's depth stays bounded by the
+parser's nesting. A formula past the parser's limits (its source fallback), and those past the
+build's 64 MiB of Office Math, show their TeX as code: inline in `VerbatimChar`, a display formula
+a paragraph a line in `MathSource`.
 
 ## Notes
 
@@ -163,6 +202,7 @@ logo and cover are not written yet.
 | media files | 50,000 | alt text |
 | link target | 2,048 bytes | text without a link |
 | output | 1 GiB of body and notes, counted as they are written | `OutputTooLarge` (`BuildError` 10, exit 20), writing stops there |
+| Office Math | 64 MiB a build | the formula's TeX as code |
 
 `PdfOptions::cancel` is asked in the block loop, each inline run, image reads and the notes; a
 cancelled build returns `Cancelled` without bytes.
@@ -191,15 +231,17 @@ BuildResult BuildBookDocx(const Book& book, const PdfOptions& options, std::stri
 
 `RAYOMD_FORMATS` (CMake list, default `pdf;epub;docx`) compiles a format's sources only when it is
 listed and defines `RAYOMD_FORMAT_DOCX` to 0 or 1; `docx.cpp`, `docx_body.cpp` and `image_info.cpp`
-are built at `-Os`, with the EPUB's package code (`export_shared.cpp`, `xml_text.cpp`,
-`zip_writer.cpp`) when either format is built. The core tests and fuzz targets need all three
-formats. CI builds the default and each format alone.
+are built at `-Os`, `omml.cpp` with the math units' small-step options, with the EPUB's package
+code (`export_shared.cpp`, `xml_text.cpp`, `zip_writer.cpp`) when either format is built. The core
+tests and fuzz targets need all three formats. CI builds the default and each format alone.
 
 ## Validation
 
 - Core checks 141 and 142 (`tests/docx_tests.inc`): the package, metadata, dates, determinism,
   limits and cancellation; blocks, notes, the table of contents, pictures, page setup, books,
-  hostile links, Obsidian's syntax, a warm thread against a fresh one.
+  hostile links, Obsidian's syntax, a warm thread against a fresh one; Office Math (`CheckDocxMath`:
+  each construct's markup, the U+200B rules, a formula past the limits, every formula of
+  `tester.md`).
 - Fuzz target `builddocx` (`tests/fuzz/fuzz_public.cpp`): BuildPdf's inputs and options as a DOCX
   through `DocxChecks::Problems`; `buildbook` builds each book as a DOCX too.
 - `tests/verify_cli.py`: format choice, books, standard input and output, batches and

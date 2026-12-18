@@ -283,7 +283,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         if(RAYOMD_HAVE_STRINGOP_STRATEGY)
             list(APPEND small_step_options -mstringop-strategy=vector_loop)
         endif()
-        set_source_files_properties(src/core/math_parser.cpp src/core/math_layout.cpp src/core/cff.cpp
+        set_source_files_properties(src/core/math_parser.cpp src/core/math_layout.cpp src/core/cff.cpp src/core/omml.cpp
             PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:${small_step_options}>")
     endif()
     # The DEFLATE encoder of --compress and re-encoded images: -O2 is within 1 % of -O3 on
@@ -397,7 +397,8 @@ set(RAYOMD_EPUB_SOURCES
 set(RAYOMD_DOCX_SOURCES
     src/core/image_info.cpp
     src/core/docx.cpp
-    src/core/docx_body.cpp)
+    src/core/docx_body.cpp
+    src/core/omml.cpp)
 # The engine of this build's formats.
 if(RAYOMD_FORMAT_PDF)
     set(RAYOMD_ENGINE_SOURCES ${RAYOMD_CORE_SOURCES})

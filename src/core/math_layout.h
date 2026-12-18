@@ -55,6 +55,12 @@ bool BuildMathFaceFont(int face, const MathGlyphUse& use, MathFaceFont& out);
 // whether its whole charstring was read.
 bool MathGlyphSvgPath(int face, unsigned code, std::string& d, bool* complete = nullptr);
 
+// The character formula glyph `code` of face `face` (0 .. 4) stands for, as its ToUnicode CMap
+// maps it, and that of composite `id` (a Composite node's a); 0 for none. What Office Math writes
+// (omml.cpp).
+uint32_t MathGlyphUnicode(int face, unsigned code);
+uint32_t MathCompositeUnicode(unsigned id);
+
 // ---- exact widths of the standard renderer's text fonts -----------------------------------
 // /F1 Helvetica, /F2 Helvetica-Bold, /F3 Courier, all in WinAnsiEncoding: the text is ASCII,
 // or Latin text transcoded to WinAnsi codes 0x80..0xFF. Bytes below 32 and codes without a

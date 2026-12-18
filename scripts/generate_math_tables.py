@@ -1043,7 +1043,8 @@ UNICODE: dict[int, object] = {}
 #      R(x0, y0, x1, y1)                      filled rectangle
 #      L(x0, y0, x1, y1, t)                   stroked segment, butt caps, thickness t
 #      C(cx, cy, r, t)                        stroked circle, centre-line radius r, thickness t
-#    The order of this list is the composite id.
+#    The order of this list is the composite id. uni: the character the composite stands for, which
+#    Office Math writes (docx's OMML; one for all its names).
 # =================================================================================================
 
 AXIS = 262          # math axis: centre of Symbol minus (260.5), equal (265.5), plus (266.5)
@@ -1051,9 +1052,9 @@ AXIS = 262          # math axis: centre of Symbol minus (260.5), equal (265.5), 
 COMPOSITES: list[dict] = []
 
 
-def comp(names: str, cls: str, advance: int, pieces: list, limits: str = "-", note: str = "") -> None:
+def comp(names: str, cls: str, advance: int, pieces: list, limits: str = "-", note: str = "", uni: int = 0) -> None:
     COMPOSITES.append({"names": names.split(), "cls": cls, "advance": advance, "pieces": pieces,
-                       "limits": limits, "note": note})
+                       "limits": limits, "note": note, "unicode": uni})
 
 
 def G(font: str, glyph: str, dx: int = 0, dy: int = 0, **opts: float) -> tuple:
@@ -1074,97 +1075,103 @@ def C(cx: int, cy: int, r: int, t: int) -> tuple:
 
 # ---- ordinary ----
 comp("hbar hslash", "Ord", 500, [G("I", "h"), L(38, 548, 292, 612, 36)],
-     note="italic h with a rising stroke through the ascender")
-comp("top intercal", "Ord", 658, [G("S", "perpendicular", rot=180)], note="Symbol perpendicular rotated 180")
-comp("mho", "Ord", 768, [G("S", "Omega", rot=180)], note="Symbol Omega rotated 180")
+     note="italic h with a rising stroke through the ascender", uni=0x210F)
+comp("top intercal", "Ord", 658, [G("S", "perpendicular", rot=180)], note="Symbol perpendicular rotated 180",
+     uni=0x22A4)
+comp("mho", "Ord", 768, [G("S", "Omega", rot=180)], note="Symbol Omega rotated 180", uni=0x2127)
 comp("square Box", "Ord", 640, [R(70, 0, 570, 45), R(70, 455, 570, 500), R(70, 0, 115, 500),
-                               R(525, 0, 570, 500)], note="500-unit square outline, stroke 45")
-comp("blacksquare", "Ord", 640, [R(70, 0, 570, 500)], note="filled 500-unit square")
+                               R(525, 0, 570, 500)], note="500-unit square outline, stroke 45", uni=0x25A1)
+comp("blacksquare", "Ord", 640, [R(70, 0, 570, 500)], note="filled 500-unit square", uni=0x25A0)
 comp("vdots", "Ord", 278, [G("R", "period", 14, 0), G("R", "period", 14, 290),
-                           G("R", "period", 14, 580)], note="three Times periods stacked, pitch 290")
+                           G("R", "period", 14, 580)], note="three Times periods stacked, pitch 290", uni=0x22EE)
 
 # ---- inner (dots) ----
 comp("cdots dotsb dotsm dotsi", "Inner", 1000, [G("R", "ellipsis", 0, 217)],
-     note="Times ellipsis raised so the dots sit on the axis")
+     note="Times ellipsis raised so the dots sit on the axis", uni=0x22EF)
 comp("ddots", "Inner", 950, [G("R", "period", 30, 580), G("R", "period", 350, 290),
-                             G("R", "period", 670, 0)], note="three Times periods on a falling diagonal")
+                             G("R", "period", 670, 0)], note="three Times periods on a falling diagonal", uni=0x22F1)
 
 # ---- binary operators ----
-comp("mp", "Bin", 549, [G("S", "plusminus", rot=180)], note="Symbol plusminus rotated 180")
-comp("circ", "Bin", 500, [C(250, AXIS, 160, 40)], note="ring on the axis")
-comp("bigcirc", "Bin", 1000, [C(500, AXIS, 440, 45)], note="large ring on the axis")
+comp("mp", "Bin", 549, [G("S", "plusminus", rot=180)], note="Symbol plusminus rotated 180", uni=0x2213)
+comp("circ", "Bin", 500, [C(250, AXIS, 160, 40)], note="ring on the axis", uni=0x2218)
+comp("bigcirc", "Bin", 1000, [C(500, AXIS, 440, 45)], note="large ring on the axis", uni=0x25EF)
 comp("odot", "Bin", 768, [C(388, 330, 320, 50), G("S", "dotmath", 269, 70)],
-     note="ring matching Symbol circleplus + centred dotmath")
+     note="ring matching Symbol circleplus + centred dotmath", uni=0x2299)
 comp("ominus", "Bin", 768, [C(388, 330, 320, 50), R(68, 305, 708, 355)],
-     note="ring matching Symbol circleplus + bar")
+     note="ring matching Symbol circleplus + bar", uni=0x2296)
 comp("oslash", "Bin", 768, [C(388, 330, 320, 50), L(162, 104, 614, 556, 50)],
-     note="ring matching Symbol circleplus + diagonal")
-comp("diamond", "Bin", 420, [G("S", "lozenge", 60, 31, s=0.62)], note="Symbol lozenge at 62%")
+     note="ring matching Symbol circleplus + diagonal", uni=0x2298)
+comp("diamond", "Bin", 420, [G("S", "lozenge", 60, 31, s=0.62)], note="Symbol lozenge at 62%", uni=0x22C4)
 comp("uplus", "Bin", 768, [G("S", "union"), G("S", "plus", 235, 103, s=0.55)],
-     note="Symbol union with a 55% plus inside")
-comp("sqcup", "Bin", 630, [R(70, 0, 120, 530), R(70, 0, 560, 50), R(510, 0, 560, 530)])
-comp("sqcap", "Bin", 630, [R(70, 0, 120, 530), R(70, 480, 560, 530), R(510, 0, 560, 530)])
+     note="Symbol union with a 55% plus inside", uni=0x228E)
+comp("sqcup", "Bin", 630, [R(70, 0, 120, 530), R(70, 0, 560, 50), R(510, 0, 560, 530)], uni=0x2294)
+comp("sqcap", "Bin", 630, [R(70, 0, 120, 530), R(70, 480, 560, 530), R(510, 0, 560, 530)], uni=0x2293)
 
 # ---- relations ----
-comp("ll", "Rel", 779, [G("S", "less"), G("S", "less", 230, 0)], note="two Symbol less signs, offset 230")
+comp("ll", "Rel", 779, [G("S", "less"), G("S", "less", 230, 0)], note="two Symbol less signs, offset 230",
+     uni=0x226A)
 comp("gg", "Rel", 779, [G("S", "greater"), G("S", "greater", 230, 0)],
-     note="two Symbol greater signs, offset 230")
+     note="two Symbol greater signs, offset 230", uni=0x226B)
 comp("simeq", "Rel", 549, [G("S", "similar", 0, 105), R(11, 141, 537, 196)],
-     note="Symbol similar raised 105 over one bar at the lower-equal position")
-comp("doteq", "Rel", 549, [G("S", "equal"), G("S", "dotmath", 155, 240)], note="equal with a dot above")
+     note="Symbol similar raised 105 over one bar at the lower-equal position", uni=0x2243)
+comp("doteq", "Rel", 549, [G("S", "equal"), G("S", "dotmath", 155, 240)], note="equal with a dot above",
+     uni=0x2250)
 comp("triangleq", "Rel", 549, [G("S", "equal"), G("S", "Delta", 136, 440, s=0.45)],
-     note="equal with a 45% Symbol Delta above")
-comp("lesssim", "Rel", 549, [G("S", "less", 0, 90), G("S", "similar", 0, -240)])
-comp("gtrsim", "Rel", 549, [G("S", "greater", 0, 90), G("S", "similar", 0, -240)])
+     note="equal with a 45% Symbol Delta above", uni=0x225C)
+comp("lesssim", "Rel", 549, [G("S", "less", 0, 90), G("S", "similar", 0, -240)], uni=0x2272)
+comp("gtrsim", "Rel", 549, [G("S", "greater", 0, 90), G("S", "similar", 0, -240)], uni=0x2273)
 comp("coloneqq", "Rel", 799, [G("R", "colon", 0, 41), G("S", "equal", 250, 0)],
-     note="Times colon centred on the axis + Symbol equal")
-comp("parallel", "Rel", 380, [G("R", "bar"), G("R", "bar", 180, 0)], note="two Times bars, offset 180")
-comp("subsetneq", "Rel", 713, [G("S", "reflexsubset"), L(330, -215, 410, -10, 45)])
-comp("supsetneq", "Rel", 713, [G("S", "reflexsuperset"), L(300, -215, 380, -10, 45)])
-comp("sqsubset", "Rel", 630, [R(70, 415, 560, 465), R(70, 60, 120, 465), R(70, 60, 560, 110)])
-comp("sqsupset", "Rel", 630, [R(70, 415, 560, 465), R(510, 60, 560, 465), R(70, 60, 560, 110)])
+     note="Times colon centred on the axis + Symbol equal", uni=0x2254)
+comp("parallel", "Rel", 380, [G("R", "bar"), G("R", "bar", 180, 0)], note="two Times bars, offset 180",
+     uni=0x2225)
+comp("subsetneq", "Rel", 713, [G("S", "reflexsubset"), L(330, -215, 410, -10, 45)], uni=0x228A)
+comp("supsetneq", "Rel", 713, [G("S", "reflexsuperset"), L(300, -215, 380, -10, 45)], uni=0x228B)
+comp("sqsubset", "Rel", 630, [R(70, 415, 560, 465), R(70, 60, 120, 465), R(70, 60, 560, 110)], uni=0x228F)
+comp("sqsupset", "Rel", 630, [R(70, 415, 560, 465), R(510, 60, 560, 465), R(70, 60, 560, 110)], uni=0x2290)
 comp("sqsubseteq", "Rel", 630, [R(70, 485, 560, 535), R(70, 130, 120, 535), R(70, 130, 560, 180),
-                                R(70, -10, 560, 40)])
+                                R(70, -10, 560, 40)], uni=0x2291)
 comp("sqsupseteq", "Rel", 630, [R(70, 485, 560, 535), R(510, 130, 560, 535), R(70, 130, 560, 180),
-                                R(70, -10, 560, 40)])
-comp("vdash", "Rel", 620, [R(60, 2, 115, 522), R(115, 234, 560, 289)])
-comp("dashv", "Rel", 620, [R(505, 2, 560, 522), R(60, 234, 505, 289)])
-comp("models vDash", "Rel", 620, [R(60, 2, 115, 522), R(115, 141, 560, 196), R(115, 335, 560, 390)])
+                                R(70, -10, 560, 40)], uni=0x2292)
+comp("vdash", "Rel", 620, [R(60, 2, 115, 522), R(115, 234, 560, 289)], uni=0x22A2)
+comp("dashv", "Rel", 620, [R(505, 2, 560, 522), R(60, 234, 505, 289)], uni=0x22A3)
+comp("models vDash", "Rel", 620, [R(60, 2, 115, 522), R(115, 141, 560, 196), R(115, 335, 560, 390)], uni=0x22A8)
 comp("bowtie Join", "Rel", 630, [L(85, 40, 545, 484, 45), L(85, 484, 545, 40, 45),
-                                 L(85, 18, 85, 506, 45), L(545, 18, 545, 506, 45)])
-comp("because", "Rel", 863, [G("S", "therefore", rot=180)], note="Symbol therefore rotated 180")
+                                 L(85, 18, 85, 506, 45), L(545, 18, 545, 506, 45)], uni=0x22C8)
+comp("because", "Rel", 863, [G("S", "therefore", rot=180)], note="Symbol therefore rotated 180", uni=0x2235)
 
 # ---- arrows (all Rel) ----
 comp("mapsto", "Rel", 987, [R(49, 113, 105, 383), G("S", "arrowright")],
-     note="Symbol arrowright with a tail bar; shaft geometry from the arrowhorizex bbox")
+     note="Symbol arrowright with a tail bar; shaft geometry from the arrowhorizex bbox", uni=0x21A6)
 comp("longrightarrow", "Rel", 1437, [G("S", "arrowhorizex", 79, 0, sx=0.5), G("S", "arrowright", 450, 0)],
-     note="arrowhorizex at 50% width as shaft extension + arrowright")
-comp("longleftarrow", "Rel", 1437, [G("S", "arrowleft"), G("S", "arrowhorizex", 867, 0, sx=0.5)])
+     note="arrowhorizex at 50% width as shaft extension + arrowright", uni=0x27F6)
+comp("longleftarrow", "Rel", 1437, [G("S", "arrowleft"), G("S", "arrowhorizex", 867, 0, sx=0.5)], uni=0x27F5)
 comp("longleftrightarrow", "Rel", 1587, [G("S", "arrowleft"), G("S", "arrowright", 600, 0)],
-     note="arrowleft and arrowright with overlapping shafts")
+     note="arrowleft and arrowright with overlapping shafts", uni=0x27F7)
 comp("longmapsto", "Rel", 1437, [R(49, 113, 105, 383), G("S", "arrowhorizex", 79, 0, sx=0.5),
-                                 G("S", "arrowright", 450, 0)])
-comp("updownarrow", "Rel", 603, [G("S", "arrowboth", -216, 207, rot=90)], note="Symbol arrowboth rotated 90")
+                                 G("S", "arrowright", 450, 0)], uni=0x27FC)
+comp("updownarrow", "Rel", 603, [G("S", "arrowboth", -216, 207, rot=90)], note="Symbol arrowboth rotated 90",
+     uni=0x2195)
 comp("Updownarrow", "Rel", 603, [G("S", "arrowdblboth", -222, 210, rot=90)],
-     note="Symbol arrowdblboth rotated 90")
-comp("nearrow", "Rel", 860, [G("S", "arrowright", 27, 64, s=0.8, rot=45)])
-comp("searrow", "Rel", 860, [G("S", "arrowright", 27, 64, s=0.8, rot=-45)])
-comp("nwarrow", "Rel", 860, [G("S", "arrowright", 27, 64, s=0.8, rot=135)])
-comp("swarrow", "Rel", 860, [G("S", "arrowright", 27, 64, s=0.8, rot=-135)])
+     note="Symbol arrowdblboth rotated 90", uni=0x21D5)
+comp("nearrow", "Rel", 860, [G("S", "arrowright", 27, 64, s=0.8, rot=45)], uni=0x2197)
+comp("searrow", "Rel", 860, [G("S", "arrowright", 27, 64, s=0.8, rot=-45)], uni=0x2198)
+comp("nwarrow", "Rel", 860, [G("S", "arrowright", 27, 64, s=0.8, rot=135)], uni=0x2196)
+comp("swarrow", "Rel", 860, [G("S", "arrowright", 27, 64, s=0.8, rot=-135)], uni=0x2199)
 comp("rightleftharpoons leftrightharpoons rightleftarrows leftrightarrows", "Rel", 740,
      [G("S", "arrowright", 0, 170, s=0.75), G("S", "arrowleft", 0, -40, s=0.75)],
-     note="75% arrowright over 75% arrowleft (full arrow heads, not harpoons)")
+     note="75% arrowright over 75% arrowleft (full arrow heads, not harpoons)", uni=0x21CC)
 
 # ---- big operators ----
-comp("coprod", "Op", 823, [G("S", "product", rot=180)], limits="D", note="Symbol product rotated 180")
+comp("coprod", "Op", 823, [G("S", "product", rot=180)], limits="D", note="Symbol product rotated 180", uni=0x2210)
 comp("oint", "Op", 274, [G("S", "integral"), C(146, 404, 125, 42)], limits="N",
-     note="Symbol integral + ring centred on its bbox centre")
-comp("iint", "Op", 484, [G("S", "integral"), G("S", "integral", 210, 0)], limits="N")
+     note="Symbol integral + ring centred on its bbox centre", uni=0x222E)
+comp("iint", "Op", 484, [G("S", "integral"), G("S", "integral", 210, 0)], limits="N", uni=0x222C)
 comp("iiint", "Op", 694, [G("S", "integral"), G("S", "integral", 210, 0), G("S", "integral", 420, 0)],
-     limits="N")
-comp("bigodot", "Op", 768, [C(388, 330, 320, 50), G("S", "dotmath", 269, 70)], limits="D")
-comp("biguplus", "Op", 768, [G("S", "union"), G("S", "plus", 235, 103, s=0.55)], limits="D")
-comp("bigsqcup", "Op", 630, [R(70, 0, 120, 530), R(70, 0, 560, 50), R(510, 0, 560, 530)], limits="D")
+     limits="N", uni=0x222D)
+comp("bigodot", "Op", 768, [C(388, 330, 320, 50), G("S", "dotmath", 269, 70)], limits="D", uni=0x2A00)
+comp("biguplus", "Op", 768, [G("S", "union"), G("S", "plus", 235, 103, s=0.55)], limits="D", uni=0x2A04)
+comp("bigsqcup", "Op", 630, [R(70, 0, 120, 530), R(70, 0, 560, 50), R(510, 0, 560, 530)], limits="D",
+     uni=0x2A06)
 
 # The only glyph pieces whose offsets are not whole units; they are rounded to the nearest unit.
 ROUNDED_OFFSETS = ("nearrow", "searrow", "nwarrow", "swarrow")
@@ -1584,9 +1591,11 @@ class Tables:
                 self.fit(value, -32768, 32767, "%s box" % where)
             if entry["cls"] not in CLASS_ID:
                 self.err("%s: unknown class %r" % (where, entry["cls"]))
+            if not 0x20 <= entry["unicode"] <= 0x10FFFF or 0xD800 <= entry["unicode"] <= 0xDFFF:
+                self.err("%s: no character (uni=) for Office Math" % where)
             self.composites.append({"id": cid, "names": entry["names"], "cls": entry["cls"],
                                     "limits": entry["limits"], "advance": entry["advance"], "bbox": bbox,
-                                    "first": first_piece, "count": count})
+                                    "first": first_piece, "count": count, "unicode": entry["unicode"]})
             for name in entry["names"]:
                 self.composite_id[name] = cid
         if len(self.pieces) > MAX_PIECES:
@@ -2362,6 +2371,13 @@ def render_metrics(tables: Tables, header: list[str]) -> str:
                                                   + (composite["first"], composite["count"]))
         names = ["\\" + name for name in composite["names"]]
         out.append("    %-40s// %2d %s" % (body, composite["id"], " ".join(names[:2] + ["..."] * (len(names) > 2))))
+    out.append("};")
+    out += [
+        "",
+        "// The character each composite stands for, which Office Math writes (DOCX), by composite id.",
+        "static constexpr uint32_t kMathCompositeUnicode[kMathCompositeCount] = {",
+    ]
+    out += wrap_items(["0x%04X," % composite["unicode"] for composite in tables.composites], indent="    ", width=100)
     out.append("};")
     out += [
         "",
