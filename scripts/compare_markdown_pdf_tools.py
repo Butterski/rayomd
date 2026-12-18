@@ -189,7 +189,9 @@ def run_with_watchdog(command: list[str], timeout: int, cwd: Path | None) -> tup
 
 
 def measure(name: str, command: list[str], output: Path, runs: int, timeout: int, warmups: int, preflight_timeout: int,
-    cwd: Path | None = None) -> dict[str, object]:
+    cwd: Path | None = None, validate=valid_pdf) -> dict[str, object]:
+    """Fresh-process times of `command`, each run checked with `validate` (the output's size, or
+    raises): valid_pdf here, an EPUB check in compare_markdown_epub_tools.py."""
     times: list[float] = []
     sizes: list[int] = []
     for index in range(warmups + runs):
@@ -208,7 +210,7 @@ def measure(name: str, command: list[str], output: Path, runs: int, timeout: int
             output.unlink(missing_ok=True)
             return {"status": "error", "returncode": returncode, "stderr": stderr}
         try:
-            size = valid_pdf(output)
+            size = validate(output)
         except (OSError, RuntimeError) as error:
             return {"status": "invalid_output", "error": str(error)}
         if index >= warmups:

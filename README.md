@@ -157,9 +157,9 @@ Every feature below works the same from both command lines and the
 
 ## Performance
 
-Measured on 2026-10-20 on an AMD Ryzen 5 PRO 4650GE in an Arch Linux container without network,
-RayoMD 5.2.5 and the other tools in one session. A one-shot export is a fresh process, start to
-exit.
+Measured on 2026-12-18 on an AMD Ryzen 5 PRO 4650GE in an Arch Linux container without network,
+RayoMD (`master` after 5.3.0) and the other tools in one session. A one-shot export is a fresh
+process, start to exit.
 
 ### Against other tools
 
@@ -172,37 +172,53 @@ xychart-beta
     title "tester.md without images, in ms (lower is better)"
     x-axis ["RayoMD", "glu", "Qt 6", "Pandoc + Typst", "Pandoc + WeasyPrint", "md-to-pdf", "Pandoc + XeLaTeX"]
     y-axis "Milliseconds" 0 --> 2200
-    bar [1.3, 55, 71, 357, 987, 1821, 2147]
+    bar [1.25, 64, 72, 353, 1042, 1726, 2154]
 ```
 
 | Tool | Version | Without images | With a 1024×1024 PNG | Peak memory | Installed size¹ | Formulas |
 |---|---|---:|---:|---:|---:|---|
-| **RayoMD** | 5.2.5 | **1.34 ms** | **7.58 ms** | **3.4 MiB** | **1.3 MiB** | typeset |
-| glu | 0.0.46 | 55 ms (41×) | 86 ms (11×) | 33 MiB | 25 MiB | TeX source |
-| Qt 6 `QTextDocument` + `QPrinter` | 6.12.0 | 71 ms (53×) | 113 ms (15×) | 39 MiB | 373 MiB | TeX source |
-| Pandoc + Typst | 3.11, Typst 0.15.1 | 357 ms (266×) | 397 ms (52×) | 239 MiB² | 0.65 GiB | typeset |
-| Pandoc + WeasyPrint | 3.11, WeasyPrint 70.0 | 987 ms (737×) | 1,258 ms (166×) | 241 MiB² | 0.9 GiB | MathML text and TeX |
-| md-to-pdf | 5.2.5, Chromium 154 | 1,821 ms (1,359×) | 1,918 ms (253×) | 205 MiB² | 1.0 GiB | TeX source |
-| Pandoc + XeLaTeX | 3.11, TeX Live 2026 | 2,147 ms (1,602×) | 3,397 ms (448×) | 340 MiB² | 1.4 GiB | typeset |
+| **RayoMD** | `master` after 5.3.0 | **1.25 ms** | **7.48 ms** | **3.4 MiB** | **1.4 MiB** | typeset |
+| glu | 0.0.63 | 64 ms (51×) | 91 ms (12×) | 38 MiB | 27 MiB | TeX source |
+| Qt 6 `QTextDocument` + `QPrinter` | 6.12.1 | 72 ms (58×) | 123 ms (16×) | 38 MiB | 358 MiB | TeX source |
+| Pandoc + Typst | 3.11, Typst 0.15.1 | 353 ms (282×) | 383 ms (51×) | 242 MiB² | 0.53 GiB | typeset |
+| Pandoc + WeasyPrint | 3.11, WeasyPrint 70.0 | 1,042 ms (834×) | 1,313 ms (176×) | 243 MiB² | 0.79 GiB | MathML text and TeX |
+| md-to-pdf | 5.2.5, Chromium 159 | 1,726 ms (1,380×) | 1,824 ms (244×) | 209 MiB² | 1.0 GiB | TeX source |
+| Pandoc + XeLaTeX | 3.11, TeX Live 2026 | 2,154 ms (1,723×) | 3,391 ms (453×) | 340 MiB² | 1.3 GiB | typeset |
 
 ¹ Approximate: the tool's packages and their dependencies beyond a base Arch Linux image. Qt
-comes with any Qt desktop. ² The largest single process; these tools run several. The other
-tools' memory and sizes are from 2026-10-13: the same versions in the same container.
+comes with any Qt desktop. ² The largest single process; these tools run several.
 
-On one core RayoMD takes 1.39 ms (11.1 ms with the PNG, which it re-encodes on up to four cores)
-and the others 65 ms to 2.3 s. In a running process (`--serve`, `--batch`, `--bench`) each
-further export takes **0.16 ms**.
+On one core RayoMD takes 1.31 ms (11.0 ms with the PNG, which it re-encodes on up to four cores)
+and the others 72 ms to 2.2 s. In a running process (`--serve`, `--batch`, `--bench`) each
+further export takes **0.15 ms**.
+
+As EPUB 3: the same documents and a book of the 32 pages of RayoMD's wiki (285 KB), in the
+en_US.UTF-8 locale, median of 20 on four pinned cores.
+
+| Tool | Version | Without images | With the PNG | Book of 32 files | Peak memory | Installed size¹ | EPUBCheck 5.4.0 | Formulas |
+|---|---|---:|---:|---:|---:|---:|---|---|
+| **RayoMD** | `master` after 5.3.0 | **1.99 ms** | **2.70 ms** | **9.13 ms** | **3.9 MiB** | **1.4 MiB** | no messages | SVG, the TeX as alt text |
+| mdBook + mdbook-epub | 0.5.4, 0.5.4 | – | – | 38 ms (4.2×) | 11 MiB | 26 MiB | book: 3 errors | TeX source |
+| Calibre `ebook-convert` | 9.19.0 | 755 ms (379×) | 783 ms (290×) | – | 132 MiB | 1.8 GiB | no messages | TeX source |
+| Pandoc | 3.11 | 768 ms (386×) | 773 ms (286×) | 2,339 ms (256×) | 391 MiB | 0.48 GiB | `tester.md`: 2 errors | MathML |
+
+RayoMD and Pandoc colour code, and only RayoMD draws Mermaid diagrams. mdBook's errors are
+task-list checkboxes (`<input>`); Pandoc's are a missing `dc:title` (the document has no title
+in its front matter) and MathML in the navigation not declared. In the C locale Pandoc and
+Calibre also write the language `C`, which EPUBCheck refuses.
 
 > [!NOTE]
 > The documents are `tester.md` without the five lines that test fallbacks: the remote and
 > missing images and a formula with an unknown TeX command. RayoMD shows those as fallback text;
 > with them XeLaTeX and glu stop with an error, and Pandoc waits on the network. The imageless one
-> also drops the mascot PNG. RayoMD converts the PNG every run (`--no-image-cache`), as the
-> others do. Pandoc reads `markdown+tex_math_single_backslash-raw_tex`. Qt prints through a small
-> harness with an 11 pt font. The tools render different Markdown subsets and look different, so
-> this compares time to a finished PDF, not identical output. Method, one-core figures and each
-> tool's output: [comparison of 2026-10-20](https://github.com/Butterski/rayomd/wiki/Markdown-to-PDF-Comparison-2026-10-20);
-> page renders: [comparison of 2026-10-13](https://github.com/Butterski/rayomd/wiki/Markdown-to-PDF-Comparison-2026-10-13).
+> also drops the mascot PNG. For a PDF, RayoMD converts the PNG every run (`--no-image-cache`), as
+> the others do; an EPUB keeps it as it is. Pandoc reads
+> `markdown+tex_math_single_backslash-raw_tex`, Calibre `--formatting-type=markdown
+> --epub-version=3`. Qt prints through a small harness with an 11 pt font. The tools render
+> different Markdown subsets and look different, so this compares time to a finished file, not
+> identical output. Method, one-core figures, commands and container:
+> [comparison of 2026-12-18](https://github.com/Butterski/rayomd/wiki/Markdown-to-EPUB-and-PDF-Comparison-2026-12-18);
+> page renders of the PDF tools: [comparison of 2026-10-13](https://github.com/Butterski/rayomd/wiki/Markdown-to-PDF-Comparison-2026-10-13).
 
 ### Release by release
 

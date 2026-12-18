@@ -23,6 +23,7 @@ def main() -> int:
         ("ab", "compare two RayoMD binaries on the warm engine, with an A/A noise control"),
         ("fresh", "compare two RayoMD binaries as fresh processes"),
         ("competitors", "compare supported Markdown-to-PDF tools"),
+        ("competitors-epub", "compare supported Markdown-to-EPUB tools"),
         ("reversible", "benchmark and validate the reversible PDF profile"),
     ):
         command = sub.add_parser(name, help=help_text)
@@ -33,6 +34,7 @@ def main() -> int:
         "ab": "engine_ab.py",
         "fresh": "fresh_process_ab.py",
         "competitors": "compare_markdown_pdf_tools.py",
+        "competitors-epub": "compare_markdown_epub_tools.py",
         "reversible": "reversible_pdf_benchmark.py",
     }
     forwarded = args.arguments
