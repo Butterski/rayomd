@@ -29,7 +29,7 @@ RUN apt-get update \
 FROM scratch
 ARG VERSION=unknown
 LABEL org.opencontainers.image.title="rayomd" \
-      org.opencontainers.image.description="Markdown to PDF from a single static executable: no browser, no LaTeX, no runtime" \
+      org.opencontainers.image.description="Markdown to PDF and EPUB from a single static executable: no browser, no LaTeX, no runtime" \
       org.opencontainers.image.source="https://github.com/Butterski/rayomd" \
       org.opencontainers.image.licenses="Apache-2.0" \
       org.opencontainers.image.version="${VERSION}"

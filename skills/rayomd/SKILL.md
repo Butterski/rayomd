@@ -1,16 +1,16 @@
 ---
 name: rayomd
-description: Converts Markdown to PDF with the rayomd command-line tool (one small binary, no browser, TeX or Pandoc), with formulas, Mermaid diagrams, highlighted code, tables, tables of contents, page numbers, books of several files, PDF/A and PDF/UA. Use when the user wants a PDF of Markdown the agent wrote or was given (a report, summary, release notes, documentation, a note or a folder of notes).
+description: Converts Markdown to PDF or EPUB 3 with the rayomd command-line tool (one small binary, no browser, TeX or Pandoc), with formulas, Mermaid diagrams, highlighted code, tables, tables of contents, page numbers, books of several files, PDF/A, PDF/UA and e-books that e-readers reflow. Use when the user wants a PDF or an EPUB of Markdown the agent wrote or was given (a report, summary, release notes, documentation, a note, a folder of notes or a book).
 license: Apache-2.0
 compatibility: Needs a shell and the rayomd binary (Linux x64 or Windows x64 release, or the ghcr.io/butterski/rayomd container); network access only to download it.
 metadata:
   source: https://github.com/Butterski/rayomd
 ---
 
-# Markdown to PDF with RayoMD
+# Markdown to PDF and EPUB with RayoMD
 
-RayoMD reads Markdown and writes the PDF itself: one export of a short note takes about a
-millisecond, the same input and flags give the same PDF bytes, and a document never fails
+RayoMD reads Markdown and writes the PDF or EPUB itself: one export of a short note takes about a
+millisecond, the same input and flags give the same bytes, and a document never fails
 over a missing image, an unknown TeX command or an unsupported diagram (each degrades to
 readable text). Before writing the Markdown, read [references/syntax.md](references/syntax.md)
 for what renders and what degrades.
@@ -103,6 +103,17 @@ rayomd --book chapters manual.pdf --toc            # a folder's .md files by nam
 rayomd --book intro.md usage.md faq.md manual.pdf  # the files given, in that order
 ```
 
+An EPUB 3 for e-readers (chapters at page breaks, pop-up footnotes, formulas and diagrams as SVG
+images) comes from builds after 5.3.0, whose `rayomd --doctor` prints `formats=pdf,epub`. Give
+`--format=epub` with the `.epub` name: a build without EPUB then stops with exit 2 instead of
+writing `report.epub.pdf`. Page options (paper, margins, page numbers, `--pdfa`, `--pdfua`,
+`--compress`) are ignored for an EPUB.
+
+```sh
+rayomd --export report.md report.epub --format=epub --toc
+rayomd --book docs/SUMMARY.md manual.epub --format=epub
+```
+
 Options go after the output path, in any order. Style and margin are bare words:
 
 | Ask | Arguments |
@@ -125,7 +136,7 @@ Options go after the output path, in any order. Style and margin are bare words:
 | Images outside the Markdown's folder | `--allow-unsafe-local-images` |
 | HTTP/HTTPS images | `--allow-url-images` (Windows, and the Linux `-curl` build) |
 | Company look (font, colours, header, footer, cover) | `--theme=FILE` |
-| E-book that reflows (EPUB 3) | an output named `.epub`, or `--format=epub`; `--embed-fonts` embeds a theme's font files |
+| E-book that reflows (EPUB 3) | `--format=epub` and an output named `.epub` (see above); `--embed-fonts` embeds a theme's font files |
 
 Examples:
 
@@ -137,8 +148,8 @@ rayomd --export policy.md policy.pdf --pdfa --pdfua --compress
 rayomd --export report.md report.pdf --black-text --page-numbers
 ```
 
-YAML front matter (`title`, `author`, `subject`, `keywords`, `lang`) fills the PDF's metadata and
-is not printed.
+YAML front matter (`title`, `author`, `subject`, `keywords`, `lang`) fills the PDF's or EPUB's
+metadata and is not printed.
 
 ### Many documents
 
@@ -168,12 +179,12 @@ A line `quit` or the end of input ends the session.
 
 ## 3. Check the result
 
-The exit code says whether a PDF was written: 0 written; 2 bad arguments; 3 input not readable
-or a PDF; 10 and above a build error; 12 output not writable (the message on stderr says why). A
-written PDF can still have degraded parts. A single `--export` says so in `Warning:` lines on
-stderr: characters no font has, images that could not be shown (with the flags that would admit
-them). For the counts, convert the file through a batch mode with `--report=-`, which prints one
-JSON line a document on stdout:
+The exit code says whether the file was written: 0 written; 2 bad arguments; 3 input not
+readable or a PDF; 10 and above a build error; 12 output not writable (the message on stderr
+says why). A written file can still have degraded parts. A single `--export` says so in
+`Warning:` lines on stderr: characters no font has, images that could not be shown (with the
+flags that would admit them). For the counts, convert the file through a batch mode with
+`--report=-`, which prints one JSON line a document on stdout:
 
 ```sh
 echo report.md | rayomd --stdin-batch out --report=- --toc --page-numbers
@@ -183,8 +194,9 @@ echo report.md | rayomd --stdin-batch out --report=- --toc --page-numbers
 {"input":"report.md","output":"out/report.pdf","status":"ok","code":0,"pages":3,"bytes":41234,"ms":0.412,"missing_characters":0,"failed_images":0}
 ```
 
-`out` is created if needed; the PDF there, `out/<name>.pdf`, is the one `--export` with the
-same flags writes. A one-request `--serve --json` session (see above for which binaries have
+`out` is created if needed; the file there, `out/<name>.pdf` (with `--format=epub`
+`out/<name>.epub`, whose `pages` counts chapters), is the one `--export` with the same flags
+writes. A one-request `--serve --json` session (see above for which binaries have
 it) gives the same record for any output path:
 
 ```sh

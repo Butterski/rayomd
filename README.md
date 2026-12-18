@@ -6,7 +6,7 @@
 
 # RayoMD
 
-**Markdown to PDF in under a millisecond, from a single small executable.**<br>
+**Markdown to PDF and EPUB from a single small executable: a PDF in under a millisecond.**<br>
 No browser. No LaTeX. No Pandoc. No runtime.
 
 <a href="https://github.com/Butterski/rayomd/releases/latest"><img alt="Version: 5.3.0 MathTex" src="https://img.shields.io/badge/version-5.3.0%20MathTex-informational?style=for-the-badge"></a>
@@ -39,10 +39,11 @@ No browser. No LaTeX. No Pandoc. No runtime.
 > container image `ghcr.io/butterski/rayomd`, smaller packages, and an editor's preview of a
 > large document rebuilt about twice as fast after an edit (`TinyPdf::BuildSession`).
 
-RayoMD parses Markdown and writes PDF bytes directly, in its own C++17 code: a small
+RayoMD parses Markdown and writes PDF and EPUB 3 files directly, in its own C++17 code: a small
 command-line tool for Linux and Windows, and an exporter you can embed through the
-[C++ API](https://github.com/Butterski/rayomd/wiki/C++-API). The same parse also makes EPUB 3
-e-books (`--format=epub`, or an output named `.epub`). The desktop app for Linux and Windows,
+[C++ API](https://github.com/Butterski/rayomd/wiki/C++-API). A PDF is laid out in pages; an
+EPUB (`--format=epub`, or an output named `.epub`) holds the same document as chapters that
+e-readers reflow. The desktop app for Linux and Windows,
 [RayoMD GUI](https://github.com/Butterski/rayomd-gui), lives in its own repository.
 
 ## Highlights
@@ -80,16 +81,16 @@ Code coloured as on GitHub in **29 languages**; PNG, JPEG, and SVG drawn as vect
 </td>
 <td valign="top">
 
-### Books and themes
-One PDF from a `SUMMARY.md`, tables of contents, company fonts, colours, headers and a
-cover.
+### Books, e-books and themes
+One PDF or **EPUB 3** from a `SUMMARY.md`, tables of contents, company fonts, colours, headers
+and a cover.
 
 </td>
 <td valign="top">
 
 ### Standards
 Tagged **PDF/UA-1** for screen readers and **PDF/A-3b** for archives, validated with
-veraPDF.
+veraPDF; EPUBs that **EPUBCheck** accepts.
 
 </td>
 </tr>
@@ -135,6 +136,7 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
 ./build/rayomd --doctor
 ./build/rayomd --export input.md output.pdf
+./build/rayomd --export input.md output.epub
 ```
 
 </details>
@@ -145,6 +147,10 @@ cmake --build build --config Release
 | `rayomd-<version>-windows-x64.zip` | 814 KB | Windows: every CLI mode in one `rayomd.exe` |
 | `rayomd-<version>-linux-x64.tar.gz` | 709 KB | Linux: needs only glibc |
 | `rayomd-<version>-linux-x64-curl.tar.gz` | 711 KB | Linux with HTTP/HTTPS images through libcurl |
+
+> [!NOTE]
+> EPUB output is new on `master`, after 5.3.0: until the next release, build from source for it.
+> 5.3.0 writes PDF only: given `out.epub`, it writes `out.epub.pdf`.
 
 Every feature below works the same from both command lines and the
 [C++ API](https://github.com/Butterski/rayomd/wiki/C++-API).
@@ -553,7 +559,7 @@ rayomd --export Project.md project.pdf --dialect=obsidian --follow-links=2 --bac
 Without an output name, `--export notes.md` writes `notes.pdf` beside the Markdown, also with
 options in its place; a folder as the output gets `notes.pdf` in it. `-` writes the PDF to
 standard output for pipes, with `--stdin` too, and never to a terminal. Any other name gets `.pdf`
-unless it ends in it, in any letter case.
+unless it ends in it, in any letter case. With `--format=epub` the same rules give `notes.epub`.
 
 ```sh
 rayomd --export notes.md --toc                  # notes.pdf
@@ -564,12 +570,19 @@ cat notes.md | rayomd --stdin - > notes.pdf
 ### EPUB e-books
 
 An output named `.epub`, or `--format=epub`, writes an EPUB 3 that e-readers reflow: chapters
-split at page breaks, a navigation document of the headings, footnotes as pop-up notes, images
-as they are, Mermaid diagrams and formulas as SVG. The content flags apply as for a PDF (`--toc`,
-`--number-headings`, `--dialect=obsidian`, `--black-text`, a theme's colours and cover;
-`--embed-fonts` also embeds the theme's font files), page options do not, and `--book`, `--batch`,
-`--stdin`, `--serve` and `--serve --json` take the format. EPUBCheck accepts the test documents
-without errors or warnings; the details are in [native_epub.md](docs/development/native_epub.md).
+split at page breaks (`--page-break-before=h1` starts one at each chapter heading), a navigation
+document of the headings, footnotes as pop-up notes, images as they are, and Mermaid diagrams and
+formulas as SVG images whose text alternative is their source. The content flags apply as for a
+PDF (`--toc`, `--number-headings`, `--dialect=obsidian`, `--black-text`, a theme's colours and
+cover), and `--embed-fonts` adds a theme's font files where their licence allows it. Page size,
+margins, styles, `--page-numbers`, a theme's header and footer, `--compress`, `--pdfa`, `--pdfua`
+and `--embed-source` apply to PDFs only, so one set of flags serves both formats. `--book`,
+`--batch`, `--stdin`, `--serve`, `--serve --json` and `--bench` take the format.
+
+The EPUBs of the 359 test documents, in four option profiles, pass EPUBCheck 5.4.0 without an
+error or warning, and CI checks `tester.md`'s on every change. A short note's EPUB takes about
+1 ms as a fresh process, `tester.md`'s (without images) 2.2 ms (2026-12-18, one core of a Ryzen 5
+PRO 4650GE). The format's details are in [`native_epub.md`](docs/development/native_epub.md).
 
 ```sh
 rayomd --export notes.md notes.epub --toc
@@ -581,8 +594,8 @@ rayomd --batch notes epub-out --format=epub --recursive
 
 `--batch` converts the `.md` and `.markdown` files of a folder on up to 64 threads (6 by
 default) and says so when there are none; `--recursive` mirrors its subfolders,
-`--skip-unchanged` keeps PDFs newer than their Markdown, and `--report` writes one JSON line per
-document (`-` for standard output). `--stdin` converts Markdown piped in, `--stdin-batch`
+`--skip-unchanged` keeps outputs newer than their Markdown, and `--report` writes one JSON line
+per document (`-` for standard output). `--stdin` converts Markdown piped in, `--stdin-batch`
 converts the paths piped in, and `--serve` stays running and converts each path it reads,
 answering one line per document.
 
@@ -597,7 +610,8 @@ cat notes.md | rayomd --stdin notes.pdf
 line in is a JSON request with its own input (a file, or the Markdown text with the file it stands
 for), output and export flags; each line out is the request's `--report` record with its `id`.
 The first line out is `{"rayomd":"VERSION","protocol":1}`; a bad request gets an error line and
-the session goes on. The PDFs are byte for byte those of `--export` with the same flags.
+the session goes on. Each file is byte for byte the one `--export` writes with the same flags: an
+EPUB for an `output` named `.epub` or `"--format=epub"` in `args`.
 
 ```sh
 printf '%s\n' '{"id":"1","input":"notes/a.md","output":"out/a.pdf","args":["--toc","--page-size=a5"]}' \
@@ -666,9 +680,10 @@ docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/w" ghcr.io/butterski/rayomd --e
 
 ### Diagnostics
 
-`--doctor` checks fonts, temporary output and a smoke export; `--bench` times repeated exports of
-one document; `--version` prints the version. `--help` also lists the exit codes and the font
-variables `RAYOMD_FONT` and `RAYOMD_FALLBACK_FONT`; every code is in the
+`--doctor` checks fonts, temporary output and a smoke export, and lists the build's output formats
+(`formats=pdf,epub`); `--bench` times repeated exports of one document; `--version` prints the
+version. `--help` also lists the exit codes and the font variables `RAYOMD_FONT` and
+`RAYOMD_FALLBACK_FONT`; every code is in the
 [CLI Reference](https://github.com/Butterski/rayomd/wiki/CLI-Reference).
 
 ```sh
@@ -691,8 +706,9 @@ right-to-left scripts (Arabic and Hebrew are drawn left to right, unshaped), com
 Mermaid (fifteen of its diagram types are drawn, a subset of each; Mermaid's own layout is not
 copied exactly), or HTML/CSS layout (inline styles, classes and style sheets are read only for
 page breaks). Under `--pdfua` a theme's cover page is tagged as decoration and an inline formula
-is text showing its TeX source. Missing or unsupported images and malformed math degrade to
-readable fallbacks instead of failing the export. The complete matrix is in
+is text showing its TeX source. An EPUB leaves fonts and pages to the reading system, and shows
+formulas and diagrams as SVG images, not MathML. Missing or unsupported images and malformed
+math degrade to readable fallbacks instead of failing the export. The complete matrix is in
 [Native Markdown Support](https://github.com/Butterski/rayomd/wiki/Native-Markdown-Support).
 
 ## Documentation
@@ -715,6 +731,7 @@ readable fallbacks instead of failing the export. The complete matrix is in
 Engineering contracts stay beside the code:
 [`performance.md`](docs/development/performance.md),
 [`native_math.md`](docs/development/native_math.md),
+[`native_epub.md`](docs/development/native_epub.md),
 [`reversible_pdf_profile.md`](docs/development/reversible_pdf_profile.md) and
 [`arbitrary_pdf_research_decision.md`](docs/development/arbitrary_pdf_research_decision.md).
 

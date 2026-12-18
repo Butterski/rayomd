@@ -10,8 +10,8 @@ welcome when they preserve that shape.
 - Treat native rendering as a fast Markdown subset, not a full Pandoc clone.
 - Make missing images, unsupported inputs, unavailable URLs, and blocked image paths degrade cleanly.
 - Keep external resource access explicit: URL images are opt-in, and local images should stay contained to the Markdown source directory by default.
-- Keep generated PDFs, benchmark corpora, build trees, and local binaries out of
-  source.
+- Keep generated PDFs and EPUBs, benchmark corpora, build trees, and local binaries
+  out of source.
 
 ## Build
 

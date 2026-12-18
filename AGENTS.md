@@ -6,7 +6,7 @@ between sessions.
 
 ## Product Goal
 
-RayoMD is a tiny native Markdown-to-PDF converter. The default value is:
+RayoMD is a tiny native converter of Markdown to PDF and EPUB 3. The default value is:
 
 - very small packaged binaries
 - fast startup and conversion

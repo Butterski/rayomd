@@ -2,7 +2,7 @@
 
 RayoMD renders a subset of Markdown natively. It is not Pandoc, LaTeX or a browser: what is
 outside the subset never fails the export but comes out as plain text, code or alt text. Write
-within the lists below and the PDF looks as intended.
+within the lists below and the PDF or EPUB looks as intended.
 
 ## Renders
 
@@ -18,11 +18,12 @@ within the lists below and the PDF looks as intended.
 - Footnotes: `text[^1]` and `[^1]: note`; set after the text, linked both ways, or at the foot
   of the page with `--footnotes=page`.
 - Page breaks: `\pagebreak`, `\newpage`, `<!-- pagebreak -->`, and the HTML ones other tools use
-  (`<div style="page-break-after: always"></div>`, `break-before: page`, `class="page-break"`).
+  (`<div style="page-break-after: always"></div>`, `break-before: page`, `class="page-break"`); in
+  an EPUB each starts a chapter.
 - A paragraph `[TOC]` or `[[_TOC_]]`: a table of contents there.
 - `<br>`, character references (`&copy;`), HTML comments (hidden).
-- YAML front matter (`title`, `author`, `subject` or `description`, `keywords`, `lang`): PDF
-  metadata, not printed. Without `title` the first heading is the title.
+- YAML front matter (`title`, `author`, `subject` or `description`, `keywords`, `lang`): PDF or
+  EPUB metadata, not printed. Without `title` the first heading is the title.
 - Unicode text in an embedded subset of a system font (or `RAYOMD_FONT`), with fallback fonts
   for other scripts; Noto Sans CJK first for Chinese, Japanese and Korean.
 
@@ -176,6 +177,7 @@ the vault, `--vault=DIR`), `^block ids` left out, `#tags` left out with `--hide-
 | SVG radial gradients and patterns; markers, filters and masks | Approximated; not drawn. |
 | Code in a language not in the table | One colour. |
 | Arabic and Hebrew | Drawn left to right, unshaped. |
+| Page layout in an EPUB (`--format=epub`): page size, margins, page numbers, headers and footers | Left to the e-reader, which reflows the text. Formulas and diagrams are SVG images with their source as alt text. |
 | Citations, Pandoc filters and templates | Not supported. |
 
 Write diagrams of other types as a flowchart or a table, equations with the commands above,
