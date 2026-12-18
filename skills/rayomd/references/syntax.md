@@ -2,7 +2,7 @@
 
 RayoMD renders a subset of Markdown natively. It is not Pandoc, LaTeX or a browser: what is
 outside the subset never fails the export but comes out as plain text, code or alt text. Write
-within the lists below and the PDF or EPUB looks as intended.
+within the lists below and the PDF, EPUB or DOCX looks as intended.
 
 ## Renders
 
@@ -22,8 +22,8 @@ within the lists below and the PDF or EPUB looks as intended.
   an EPUB each starts a chapter.
 - A paragraph `[TOC]` or `[[_TOC_]]`: a table of contents there.
 - `<br>`, character references (`&copy;`), HTML comments (hidden).
-- YAML front matter (`title`, `author`, `subject` or `description`, `keywords`, `lang`): PDF or
-  EPUB metadata, not printed. Without `title` the first heading is the title.
+- YAML front matter (`title`, `author`, `subject` or `description`, `keywords`, `lang`): PDF,
+  EPUB or DOCX metadata, not printed. Without `title` the first heading is the title.
 - Unicode text in an embedded subset of a system font (or `RAYOMD_FONT`), with fallback fonts
   for other scripts; Noto Sans CJK first for Chinese, Japanese and Korean.
 
@@ -178,6 +178,7 @@ the vault, `--vault=DIR`), `^block ids` left out, `#tags` left out with `--hide-
 | Code in a language not in the table | One colour. |
 | Arabic and Hebrew | Drawn left to right, unshaped. |
 | Page layout in an EPUB (`--format=epub`): page size, margins, page numbers, headers and footers | Left to the e-reader, which reflows the text. Formulas and diagrams are SVG images with their source as alt text. |
+| Page layout in a DOCX (`--format=docx`) | Left to Word: the table of contents gets its page numbers when Word updates fields, a page breaks where Word fills it. Formulas are Word equations; diagrams and SVG images are SVG pictures with a PNG for Word 2016 and older, whose text is set in a system font. |
 | Citations, Pandoc filters and templates | Not supported. |
 
 Write diagrams of other types as a flowchart or a table, equations with the commands above,

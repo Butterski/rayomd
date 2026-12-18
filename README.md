@@ -68,8 +68,8 @@ runtime to install.
 <td width="33%" valign="top">
 
 ### Math
-A TeX subset **typeset natively**: fractions, roots, sums, matrices, in embedded fonts. No
-LaTeX.
+A TeX subset **typeset natively**: fractions, roots, sums, matrices, in embedded fonts; in a DOCX,
+Word's own equations. No LaTeX.
 
 </td>
 </tr>
@@ -83,15 +83,15 @@ Code coloured as on GitHub in **29 languages**; PNG, JPEG, and SVG drawn as vect
 <td valign="top">
 
 ### Books, e-books and themes
-One PDF or **EPUB 3** from a `SUMMARY.md`, tables of contents, company fonts, colours, headers
-and a cover.
+One PDF, **EPUB 3** or **Word document** from a `SUMMARY.md`, tables of contents, company fonts,
+colours, headers and a cover.
 
 </td>
 <td valign="top">
 
 ### Standards
 Tagged **PDF/UA-1** for screen readers and **PDF/A-3b** for archives, validated with
-veraPDF; EPUBs that **EPUBCheck** accepts.
+veraPDF; EPUBs that **EPUBCheck** accepts, DOCXs the **Open XML SDK**'s validator passes.
 
 </td>
 </tr>
@@ -626,10 +626,11 @@ footer with page fields and the logo, and a cover page. `--book`, `--batch`, `--
 `--serve`, `--serve --json` and `--bench` take the format.
 
 Every test document passes the Open XML SDK's validator and opens in LibreOffice, which CI checks
-on every change. A fresh export of `tester.md` without images takes 1.2 ms, Pandoc 3.14's 674 ms;
-the 43 pages of RayoMD's wiki as one document 22 ms, Pandoc's 3.15 s (2026-12-18, Pandoc's
-container on four cores of a Ryzen 5 PRO 4650GE, RayoMD's static build). The format's details
-are in [`native_docx.md`](docs/development/native_docx.md).
+on every change. A fresh export of `tester.md` without images takes 1.35 ms, Pandoc 3.14's 657 ms;
+the 43 pages of RayoMD's wiki as one document 21 ms, Pandoc's 3.04 s (2026-12-18, Pandoc's
+container on four cores of a Ryzen 5 PRO 4650GE, RayoMD's static build; see the
+[comparison](https://github.com/Butterski/rayomd/wiki/Markdown-to-DOCX-Comparison-2026-12-18)).
+The format's details are in [`native_docx.md`](docs/development/native_docx.md).
 
 ```sh
 rayomd --export report.md report.docx --toc --number-headings

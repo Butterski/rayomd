@@ -1,16 +1,16 @@
 ---
 name: rayomd
-description: Converts Markdown to PDF or EPUB 3 with the rayomd command-line tool (one small binary, no browser, TeX or Pandoc), with formulas, Mermaid diagrams, highlighted code, tables, tables of contents, page numbers, books of several files, PDF/A, PDF/UA and e-books that e-readers reflow. Use when the user wants a PDF or an EPUB of Markdown the agent wrote or was given (a report, summary, release notes, documentation, a note, a folder of notes or a book).
+description: Converts Markdown to PDF, EPUB 3 or Word (DOCX) with the rayomd command-line tool (one small binary, no browser, TeX, Pandoc or Word), with formulas, Mermaid diagrams, highlighted code, tables, tables of contents, page numbers, books of several files, PDF/A, PDF/UA, e-books that e-readers reflow and Word documents to edit further. Use when the user wants a PDF, an EPUB or a Word document of Markdown the agent wrote or was given (a report, summary, release notes, documentation, a note, a folder of notes or a book).
 license: Apache-2.0
 compatibility: Needs a shell and the rayomd binary (Linux x64 or Windows x64 release, or the ghcr.io/butterski/rayomd container); network access only to download it.
 metadata:
   source: https://github.com/Butterski/rayomd
 ---
 
-# Markdown to PDF and EPUB with RayoMD
+# Markdown to PDF, EPUB and DOCX with RayoMD
 
-RayoMD reads Markdown and writes the PDF or EPUB itself: one export of a short note takes about a
-millisecond, the same input and flags give the same bytes, and a document never fails
+RayoMD reads Markdown and writes the PDF, EPUB or DOCX itself: one export of a short note takes
+about a millisecond, the same input and flags give the same bytes, and a document never fails
 over a missing image, an unknown TeX command or an unsupported diagram (each degrades to
 readable text). Before writing the Markdown, read [references/syntax.md](references/syntax.md)
 for what renders and what degrades.
@@ -104,14 +104,21 @@ rayomd --book intro.md usage.md faq.md manual.pdf  # the files given, in that or
 ```
 
 An EPUB 3 for e-readers (chapters at page breaks, pop-up footnotes, formulas and diagrams as SVG
-images) comes from builds after 5.3.0, whose `rayomd --doctor` prints `formats=pdf,epub`. Give
-`--format=epub` with the `.epub` name: a build without EPUB then stops with exit 2 instead of
-writing `report.epub.pdf`. Page options (paper, margins, page numbers, `--pdfa`, `--pdfua`,
-`--compress`) are ignored for an EPUB.
+images) and a Word document (DOCX) come from builds after 5.3.0, whose `rayomd --doctor` prints
+`formats=pdf,epub,docx`. Give `--format=epub` or `--format=docx` with the output's name: a build
+without the format then stops with exit 2 instead of writing `report.epub.pdf`. Page options
+(paper, margins, page numbers) are ignored for an EPUB; `--pdfa`, `--pdfua` and `--compress` for
+both.
+
+A DOCX is for a document the user will edit in Word or LibreOffice: Word's heading, quote and code
+styles, lists, endnotes (`--footnotes=page`: footnotes), a table of contents Word fills in when
+it updates fields, formulas as Word equations, diagrams and SVG images as pictures; the paper,
+margins, `--page-numbers` and a `--theme`'s font, colours, header, footer and cover apply.
 
 ```sh
 rayomd --export report.md report.epub --format=epub --toc
 rayomd --book docs/SUMMARY.md manual.epub --format=epub
+rayomd --export report.md report.docx --format=docx --toc --page-numbers
 ```
 
 Options go after the output path, in any order. Style and margin are bare words:
@@ -137,6 +144,7 @@ Options go after the output path, in any order. Style and margin are bare words:
 | HTTP/HTTPS images | `--allow-url-images` (Windows, and the Linux `-curl` build) |
 | Company look (font, colours, header, footer, cover) | `--theme=FILE` |
 | E-book that reflows (EPUB 3) | `--format=epub` and an output named `.epub` (see above); `--embed-fonts` embeds a theme's font files |
+| Word document to edit (DOCX) | `--format=docx` and an output named `.docx` (see above); `--embed-fonts` embeds a theme's TrueType faces |
 
 Examples:
 
@@ -148,8 +156,8 @@ rayomd --export policy.md policy.pdf --pdfa --pdfua --compress
 rayomd --export report.md report.pdf --black-text --page-numbers
 ```
 
-YAML front matter (`title`, `author`, `subject`, `keywords`, `lang`) fills the PDF's or EPUB's
-metadata and is not printed.
+YAML front matter (`title`, `author`, `subject`, `keywords`, `lang`) fills the PDF's, EPUB's or
+DOCX's metadata and is not printed.
 
 ### Many documents
 
@@ -195,7 +203,8 @@ echo report.md | rayomd --stdin-batch out --report=- --toc --page-numbers
 ```
 
 `out` is created if needed; the file there, `out/<name>.pdf` (with `--format=epub`
-`out/<name>.epub`, whose `pages` counts chapters), is the one `--export` with the same flags
+`out/<name>.epub`, whose `pages` counts chapters; with `--format=docx` `out/<name>.docx`, whose
+`pages` is 0, as Word decides the pages), is the one `--export` with the same flags
 writes. A one-request `--serve --json` session (see above for which binaries have
 it) gives the same record for any output path:
 
