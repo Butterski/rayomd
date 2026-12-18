@@ -300,10 +300,16 @@ int Theme(const uint8_t* data, size_t size) {
         if (!font->empty()) *font = pick(*font, kFonts, 3);
     }
     if (!options.theme.logoPath.empty()) options.theme.logoPath = pick(options.theme.logoPath, kLogos, 6);
-    Build("---\ntitle: A theme\nauthor: Fuzz\nsubject: Themes\ndate: 2026-10-15\n---\n\n# Heading\n\n"
-          "Text with **bold**, *italic* and ***both***, a [link](https://example.com).\n\n> A quote\n\n"
-          "\\newpage\n\nSecond page with `code`.\n",
-        options);
+    static const std::string kDocument =
+        "---\ntitle: A theme\nauthor: Fuzz\nsubject: Themes\ndate: 2026-10-15\n---\n\n# Heading\n\n"
+        "Text with **bold**, *italic* and ***both***, a [link](https://example.com).\n\n> A quote\n\n"
+        "\\newpage\n\nSecond page with `code`.\n";
+    Build(kDocument, options);
+    // The same as a DOCX: the theme's header, footer, cover, logo and fonts (embedded or not).
+    options.embedFonts = (size & 2) != 0;
+    std::vector<TinyPdf::Internal::PackageEntry> entries;
+    if (!TinyPdf::Internal::BuildDocxEntries(kDocument, options, entries).Ok()) Fail("BuildDocxEntries failed on a theme");
+    CheckDocxEntries(entries);
     return 0;
 }
 

@@ -42,6 +42,7 @@ inline bool CancelSet(const std::atomic<bool>* cancel) {
 struct Colors {
     uint32_t text, heading, link, rule, quoteBar, codeText, codeFill, codeTile, tableFill, border;
     uint32_t quoteFill, quoteText, mark, mathTile, plainCode, inserted, deleted;
+    uint32_t muted;           // a DOCX's header and footer
     uint32_t alerts[8];       // [1] .. [7]: Block::alert's bars
     uint32_t alertTitles[8];  // [1] .. [7]: their titles, 4.5:1 on quoteFill
     uint32_t tokens[10];      // [1] .. [9]: kCodeColorOfClass's indices
@@ -137,6 +138,9 @@ std::string PackageDate(const DocumentMetadata& front);
 // A version-5-style UUID of `source`'s SHA-256, "xxxxxxxx-xxxx-5xxx-[89ab]xxx-xxxxxxxxxxxx": the
 // same source, the same identifier.
 std::string NameBasedUuid(std::string_view source);
+
+// --embed-fonts: a theme's font files, at most this much in all (EPUB and DOCX).
+constexpr size_t kMaxFontBytes = size_t(32) << 20;
 
 // ---- the ZIP ----------------------------------------------------------------------------------
 // A file of a package, before the ZIP.

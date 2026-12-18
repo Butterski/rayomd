@@ -211,14 +211,18 @@ inline std::string Problems(const std::vector<PackageEntry>& entries) {
             if (!noteIds.insert(id).second) return "a note id twice: " + id;
     }
 
-    // The stories: bookmarks (names Word takes: at most 40 characters, a letter or '_' first, each
-    // once, each start ended, ids unique), pictures (ids from 1, each once), lists, note references
-    // and relationships defined, Office Math only in a paragraph and never in another.
+    // The stories (the document, the notes, the header and the footer): bookmarks (names Word
+    // takes: at most 40 characters, a letter or '_' first, each once, each start ended, ids
+    // unique), pictures (ids from 1, each once in all stories), lists, note references and
+    // relationships defined, Office Math only in a paragraph and never in another.
     std::set<std::string> bookmarks, bookmarkIds, openBookmarks, drawings;
     std::vector<std::string> anchors;
-    for (const std::string* story : { document, notes }) {
+    const std::pair<const std::string*, std::string> stories[] = { { document, "word/document.xml" }, { notes, notesName },
+        { Part(entries, "word/header1.xml"), "word/header1.xml" }, { Part(entries, "word/footer1.xml"), "word/footer1.xml" } };
+    for (const auto& item : stories) {
+        const std::string* story = item.first;
         if (story == nullptr) continue;
-        const std::vector<std::string> relationships = relationshipsOf(story == document ? "word/document.xml" : notesName);
+        const std::vector<std::string> relationships = relationshipsOf(item.second);
         std::string problem;
         int paragraphs = 0, math = 0;
         ForEachTag(*story, [&](const Tag& tag) {
@@ -268,6 +272,16 @@ inline std::string Problems(const std::vector<PackageEntry>& entries) {
         if (!problem.empty()) return problem;
         if (paragraphs != 0 || math != 0) return "paragraphs or Office Math not closed";
         if (!openBookmarks.empty()) return "a bookmark without its end";
+    }
+    // The embedded fonts' relationships.
+    if (const std::string* fonts = Part(entries, "word/fontTable.xml")) {
+        const std::vector<std::string> relationships = relationshipsOf("word/fontTable.xml");
+        std::string problem;
+        ForEachTag(*fonts, [&](const Tag& tag) {
+            if (!tag.end && tag.Has("r:id") && std::find(relationships.begin(), relationships.end(), tag.Get("r:id")) == relationships.end())
+                problem = "a font of no relationship: " + tag.Get("r:id");
+        });
+        if (!problem.empty()) return problem;
     }
     for (const std::string& anchor : anchors)
         if (bookmarks.count(anchor) == 0) return "a link to no bookmark: " + anchor;

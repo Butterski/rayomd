@@ -92,6 +92,12 @@ public:
     void WriteTitlePage(std::string_view title);
     // A book's --toc: the table of contents, the next block on a new page.
     void WriteContentsPage();
+    // The theme's logo (PdfTheme::logoPath) as a media file, read once a build: a PNG, JPEG or GIF;
+    // kNone without one, or when it cannot be shown (then counted in failedImages).
+    uint32_t Logo();
+    // An inline picture of media file `picture`, `width` by `height` points, into `out`, a part whose
+    // relationships are `rels` (a header's, the body's).
+    void WritePicture(std::string& out, Relationships& rels, uint32_t picture, double width, double height);
 
     // What the build made.
     std::string body;                 // the document: the build puts its head first, the body follows

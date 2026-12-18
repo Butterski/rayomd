@@ -2,6 +2,7 @@
 
 #include "docx_body.h"
 
+#include "access_policy.h"
 #include "anchors.h"
 #include "book.h"
 #include "embeds.h"
@@ -13,6 +14,7 @@
 #include "math_parser.h"
 #include "omml.h"
 #include "../common/exact_math.h"
+#include "../common/file_io.h"
 #include "../common/path.h"
 
 #include <algorithm>
@@ -189,7 +191,9 @@ public:
     std::unordered_map<std::string, uint32_t> imageIndices;
     std::unordered_map<std::string, uint32_t> sourceIndices;
     size_t imageBytes = 0;
-    uint32_t drawings = 0;            // wp:docPr ids
+    uint32_t drawings = 0;            // wp:docPr ids, across all parts
+    uint32_t logo = kNone;            // the theme's logo, once read (Builder::Logo)
+    bool logoRead = false;
     std::vector<uint8_t> codeClasses;
     std::string codeText;             // a code block's text with CRLF line ends made LF
     MathParseResult mathParse;        // a formula's parse, reused
@@ -1057,33 +1061,40 @@ public:
         const double scale = std::min(1.0, std::min(maxW / w, layout.fitHeight / h));
         const long long cx = std::max(1LL, RayoMd::ExactMath::LlRound(w * scale * kEmuPerPoint));
         const long long cy = std::max(1LL, RayoMd::ExactMath::LlRound(h * scale * kEmuPerPoint));
-        const uint32_t relationship = MediaRelationship(media);
+        AppendPicture(*out, *rels, media, cx, cy, alt);
+    }
+
+    // An inline picture of media `media`, `cx` by `cy` EMUs, into `o`, the part whose relationships
+    // are `r`.
+    void AppendPicture(std::string& o, Relationships& r, uint32_t media, long long cx, long long cy, std::string_view alt) {
+        const MediaFile& picture = b.media[media];
+        const uint32_t relationship = MediaRelationship(r, media);
         const uint32_t id = ++drawings;
-        Lit(*out, "<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"");
-        AppendInt(*out, cx);
-        Lit(*out, "\" cy=\"");
-        AppendInt(*out, cy);
-        Lit(*out, "\"/><wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/><wp:docPr id=\"");
-        AppendUnsigned(*out, id);
-        Lit(*out, "\" name=\"Picture ");
-        AppendUnsigned(*out, id);
-        Lit(*out, "\" descr=\"");
-        AppendXmlText(*out, alt, true);
-        Lit(*out, "\"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect=\"1\"/></wp:cNvGraphicFramePr>"
-                  "<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic>"
-                  "<pic:nvPicPr><pic:cNvPr id=\"0\" name=\"");
-        *out += picture.name.c_str() + 6;   // "imageN.ext", without "media/"
-        Lit(*out, "\" descr=\"");
-        AppendXmlText(*out, alt, true);
-        Lit(*out, "\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"rId");
-        AppendUnsigned(*out, relationship);
-        Lit(*out, "\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/>"
-                  "<a:ext cx=\"");
-        AppendInt(*out, cx);
-        Lit(*out, "\" cy=\"");
-        AppendInt(*out, cy);
-        Lit(*out, "\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData>"
-                  "</a:graphic></wp:inline></w:drawing></w:r>");
+        Lit(o, "<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"");
+        AppendInt(o, cx);
+        Lit(o, "\" cy=\"");
+        AppendInt(o, cy);
+        Lit(o, "\"/><wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/><wp:docPr id=\"");
+        AppendUnsigned(o, id);
+        Lit(o, "\" name=\"Picture ");
+        AppendUnsigned(o, id);
+        Lit(o, "\" descr=\"");
+        AppendXmlText(o, alt, true);
+        Lit(o, "\"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect=\"1\"/></wp:cNvGraphicFramePr>"
+               "<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic>"
+               "<pic:nvPicPr><pic:cNvPr id=\"0\" name=\"");
+        o += picture.name.c_str() + 6;   // "imageN.ext", without "media/"
+        Lit(o, "\" descr=\"");
+        AppendXmlText(o, alt, true);
+        Lit(o, "\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"rId");
+        AppendUnsigned(o, relationship);
+        Lit(o, "\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/>"
+               "<a:ext cx=\"");
+        AppendInt(o, cx);
+        Lit(o, "\" cy=\"");
+        AppendInt(o, cy);
+        Lit(o, "\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData>"
+               "</a:graphic></wp:inline></w:drawing></w:r>");
     }
 
     // What the PDF shows for an image it cannot: its alt text, else its source, as a paragraph;
@@ -1115,16 +1126,16 @@ public:
     }
 
     // ---- relationships --------------------------------------------------------------------------
-    uint32_t MediaRelationship(uint32_t media) {
-        const auto found = rels->media.find(media);
-        if (found != rels->media.end()) return found->second;
-        const uint32_t id = ++rels->count;
-        rels->media.emplace(media, id);
-        Lit(rels->xml, "<Relationship Id=\"rId");
-        AppendUnsigned(rels->xml, id);
-        Lit(rels->xml, "\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"");
-        rels->xml += b.media[media].name;
-        Lit(rels->xml, "\"/>");
+    uint32_t MediaRelationship(Relationships& r, uint32_t media) {
+        const auto found = r.media.find(media);
+        if (found != r.media.end()) return found->second;
+        const uint32_t id = ++r.count;
+        r.media.emplace(media, id);
+        Lit(r.xml, "<Relationship Id=\"rId");
+        AppendUnsigned(r.xml, id);
+        Lit(r.xml, "\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"");
+        r.xml += b.media[media].name;
+        Lit(r.xml, "\"/>");
         return id;
     }
 
@@ -1484,6 +1495,30 @@ void Builder::WriteContentsPage() {
     impl->out = &body;
     if (impl->anyContent) impl->pendingBreak = true;
     impl->WriteContentsField();
+}
+
+uint32_t Builder::Logo() {
+    Impl& i = *impl;
+    if (i.logoRead) return i.logo;
+    i.logoRead = true;
+    const std::string& path = i.options.theme.logoPath;
+    if (path.empty()) return kNone;
+    std::string bytes;
+    bool local = true;
+#ifdef _WIN32
+    local = IsLocalThemeFile(path);
+#endif
+    if (local && RayoMd::File::ReadAll(RayoMd::File::PathFromUtf8(path), kMaxImageBytes, bytes)) {
+        i.logo = i.AddPicture(std::move(bytes));
+    }
+    if (i.logo == kNone) failedImages++;   // as the PDF counts a logo it cannot show
+    return i.logo;
+}
+
+void Builder::WritePicture(std::string& out, Relationships& rels, uint32_t picture, double width, double height) {
+    const long long cx = std::max(1LL, RayoMd::ExactMath::LlRound(width * kEmuPerPoint));
+    const long long cy = std::max(1LL, RayoMd::ExactMath::LlRound(height * kEmuPerPoint));
+    impl->AppendPicture(out, rels, picture, cx, cy, std::string_view());
 }
 
 } // namespace TinyPdf::Internal::Docx

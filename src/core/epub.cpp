@@ -25,8 +25,6 @@ using namespace Epub;
 
 namespace {
 
-constexpr size_t kMaxFontBytes = size_t(32) << 20;
-
 bool Cancelled(const PdfOptions& options) {
     return CancelSet(options.cancel);
 }

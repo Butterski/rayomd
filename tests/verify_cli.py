@@ -1057,6 +1057,28 @@ def verify_docx(binary: Path, root: Path) -> None:
         raise AssertionError("--book with a .docx output lacks its files' pages or its table of contents")
     check_docx_tools(book)
 
+    # A theme: the logo and title in the header, page numbers in the footer, a cover before the
+    # text; its TrueType font, where the system has one, embedded.
+    logo = Path(__file__).resolve().parents[1] / "docs" / "assets" / "branding" / "rayomd.png"
+    theme_lines = [f"logo = {logo.as_posix()}", "header-left = {logo}", "header-right = {title}",
+                   "footer-center = {page} / {pages}", "cover = yes", "heading-color = #0B3D91"]
+    fonts = [Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+             Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "arial.ttf"]
+    font = next((path for path in fonts if path.is_file()), None)
+    if font is not None:
+        theme_lines.append(f"font = {font.as_posix()}")
+    theme = folder / "docx.theme"
+    theme.write_text("\n".join(theme_lines) + "\n", encoding="utf-8")
+    themed = folder / "themed.docx"
+    run(binary, "--export", str(tester), str(themed), f"--theme={theme}", "--embed-fonts", "--no-image-cache")
+    entries = check_docx(themed)
+    if (b"RayoMD Test Report" not in entries.get("word/header1.xml", b"") or
+            b"SECTIONPAGES" not in entries.get("word/footer1.xml", b"") or
+            entries["word/document.xml"].count(b"<w:sectPr>") != 2 or
+            (font is not None and "word/fonts/font1.odttf" not in entries)):
+        raise AssertionError("a theme's header, footer, cover or font is missing from the DOCX")
+    check_docx_tools(themed)
+
     batch_in = folder / "in"
     batch_in.mkdir()
     (batch_in / "a.md").write_text("# A\n", encoding="utf-8")

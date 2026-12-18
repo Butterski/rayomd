@@ -366,8 +366,12 @@ target, and the Open XML SDK's validator (`tests/docx_validator`) and LibreOffic
 nest (a heading's holds a note reference's): each takes its id from `BookmarkStart`. Formulas are
 Office Math written from the parser's node tree (`omml.cpp`, `AppendOmml`), with the characters
 `MathGlyphUnicode` and `MathCompositeUnicode` give (the composites' from the generator's `uni=`); a
-new node kind of the parser goes there too. Diagrams are their code, SVG and WebP images their alt
-text, until the PNG fallback exists.
+new node kind of the parser goes there too. A theme's font is written by its family (read from the
+font's name table) and, with `--embed-fonts`, its TrueType faces as obfuscated `word/fonts/*.odttf`
+(`Obfuscate`; LibreOffice's rendering of an embedded font no system has checks it); its header,
+footer and cover follow the PDF's (`Band`, `WriteCover`: a section of its own, the text's pages
+numbered after it). Diagrams are their code, SVG and WebP images their alt text, until the PNG
+fallback exists.
 Native exports can opt into the `rayomd-source/1` reversible PDF profile.
 Embedding is disabled by default because it exposes the complete source,
 including content not visible on rendered pages. Recovery is byte-exact and

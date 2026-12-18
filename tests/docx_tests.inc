@@ -525,9 +525,153 @@ bool CheckDocxMath() {
     return true;
 }
 
+// ---- themes -------------------------------------------------------------------------------------
+// A font of a table directory and a name table only, what a family is read from: `family` in the
+// Windows Unicode record (US English), "Mac" in a Macintosh Roman one before it, padded past the
+// 32 bytes an embedded font has obfuscated.
+std::string NameOnlyFont(std::string_view version, std::u16string_view family) {
+    const auto be16 = [](std::string& out, size_t value) {
+        out += static_cast<char>(value >> 8 & 0xFF);
+        out += static_cast<char>(value & 0xFF);
+    };
+    std::string utf16;
+    for (const char16_t unit : family) be16(utf16, unit);
+    std::string name;
+    for (const size_t value : { size_t(0), size_t(2), size_t(6 + 2 * 12), size_t(1), size_t(0), size_t(0), size_t(1),
+                                size_t(3), size_t(0), size_t(3), size_t(1), size_t(0x409), size_t(1), utf16.size(), size_t(3) }) {
+        be16(name, value);
+    }
+    name += "Mac" + utf16;
+    std::string font(version);
+    for (const size_t value : { size_t(1), size_t(16), size_t(0), size_t(0) }) be16(font, value);
+    font += "name";
+    for (const size_t value : { size_t(0), size_t(0), size_t(0), size_t(28), size_t(0), name.size() }) be16(font, value);
+    return font + name + std::string(64, '\0');
+}
+
+// An embedded font as ECMA-376 obfuscates it, undone: the GUID's 16 bytes in reverse order XOR the
+// first 32 bytes.
+std::string Deobfuscated(std::string font, const std::string& key) {
+    std::string digits;
+    for (const char ch : key) {
+        if (std::isxdigit(static_cast<unsigned char>(ch))) digits += ch;
+    }
+    if (digits.size() != 32 || font.size() < 32) return std::string();
+    for (size_t k = 0; k < 32; k++) {
+        const size_t pair = 15 - k % 16;
+        font[k] = static_cast<char>(font[k] ^ std::stoi(digits.substr(pair * 2, 2), nullptr, 16));
+    }
+    return font;
+}
+
+bool CheckDocxTheme() {
+    std::vector<PackageEntry> entries;
+    const fs::path folder = epub_tests::TempFolder();
+    const std::string regular = NameOnlyFont(std::string_view("\0\1\0\0", 4), u"Rayo T\u00E9st");
+    const std::string bold = NameOnlyFont("true", u"Rayo T\u00E9st");
+    const auto write = [&folder](const char* name, const std::string& bytes) {
+        RayoMd::File::WriteAll(RayoMd::File::PathFromUtf8((folder / name).string()), bytes);
+        return (folder / name).string();
+    };
+    TinyPdf::PdfOptions fonts;
+    fonts.theme.fontPath = write("regular.ttf", regular);
+    fonts.theme.fontBoldPath = write("bold.ttf", bold);
+    fonts.theme.fontItalicPath = write("italic.otf", NameOnlyFont("OTTO", u"Rayo T\u00E9st"));   // no TrueType
+    fonts.theme.fontBoldItalicPath = write("other.ttf", NameOnlyFont("true", u"Other"));          // another family
+    fonts.embedFonts = true;
+    const std::string family = "Rayo T\xC3\xA9st";
+    bool fontsOk = Built("Text\n", entries, "embedded fonts", fonts);
+    const std::string& table = Part(entries, "word/fontTable.xml");
+    const size_t key = table.find("w:fontKey=\"");
+    fontsOk = fontsOk &&
+        Has(Part(entries, "word/styles.xml"), "<w:rFonts w:ascii=\"" + family + "\" w:hAnsi=\"" + family + "\" w:eastAsia=\"" +
+            family + "\" w:cs=\"" + family + "\"/>") &&
+        Has(table, "<w:font w:name=\"" + family + "\"><w:embedRegular r:id=\"rIdFont1\" w:fontKey=\"{") &&
+        Has(table, "<w:embedBold r:id=\"rIdFont2\"") && !Has(table, "embedItalic") && !Has(table, "embedBoldItalic") &&
+        key != std::string::npos && Deobfuscated(Part(entries, "word/fonts/font1.odttf"), table.substr(key + 11, 38)) == regular &&
+        Part(entries, "word/fonts/font1.odttf") != regular && DocxChecks::Part(entries, "word/fonts/font3.odttf") == nullptr &&
+        Has(Part(entries, "word/settings.xml"), "<w:embedTrueTypeFonts/><w:defaultTabStop") &&
+        Has(Part(entries, "[Content_Types].xml"), "<Default Extension=\"odttf\" ContentType=\"application/vnd.openxmlformats-"
+                                                  "officedocument.obfuscatedFont\"/>");
+    // Without --embed-fonts the family alone; a file that is no font leaves Arial.
+    fonts.embedFonts = false;
+    fontsOk = fontsOk && Built("Text\n", entries, "theme font", fonts) && DocxChecks::Part(entries, "word/fontTable.xml") == nullptr &&
+        Has(Part(entries, "word/styles.xml"), "<w:rFonts w:ascii=\"" + family + "\"");
+    fonts.theme.fontPath = write("text.ttf", "not a font at all, but long enough to be read as one");
+    fonts.embedFonts = true;
+    fontsOk = fontsOk && Built("Text\n", entries, "no font", fonts) && DocxChecks::Part(entries, "word/fontTable.xml") == nullptr &&
+        Has(Part(entries, "word/styles.xml"), "<w:rFonts w:ascii=\"Arial\"");
+    if (!fontsOk) return Fail("a theme's font: its family, its TrueType faces embedded and obfuscated");
+
+    // Header and footer fields, the logo; --page-numbers' {page} where the footer's centre is empty.
+    const std::string front = "---\ntitle: The <Title>\nauthor: Ann\ndate: 2025-10-01\nsubject: Sub\n---\n# H\n\nText\n";
+    TinyPdf::PdfOptions banded;
+    banded.theme.headerLeft = "{title} by {author}";
+    banded.theme.headerRight = "{logo}";
+    banded.theme.footerCenter = "{page} / {pages} {unknown}";
+    banded.theme.logoPath = write("logo.png", epub_tests::DotPng());
+    banded.theme.palette.muted = 0x336699;
+    TinyPdf::BuildResult result = Entries(front, entries, banded);
+    const std::string& header = Part(entries, "word/header1.xml");
+    const std::string& footer = Part(entries, "word/footer1.xml");
+    bool bandsOk = result.Ok() && result.failedImages == 0 && DocxChecks::Problems(entries).empty() &&
+        Has(header, "<w:pStyle w:val=\"Header\"/></w:pPr><w:r><w:t xml:space=\"preserve\">The &lt;Title&gt; by Ann</w:t></w:r>"
+                    "<w:r><w:tab/></w:r><w:r><w:tab/></w:r><w:r><w:drawing>") &&
+        Has(Part(entries, "word/_rels/header1.xml.rels"), "Target=\"media/image1.png\"") &&
+        Has(footer, "<w:r><w:tab/></w:r><w:fldSimple w:instr=\" PAGE \"><w:r><w:t>1</w:t></w:r></w:fldSimple><w:r><w:t "
+                    "xml:space=\"preserve\"> / </w:t></w:r><w:fldSimple w:instr=\" NUMPAGES \">") &&
+        Has(footer, "{unknown}</w:t>") &&
+        Has(Part(entries, "word/document.xml"), "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rIdHeader\"/>"
+                                                "<w:footerReference w:type=\"default\" r:id=\"rIdFooter\"/><w:pgSz") &&
+        Has(Part(entries, "word/styles.xml"), "<w:tab w:val=\"center\" w:pos=\"4870\"/><w:tab w:val=\"right\" w:pos=\"9740\"/>"
+                                              "</w:tabs></w:pPr><w:rPr><w:color w:val=\"336699\"/>");
+    banded.theme.footerCenter.clear();
+    banded.theme.headerRight = "{logo}";
+    banded.pageNumbers = true;
+    bandsOk = bandsOk && Built(front, entries, "page numbers in a band", banded) &&
+        Has(Part(entries, "word/footer1.xml"), "<w:pStyle w:val=\"Footer\"/></w:pPr><w:r><w:tab/></w:r><w:fldSimple w:instr=\" PAGE \">");
+    // A field's text stops where the PDF's line would: thousands of {title} under a long title.
+    TinyPdf::PdfOptions flood;
+    for (int k = 0; k < 10000; k++) flood.theme.headerCenter += "{title}{page}";
+    bandsOk = bandsOk && Built("# " + std::string(1000, 'x') + "\n", entries, "a field's limit", flood) &&
+        Part(entries, "word/header1.xml").size() < 20000;
+    if (!bandsOk) return Fail("a theme's header and footer");
+
+    // The cover: its own section before the text, pages numbered after it; a logo that cannot be
+    // read counts as a failed image, as in the PDF.
+    TinyPdf::PdfOptions covered = banded;
+    covered.theme.cover = true;
+    covered.theme.footerCenter = "{page} of {pages}";
+    bool coverOk = Built(front, entries, "cover", covered);
+    const std::string& document = Part(entries, "word/document.xml");
+    const size_t coverSection = document.find("<w:sectPr><w:pgSz");
+    coverOk = coverOk && epub_tests::Occurrences(document, "<w:sectPr>") == 2 && coverSection != std::string::npos &&
+        coverSection < document.find("<w:t>H</w:t>") && document.find("<w:pStyle w:val=\"Title\"/>") < coverSection &&
+        Has(document, "The &lt;Title&gt;</w:t>") && Has(document, ">Sub</w:t>") && Has(document, "<w:framePr w:w=\"9740\"") &&
+        Has(document, "<w:pgNumType w:start=\"1\"/></w:sectPr></w:body>") &&
+        Has(Part(entries, "word/footer1.xml"), "<w:fldSimple w:instr=\" SECTIONPAGES \">") &&
+        epub_tests::Occurrences(document, "<w:drawing>") == 1;
+    covered.theme.logoPath = (folder / "no such logo.png").string();
+    result = Entries(front, entries, covered);
+    coverOk = coverOk && result.Ok() && result.failedImages == 1 && DocxChecks::Problems(entries).empty() &&
+        !Has(Part(entries, "word/document.xml"), "<w:drawing>") && !Has(Part(entries, "word/header1.xml"), "<w:drawing>");
+    // A book's cover holds its title: no title page besides it.
+    TinyPdf::Book book;
+    book.title = "Book";
+    book.chapters.push_back({ "a.md", "A", "# A\n\nText\n", 0, false });
+    TinyPdf::PdfOptions bookCover;
+    bookCover.theme.cover = true;
+    coverOk = coverOk && TinyPdf::Internal::BuildBookDocxEntries(book, bookCover, entries).Ok() && DocxChecks::Problems(entries).empty() &&
+        epub_tests::Occurrences(Part(entries, "word/document.xml"), "<w:pStyle w:val=\"Title\"/>") == 1;
+    std::error_code ignored;
+    fs::remove_all(folder, ignored);
+    if (!coverOk) return Fail("a theme's cover");
+    return true;
+}
+
 bool CheckDocx() {
     return CheckDocxBlocks() && CheckDocxNotes() && CheckDocxContents() && CheckDocxPictures() && CheckDocxPages() &&
-        CheckDocxBook() && CheckDocxLimits() && CheckDocxMath();
+        CheckDocxBook() && CheckDocxLimits() && CheckDocxMath() && CheckDocxTheme();
 }
 
 } // namespace docx_tests

@@ -59,6 +59,7 @@ Colors MakeColors(const PdfOptions& options) {
     c.plainCode = 0x1F1F1F;
     c.inserted = 0xDAFBE1;
     c.deleted = 0xFFEBE9;
+    c.muted = pick(theme.palette.muted, 0x737373);   // the PDF's bands: 0.45 grey
     const uint32_t alerts[8] = { 0x739EB8, 0x0A69D9, 0x1A8038, 0x824FDE, 0x996600, 0xD1242E, 0x00949E, 0x808080 };
     // The titles: the bars' colours, darkened where they had less than WCAG's 4.5:1 on quoteFill.
     const uint32_t titles[8] = { 0x739EB8, 0x0A69D9, 0x197D37, 0x824FDE, 0x946300, 0xD1242E, 0x007982, 0x6D6D6D };
@@ -70,7 +71,7 @@ Colors MakeColors(const PdfOptions& options) {
     if (options.blackText) {
         for (uint32_t* color : { &c.text, &c.heading, &c.link, &c.rule, &c.quoteBar, &c.codeText, &c.codeFill, &c.codeTile,
                                  &c.tableFill, &c.border, &c.quoteFill, &c.quoteText, &c.mark, &c.mathTile, &c.plainCode,
-                                 &c.inserted, &c.deleted }) {
+                                 &c.inserted, &c.deleted, &c.muted }) {
             *color = Grey(*color);
         }
         for (uint32_t& color : c.alerts) color = Grey(color);

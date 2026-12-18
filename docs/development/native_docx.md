@@ -40,10 +40,13 @@ _rels/.rels                   the document, core and app properties
 word/document.xml             the body and the section
 word/_rels/document.xml.rels
 word/styles.xml               every style the body names
-word/settings.xml             compatibilityMode 15, the notes' separators, Office Math's settings
+word/settings.xml             compatibilityMode 15, the notes' separators, Office Math's settings, embedded fonts
 word/numbering.xml            only with a list
 word/endnotes.xml             only with notes; footnotes.xml with --footnotes=page; their .rels with links
-word/footer1.xml              only with --page-numbers
+word/header1.xml              only with a theme's header fields; its .rels with the logo
+word/footer1.xml              only with a theme's footer fields or --page-numbers; its .rels with the logo
+word/fontTable.xml            only with --embed-fonts and a theme's TrueType font; its .rels
+word/fonts/fontN.odttf        the embedded faces, obfuscated
 docProps/core.xml, app.xml
 word/media/imageN.png|jpg|gif
 ```
@@ -189,8 +192,39 @@ as the PDF does. `--page-size` (a long page, `WIDTHxauto`, takes its nominal hei
 `--page-numbers` a footer with a centred `PAGE` field.
 
 PDF only, ignored for DOCX (so one set of batch flags serves all formats): `--compress`,
-`--fast-images`, `--pdfa`, `--pdfua`, `--embed-source`; a theme's fonts, header and footer bands,
-logo and cover are not written yet.
+`--fast-images`, `--pdfa`, `--pdfua`, `--embed-source`.
+
+## Themes
+
+- **Font.** The family of the theme's font (name ID 1 of its name table, the Windows record in US
+  English first; a collection's first face; at most 31 characters) is the text's font for all
+  scripts (`w:rFonts` ascii, hAnsi, eastAsia, cs); code keeps Courier New and formulas Cambria
+  Math. Word and LibreOffice take a family by its name: a reader without the font installed shows
+  another, unless `--embed-fonts` embeds it. A file that is no TrueType or OpenType font leaves
+  Arial (the PDF refuses it).
+- **`--embed-fonts`.** The theme's TrueType faces whose family is the regular face's, whole, at
+  most 32 MiB in all, as `word/fonts/fontN.odttf` named in `fontTable.xml` (`embedRegular`,
+  `embedBold`, `embedItalic`, `embedBoldItalic`) and `w:embedTrueTypeFonts` in `settings.xml`.
+  Each is obfuscated as ECMA-376 part 1, 17.8.1 says: its first 32 bytes XOR the bytes of its
+  key, a GUID of its SHA-256, taken from the GUID's text pair by pair from the last (as Word and
+  LibreOffice's `FontTable.cxx` read it). OpenType fonts with PostScript outlines are not embedded
+  (Word embeds TrueType only), nor is anything when the regular face cannot be.
+- **Header and footer.** `header1.xml` and `footer1.xml` (`Header`, `Footer` styles: 9 points in
+  the palette's muted colour, a centre and a right tab stop): the left, centre and right fields
+  separated by tabs; `{title}`, `{author}`, `{subject}` and `{date}` the document's, `{page}`
+  Word's `PAGE` field, `{pages}` `NUMPAGES`, a field that is just `{logo}` the logo (half the
+  margin high, at most 24 points, no wider than its third of the line), unknown placeholders as
+  written. A field's text stops at the PDF's bytes for its line. Text too long for its slot
+  wraps in Word; the PDF cuts it with an ellipsis. With `--page-numbers` an empty footer centre is
+  `{page}`.
+- **Cover.** A section of its own before the text, without header and footer: the logo a fifth
+  of the page down, the title (28 points, the heading colour) 38 % down over a 120-point rule in
+  the accent colour, the subject, and the author and the date in a frame at the foot of the text
+  area. The text's section numbers its pages from 1 and `{pages}` is `SECTIONPAGES`, the PDF's
+  count, which leaves the cover out; LibreOffice does not compute `SECTIONPAGES` and shows the
+  field's stored value. A book's cover holds its title: no title page follows it.
+- **Logo.** PNG, JPEG or GIF, read once a build; one that cannot be read, and an SVG logo until
+  SVG pictures are written, count as a failed image, as in the PDF.
 
 ## Limits
 
@@ -241,11 +275,16 @@ tests and fuzz targets need all three formats. CI builds the default and each fo
   limits and cancellation; blocks, notes, the table of contents, pictures, page setup, books,
   hostile links, Obsidian's syntax, a warm thread against a fresh one; Office Math (`CheckDocxMath`:
   each construct's markup, the U+200B rules, a formula past the limits, every formula of
-  `tester.md`).
+  `tester.md`); themes (`CheckDocxTheme`: the family from a name table, the faces embedded and
+  their obfuscation undone independently, header and footer fields and their limit, the cover's
+  section, a logo that cannot be read, a book's cover).
 - Fuzz target `builddocx` (`tests/fuzz/fuzz_public.cpp`): BuildPdf's inputs and options as a DOCX
-  through `DocxChecks::Problems`; `buildbook` builds each book as a DOCX too.
+  through `DocxChecks::Problems`; `buildbook` builds each book as a DOCX too, `theme` its document
+  with each theme as a DOCX.
 - `tests/verify_cli.py`: format choice, books, standard input and output, batches and
-  `--skip-unchanged`, `--serve --json`, `--bench`; with `DOCX_VALIDATOR` and `SOFFICE` set, the
-  Open XML SDK's validator and LibreOffice on `tester.md` and a book.
+  `--skip-unchanged`, `--serve --json`, `--bench`, a theme; with `DOCX_VALIDATOR` and `SOFFICE`
+  set, the Open XML SDK's validator and LibreOffice on `tester.md`, a book and the themed DOCX.
 - By hand before a release: Word 365 (Windows, Mac), Word 2016, LibreOffice and Google Docs open
-  the test documents without a repair prompt.
+  the test documents without a repair prompt; LibreOffice's PDF of a DOCX that embeds a font no
+  system has (DejaVu Serif renamed) names that font, and a fallback without `--embed-fonts` (its
+  user profile cleared between the two, as it keeps the fonts of documents it opened).

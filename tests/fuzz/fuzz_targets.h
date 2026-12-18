@@ -33,7 +33,8 @@ int BuildDocx(const uint8_t* data, size_t size);
 int BuildBook(const uint8_t* data, size_t size);
 // A PDF through RayoMd::PdfSource::Inspect, with and without recovering the source.
 int PdfSource(const uint8_t* data, size_t size);
-// A theme file through TinyPdf::Internal::ParseTheme, then a build with the theme it gives.
+// A theme file through TinyPdf::Internal::ParseTheme, then a build with the theme it gives, as a
+// PDF and as a DOCX.
 int Theme(const uint8_t* data, size_t size);
 // A TrueType or OpenType font: loaded as the engine loads a theme's font and subset by two builds.
 int Font(const uint8_t* data, size_t size);

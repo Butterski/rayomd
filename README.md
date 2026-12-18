@@ -619,8 +619,9 @@ update it and adds the page numbers), links to headings and anchors as bookmarks
 as on GitHub, tables with a repeating header row, PNG, JPEG and GIF images at the PDF's size,
 and formulas as Word's own equations (Office Math: fractions, sums and integrals, matrices,
 accents, delimiters), which Word lets you edit and LibreOffice shows. Page size, margins, the
-style's text size and `--page-numbers` set the page. Mermaid diagrams show their code; a theme's
-fonts, header, footer and cover are not written yet. `--book`, `--batch`, `--stdin`, `--serve`,
+style's text size and `--page-numbers` set the page; a theme gives its font (by name, the files
+embedded with `--embed-fonts`), colours, header and footer with page fields and the logo, and a
+cover page. Mermaid diagrams show their code. `--book`, `--batch`, `--stdin`, `--serve`,
 `--serve --json` and `--bench` take the format.
 
 Every test document passes the Open XML SDK's validator and opens in LibreOffice, which CI checks

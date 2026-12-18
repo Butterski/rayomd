@@ -83,7 +83,7 @@ constexpr const char kHelpSource[] = RAYOMD_HELP_TITLE " " RAYOMD_VERSION ", Mar
         "Output:\n"
         "  --format=pdf|epub|docx\tOutput format; without it the output's name\n"
         "\tdecides (.epub, .docx), else pdf\n"
-        "  --embed-fonts\tEPUB: embed the theme's font files whole\n"
+        "  --embed-fonts\tEPUB, DOCX: embed the theme's font files whole\n"
         "  --compress\tSmaller files (FlateDecode), slower export\n"
         "  --pdfa\tPDF/A-3b, every font embedded (formulas' too)\n"
         "  --pdfua\tPDF/UA-1, tagged for screen readers; language\n"
