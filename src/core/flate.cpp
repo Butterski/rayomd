@@ -140,6 +140,24 @@ inline uint32_t MatchLength(const uint8_t* earlier, const uint8_t* here, uint32_
     return length;
 }
 
+// MatchLength for an image's rows, whose matches run long (a clear row's zeros match 258 bytes):
+// sixteen bytes a step where SSE2 is, 16 steps where MatchLength takes 32. Text keeps MatchLength:
+// its matches are mostly shorter than a step, and the wider one cost EPUBs up to 1.6 % more
+// instructions.
+inline uint32_t RowMatchLength(const uint8_t* earlier, const uint8_t* here, uint32_t limit) {
+    uint32_t length = 0;
+#if RAYOMD_FLATE_SSE2 && (defined(__GNUC__) || defined(__clang__))
+    while (length + 16 <= limit) {
+        const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(earlier + length));
+        const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(here + length));
+        const unsigned differ = (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(a, b)) ^ 0xFFFFu;
+        if (differ != 0) return length + (unsigned)__builtin_ctz(differ);
+        length += 16;
+    }
+#endif
+    return length + MatchLength(earlier + length, here + length, limit - length);
+}
+
 // Writes bits from the least significant on, as DEFLATE wants. At most 55 bits are pending
 // before a Flush (7 left over and a 48-bit match), which stores eight bytes at once: the output
 // has eight bytes of slack.
@@ -756,11 +774,11 @@ size_t DeflateImageSegmentImpl(const uint8_t* data, size_t history, size_t size,
             uint32_t best = 0;
             uint32_t bestDistance = 0;
             if (here - first - 1 < kWindow) {
-                best = MatchLength(in + (first - base), in + at, limitLength);
+                best = RowMatchLength(in + (first - base), in + at, limitLength);
                 bestDistance = here - first;
             }
             if (!kFast && here - second - 1 < kWindow) {
-                const uint32_t length = MatchLength(in + (second - base), in + at, limitLength);
+                const uint32_t length = RowMatchLength(in + (second - base), in + at, limitLength);
                 if (length > best) {
                     best = length;
                     bestDistance = here - second;
