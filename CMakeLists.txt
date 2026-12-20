@@ -269,11 +269,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/image_info.cpp
         src/core/docx.cpp
         src/core/docx_body.cpp
-        src/core/form_raster.cpp
         src/raster/path.cpp
-        src/raster/raster.cpp
         src/raster/stroke.cpp
-        src/raster/canvas.cpp
         src/raster/sfnt.cpp
         src/raster/glyf.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-Os>")
@@ -302,10 +299,13 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     # The XML check reads every byte of each diagram and SVG image an EPUB stores: README.md's EPUB
     # 6.2 % faster (8.6 % fewer instructions) for 3.8 KB; at -Os its comparisons with literals
     # called strlen. The raster kernels blend and accumulate every pixel a DOCX picture draws: at
-    # -Os their vector helpers were calls.
+    # -Os their vector helpers were calls. A DOCX picture's form interpreter and PNG writer, the
+    # rasterizer's sweep and the canvas's span sinks run per operator, cell and row: diagrams.md
+    # 11 % faster for 17 KB (the stroker, flattener and glyph readers at -O2: 1 % for 11 KB more).
     set_source_files_properties(src/core/flate.cpp src/core/inflate.cpp src/core/highlight.cpp src/core/html.cpp
         src/core/dialect_rewrite.cpp src/core/print_colors.cpp src/core/png_filter.cpp src/common/crc32.cpp
-        src/core/xml_check.cpp src/raster/kernels.cpp
+        src/core/xml_check.cpp src/raster/kernels.cpp src/core/form_raster.cpp src/raster/raster.cpp
+        src/raster/canvas.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-O2>")
     # The command lines' terminate handler rethrows the exception it reports.
     set_source_files_properties(src/cli/terminate.cpp PROPERTIES COMPILE_OPTIONS "-fexceptions;$<$<CONFIG:Release>:-Os>")
