@@ -6,6 +6,8 @@
 // pictures, page setup, books and limits (core check 142). Included inside the anonymous namespace
 // of tests/core_tests.cpp.
 
+bool Inflates(std::string_view packed, const std::string& expected);   // core_tests.cpp
+
 namespace docx_tests {
 
 namespace fs = std::filesystem;
@@ -720,6 +722,48 @@ bool CheckPngCodec() {
     ok = ok && TinyPdf::Internal::EncodePngPixels(image, png) && png[25] == 6 &&
         TinyPdf::Internal::DecodePngPixels(png, back, budget) && back.pixels == image.pixels && !back.opaque;
     if (!ok) return Fail("PNG writer and decoder: a round trip");
+    // Clear rows and rows that repeat the one above skip the filter heuristic: the stream must hold
+    // the rows the heuristic writes, from pixels unpremultiplied by division.
+    {
+        constexpr size_t width = 37;
+        std::vector<uint32_t> clear(width, 0), first(width), second(width), edges(width);
+        for (size_t k = 0; k < width; k++) {
+            first[k] = k % 5 == 0 ? 0u : k % 5 == 1 ? 0xFF123456u : k % 5 == 2 ? 0x80402010u : 0xFFFFFFFFu;
+            const uint32_t alpha = 1 + static_cast<uint32_t>(k * 7 % 254);
+            edges[k] = alpha << 24 | (alpha / 2) << 16 | (alpha / 3) << 8 | alpha;
+        }
+        for (size_t k = 0; k < width; k++) second[k] = first[(k + 1) % width];
+        const std::vector<const std::vector<uint32_t>*> order = { &clear, &clear, &first, &first, &clear, &first,
+            &second, &second, &second, &clear, &clear, &edges, &edges, &first };
+        image.width = static_cast<int>(width);
+        image.height = static_cast<int>(order.size());
+        image.pixels.clear();
+        for (const auto* row : order) image.pixels.insert(image.pixels.end(), row->begin(), row->end());
+        std::string expected;
+        std::vector<uint8_t> up(width * 4, 0), row(width * 4), line(width * 4);
+        for (const auto* source : order) {
+            for (size_t k = 0; k < width; k++) {
+                const uint32_t pixel = (*source)[k], alpha = pixel >> 24;
+                for (int channel = 0; channel < 3; channel++) {
+                    const uint32_t value = pixel >> (16 - 8 * channel) & 0xFF;
+                    row[4 * k + channel] = static_cast<uint8_t>(
+                        alpha == 0 || alpha == 255 ? value : std::min<uint32_t>(255, (value * 255 + alpha / 2) / alpha));
+                }
+                row[4 * k + 3] = static_cast<uint8_t>(alpha);
+            }
+            const int filter = TinyPdf::Internal::ChoosePngFilterScalar(row.data(), up.data(), row.size(), 4);
+            TinyPdf::Internal::FilterPngRowScalar(filter, row.data(), up.data(), row.size(), 4, line.data());
+            expected += static_cast<char>(filter);
+            expected.append(reinterpret_cast<const char*>(line.data()), line.size());
+            up = row;
+        }
+        const char* const what = "PNG writer: clear and repeated rows as the filter heuristic writes them";
+        if (!TinyPdf::Internal::EncodePngPixels(image, png) || png.size() < 45 || png.compare(37, 4, "IDAT") != 0)
+            return Fail(what);
+        const auto* const bytes = reinterpret_cast<const uint8_t*>(png.data());
+        const size_t length = size_t(bytes[33]) << 24 | size_t(bytes[34]) << 16 | size_t(bytes[35]) << 8 | bytes[36];
+        if (!Inflates(std::string_view(png).substr(41, length), expected)) return Fail(what);
+    }
     // Palettes of 1 bit with transparency, 16-bit grey with a transparent key, 16-bit RGBA.
     const std::string palette("\xFF\x00\x00\x00\x00\xFF", 6);
     const std::string bits = MakePng(3, 1, 1, 3, std::string("\x00\xA0", 2), palette, std::string("\xFF\x00", 2));

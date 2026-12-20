@@ -141,14 +141,37 @@ Kept& ThreadKept() {
     return kept;
 }
 
+// ceil(2^24 / a) for each alpha a: (n * it) >> 24 is n / a for every n under 2^16 (its error, at most
+// n / 2^24 < 1 / 254, never reaches the next integer), so an edge pixel multiplies, not divides.
+struct Reciprocals {
+    uint32_t of[256] = {};
+    constexpr Reciprocals() {
+        for (uint32_t a = 1; a < 256; a++) of[a] = ((uint32_t(1) << 24) + a - 1) / a;
+    }
+};
+constexpr Reciprocals kReciprocals;
+
+constexpr bool ReciprocalsExact() {
+    for (uint32_t alpha = 1; alpha < 255; alpha++) {
+        for (uint32_t value = 0; value < 256; value++) {
+            const uint32_t n = value * 255 + alpha / 2;
+            if (((n * uint64_t(kReciprocals.of[alpha])) >> 24) != n / alpha) return false;
+        }
+    }
+    return true;
+}
+static_assert(ReciprocalsExact(), "an edge pixel's reciprocal must give its quotient");
+
 // A premultiplied pixel as PNG's R, G, B, A bytes: a clear pixel (all zero, as premultiplied) and an
-// opaque one keep their bytes; only a pixel of an edge divides.
+// opaque one keep their bytes; a pixel of an edge takes min(255, (value * 255 + alpha / 2) / alpha).
 inline void UnpremultiplyPixel(uint32_t pixel, uint8_t* out) {
     const uint32_t alpha = pixel >> 24;
     if (alpha - 1 < 254) {
+        const uint64_t reciprocal = kReciprocals.of[alpha];
         for (int channel = 0; channel < 3; channel++) {
             const uint32_t value = pixel >> (16 - 8 * channel) & 0xFF;
-            out[channel] = static_cast<uint8_t>(std::min<uint32_t>(255, (value * 255 + alpha / 2) / alpha));
+            const uint32_t quotient = static_cast<uint32_t>(((value * 255 + alpha / 2) * reciprocal) >> 24);
+            out[channel] = static_cast<uint8_t>(std::min<uint32_t>(255, quotient));
         }
     } else {
         out[0] = static_cast<uint8_t>(pixel >> 16);
@@ -185,9 +208,29 @@ void UnpremultiplyRow(const uint32_t* source, size_t width, uint8_t* out) {
     for (; x < width; x++) UnpremultiplyPixel(source[x], out + 4 * x);
 }
 
+// Whether a row's pixels are all clear (zero).
+bool ClearRow(const uint32_t* source, size_t width) {
+    size_t x = 0;
+#if defined(__SSE2__)
+    const __m128i zero = _mm_setzero_si128();
+    for (; x + 4 <= width; x += 4) {
+        const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(source + x));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi8(v, zero)) != 0xFFFF) return false;
+    }
+#endif
+    for (; x < width; x++) {
+        if (source[x] != 0) return false;
+    }
+    return true;
+}
+
 // The PNG of `width` x `height` premultiplied pixels: its rows unpremultiplied, each under the
 // filter the encoder heuristic picks, deflated as an image's rows are (ZlibCompressImage, in its
 // fast mode: what a PNG of a diagram saves otherwise is a few bytes).
+// A third of a diagram's rows are clear or repeat the row above. Such a row filters to zeros, and
+// the heuristic's choice is known without its sums: None for a clear row (its sum is 0, and ties
+// go to the lower filter), Up for a repeat of a row that is not (Up's and Paeth's sums are 0,
+// None's, Sub's and Avg's not).
 bool EncodePng(const uint32_t* pixels, size_t width, size_t height, Kept& kept, std::string& png) {
     if (width == 0 || height == 0) return false;
     bool opaque = true;
@@ -207,8 +250,22 @@ bool EncodePng(const uint32_t* pixels, size_t width, size_t height, Kept& kept, 
     std::vector<uint8_t>& up = kept.up;
     row.resize(rowBytes);
     up.assign(rowBytes, 0);
+    bool upClear = true;   // the row above, as PNG bytes, is zeros
     for (size_t y = 0; y < height; y++) {
         const uint32_t* source = pixels + y * width;
+        uint8_t* line = rows + y * (rowBytes + 1);
+        if (y > 0 && std::memcmp(source, source - width, width * sizeof(uint32_t)) == 0) {
+            line[0] = upClear ? 0 : 2;
+            std::memset(line + 1, 0, rowBytes);
+            continue;
+        }
+        if (!opaque && ClearRow(source, width)) {
+            line[0] = 0;
+            std::memset(line + 1, 0, rowBytes);
+            if (!upClear) std::memset(up.data(), 0, rowBytes);
+            upClear = true;
+            continue;
+        }
         uint8_t* out = row.data();
         if (bpp == 3) {
             for (size_t x = 0; x < width; x++, out += 3) {
@@ -220,11 +277,11 @@ bool EncodePng(const uint32_t* pixels, size_t width, size_t height, Kept& kept, 
         } else {
             UnpremultiplyRow(source, width, out);
         }
-        uint8_t* line = rows + y * (rowBytes + 1);
         const int filter = ChoosePngFilter(row.data(), up.data(), rowBytes, bpp);
         line[0] = static_cast<uint8_t>(filter);
         FilterPngRow(filter, row.data(), up.data(), rowBytes, bpp, line + 1);
         row.swap(up);
+        upClear = false;
     }
     const size_t length = RayoMd::Flate::ZlibCompressImage(
         std::string_view(reinterpret_cast<const char*>(rows), rowsBytes), zlib, kept.flate, true);
