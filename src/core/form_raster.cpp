@@ -220,6 +220,33 @@ bool ClearRow(const uint32_t* source, size_t width) {
     return true;
 }
 
+// The pixels [from, to) of a row outside which every byte and the bytes it is filtered against are
+// zero: from the first pixel set in the row or in the row above (`above`, null above the first
+// row) to the pixel after the last, whose left neighbour that is. False when there is none.
+bool UnclearSpan(const uint32_t* source, const uint32_t* above, size_t width, size_t& from, size_t& to) {
+    const auto set = [&](size_t x) { return (source[x] | (above ? above[x] : 0)) != 0; };
+    size_t first = 0;
+#if defined(__SSE2__)
+    const __m128i zero = _mm_setzero_si128();
+    const auto clear4 = [&](size_t x) {
+        __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(source + x));
+        if (above) v = _mm_or_si128(v, _mm_loadu_si128(reinterpret_cast<const __m128i*>(above + x)));
+        return _mm_movemask_epi8(_mm_cmpeq_epi8(v, zero)) == 0xFFFF;
+    };
+    while (first + 4 <= width && clear4(first)) first += 4;
+#endif
+    while (first < width && !set(first)) first++;
+    if (first == width) return false;
+    size_t last = width;
+#if defined(__SSE2__)
+    while (last >= first + 4 && clear4(last - 4)) last -= 4;
+#endif
+    while (!set(last - 1)) last--;
+    from = first;
+    to = std::min(width, last + 1);
+    return true;
+}
+
 // From this many pixels a picture's rows are deflated by helper threads while this one filters
 // them, as the PDF's re-encoded PNGs are (tiny_pdf.cpp's kImageThreadPixels).
 constexpr size_t kThreadPixels = size_t(1) << 18;
@@ -230,7 +257,9 @@ constexpr size_t kThreadPixels = size_t(1) << 18;
 // A third of a diagram's rows are clear or repeat the row above. Such a row filters to zeros, and
 // the heuristic's choice is known without its sums: None for a clear row (its sum is 0, and ties
 // go to the lower filter), Up for a repeat of a row that is not (Up's and Paeth's sums are 0,
-// None's, Sub's and Avg's not).
+// None's, Sub's and Avg's not). Of an RGBA row only the span UnclearSpan gives is scored and
+// filtered: elsewhere every byte and its neighbours are zero, which adds nothing to any filter's sum
+// and filters to zero, and the span starts after a pixel clear in both rows, as a row starts.
 // The rows go straight into the segments of an ImagePlanesEncoder (image_encoder.h), which gives
 // ZlibCompressImage's stream: from kThreadPixels the process's helper threads deflate them while
 // this thread filters, one for each CPU the process may run on that no other picture being encoded
@@ -276,6 +305,10 @@ bool EncodePng(const uint32_t* pixels, size_t width, size_t height, Kept& kept, 
             if (!upClear) std::memset(up.data(), 0, rowBytes);
             upClear = true;
         } else {
+            // The pixels [from, to) that are scored and filtered: all of an RGB row, the span
+            // UnclearSpan gives of an RGBA one (which is not clear here); the rest of `row` and of the
+            // line are zeros.
+            size_t from = 0, to = width;
             uint8_t* out = row.data();
             if (bpp == 3) {
                 for (size_t x = 0; x < width; x++, out += 3) {
@@ -285,11 +318,17 @@ bool EncodePng(const uint32_t* pixels, size_t width, size_t height, Kept& kept, 
                     out[2] = static_cast<uint8_t>(pixel);
                 }
             } else {
-                UnpremultiplyRow(source, width, out);
+                UnclearSpan(source, y > 0 ? source - width : nullptr, width, from, to);
+                std::memset(out, 0, 4 * from);
+                UnpremultiplyRow(source + from, to - from, out + 4 * from);
+                std::memset(out + 4 * to, 0, 4 * (width - to));
             }
-            const int filter = ChoosePngFilter(row.data(), up.data(), rowBytes, bpp);
+            const size_t begin = bpp * from, bytes = bpp * (to - from);
+            const int filter = ChoosePngFilter(row.data() + begin, up.data() + begin, bytes, bpp);
             line[0] = static_cast<uint8_t>(filter);
-            FilterPngRow(filter, row.data(), up.data(), rowBytes, bpp, line + 1);
+            std::memset(line + 1, 0, begin);
+            FilterPngRow(filter, row.data() + begin, up.data() + begin, bytes, bpp, line + 1 + begin);
+            std::memset(line + 1 + begin + bytes, 0, rowBytes - begin - bytes);
             row.swap(up);
             upClear = false;
         }

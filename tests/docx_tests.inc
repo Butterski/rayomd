@@ -722,19 +722,25 @@ bool CheckPngCodec() {
     ok = ok && TinyPdf::Internal::EncodePngPixels(image, png) && png[25] == 6 &&
         TinyPdf::Internal::DecodePngPixels(png, back, budget) && back.pixels == image.pixels && !back.opaque;
     if (!ok) return Fail("PNG writer and decoder: a round trip");
-    // Clear rows and rows that repeat the one above skip the filter heuristic: the stream must hold
-    // the rows the heuristic writes, from pixels unpremultiplied by division.
+    // Clear rows and rows that repeat the one above skip the filter heuristic, and clear 16-pixel
+    // chunks of other rows are left out of it: the stream must hold the rows the heuristic writes,
+    // from pixels unpremultiplied by division.
     {
-        constexpr size_t width = 37;
-        std::vector<uint32_t> clear(width, 0), first(width), second(width), edges(width);
+        constexpr size_t width = 70;
+        std::vector<uint32_t> clear(width, 0), first(width), second(width), edges(width), sparse(width, 0),
+            shifted(width, 0);
         for (size_t k = 0; k < width; k++) {
             first[k] = k % 5 == 0 ? 0u : k % 5 == 1 ? 0xFF123456u : k % 5 == 2 ? 0x80402010u : 0xFFFFFFFFu;
             const uint32_t alpha = 1 + static_cast<uint32_t>(k * 7 % 254);
             edges[k] = alpha << 24 | (alpha / 2) << 16 | (alpha / 3) << 8 | alpha;
         }
         for (size_t k = 0; k < width; k++) second[k] = first[(k + 1) % width];
+        // Pixels in a few runs, whose ends fall inside, at and just past chunk bounds.
+        for (size_t k : { 0, 1, 2, 15, 16, 17, 31, 47, 48, 66, 69 }) sparse[k] = edges[k];
+        for (size_t k = 30; k < 40; k++) shifted[k] = first[k] | 0x01000000u;
         const std::vector<const std::vector<uint32_t>*> order = { &clear, &clear, &first, &first, &clear, &first,
-            &second, &second, &second, &clear, &clear, &edges, &edges, &first };
+            &second, &second, &second, &clear, &clear, &edges, &edges, &first, &sparse, &shifted, &sparse, &clear,
+            &shifted, &sparse, &sparse, &edges };
         image.width = static_cast<int>(width);
         image.height = static_cast<int>(order.size());
         image.pixels.clear();
