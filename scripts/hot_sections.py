@@ -10,7 +10,7 @@ first, in one output section before .text:
   SECTIONS { .text.hot : { *(.text._ZN...) ... *libc.a:malloc.o(.text) ... } } INSERT BEFORE .text;
 
 CMake passes the script to GNU ld for Release builds on Linux (dynamic and RAYOMD_STATIC), where
-the fresh exports of the documents took 3 to 5 fewer page faults. Placement changes no PDF byte.
+the fresh exports of the documents took 3 to 5 fewer page faults. Placement changes no output byte.
 A name that no longer exists matches nothing and is ignored, so a stale list is harmless; it
 only stops helping. Regenerate it after larger changes to the code that every export runs:
 
@@ -20,15 +20,16 @@ only stops helping. Regenerate it after larger changes to the code that every ex
 
 For each build directory the script relinks rayomd from its objects without -s and without the
 current hot.ld (CMakeFiles/rayomd.dir/link.txt), with a link map, runs `valgrind --tool=callgrind
---dump-instr=yes` on a fresh --export of every document, and maps each executed instruction to
-the input section that holds it. Sections are ordered by how many documents ran them, then by
-their place in the default layout. Archive members without function sections (glibc's in the
-static build) and generic section names of single objects are named with their file.
+--dump-instr=yes` on a fresh --export of every document in every format, and maps each executed
+instruction to the input section that holds it. Sections are ordered by how many exports ran them,
+then by their place in the default layout: what every format runs first, then each format's own.
+Archive members without function sections (glibc's in the static build) and generic section names
+of single objects are named with their file.
 
 Documents: the repository's README.md, tester.md and docs/development/*.md, plus a short ASCII
-note and a short Polish note written by the script, or those given with --doc. Exports use the
-font in RAYOMD_FONT, as usual. Needs valgrind and the compiler the build directory was configured
-with; Python 3 standard library only.
+note and a short Polish note written by the script, or those given with --doc; formats: PDF, EPUB
+and DOCX, or those given with --format. Exports use the font in RAYOMD_FONT, as usual. Needs
+valgrind and the compiler the build directory was configured with; Python 3 standard library only.
 """
 from __future__ import annotations
 
@@ -132,9 +133,21 @@ def symbol_address(binary: Path, name: str) -> int:
     raise SystemExit(f"no symbol {name} in {binary}")
 
 
+def link_command(build: Path) -> list[str]:
+    """rayomd's link command in a Makefile tree (link.txt) or a Ninja tree."""
+    link_txt = build / "CMakeFiles" / "rayomd.dir" / "link.txt"
+    if link_txt.exists():
+        return shlex.split(link_txt.read_text().strip())
+    commands = subprocess.run(["ninja", "-C", str(build), "-t", "commands", "rayomd"], capture_output=True, text=True,
+                              check=True).stdout.strip().splitlines()
+    words = shlex.split(commands[-1])
+    while words and words[0] in (":", "&&"):   # CMake's rule: ": && <link> && :"
+        words.pop(0)
+    return words[:words.index("&&")] if "&&" in words else words
+
+
 def relink(build: Path, work: Path) -> tuple[Path, Path]:
-    link = (build / "CMakeFiles" / "rayomd.dir" / "link.txt").read_text().strip()
-    args = [a for a in shlex.split(link) if a != "-s" and not re.match(r"-Wl,-T,.*hot\.ld$", a)]
+    args = [a for a in link_command(build) if a != "-s" and not re.match(r"-Wl,-T,.*hot\.ld$", a)]
     out = args.index("-o")
     binary, map_file = work / f"{build.name}-rayomd", work / f"{build.name}.map"
     args[out + 1] = str(binary)
@@ -148,6 +161,8 @@ def main() -> int:
     parser.add_argument("--build-dir", action="append", required=True, type=Path,
                         help="a configured and built Release tree; repeat for the dynamic and the static build")
     parser.add_argument("--doc", action="append", type=Path, help="a Markdown document to export (repeatable)")
+    parser.add_argument("--format", action="append", choices=("pdf", "epub", "docx"),
+                        help="an output format to export in (repeatable; default all three)")
     parser.add_argument("--out", type=Path, default=ROOT / "src" / "hot.ld")
     parser.add_argument("--valgrind", default="valgrind")
     args = parser.parse_args()
@@ -168,11 +183,11 @@ def main() -> int:
             sections = sorted(parse_map(map_file), key=lambda s: s[1])
             starts = [s[1] for s in sections]
             main_link = symbol_address(binary, "main")
-            for doc in docs:
+            for doc, fmt in [(doc, fmt) for doc in docs for fmt in args.format or ("pdf", "epub", "docx")]:
                 out = work / "cg.out"
                 subprocess.run([args.valgrind, "--tool=callgrind", "--dump-instr=yes", "--compress-pos=no",
                                 "--compress-strings=no", f"--callgrind-out-file={out}", str(binary), "--export",
-                                str(doc.resolve()), str(work / "out.pdf"), "--no-image-cache"],
+                                str(doc.resolve()), str(work / f"out.{fmt}"), "--no-image-cache"],
                                cwd=doc.resolve().parent, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 addresses, main_low = executed_addresses(out, binary)
                 if main_low is None:
@@ -195,7 +210,7 @@ def main() -> int:
                     key = pattern(name, file)
                     uses[key] = uses.get(key, 0) + 1
                     order.setdefault(key, (index, address))
-                print(f"{build.name}: {doc.name}: {len(hit)} sections", file=sys.stderr)
+                print(f"{build.name}: {doc.name} ({fmt}): {len(hit)} sections", file=sys.stderr)
 
     ranked = sorted(uses, key=lambda key: (-uses[key], order[key]))
     lines = [
