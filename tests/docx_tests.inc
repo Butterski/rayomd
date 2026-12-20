@@ -752,7 +752,65 @@ uint32_t PngPixel(const std::string& png, int x, int y, int* width = nullptr, in
     return image.pixels[static_cast<size_t>(y) * image.width + x];
 }
 
+// The vector kernels against the references, on random bytes and cells (their arithmetic wraps
+// alike for any value), at every length to 70 and four alignments.
+bool CheckRasterKernels() {
+    const RayoMd::Raster::Kernels& vector = RayoMd::Raster::ActiveKernels();
+    const RayoMd::Raster::Kernels& scalar = RayoMd::Raster::ScalarKernels();
+    uint64_t state = 0x9E3779B97F4A7C15ull;
+    const auto next = [&state] {
+        state = state * 6364136223846793005ull + 1442695040888963407ull;
+        return static_cast<uint32_t>(state >> 32);
+    };
+    const auto coverage = [&next](uint8_t* out, size_t n) {
+        for (size_t i = 0; i < n; i++) {
+            const uint32_t pick = next();
+            out[i] = (pick & 3) == 0 ? 0 : (pick & 3) == 1 ? 255 : static_cast<uint8_t>(pick >> 8);
+        }
+        if (n >= 8 && (next() & 1)) std::fill(out, out + 8, uint8_t(0));   // a step of no coverage
+    };
+    std::vector<uint32_t> a(80), b(80), src(80);
+    std::vector<uint8_t> cov(80), alphaA(80), alphaB(80);
+    std::vector<int32_t> cellsA(160), cellsB(160);
+    for (size_t n = 0; n <= 70; n++) {
+        for (size_t offset = 0; offset < 4; offset++) {
+            for (uint32_t& p : a) p = next();
+            b = a;
+            for (uint32_t& p : src) p = next();
+            coverage(cov.data() + offset, n);
+            const uint32_t color = next();
+            vector.blendSolid(a.data() + offset, cov.data() + offset, n, color);
+            scalar.blendSolid(b.data() + offset, cov.data() + offset, n, color);
+            if (a != b) return Fail(std::string("raster kernels: ") + vector.isa + " blendSolid");
+            vector.blendSpan(a.data() + offset, src.data() + offset, cov.data() + offset, n);
+            scalar.blendSpan(b.data() + offset, src.data() + offset, cov.data() + offset, n);
+            if (a != b) return Fail(std::string("raster kernels: ") + vector.isa + " blendSpan");
+            const size_t w = n / 4, h = 4;   // a 4-row mask with rows w apart, over rows 9 pixels apart
+            vector.blendMask(a.data() + offset, 9, cov.data(), w, w, h, color);
+            scalar.blendMask(b.data() + offset, 9, cov.data(), w, w, h, color);
+            if (a != b) return Fail(std::string("raster kernels: ") + vector.isa + " blendMask");
+            for (uint32_t evenOdd = 0; evenOdd < 2; evenOdd++) {
+                // Covers and areas as a path makes them, and any 32-bit value.
+                const bool wide = next() & 1;
+                for (int32_t& cell : cellsA) {
+                    const uint32_t value = next();
+                    cell = wide ? static_cast<int32_t>(value) : static_cast<int32_t>(value % 262145) - 131072;
+                }
+                cellsB = cellsA;
+                alphaA.assign(80, 7);
+                alphaB.assign(80, 7);
+                const uint32_t anyA = vector.accumulateRow(cellsA.data() + 2 * offset, alphaA.data() + offset, n, evenOdd);
+                const uint32_t anyB = scalar.accumulateRow(cellsB.data() + 2 * offset, alphaB.data() + offset, n, evenOdd);
+                if (anyA != anyB || alphaA != alphaB || cellsA != cellsB)
+                    return Fail(std::string("raster kernels: ") + vector.isa + " accumulateRow");
+            }
+        }
+    }
+    return true;
+}
+
 bool CheckFormRaster() {
+    if (!CheckRasterKernels()) return false;
     // A form drawn at two pixels a point: fills, a clip, an opacity, a dashed stroke, a gradient.
     TinyPdf::PdfOptions options;
     TinyPdf::Internal::FormRasterizer rasterizer(options);

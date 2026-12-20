@@ -274,7 +274,6 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/raster/raster.cpp
         src/raster/stroke.cpp
         src/raster/canvas.cpp
-        src/raster/kernels.cpp
         src/raster/sfnt.cpp
         src/raster/glyf.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-Os>")
@@ -302,10 +301,11 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     # The PNG filters are vector code of their own: -O3 only vectorized their scalar ends (36 KB).
     # The XML check reads every byte of each diagram and SVG image an EPUB stores: README.md's EPUB
     # 6.2 % faster (8.6 % fewer instructions) for 3.8 KB; at -Os its comparisons with literals
-    # called strlen.
+    # called strlen. The raster kernels blend and accumulate every pixel a DOCX picture draws: at
+    # -Os their vector helpers were calls.
     set_source_files_properties(src/core/flate.cpp src/core/inflate.cpp src/core/highlight.cpp src/core/html.cpp
         src/core/dialect_rewrite.cpp src/core/print_colors.cpp src/core/png_filter.cpp src/common/crc32.cpp
-        src/core/xml_check.cpp
+        src/core/xml_check.cpp src/raster/kernels.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-O2>")
     # The command lines' terminate handler rethrows the exception it reports.
     set_source_files_properties(src/cli/terminate.cpp PROPERTIES COMPILE_OPTIONS "-fexceptions;$<$<CONFIG:Release>:-Os>")

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// The pixel kernels of the rasterizer (from rayomd-gui's gfx/kernels.h, whose x86-64 assembly and
-// intrinsics give the same bytes; the engine takes the C++ references alone, as it draws only the
-// PNG beside a DOCX's SVG pictures). Every kernel's arithmetic is defined exactly.
+// The pixel kernels of the rasterizer (from rayomd-gui's gfx/kernels.h): C++ references and, on
+// x86-64, SSE2 and AVX2 forms (kernels.cpp) that give the references' bytes for every input.
+// Every kernel's arithmetic is defined exactly.
 // mul255(a, b) = (t + (t >> 8)) >> 8 with t = a * b + 128.
 //
 // accumulateRow: for i in [0, width): acc += cells[2i]; v = (acc << 9) - cells[2i+1] (int32,
@@ -32,10 +32,13 @@ struct Kernels {
                         size_t n, uint32_t* dst);
     void (*blendMask)(uint32_t* dst, size_t dstStride, const uint8_t* mask, size_t maskStride, size_t w, size_t h,
                       uint32_t color);
-    const char* isa;  // "scalar"
+    const char* isa;  // "scalar", "sse2" or "avx2"
 };
 
-// The kernels drawing uses.
+// The fastest kernels this CPU runs, chosen once: avx2 where the CPU and the system support AVX2,
+// else sse2 on x86-64, else the references.
 const Kernels& ActiveKernels();
+// The C++ references, which the tests hold the vector kernels to.
+const Kernels& ScalarKernels();
 
 } // namespace RayoMd::Raster
