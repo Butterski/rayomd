@@ -25,8 +25,6 @@ constexpr size_t kAbandoned = ~size_t(0);
 // A segment's first block and what it reads past it (flate.cpp: kBlockStart, kMaxMatch, a hash).
 constexpr size_t kFirstBlock = 65278 + 258 + 8;
 constexpr size_t kHistory = RayoMd::Flate::kImageSegmentHistory;
-// The largest segment (ImageSegmentSize) and the history before it.
-constexpr size_t kBufferBytes = (size_t(1) << 20) + kHistory;
 
 struct FreeBuffer {
     void operator()(uint8_t* buffer) const { std::free(buffer); }
@@ -50,6 +48,45 @@ RayoMd::Flate::Scratch& ThreadScratch() {
     return scratch;
 }
 
+// What an encoder leaves to the next one made on its thread: the planes' output buffers and the
+// region its segment buffers are carved from. Images encoded one after another (a DOCX's
+// diagrams, a PDF's PNGs) map them once, not once an image: a new mapping each cost a fresh export
+// of 16 diagrams 1,850 page faults. Kept up to kKeptBytes in all.
+constexpr size_t kKeptBytes = size_t(16) << 20;
+
+struct KeptMemory {
+    Buffer out[ImagePlanesEncoder::kMaxPlanes];
+    size_t outBytes[ImagePlanesEncoder::kMaxPlanes] = {};
+    Buffer region;
+    size_t regionBytes = 0;
+};
+
+KeptMemory& ThreadMemory() {
+    RAYOMD_THREAD_OBJECT(KeptMemory, kept);
+    return kept;
+}
+
+// At least `bytes` of memory, `got` how much: from 1 MiB on Linux on 2 MB pages (transparent huge
+// pages in "madvise" or "always" mode), which a fresh process faults in twice instead of about 500
+// times a megabyte.
+Buffer NewMemory(size_t bytes, size_t& got) {
+#ifdef __linux__
+    constexpr size_t kHugePage = size_t(2) << 20;
+    if (bytes >= kHugePage / 2 && bytes <= SIZE_MAX - kHugePage) {
+        const size_t rounded = (bytes + kHugePage - 1) & ~(kHugePage - 1);
+        Buffer memory(static_cast<uint8_t*>(std::aligned_alloc(kHugePage, rounded)));
+        if (memory) {
+            madvise(memory.get(), rounded, MADV_HUGEPAGE);
+            got = rounded;
+            return memory;
+        }
+    }
+#endif
+    Buffer memory(static_cast<uint8_t*>(std::malloc(bytes)));
+    got = memory ? bytes : 0;
+    return memory;
+}
+
 } // namespace
 
 // The helpers' share (helper_pool.h): `mutex`, `changed` and `running` are the job's.
@@ -58,6 +95,7 @@ struct ImagePlanesEncoder::State final : HelperJob {
     size_t count = 0;
     bool fast = false;   // DeflateImageSegment's fast mode (--fast-images)
     Buffer out[kMaxPlanes];
+    size_t outBytes[kMaxPlanes] = {};
     std::atomic<size_t> ready[kMaxPlanes];
     // In the order their bytes arrive: the planes' rows are written side by side, so a segment
     // ending at a smaller share of its plane comes first.
@@ -76,12 +114,15 @@ struct ImagePlanesEncoder::State final : HelperJob {
 
     // Segment buffers: those allocated one by one or carved from `region`, and those free; at
     // most `bufferLimit`, one being written for each plane, one for each helper, and one more, so
-    // that a full one is always there to free.
+    // that a full one is always there to free; `bufferBytes` each, the largest segment and the
+    // history before it.
     std::vector<Buffer> buffers;
     Buffer region;
+    size_t regionBytes = 0;
     size_t carved = 0;
     std::vector<uint8_t*> spare;
     size_t bufferLimit = 0;
+    size_t bufferBytes = 0;
 
     // A helper with no segment to take sleeps until the decoder writes the first block of one,
     // abandons a plane, or the last segment is taken; a decoder with no free buffer sleeps until
@@ -159,22 +200,23 @@ struct ImagePlanesEncoder::State final : HelperJob {
         }
     }
 
-    // A new segment buffer. The first encoders of a process carve theirs from one region on 2 MB
-    // pages where Linux offers them (transparent huge pages in "madvise" or "always" mode): a
-    // fresh process faults the mascot's buffers in twice instead of about 640 times. Later ones
-    // take the allocator's memory, which a long process has already mapped.
+    // A new segment buffer, carved from one region: the thread's kept one when it is large enough,
+    // else a new one (NewMemory: the mascot's buffers fault in twice instead of about 640 times).
+    // One by one from the allocator when the region cannot be had.
     uint8_t* NewBuffer() {
-#ifdef __linux__
-        constexpr size_t kHugePage = size_t(2) << 20;
-        static std::atomic<int> hugeEncodersLeft{ 4 };
-        if (carved == 0 && buffers.empty() && hugeEncodersLeft.fetch_sub(1, std::memory_order_relaxed) > 0) {
-            const size_t bytes = (bufferLimit * kBufferBytes + kHugePage - 1) & ~(kHugePage - 1);
-            region.reset(static_cast<uint8_t*>(std::aligned_alloc(kHugePage, bytes)));
-            if (region) madvise(region.get(), bytes, MADV_HUGEPAGE);
+        if (carved == 0 && buffers.empty()) {
+            KeptMemory& kept = ThreadMemory();
+            const size_t needed = std::min(bufferLimit, segments.size()) * bufferBytes;
+            if (kept.regionBytes >= needed) {
+                region = std::move(kept.region);
+                regionBytes = kept.regionBytes;
+                kept.regionBytes = 0;
+            } else {
+                region = NewMemory(needed, regionBytes);
+            }
         }
-        if (region) return region.get() + kBufferBytes * carved++;
-#endif
-        buffers.emplace_back(static_cast<uint8_t*>(std::malloc(kBufferBytes)));
+        if (region) return region.get() + bufferBytes * carved++;
+        buffers.emplace_back(static_cast<uint8_t*>(std::malloc(bufferBytes)));
         return buffers.back().get();
     }
 
@@ -265,7 +307,17 @@ ImagePlanesEncoder::ImagePlanesEncoder(const size_t* sizes, size_t count, unsign
             slot += RayoMd::Flate::ImageSegmentBound(segment.size);   // its slack too, as threads write side by side
             state.segments.push_back(segment);
         } while (start < sizes[plane]);
-        state.out[plane].reset(static_cast<uint8_t*>(std::malloc(slot + 4)));
+        KeptMemory& kept = ThreadMemory();
+        if (kept.outBytes[plane] >= slot + 4) {
+            state.out[plane] = std::move(kept.out[plane]);
+            state.outBytes[plane] = kept.outBytes[plane];
+            kept.outBytes[plane] = 0;
+        } else {
+            // On small pages: a stream fills a fraction of its bound, and a huge page is zeroed whole
+            // (a fresh PDF of tester.md's PNGs took 4.4 % more CPU for 107 fewer page faults).
+            state.out[plane].reset(static_cast<uint8_t*>(std::malloc(slot + 4)));
+            state.outBytes[plane] = state.out[plane] ? slot + 4 : 0;
+        }
     }
     std::stable_sort(state.segments.begin(), state.segments.end(), [&](const Segment& a, const Segment& b) {
         // Below 2^31 each, so the products fit.
@@ -278,6 +330,7 @@ ImagePlanesEncoder::ImagePlanesEncoder(const size_t* sizes, size_t count, unsign
     for (size_t index = 0; index < state.segments.size(); index++) state.claimed[index].store(false, std::memory_order_relaxed);
     helpers = (unsigned)std::min<size_t>(std::min(helpers, kMaxHelpers), state.segments.size());
     state.bufferLimit = count + helpers + 1;
+    for (const Segment& segment : state.segments) state.bufferBytes = std::max(state.bufferBytes, segment.size + kHistory);
     RequestHelpers(state, helpers);
 }
 
@@ -288,6 +341,18 @@ ImagePlanesEncoder::~ImagePlanesEncoder() {
     }
     state.Wake();
     LeaveHelpers(state);
+    // The buffers back to the thread for the next encoder, a larger one in place of a smaller.
+    KeptMemory& kept = ThreadMemory();
+    size_t total = kept.regionBytes;
+    for (size_t plane = 0; plane < ImagePlanesEncoder::kMaxPlanes; plane++) total += kept.outBytes[plane];
+    const auto keep = [&](Buffer& from, size_t& fromBytes, Buffer& to, size_t& toBytes) {
+        if (fromBytes <= toBytes || total - toBytes + fromBytes > kKeptBytes) return;
+        total = total - toBytes + fromBytes;
+        to = std::move(from);
+        toBytes = fromBytes;
+    };
+    for (size_t plane = 0; plane < state.count; plane++) keep(state.out[plane], state.outBytes[plane], kept.out[plane], kept.outBytes[plane]);
+    keep(state.region, state.regionBytes, kept.region, kept.regionBytes);
 }
 
 uint8_t* ImagePlanesEncoder::Reserve(size_t plane, size_t bytes) {

@@ -3,7 +3,7 @@
 
 #include "access_policy.h"
 #include "export_shared.h"
-#include "flate.h"
+#include "image_encoder.h"
 #include "inflate.h"
 #include "math_layout.h"
 #include "png_filter.h"
@@ -17,6 +17,7 @@
 #include "../raster/sfnt.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <cstring>
 #include <unordered_map>
@@ -115,23 +116,18 @@ private:
 };
 
 // What drawing a picture and writing its PNG keep from picture to picture on a thread: the canvas
-// (its rasterizer's cells and masks), the pixels, the PNG's rows and stream, the encoder's tables.
-// What passes kKeptBytes is let go after the picture: a diagram as wide as the text, 0.6
-// megapixels, keeps 10 MB.
+// (its rasterizer's cells and masks), the pixels, and the PNG's rows being filtered. What passes
+// kKeptBytes is let go after the picture: a diagram as wide as the text, 0.6 megapixels, keeps
+// 2.4 MB of pixels.
 constexpr size_t kKeptBytes = size_t(8) << 20;
 
 struct Kept {
     R::Canvas canvas;
     Region pixels;
-    Region rows;
-    Region zlib;
-    std::vector<uint8_t> row, up;
-    RayoMd::Flate::Scratch flate;
+    std::vector<uint8_t> row, up, spill;
 
     void Trim() {
         pixels.Trim(kKeptBytes);
-        rows.Trim(kKeptBytes);
-        zlib.Trim(kKeptBytes);
         canvas.Trim(kKeptBytes);
     }
 };
@@ -224,6 +220,10 @@ bool ClearRow(const uint32_t* source, size_t width) {
     return true;
 }
 
+// From this many pixels a picture's rows are deflated by helper threads while this one filters
+// them, as the PDF's re-encoded PNGs are (tiny_pdf.cpp's kImageThreadPixels).
+constexpr size_t kThreadPixels = size_t(1) << 18;
+
 // The PNG of `width` x `height` premultiplied pixels: its rows unpremultiplied, each under the
 // filter the encoder heuristic picks, deflated as an image's rows are (ZlibCompressImage, in its
 // fast mode: what a PNG of a diagram saves otherwise is a few bytes).
@@ -231,6 +231,10 @@ bool ClearRow(const uint32_t* source, size_t width) {
 // the heuristic's choice is known without its sums: None for a clear row (its sum is 0, and ties
 // go to the lower filter), Up for a repeat of a row that is not (Up's and Paeth's sums are 0,
 // None's, Sub's and Avg's not).
+// The rows go straight into the segments of an ImagePlanesEncoder (image_encoder.h), which gives
+// ZlibCompressImage's stream: from kThreadPixels the process's helper threads deflate them while
+// this thread filters, one for each CPU the process may run on that no other picture being encoded
+// holds, within its share of the pool (a batch whose workers keep the CPUs busy asks for none).
 bool EncodePng(const uint32_t* pixels, size_t width, size_t height, Kept& kept, std::string& png) {
     if (width == 0 || height == 0) return false;
     bool opaque = true;
@@ -242,49 +246,59 @@ bool EncodePng(const uint32_t* pixels, size_t width, size_t height, Kept& kept, 
     }
     const size_t bpp = opaque ? 3 : 4;
     const size_t rowBytes = width * bpp;
-    const size_t rowsBytes = (rowBytes + 1) * height;
-    uint8_t* const rows = kept.rows.Take(rowsBytes);   // every byte written below
-    uint8_t* const zlib = kept.zlib.Take(RayoMd::Flate::ZlibImageBound(rowsBytes));
-    if (!rows || !zlib) return false;
+    const size_t lineBytes = rowBytes + 1;
+    const size_t size = lineBytes * height;
+    static const unsigned cpus = RayoMd::Thread::UsableCpus();
+    static std::atomic<unsigned> encoding{ 0 };
+    const unsigned encodes = ++encoding;
+    struct Leave {
+        ~Leave() { encoding--; }
+    } leave;
+    const unsigned share = ImagePlanesEncoder::kMaxHelpers / encodes;
+    const unsigned helpers = width * height >= kThreadPixels && cpus > encodes ? std::min(cpus - encodes, share) : 0;
+    ImagePlanesEncoder encoder(&size, 1, helpers, true);
     std::vector<uint8_t>& row = kept.row;
     std::vector<uint8_t>& up = kept.up;
     row.resize(rowBytes);
     up.assign(rowBytes, 0);
+    kept.spill.resize(lineBytes);
     bool upClear = true;   // the row above, as PNG bytes, is zeros
     for (size_t y = 0; y < height; y++) {
         const uint32_t* source = pixels + y * width;
-        uint8_t* line = rows + y * (rowBytes + 1);
+        uint8_t* const reserved = encoder.Reserve(0, lineBytes);   // null where the line spans two segments
+        uint8_t* const line = reserved ? reserved : kept.spill.data();
         if (y > 0 && std::memcmp(source, source - width, width * sizeof(uint32_t)) == 0) {
             line[0] = upClear ? 0 : 2;
             std::memset(line + 1, 0, rowBytes);
-            continue;
-        }
-        if (!opaque && ClearRow(source, width)) {
+        } else if (!opaque && ClearRow(source, width)) {
             line[0] = 0;
             std::memset(line + 1, 0, rowBytes);
             if (!upClear) std::memset(up.data(), 0, rowBytes);
             upClear = true;
-            continue;
-        }
-        uint8_t* out = row.data();
-        if (bpp == 3) {
-            for (size_t x = 0; x < width; x++, out += 3) {
-                const uint32_t pixel = source[x];
-                out[0] = static_cast<uint8_t>(pixel >> 16);
-                out[1] = static_cast<uint8_t>(pixel >> 8);
-                out[2] = static_cast<uint8_t>(pixel);
-            }
         } else {
-            UnpremultiplyRow(source, width, out);
+            uint8_t* out = row.data();
+            if (bpp == 3) {
+                for (size_t x = 0; x < width; x++, out += 3) {
+                    const uint32_t pixel = source[x];
+                    out[0] = static_cast<uint8_t>(pixel >> 16);
+                    out[1] = static_cast<uint8_t>(pixel >> 8);
+                    out[2] = static_cast<uint8_t>(pixel);
+                }
+            } else {
+                UnpremultiplyRow(source, width, out);
+            }
+            const int filter = ChoosePngFilter(row.data(), up.data(), rowBytes, bpp);
+            line[0] = static_cast<uint8_t>(filter);
+            FilterPngRow(filter, row.data(), up.data(), rowBytes, bpp, line + 1);
+            row.swap(up);
+            upClear = false;
         }
-        const int filter = ChoosePngFilter(row.data(), up.data(), rowBytes, bpp);
-        line[0] = static_cast<uint8_t>(filter);
-        FilterPngRow(filter, row.data(), up.data(), rowBytes, bpp, line + 1);
-        row.swap(up);
-        upClear = false;
+        if (reserved) encoder.Commit(0, lineBytes);
+        else if (!encoder.Append(0, line, lineBytes)) return false;   // the encoder abandons the plane
+        if (helpers == 0) encoder.EncodeReady();
     }
-    const size_t length = RayoMd::Flate::ZlibCompressImage(
-        std::string_view(reinterpret_cast<const char*>(rows), rowsBytes), zlib, kept.flate, true);
+    std::string stream;
+    if (!encoder.Finish(&stream)) return false;
     png.assign("\x89PNG\r\n\x1A\n", 8);
     std::string header;
     AppendBe32(header, static_cast<uint32_t>(width));
@@ -293,7 +307,7 @@ bool EncodePng(const uint32_t* pixels, size_t width, size_t height, Kept& kept, 
     header += opaque ? '\x02' : '\x06';
     header.append(3, '\0');
     Chunk(png, "IHDR", header);
-    Chunk(png, "IDAT", std::string_view(reinterpret_cast<const char*>(zlib), length));
+    Chunk(png, "IDAT", stream);
     Chunk(png, "IEND", std::string_view());
     return true;
 }

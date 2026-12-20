@@ -415,11 +415,12 @@ set(RAYOMD_DOCX_SOURCES
     src/raster/kernels.cpp
     src/raster/sfnt.cpp
     src/raster/glyf.cpp)
-# What DOCX's SVG pictures take from PDF output's units (the SVG converter, PNG filters and the
-# inflater): added when PDF output is left out.
+# What DOCX's SVG pictures take from PDF output's units (the SVG converter, PNG filters, the
+# threaded PNG row encoder and the inflater): added when PDF output is left out.
 set(RAYOMD_DOCX_PDF_SOURCES
     src/core/svg.cpp
     src/core/png_filter.cpp
+    src/core/image_encoder.cpp
     src/core/inflate.cpp)
 # The engine of this build's formats.
 if(RAYOMD_FORMAT_PDF)
