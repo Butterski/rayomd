@@ -5,7 +5,6 @@
 #include "../common/text_utils.h"
 
 #include <algorithm>
-#include <charconv>
 
 #if defined(__SSE2__) && (defined(__GNUC__) || defined(__clang__))
 #include <emmintrin.h>
@@ -167,7 +166,7 @@ void XmlTail::Grow(size_t size) {
     cursor_ = out_.data() + at;
 }
 
-void XmlTail::Unsigned(uint64_t value) {
+void XmlTail::Unsigned(uint64_t value, int width) {
     char buffer[20];
     char* at = buffer + sizeof(buffer);
     for (; value > UINT32_MAX; value /= 10) *--at = static_cast<char>('0' + value % 10);
@@ -178,7 +177,9 @@ void XmlTail::Unsigned(uint64_t value) {
         *--at = static_cast<char>('0' + (small - tenth * 10));
         small = tenth;
     } while (small != 0);
-    Bytes(at, static_cast<size_t>(buffer + sizeof(buffer) - at));
+    const size_t digits = static_cast<size_t>(buffer + sizeof(buffer) - at);
+    for (int pad = static_cast<int>(digits); pad < width; pad++) Byte('0');
+    Bytes(at, digits);
 }
 
 void XmlTail::Int(int64_t value) {
@@ -202,11 +203,8 @@ void AppendXmlText(std::string& out, std::string_view text, bool attribute) {
 }
 
 void AppendUnsigned(std::string& out, uint64_t value, int width) {
-    char buffer[24];
-    const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
-    const int length = static_cast<int>(result.ptr - buffer);
-    for (int pad = length; pad < width; pad++) out += '0';
-    out.append(buffer, static_cast<size_t>(length));
+    XmlTail tail(out);
+    tail.Unsigned(value, width);
 }
 
 } // namespace TinyPdf::Internal

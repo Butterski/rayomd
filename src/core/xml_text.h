@@ -58,8 +58,8 @@ public:
         Room(1);
         *cursor_++ = c;
     }
-    // `value` in decimal.
-    void Unsigned(uint64_t value);
+    // `value` in decimal, with leading zeros to `width` digits: a multiply a digit below 2^32.
+    void Unsigned(uint64_t value, int width = 0);
     void Int(int64_t value);
     // `rgb` as six upper-case hexadecimal digits.
     void Hex(uint32_t rgb);
