@@ -350,6 +350,9 @@ public:
         if (round) svg += " stroke-linecap=\"round\"";
         svg += " d=\"" + std::string(path) + "\"/>";
     }
+    void Text(std::string_view utf8, double, double, double) override { text += utf8; }
+
+    std::string text;
 };
 
 // A formula's pieces, put together, are its SVG.
@@ -386,7 +389,12 @@ bool CheckMathPainter() {
             return Fail("a formula's pieces are its SVG");
         }
     }
-    return !TinyPdf::Internal::MathFormula().EmitSvg(*std::make_unique<std::string>(), 0);
+    // Characters the formula fonts lack go to the painter as text.
+    static const TinyPdf::Internal::MathFallbackFont kFallback = {
+        nullptr, [](void*, std::string_view text, double size) { return 0.5 * size * static_cast<double>(text.size()); }, nullptr, 0.8, 0.2 };
+    SvgPainter painter;
+    const auto formula = TinyPdf::Internal::MathFormula::Layout("\\text{za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87} + x", 10.0, false, &kFallback, 0.0, false, 0.0);
+    return formula.Paint(painter) && painter.text.find("\xC5\xBC") != std::string::npos ? true : Fail("a formula's fallback text");
 }
 
 bool CheckViewer() {

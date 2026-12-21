@@ -2241,12 +2241,12 @@ void PaintShape(MathPainter& painter, const MathItem& shape, double x, double y)
 
 bool MathFormula::Paint(MathPainter& painter) const {
     if (Empty() || sourceFallback_) return false;
-    for (const MathItem& item : items_)
-        if (item.kind == kItemFallbackText) return false;
     for (const MathItem& item : items_) {
         const double x = item.x * scale_, y = item.y * scale_;
         if (item.kind == kItemRule) {
             painter.Rule(x, y, item.a * scale_, item.b * scale_);
+        } else if (item.kind == kItemFallbackText) {
+            painter.Text(std::string_view(text_).substr(item.textOffset, item.textLength), x, y, item.a * scale_);
         } else if (item.kind == kItemShape) {
             // A shape made for its size: at another scale it is laid out again, never stretched.
             MathItem shape = item;

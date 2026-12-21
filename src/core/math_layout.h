@@ -124,6 +124,8 @@ public:
     // A shape at (x, y): SVG path data (M, L, C, Z) in points from there, filled with stroke 0, else
     // stroked that wide, with round caps for `round`. The same shape has the same data everywhere.
     virtual void Shape(std::string_view path, double x, double y, double stroke, bool round) = 0;
+    // Text the MathFallbackFont given to Layout measured, on its baseline at (x, y).
+    virtual void Text(std::string_view utf8, double x, double y, double size) = 0;
 
 protected:
     ~MathPainter() = default;
@@ -181,8 +183,8 @@ public:
     // glyphs that overhang the box (SvgPad, SvgOverhang). `rgb` 0xRRGGBB. False for an empty
     // formula, a source fallback and one with fallback text items. Writes no non-ASCII byte.
     bool EmitSvg(std::string& svg, uint32_t rgb) const;
-    // Hands the formula's pieces to `painter`; false, with nothing handed over, for what EmitSvg
-    // refuses. Only the engine library has it (RAYOMD_VIEWER).
+    // Hands the formula's pieces to `painter`; false, with nothing handed over, for an empty formula
+    // and a source fallback. Only the engine library has it (RAYOMD_VIEWER).
     bool Paint(MathPainter& painter) const;
     double SvgPad() const { return 0.1 * size_; }
     double SvgOverhang() const { return 0.2 * size_; }
