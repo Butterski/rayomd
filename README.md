@@ -6,7 +6,7 @@
 
 # RayoMD
 
-**Markdown to PDF, EPUB and DOCX from a single small executable: a PDF in under a millisecond.**<br>
+**Markdown to PDF, EPUB and DOCX from a single small executable, a short note in about a millisecond.**<br>
 No browser. No LaTeX. No Pandoc. No runtime.
 
 <a href="https://github.com/Butterski/rayomd/releases/latest"><img alt="Version: 6.0.0 More Formats" src="https://img.shields.io/badge/version-6.0.0%20More%20Formats-informational?style=for-the-badge"></a>
@@ -40,13 +40,18 @@ No browser. No LaTeX. No Pandoc. No runtime.
 > charts, timelines, mind maps, git graphs, and more), the Rayo palette (`--rayo-*` theme keys) and
 > `--help` by topic.
 
-RayoMD parses Markdown and writes PDF, EPUB 3 and DOCX files directly, in its own C++17 code: a
-small command-line tool for Linux and Windows, and an exporter you can embed through the
-[C++ API](https://github.com/Butterski/rayomd/wiki/C++-API). A PDF is laid out in pages; an
-EPUB (`--format=epub`, or an output named `.epub`) holds the same document as chapters that
-e-readers reflow; a DOCX (`--format=docx`, or `.docx`) is a Word document in named styles to
-edit further. The desktop app for Linux and Windows,
+RayoMD reads Markdown once and writes it as a PDF, an EPUB 3 or a Word document (DOCX), in its own
+C++17 code: a small command-line tool for Linux and Windows, and an exporter you can embed through
+the [C++ API](https://github.com/Butterski/rayomd/wiki/C++-API). The output's name picks the format
+(`.pdf`, `.epub`, `.docx`), or `--format`; one set of flags serves all three, each format taking
+what applies to it. The desktop app for Linux and Windows,
 [RayoMD GUI](https://github.com/Butterski/rayomd-gui), lives in its own repository.
+
+| Format | For | What RayoMD writes | Checked with |
+|---|---|---|---|
+| **PDF**, the default | reading, printing, archiving | pages it lays out itself, with embedded font subsets, bookmarks and links; PDF/A-3b and tagged PDF/UA-1 on request | veraPDF (PDF/A, PDF/UA) |
+| **EPUB 3**: `.epub`, `--format=epub` | e-readers | chapters the reader reflows, a navigation document, pop-up footnotes, formulas and diagrams as SVG | EPUBCheck |
+| **DOCX**: `.docx`, `--format=docx` | editing in Word | a document in Word's named styles, with its lists, endnotes, table of contents and equations | the Open XML SDK's validator, LibreOffice |
 
 ## Highlights
 
@@ -55,8 +60,8 @@ edit further. The desktop app for Linux and Windows,
 <td width="33%" valign="top">
 
 ### Fast
-A short note in under **1 ms**, start to exit; a 1024×1024 PNG in 8 to 11 ms, 2 ms once
-converted. Batches run on up to 64 threads.
+A short note in about **1 ms**, start to exit, as a PDF, EPUB or DOCX; a 1024×1024 PNG in a PDF
+in 7 to 11 ms, 2 ms once converted. Batches run on up to 64 threads.
 
 </td>
 <td width="33%" valign="top">
@@ -69,16 +74,17 @@ runtime to install.
 <td width="33%" valign="top">
 
 ### Math
-A TeX subset **typeset natively**: fractions, roots, sums, matrices, in embedded fonts; in a DOCX,
-Word's own equations. No LaTeX.
+A TeX subset **typeset natively**: fractions, roots, sums, matrices; embedded fonts in a PDF, SVG
+in an EPUB, Word's own equations in a DOCX. No LaTeX.
 
 </td>
 </tr>
 <tr>
 <td valign="top">
 
-### Code and images
-Code coloured as on GitHub in **29 languages**; PNG, JPEG, and SVG drawn as vectors.
+### Code, diagrams and images
+Code coloured as on GitHub in **29 languages**; **15 Mermaid** diagram types drawn natively; PNG,
+JPEG and SVG as vectors.
 
 </td>
 <td valign="top">
@@ -107,6 +113,8 @@ veraPDF; EPUBs that **EPUBCheck** accepts, DOCXs the **Open XML SDK**'s validato
 curl -LO https://github.com/Butterski/rayomd/releases/download/v6.0.0/rayomd-6.0.0-linux-x64-static.tar.gz
 tar -xzf rayomd-6.0.0-linux-x64-static.tar.gz
 ./rayomd-6.0.0-linux-x64-static/rayomd --export input.md output.pdf
+./rayomd-6.0.0-linux-x64-static/rayomd --export input.md output.epub
+./rayomd-6.0.0-linux-x64-static/rayomd --export input.md output.docx
 ```
 
 </details>
@@ -120,6 +128,8 @@ is the same CLI as on Linux:
 
 ```sh
 rayomd.exe --export input.md output.pdf
+rayomd.exe --export input.md output.epub
+rayomd.exe --export input.md output.docx
 ```
 
 Since 5.0.0, `rayomd.exe` started without arguments prints its usage; up to 4.7.0 it opened a
@@ -155,19 +165,17 @@ cmake --build build --config Release
 > EPUB and DOCX output are new in 6.0.0: 5.3.0 and older write PDF only, and given `out.epub`
 > they write `out.epub.pdf`.
 
-Every feature below works the same from both command lines and the
-[C++ API](https://github.com/Butterski/rayomd/wiki/C++-API).
-
 ## Performance
 
-Measured on 2026-12-18 on an AMD Ryzen 5 PRO 4650GE in an Arch Linux container without network,
-RayoMD (`master` after 5.3.0) and the other tools in one session. A one-shot export is a fresh
-process, start to exit.
+Measured on 2026-12-21 on an AMD Ryzen 5 PRO 4650GE in an Arch Linux container without network:
+RayoMD 6.0.0 and the other tools at their current versions, in one session. Each tool converts the
+repository's `tester.md` (headings, Unicode text, code, tables, lists, quotes, footnotes and
+formulas) as a fresh process, start to exit, median of 20 on four pinned cores; the EPUB and DOCX
+tools also convert a book, the 42 pages of RayoMD's wiki (644 KB).
 
 ### Against other tools
 
-Each tool converts the repository's `tester.md` (headings, Unicode text, code, tables, lists,
-quotes, footnotes and formulas) as a fresh process, median of 20 on four pinned cores.
+#### PDF
 
 ```mermaid
 %%{init: {"themeVariables": {"xyChart": {"plotColorPalette": "#2ea44f"}}}}%%
@@ -175,80 +183,110 @@ xychart-beta
     title "tester.md without images, in ms (lower is better)"
     x-axis ["RayoMD", "glu", "Qt 6", "Pandoc + Typst", "Pandoc + WeasyPrint", "md-to-pdf", "Pandoc + XeLaTeX"]
     y-axis "Milliseconds" 0 --> 2200
-    bar [1.25, 64, 72, 353, 1042, 1726, 2154]
+    bar [1.38, 67, 72, 238, 927, 1743, 2022]
 ```
 
 | Tool | Version | Without images | With a 1024×1024 PNG | Peak memory | Installed size¹ | Formulas |
 |---|---|---:|---:|---:|---:|---|
-| **RayoMD** | `master` after 5.3.0 | **1.25 ms** | **7.48 ms** | **3.4 MiB** | **1.4 MiB** | typeset |
-| glu | 0.0.63 | 64 ms (51×) | 91 ms (12×) | 38 MiB | 27 MiB | TeX source |
-| Qt 6 `QTextDocument` + `QPrinter` | 6.12.1 | 72 ms (58×) | 123 ms (16×) | 38 MiB | 358 MiB | TeX source |
-| Pandoc + Typst | 3.11, Typst 0.15.1 | 353 ms (282×) | 383 ms (51×) | 242 MiB² | 0.53 GiB | typeset |
-| Pandoc + WeasyPrint | 3.11, WeasyPrint 70.0 | 1,042 ms (834×) | 1,313 ms (176×) | 243 MiB² | 0.79 GiB | MathML text and TeX |
-| md-to-pdf | 5.2.5, Chromium 159 | 1,726 ms (1,380×) | 1,824 ms (244×) | 209 MiB² | 1.0 GiB | TeX source |
-| Pandoc + XeLaTeX | 3.11, TeX Live 2026 | 2,154 ms (1,723×) | 3,391 ms (453×) | 340 MiB² | 1.3 GiB | typeset |
+| **RayoMD** | 6.0.0 | **1.38 ms** | **7.69 ms** | **3.6 MiB** | **1.7 MiB** | typeset |
+| glu | 0.0.65 | 67 ms (48×) | 93 ms (12×) | 38 MiB | 27 MiB | TeX source |
+| Qt 6 `QTextDocument` + `QPrinter` | 6.12.1 | 72 ms (52×) | 124 ms (16×) | 38 MiB | 358 MiB | TeX source |
+| Pandoc + Typst | 3.15, Typst 0.15.1 | 238 ms (172×) | 272 ms (35×) | 126 MiB² | 213 MiB | typeset |
+| Pandoc + WeasyPrint | 3.15, WeasyPrint 70.0 | 927 ms (671×) | 1,202 ms (156×) | 126 MiB² | 488 MiB | MathML text and TeX |
+| md-to-pdf | 5.2.5, Chromium 159 | 1,743 ms (1,263×) | 1,832 ms (238×) | 196 MiB² | 1,075 MiB | TeX source |
+| Pandoc + XeLaTeX | 3.15, TeX Live 2026 | 2,022 ms (1,465×) | 3,288 ms (428×) | 340 MiB² | 990 MiB | typeset |
 
-¹ Approximate: the tool's packages and their dependencies beyond a base Arch Linux image. Qt
-comes with any Qt desktop. ² The largest single process; these tools run several.
-
-On one core RayoMD takes 1.31 ms (11.0 ms with the PNG, which it re-encodes on up to four cores)
-and the others 72 ms to 2.2 s. In a running process (`--serve`, `--batch`, `--bench`) each
+On one core RayoMD takes 1.44 ms (11.0 ms with the PNG, which it re-encodes on up to four cores)
+and the others 71 ms to 2.2 s. In a running process (`--serve`, `--batch`, `--bench`) each
 further export takes **0.15 ms**.
 
-As EPUB 3: the same documents and a book of the 32 pages of RayoMD's wiki (285 KB), in the
-en_US.UTF-8 locale, median of 20 on four pinned cores.
+#### EPUB 3
 
-| Tool | Version | Without images | With the PNG | Book of 32 files | Peak memory | Installed size¹ | EPUBCheck 5.4.0 | Formulas |
+| Tool | Version | Without images | With the PNG | Book of 42 files | Peak memory | Installed size¹ | EPUBCheck 5.4.0 | Formulas |
 |---|---|---:|---:|---:|---:|---:|---|---|
-| **RayoMD** | `master` after 5.3.0 | **1.99 ms** | **2.70 ms** | **9.13 ms** | **3.9 MiB** | **1.4 MiB** | no messages | SVG, the TeX as alt text |
-| mdBook + mdbook-epub | 0.5.4, 0.5.4 | – | – | 38 ms (4.2×) | 11 MiB | 26 MiB | book: 3 errors | TeX source |
-| Calibre `ebook-convert` | 9.19.0 | 755 ms (379×) | 783 ms (290×) | – | 132 MiB | 1.8 GiB | no messages | TeX source |
-| Pandoc | 3.11 | 768 ms (386×) | 773 ms (286×) | 2,339 ms (256×) | 391 MiB | 0.48 GiB | `tester.md`: 2 errors | MathML |
+| **RayoMD** | 6.0.0 | **2.05 ms** | **2.60 ms** | **14 ms** | **3.8 MiB** | **1.7 MiB** | no messages | SVG, the TeX as alt text |
+| mdBook + mdbook-epub | 0.5.4, 0.5.4 | – | – | 56 ms (4.0×) | 12 MiB³ | 26 MiB | book: 4 errors | TeX source |
+| Pandoc | 3.15 | 57 ms (28×) | 65 ms (25×) | 1,644 ms (118×) | 128 MiB | 168 MiB | `tester.md`: 2 errors | MathML |
+| Calibre `ebook-convert` | 9.19.0 | 754 ms (368×) | 795 ms (306×) | – | 130 MiB | 1,802 MiB | no messages | TeX source |
 
 RayoMD and Pandoc colour code, and only RayoMD draws Mermaid diagrams. mdBook's errors are
-task-list checkboxes (`<input>`); Pandoc's are a missing `dc:title` (the document has no title
-in its front matter) and MathML in the navigation not declared. In the C locale Pandoc and
-Calibre also write the language `C`, which EPUBCheck refuses.
+task-list checkboxes (`<input>`) and a link to an anchor its EPUB lacks; Pandoc's are a missing
+`dc:title` (the document has no title in its front matter) and MathML in the navigation not
+declared. In the C locale Calibre also writes the language `C`, which EPUBCheck refuses.
+
+#### DOCX
+
+| Tool | Version | Without images | With the PNG | Book of 42 files | Peak memory | Installed size¹ | Open XML SDK | Formulas |
+|---|---|---:|---:|---:|---:|---:|---|---|
+| **RayoMD** | 6.0.0 | **1.45 ms** | **2.02 ms** | **14 ms** | **3.3 MiB** | **1.7 MiB** | no errors | Office Math |
+| Pandoc | 3.15 | 64 ms (44×) | 72 ms (36×) | 1,119 ms (80×) | 129 MiB | 168 MiB | no errors | Office Math |
+| Calibre `ebook-convert` | 9.19.0 | 688 ms (474×) | 710 ms (352×) | – | 99 MiB | 1,802 MiB | 73 errors | TeX source |
+
+RayoMD and Pandoc colour code; Calibre's errors are in its `styles.xml` (elements out of order,
+empty attribute values).
+
+¹ Approximate: the tool's packages and their dependencies beyond a base Arch Linux image; Pandoc
+is its 168 MiB release binary. Qt comes with any Qt desktop. ² The largest single process; these
+tools run several. ³ The book's; mdBook converts books only.
 
 > [!NOTE]
 > The documents are `tester.md` without the five lines that test fallbacks: the remote and
 > missing images and a formula with an unknown TeX command. RayoMD shows those as fallback text;
 > with them XeLaTeX and glu stop with an error, and Pandoc waits on the network. The imageless one
 > also drops the mascot PNG. For a PDF, RayoMD converts the PNG every run (`--no-image-cache`), as
-> the others do; an EPUB keeps it as it is. Pandoc reads
-> `markdown+tex_math_single_backslash-raw_tex`, Calibre `--formatting-type=markdown
-> --epub-version=3`. Qt prints through a small harness with an 11 pt font. The tools render
-> different Markdown subsets and look different, so this compares time to a finished file, not
-> identical output. Method, one-core figures, commands and container:
-> [comparison of 2026-12-18](https://github.com/Butterski/rayomd/wiki/Markdown-to-EPUB-and-PDF-Comparison-2026-12-18);
+> the others do; an EPUB or a DOCX keeps it as it is. Pandoc reads
+> `markdown+tex_math_single_backslash-raw_tex`, Calibre `--formatting-type=markdown`. Qt prints
+> through a small harness with an 11 pt font. The tools render different Markdown subsets and
+> look different, so this compares time to a finished file, not identical output. Method,
+> one-core figures, commands and container:
+> [comparison of 2026-12-21](https://github.com/Butterski/rayomd/wiki/Markdown-to-PDF-EPUB-and-DOCX-Comparison-2026-12-21);
 > page renders of the PDF tools: [comparison of 2026-10-13](https://github.com/Butterski/rayomd/wiki/Markdown-to-PDF-Comparison-2026-10-13).
+
+### By format
+
+RayoMD 6.0.0 alone, each document as a PDF, an EPUB and a DOCX: a fresh process each, median of
+40 on the same four cores, timed by a plain loop (the comparison's harness adds up to 0.08 ms).
+
+| Document | PDF | EPUB | DOCX |
+|---|---:|---:|---:|
+| Short note | 0.76 ms | 0.90 ms | 1.10 ms |
+| Essay, 10,000 words | 1.18 ms | 1.60 ms | 1.70 ms |
+| `tester.md`, no images | 1.30 ms | 2.04 ms | 1.40 ms |
+| `tester.md` with the PNG | 7.47 ms | 2.58 ms | 1.95 ms |
+| In a running process (`--bench`, `tester.md`) | 0.15 ms | 0.40 ms | 0.25 ms |
+
+A PDF converts the PNG, which an EPUB or a DOCX stores as it is; an EPUB writes each formula as an
+SVG file of its own, and a DOCX also draws a PNG of each diagram for Word before 2019.
 
 ### Release by release
 
-The big steps only: 4.0 rewrote the text path in lower-level code and linked the C++ runtime in;
-4.1 and 4.2 replaced zlib with RayoMD's own PNG decoder and encoder, a row at a time and on up
-to four cores; 4.3 writes Unicode text in two bytes a character; 4.4 cuts what a fresh process
-costs around the export (page faults, `libm.so`, the output write) and the work per word and
-per allocation in the export itself. 4.5 and 4.6 add work instead: formulas embed their fonts
+The big steps of the PDF only: 4.0 rewrote the text path in lower-level code and linked the C++
+runtime in; 4.1 and 4.2 replaced zlib with RayoMD's own PNG decoder and encoder, a row at a time
+and on up to four cores; 4.3 writes Unicode text in two bytes a character; 4.4 cuts what a fresh
+process costs around the export (page faults, `libm.so`, the output write) and the work per word
+and per allocation in the export itself. 4.5 and 4.6 add work instead: formulas embed their fonts
 (`tester.md`'s PDF grows from 75 to 86 KB) and HTML is read, 1 to 9 % on these documents. 5.1
 and 5.2 add Mermaid diagrams, Obsidian notes and their embeds, page footnotes, long pages and
 print output, and the rounds after 5.2.2 went into speed: a fresh export of these documents
 takes about as long as with 4.6.0 (starting the process is most of it), the essay 11 % less, and
-an export in a running process 29 % less (`tester.md`: 0.23 to 0.16 ms). One-shot export onto
-an existing PDF, one pinned core, median of 40, the five releases measured in one session:
+an export in a running process 29 % less (`tester.md`: 0.23 to 0.16 ms). 6.0 adds EPUB and DOCX
+output and twelve diagram types, and its PDFs take as long as 5.2.5's, within 4 %. One-shot
+export onto an existing PDF, one pinned core, median of 40, the six releases measured in one
+session:
 
-| Document | 3.2.0 | 4.0.0 | 4.4.0 | 4.6.0 | 5.2.5 |
-|---|---:|---:|---:|---:|---:|
-| Short note, ASCII | 1.78 ms | 0.93 ms | 0.75 ms | 0.77 ms | **0.76 ms** |
-| Short note, Polish | 2.85 ms | 1.27 ms | 0.85 ms | 0.90 ms | **0.89 ms** |
-| Essay, 10,000 words | 2.49 ms | 1.63 ms | 1.29 ms | 1.32 ms | **1.18 ms** |
-| `tester.md`, no images | 3.32 ms | 1.74 ms | 1.27 ms | 1.36 ms | **1.31 ms** |
-| README of 4.3.1 (Unicode text) | 3.98 ms, 270 KB | 2.38 ms, 270 KB | 1.71 ms, 221 KB | 1.84 ms, 216 KB | **1.88 ms**, 218 KB |
-| One 1024×1024 RGBA PNG | 90.6 ms | 29.2 ms | 10.7 ms | 10.8 ms | **10.6 ms** |
+| Document | 3.2.0 | 4.0.0 | 4.4.0 | 4.6.0 | 5.2.5 | 6.0.0 |
+|---|---:|---:|---:|---:|---:|---:|
+| Short note, ASCII | 1.83 ms | 0.98 ms | 0.76 ms | 0.79 ms | 0.78 ms | **0.79 ms** |
+| Short note, Polish | 2.88 ms | 1.39 ms | 0.88 ms | 0.90 ms | 0.88 ms | **0.91 ms** |
+| Essay, 10,000 words | 2.52 ms | 1.66 ms | 1.31 ms | 1.34 ms | 1.19 ms | **1.21 ms** |
+| `tester.md`, no images | 3.34 ms | 1.77 ms | 1.27 ms | 1.37 ms | 1.33 ms | **1.34 ms** |
+| README of 4.3.1 (Unicode text) | 4.02 ms, 270 KB | 2.43 ms, 270 KB | 1.75 ms, 221 KB | 1.87 ms, 216 KB | 1.92 ms, 218 KB | **2.16 ms**, 221 KB |
+| One 1024×1024 RGBA PNG | 92.8 ms | 30.5 ms | 10.7 ms | 10.8 ms | 10.6 ms | **10.4 ms** |
 
 The README row leaves out the README's two images: since 4.6.0 RayoMD draws them as GitHub shows
-them (5.2.5: 15.4 ms with both converted, 2.9 ms from the image cache), where earlier releases
-printed the HTML as text.
+them (6.0.0: 15.1 ms with both converted, 3.2 ms from the image cache), where earlier releases
+printed the HTML as text. 6.0.0 also draws the README's three XY charts, which 5.2.5 showed as
+code.
 
 From 32,768 pixels a converted image is kept in the user cache directory, so its next export, in
 any process, takes about 2 ms; `--no-image-cache` turns that off. Text and pixels are the same
@@ -256,8 +294,8 @@ from 3.2.0 to 4.4.0; 4.5.0 draws bullets as markers and formulas in embedded fon
 renders HTML. The fully static Linux edition starts another 0.2 to 0.3 ms sooner.
 
 Every change is profiled on a real export, rewritten, and kept only if a pinned A/B shows it
-faster and the PDF bytes (for a re-encoded image, the pixels) stay the same, unless changing
-them is its purpose.
+faster and the PDF, EPUB and DOCX bytes (for a re-encoded image, the pixels) stay the same, unless
+changing them is its purpose.
 [`performance.md`](docs/development/performance.md) says how the numbers are taken and lists
 what is left in the profiles and what was tried and rejected; what each change gained is in the
 wiki's [Performance History](https://github.com/Butterski/rayomd/wiki/Performance-History), and
@@ -267,11 +305,29 @@ older reports are in the [benchmark index](https://github.com/Butterski/rayomd/w
 
 ## Features
 
+Every feature works the same from both command lines and the
+[C++ API](https://github.com/Butterski/rayomd/wiki/C++-API), in every format unless its section
+says otherwise. What each format makes of them:
+
+| Feature | PDF | EPUB | DOCX |
+|---|---|---|---|
+| [Markdown](#markdown), [HTML](#html-in-markdown), [Obsidian notes](#obsidian-notes), [code highlighting](#code-highlighting) | ✓ | ✓ | ✓ |
+| Headings | bookmarks | the navigation | Word's navigation pane |
+| Footnotes | after the text, or at the foot of the page | pop-up notes | endnotes, or footnotes |
+| [Diagrams](#diagrams) | vector graphics | SVG images | SVG pictures, with a PNG |
+| Math | typeset, fonts embedded | SVG images | Word equations |
+| [Images](#images) | PNG, JPEG, SVG | PNG, JPEG, GIF, WebP, SVG | PNG, JPEG, GIF, SVG |
+| [Page layout](#page-layout): size, margins, page numbers | ✓ | the reader's | ✓ |
+| [Tables of contents](#tables-of-contents) | dot leaders, page numbers | a list of links | Word's own table |
+| [Themes](#themes) | all of it | colours, cover, fonts with `--embed-fonts` | fonts, colours, header and footer, cover |
+| [Books](#books), [batches](#batch-conversion), `--serve`, [`--black-text`](#printing) | ✓ | ✓ | ✓ |
+| [`--compress`, `--pdfa`, `--pdfua`](#compression-archiving-and-accessibility-pdf), [`--embed-source`](#reversible-pdfs) | ✓ | – | – |
+
 ### Markdown
 
-GitHub-flavoured Markdown as people write it. Headings become PDF bookmarks and `#anchor`
-targets, bullets are drawn as a browser draws them (a disc, a circle one level in, then
-squares), and a table's header row repeats on every page it reaches:
+GitHub-flavoured Markdown as people write it. Headings become bookmarks and `#anchor` targets,
+bullets are drawn as a browser draws them (a disc, a circle one level in, then squares), and a
+table's header row repeats on every page it reaches:
 
 ```markdown
 # Report
@@ -299,16 +355,18 @@ Also reference links (full, collapsed and shortcut), `<…>` autolinks, rules, p
 (`\pagebreak`, `\newpage`, `<!-- pagebreak -->`), `<br>`, character references such as
 `&copy;`, and hidden HTML comments. A link to a `javascript:`, `vbscript:`, `data:` or `file:`
 URL, a drive path (`C:\…`) or a network share (`\\host\share`) keeps its text but is not made
-clickable, in Markdown as in HTML. Unicode text uses an embedded subset of a system font (or
-the one `RAYOMD_FONT` names, TrueType or OpenType: `.ttf`, `.otf`, `.ttc`) with fallback fonts
+clickable, in Markdown as in HTML. In a PDF, Unicode text uses an embedded subset of a system font
+(or the one `RAYOMD_FONT` names, TrueType or OpenType: `.ttf`, `.otf`, `.ttc`) with fallback fonts
 for other scripts, Noto Sans CJK first for Chinese, Japanese and Korean; Latin text stays on the
-PDF standard fonts, which keeps those files small.
+PDF standard fonts, which keeps those files small. An EPUB or a DOCX names its fonts and leaves
+drawing the text to the reader or to Word.
 
 Footnotes are set after the text, as GitHub shows them. With `--footnotes=page` each note goes to
 the foot of the page of its first reference, as in a book: a line that does not leave room for
 its notes moves to the next page with them, a note only other notes refer to goes with the first
 of them, and a note too tall for a page stays after the text. In a book, each file's notes stay
-on its own pages.
+on its own pages. An EPUB shows the notes as pop-ups; a DOCX makes them Word's endnotes, or with
+`--footnotes=page` its footnotes.
 
 ```sh
 rayomd --export thesis.md thesis.pdf --footnotes=page
@@ -403,7 +461,8 @@ priorities), packet diagrams (bit fields over rows of 32 bits), mind maps and gi
 (branches, merges, cherry-picks, tags). A theme's Rayo palette colours them (*Themes*). Other
 diagram types, and anything past the limits in
 [`native_mermaid.md`](docs/development/native_mermaid.md), show their source as a code block, as
-does every block with `--no-diagrams`.
+does every block with `--no-diagrams`. An EPUB holds each diagram as an SVG image with its source
+as the text alternative, a DOCX as an SVG picture with a PNG for Word before 2019.
 
 ````markdown
 ```mermaid
@@ -417,9 +476,11 @@ flowchart LR
 ### Math
 
 A TeX subset typeset natively, with no LaTeX, in text, lists, quotes, headings and table cells,
-also in PDF/A. The formula fonts are built in (TeX Gyre Termes outlines) and embedded with the
-glyphs a document uses, so formulas look the same in every viewer. Unknown or malformed input
-degrades to readable output; see [`native_math.md`](docs/development/native_math.md).
+also in PDF/A. In a PDF the formula fonts are built in (TeX Gyre Termes outlines) and embedded
+with the glyphs a document uses, so formulas look the same in every viewer; an EPUB shows each
+formula as an SVG image of the same layout with its TeX as the text alternative, and a DOCX writes
+Word's own equations (Office Math), which Word lets you edit. Unknown or malformed input degrades
+to readable output; see [`native_math.md`](docs/development/native_math.md).
 
 ```markdown
 The roots are $x = \frac{-b \pm \sqrt{b^2 - 4ac}}{2a}$.
@@ -439,8 +500,10 @@ $$
 - PNG and JPEG, sized to the page; a missing or unreadable image shows its alt text, and an
   image inside a paragraph reads `image: alt`. A warning on standard error counts the images
   that could not be shown and names the flags that would admit them.
-- A PNG with transparency is re-encoded once: from 32,768 pixels on it is kept in the user
-  cache directory (`~/.cache/rayomd/images`, on Windows `%LOCALAPPDATA%\RayoMD\cache\images`;
+- An EPUB stores PNG, JPEG, GIF, WebP and SVG files as they are; a DOCX stores PNG, JPEG and GIF
+  as they are, and an SVG with a PNG that RayoMD draws of it.
+- In a PDF, a PNG with transparency is re-encoded once: from 32,768 pixels on it is kept in the
+  user cache directory (`~/.cache/rayomd/images`, on Windows `%LOCALAPPDATA%\RayoMD\cache\images`;
   at most about 256 MB), so later exports of the same image skip the work. The PDF is the same
   either way; `--no-image-cache` keeps nothing.
 - `--fast-images` re-encodes such a PNG faster, for image streams a few percent larger (the
@@ -449,28 +512,29 @@ $$
   ```sh
   rayomd --export report.md report.pdf --fast-images
   ```
-- SVG drawn as vectors by RayoMD's own converter: paths, shapes, transforms, clipping, linear
-  gradients, opacity, text in the document's font, embedded PNG/JPEG, and Illustrator style
-  sheets. Charts from matplotlib, Vega-Lite, Plotly and Graphviz draw close to a browser; an SVG
-  that needs scripts or HTML (Mermaid) shows its alt text.
+- In a PDF, SVG is drawn as vectors by RayoMD's own converter (a DOCX's PNG of an SVG too): paths,
+  shapes, transforms, clipping, linear gradients, opacity, text in the document's font, embedded
+  PNG/JPEG, and Illustrator style sheets. Charts from matplotlib, Vega-Lite, Plotly and Graphviz
+  draw close to a browser; an SVG that needs scripts or HTML (Mermaid) shows its alt text.
 - Local images must lie in the input file's folder unless `--allow-unsafe-local-images`;
   HTTP/HTTPS images load only with `--allow-url-images` (Windows, and the curl Linux build).
 
 ### Page layout
 
+For a PDF's and a DOCX's pages; an EPUB leaves pages to its reader and ignores these flags.
 Styles `elegant` (default), `modern` and `tech`; margins `compact`, `normal`, `wide`,
 `margin=0.75in`, `margin=54pt` or `margin=1.5cm` (`in`, `pt`, `cm`, `mm`); page sizes `a4`
 (default), `a3`, `a5`, `letter`, `legal`, each also `-landscape`, or any `WIDTHxHEIGHT` in `mm`,
 `cm`, `in` or `pt`; page numbers ("N"; "N / M" with a theme's `footer-center = {page} / {pages}`).
-A new page starts at `\pagebreak`, `\newpage` or `<!-- pagebreak -->`, at the HTML page breaks
-other tools are given (`<div style="page-break-after: always"></div>`, `break-before: page`,
-`class="page-break"`), and with `--page-break-before=h1` before each chapter heading (`h2`: and
-each section).
+A new page (in an EPUB, a new chapter) starts at `\pagebreak`, `\newpage` or `<!-- pagebreak -->`,
+at the HTML page breaks other tools are given (`<div style="page-break-after: always"></div>`,
+`break-before: page`, `class="page-break"`), and with `--page-break-before=h1` before each chapter
+heading (`h2`: and each section).
 
-`--page-size=210mmxauto` (any width and unit) makes one long page for reading on screen: no
+`--page-size=210mmxauto` (any width and unit) makes one long PDF page for reading on screen: no
 page breaks but the explicit ones, each page cut just below its text. Images, diagrams and
 formulas are still fitted to a page of the width times √2, and a document longer than 200
-inches (about 900 lines) goes on to a second long page.
+inches (about 900 lines) goes on to a second long page. A DOCX takes pages of the width times √2.
 
 ```sh
 rayomd --export report.md report.pdf modern wide --page-size=letter-landscape --page-numbers
@@ -480,9 +544,10 @@ rayomd --export notes.md notes-screen.pdf --page-size=210mmxauto
 
 ### Document metadata
 
-The YAML front matter fills the PDF's metadata and is not shown on the page. Without a `title`
-the first heading is the title; `description` stands in for `subject`. The Producer names the
-RayoMD version that made the file, as in `RayoMD Native Standard PDF` followed by the version.
+The YAML front matter fills the document's properties (a PDF's document information, an EPUB's
+package metadata, a DOCX's core properties) and is not shown. Without a `title` the first heading
+is the title; `description` stands in for `subject`. A PDF's Producer names the RayoMD version
+that made the file, as in `RayoMD Native Standard PDF` followed by the version.
 
 ```yaml
 ---
@@ -496,11 +561,13 @@ lang: en-GB
 
 ### Tables of contents
 
-A paragraph `[TOC]` or `[[_TOC_]]` becomes a table of contents with dot leaders, page numbers
-and links to the headings; `--toc` puts one first, and `--toc-depth=N` (1 to 6, default 3) sets
-how many heading levels it lists. `--number-headings` numbers the headings 1, 1.1, 1.1.1 (to
-`--number-headings=N` levels, default 3) in the text, the table of contents and the bookmarks;
-a document's title heading stays unnumbered, and `#links` keep working.
+A paragraph `[TOC]` or `[[_TOC_]]` becomes a table of contents linked to the headings: in a PDF
+with dot leaders and page numbers, in an EPUB a list of links, in a DOCX Word's own table, which
+Word fills in with page numbers when it updates it. `--toc` puts one first, and `--toc-depth=N`
+(1 to 6, default 3) sets how many heading levels it lists. `--number-headings` numbers the
+headings 1, 1.1, 1.1.1 (to `--number-headings=N` levels, default 3) in the text, the table of
+contents and the bookmarks; a document's title heading stays unnumbered, and `#links` keep
+working.
 
 ```sh
 rayomd --export handbook.md handbook.pdf --toc --toc-depth=2 --number-headings
@@ -514,7 +581,9 @@ one), heading, link and accent colours, a header and footer with placeholders (`
 `{author}`, `{subject}`, `{date}`, `{page}`, `{pages}`, `{logo}`) and a logo, and a cover page.
 Paths are relative to the theme file, and theme fonts and logos are local files: on Windows,
 network (UNC, WebDAV, mapped network drive) and device paths are refused. See
-[Themes](https://github.com/Butterski/rayomd/wiki/Themes).
+[Themes](https://github.com/Butterski/rayomd/wiki/Themes). An EPUB takes a theme's colours and
+cover, and its fonts with `--embed-fonts` where their licence allows it; a DOCX its font by name
+(the files with `--embed-fonts`), colours, header and footer, logo and cover.
 
 The theme's Rayo palette colours diagrams and the document's own parts: `--rayo-*` keys whose
 names other Rayo tools share. `--rayo-fg` (body text, list bullets, table cells, diagram labels),
@@ -553,14 +622,14 @@ cover = yes
 
 ### Books
 
-`--book` makes one PDF of several files: those a `SUMMARY.md` lists (mdBook and GitBook, with
-parts and nesting), a folder's files by name with `README.md` first, or the files given. Each
-starts on a new page, links between them (`other.md#heading`) stay links inside the PDF, the
-bookmarks nest by part, and `--toc` gives one table of contents for the whole book. A book's
-files may total 128 MiB, as much as one document, and a `SUMMARY.md` lists each file once
-(another name for it, such as a link, counts as the same file). The files a `SUMMARY.md` lists
-or a book folder holds must lie in that folder, also once links and `..` are resolved, so a
-book from elsewhere cannot put your other files into its PDF.
+`--book` makes one PDF, EPUB or DOCX of several files: those a `SUMMARY.md` lists (mdBook and
+GitBook, with parts and nesting), a folder's files by name with `README.md` first, or the files
+given. Each starts on a new page (in an EPUB, a new chapter), links between them
+(`other.md#heading`) stay links inside the book, the bookmarks nest by part, and `--toc` gives one
+table of contents for the whole book. A book's files may total 128 MiB, as much as one document,
+and a `SUMMARY.md` lists each file once (another name for it, such as a link, counts as the same
+file). The files a `SUMMARY.md` lists or a book folder holds must lie in that folder, also once
+links and `..` are resolved, so a book from elsewhere cannot put your other files into its output.
 
 `--follow-links[=N]` makes a book of a note and the notes it links to, N links deep (1 to 6,
 default 1): breadth first, in the order of the links, each note once, at most 1,000 notes (the
@@ -573,18 +642,20 @@ rayomd --book docs/src/SUMMARY.md manual.pdf --toc --page-numbers
 rayomd --export Project.md project.pdf --dialect=obsidian --follow-links=2 --backlinks
 ```
 
-### Where the PDF goes
+### Where the output goes
 
-Without an output name, `--export notes.md` writes `notes.pdf` beside the Markdown, also with
-options in its place; a folder as the output gets `notes.pdf` in it. `-` writes the PDF to
-standard output for pipes, with `--stdin` too, and never to a terminal. Any other name gets `.pdf`
-unless it ends in it, in any letter case. With `--format=epub` or `--format=docx` the same rules
-give `notes.epub` or `notes.docx`.
+The format is `--format`'s, else the output's extension (`.pdf`, `.epub` or `.docx`, in any letter
+case), else PDF; a `--format` the name contradicts is an error. Without an output name,
+`--export notes.md` writes `notes.pdf` (`notes.epub`, `notes.docx`) beside the Markdown, also with
+options in its place; a folder as the output gets the file in it. `-` writes to standard output
+for pipes, with `--stdin` too, and never to a terminal. Any other name gets the format's extension
+unless it ends in it.
 
 ```sh
 rayomd --export notes.md --toc                  # notes.pdf
-rayomd --export notes.md pdfs/                  # pdfs/notes.pdf
-cat notes.md | rayomd --stdin - > notes.pdf
+rayomd --export notes.md --format=epub          # notes.epub
+rayomd --export notes.md docs/                  # docs/notes.pdf
+cat notes.md | rayomd --stdin - --format=docx > notes.docx
 ```
 
 ### EPUB e-books
@@ -595,14 +666,15 @@ document of the headings, footnotes as pop-up notes, images as they are, and Mer
 formulas as SVG images whose text alternative is their source. The content flags apply as for a
 PDF (`--toc`, `--number-headings`, `--dialect=obsidian`, `--black-text`, a theme's colours and
 cover), and `--embed-fonts` adds a theme's font files where their licence allows it. Page size,
-margins, styles, `--page-numbers`, a theme's header and footer, `--compress`, `--pdfa`, `--pdfua`
-and `--embed-source` apply to PDFs only, so one set of flags serves both formats. `--book`,
-`--batch`, `--stdin`, `--serve`, `--serve --json` and `--bench` take the format.
+margins, styles, `--page-numbers` and a theme's header and footer are the reader's to decide, and
+`--compress`, `--pdfa`, `--pdfua` and `--embed-source` are a PDF's: an EPUB ignores them, so one
+set of flags serves every format. `--book`, `--batch`, `--stdin`, `--serve`, `--serve --json` and
+`--bench` take the format.
 
 The EPUBs of the 359 test documents, in four option profiles, pass EPUBCheck 5.4.0 without an
-error or warning, and CI checks `tester.md`'s on every change. A short note's EPUB takes about
-1 ms as a fresh process, `tester.md`'s (without images) 2.2 ms (2026-12-18, one core of a Ryzen 5
-PRO 4650GE). The format's details are in [`native_epub.md`](docs/development/native_epub.md).
+error or warning, and CI checks `tester.md`'s on every change; [Performance](#performance)
+compares the time with Pandoc's, Calibre's and mdBook's. The format's details are in
+[`native_epub.md`](docs/development/native_epub.md).
 
 ```sh
 rayomd --export notes.md notes.epub --toc
@@ -629,10 +701,8 @@ footer with page fields and the logo, and a cover page. `--book`, `--batch`, `--
 `--serve`, `--serve --json` and `--bench` take the format.
 
 Every test document passes the Open XML SDK's validator and opens in LibreOffice, which CI checks
-on every change. A fresh export of `tester.md` without images takes 1.35 ms, Pandoc 3.14's 657 ms;
-the 43 pages of RayoMD's wiki as one document 21 ms, Pandoc's 3.04 s (2026-12-18, Pandoc's
-container on four cores of a Ryzen 5 PRO 4650GE, RayoMD's static build; see the
-[comparison](https://github.com/Butterski/rayomd/wiki/Markdown-to-DOCX-Comparison-2026-12-18)).
+on every change; [Performance](#performance) compares the time with Pandoc's and Calibre's.
+`--compress`, `--fast-images`, `--pdfa`, `--pdfua` and `--embed-source` are a PDF's and ignored.
 The format's details are in [`native_docx.md`](docs/development/native_docx.md).
 
 ```sh
@@ -671,7 +741,7 @@ printf '%s\n' '{"id":"1","input":"notes/a.md","output":"out/a.pdf","args":["--to
   | rayomd --serve --json
 ```
 
-### Compression, archiving and accessibility
+### Compression, archiving and accessibility (PDF)
 
 - `--compress` writes page content, fonts and CMaps as FlateDecode streams with RayoMD's own
   DEFLATE encoder: text-heavy PDFs come out two to five times smaller.
@@ -691,10 +761,10 @@ rayomd --export policy.md policy.pdf --pdfa --pdfua --compress
 
 ### Printing
 
-`--black-text` makes a PDF for a black-and-white printer: text, links, headings, code, quote bars
-and rules come out black, fills (code blocks, table headers, highlights) in light greys of their
-colours' luminance, and diagrams in a grey palette, each series (pie slice, bar, line) a grey of
-its own. Images keep their colours, and nothing moves: only the colours change.
+`--black-text` makes a PDF, EPUB or DOCX for a black-and-white printer: text, links, headings,
+code, quote bars and rules come out black, fills (code blocks, table headers, highlights) in light
+greys of their colours' luminance, and diagrams in a grey palette, each series (pie slice, bar,
+line) a grey of its own. Images keep their colours, and nothing moves: only the colours change.
 
 ```sh
 rayomd --export report.md report.pdf --black-text --page-numbers
@@ -753,17 +823,21 @@ rayomd --bench report.md bench-out 200 modern normal
 
 It does not promise full CommonMark/Pandoc compatibility, complete LaTeX math (packages,
 macros, automatic numbering), highlighting for every language, citations, filters, templates,
-right-to-left scripts (Arabic and Hebrew are drawn left to right, unshaped), complete SVG
-(radial gradients and patterns are approximated; markers, filters and masks are not drawn), all of
-Mermaid (fifteen of its diagram types are drawn, a subset of each; Mermaid's own layout is not
-copied exactly), or HTML/CSS layout (inline styles, classes and style sheets are read only for
-page breaks). Under `--pdfua` a theme's cover page is tagged as decoration and an inline formula
-is text showing its TeX source. An EPUB leaves fonts and pages to the reading system, and shows
-formulas and diagrams as SVG images, not MathML; a DOCX leaves the layout to Word, writes formulas
-as Office Math from their TeX's structure and diagrams as SVG pictures whose PNG for older readers
-sets their text in a system font at Helvetica's widths. Missing or unsupported images and
-malformed math degrade to readable fallbacks instead of failing the export. The complete
-matrix is in [Native Markdown Support](https://github.com/Butterski/rayomd/wiki/Native-Markdown-Support).
+right-to-left layout, complete SVG (radial gradients and patterns are approximated; markers,
+filters and masks are not drawn), all of Mermaid (fifteen of its diagram types are drawn, a
+subset of each; Mermaid's own layout is not copied exactly), or HTML/CSS layout (inline styles,
+classes and style sheets are read only for page breaks). Missing or unsupported images and
+malformed math degrade to readable fallbacks instead of failing the export. By format:
+
+- **PDF**: Arabic and Hebrew are drawn left to right, unshaped. Under `--pdfua` a theme's cover
+  page is tagged as decoration and an inline formula is text showing its TeX source.
+- **EPUB**: fonts and pages are the reading system's; formulas and diagrams are SVG images, not
+  MathML.
+- **DOCX**: Word lays the text out, so lines and pages break where Word breaks them, not where the
+  PDF does; formulas are Office Math built from their TeX's structure, and a diagram's PNG for
+  older readers sets its text in a system font at Helvetica's widths.
+
+The complete matrix is in [Native Markdown Support](https://github.com/Butterski/rayomd/wiki/Native-Markdown-Support).
 
 ## Documentation
 
@@ -772,7 +846,7 @@ matrix is in [Native Markdown Support](https://github.com/Butterski/rayomd/wiki/
 | Installation and builds | [Getting Started](https://github.com/Butterski/rayomd/wiki/Getting-Started) |
 | Commands, flags and exit codes | [CLI Reference](https://github.com/Butterski/rayomd/wiki/CLI-Reference) |
 | Folders, reports, incremental runs | [Batch Conversion](https://github.com/Butterski/rayomd/wiki/Batch-Conversion) |
-| One PDF of many files | [Books](https://github.com/Butterski/rayomd/wiki/Books) |
+| One PDF, EPUB or DOCX of many files | [Books](https://github.com/Butterski/rayomd/wiki/Books) |
 | Fonts, colours, headers, cover pages | [Themes](https://github.com/Butterski/rayomd/wiki/Themes) |
 | PDF/A-3b and PDF/UA-1 | [Archival and Accessible PDFs](https://github.com/Butterski/rayomd/wiki/Archival-and-Accessible-PDFs) |
 | Supported Markdown subset | [Native Markdown Support](https://github.com/Butterski/rayomd/wiki/Native-Markdown-Support) |
