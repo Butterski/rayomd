@@ -431,8 +431,9 @@ std::string PackageDate(const DocumentMetadata& front) {
     return "2000-01-01T00:00:00Z";
 }
 
-std::string NameBasedUuid(std::string_view source) {
-    std::string hex = RayoMd::PdfSource::Sha256Hex(source);
+std::string NameBasedUuid(std::string_view source, const std::atomic<bool>* cancel) {
+    std::string hex;
+    if (!RayoMd::PdfSource::Sha256Hex(source, cancel, hex)) return std::string();
     hex[12] = '5';
     const char variant = hex[16];
     const int value = variant <= '9' ? variant - '0' : variant - 'a' + 10;

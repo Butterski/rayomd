@@ -437,9 +437,11 @@ BuildResult Assemble(const PdfOptions& options, const Colors& colors, Package& p
     return result;
 }
 
-// The language and title of a package, its identifier and date.
-void Describe(Package& package, const std::string& identifierSource, const std::string& fallbackTitle) {
-    package.identifier = "urn:uuid:" + NameBasedUuid(identifierSource);
+// The language and title of a package, its identifier and date. A cancel set while the identifier's
+// digest is made leaves it empty: Assemble returns first.
+void Describe(Package& package, const std::string& identifierSource, const std::string& fallbackTitle,
+    const std::atomic<bool>* cancel) {
+    package.identifier = "urn:uuid:" + NameBasedUuid(identifierSource, cancel);
     package.language = package.front.lang.empty() ? "und" : package.front.lang;   // well-formed (IsLanguageTag)
     package.title = HasText(package.front.title) ? package.front.title
                   : HasText(fallbackTitle)       ? fallbackTitle
@@ -487,7 +489,7 @@ BuildResult BuildEpubEntries(const std::string& markdown, const PdfOptions& opti
     package.front = FrontMatterMetadata(markdown);
     std::string fallbackTitle;
     if (!FirstHeading(blocks, fallbackTitle)) fallbackTitle = std::string(RayoMd::File::StemOf(options.sourcePath));
-    Describe(package, markdown, fallbackTitle);
+    Describe(package, markdown, fallbackTitle, options.cancel);
     return Assemble(options, colors, package, builder, entries);
 }
 
@@ -570,7 +572,7 @@ BuildResult BuildBookEpubEntries(const Book& book, const PdfOptions& options, st
         if (FirstHeading(blocks, fallbackTitle)) break;
     }
     package.bookTitle = book.title;
-    Describe(package, identifierSource, fallbackTitle);
+    Describe(package, identifierSource, fallbackTitle, options.cancel);
     return Assemble(bookOptions, colors, package, builder, entries);
 }
 

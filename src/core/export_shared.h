@@ -137,8 +137,9 @@ std::string_view ImageFallbackText(const ImageSource& source, const std::string&
 // SOURCE_DATE_EPOCH, else 2000-01-01T00:00:00Z. No clock enters a package.
 std::string PackageDate(const DocumentMetadata& front);
 // A version-5-style UUID of `source`'s SHA-256, "xxxxxxxx-xxxx-5xxx-[89ab]xxx-xxxxxxxxxxxx": the
-// same source, the same identifier.
-std::string NameBasedUuid(std::string_view source);
+// same source, the same identifier. Empty once `cancel` is set while the digest is made (an EPUB's
+// identifier hashes its whole source).
+std::string NameBasedUuid(std::string_view source, const std::atomic<bool>* cancel = nullptr);
 
 // --embed-fonts: a theme's font files, at most this much in all (EPUB and DOCX).
 constexpr size_t kMaxFontBytes = size_t(32) << 20;

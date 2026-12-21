@@ -713,7 +713,8 @@ Important image/link details:
 
 - `src/core/rayomd_pdf_source.h` and `src/core/rayomd_pdf_source.cpp`
   Bounded reversible-profile metadata, SHA-256 integrity (SHA-NI where the CPU has it,
-  checked against the portable code by the core tests), hostile-input inspection, and
+  checked against the portable code by the core tests; a build's digest of a whole document, as
+  an EPUB's identifier, takes the cancel flag, asked every 256 KiB), hostile-input inspection, and
   byte-exact source recovery. Keep this limited to RayoMD's exact classic-xref profile
   rather than growing a general PDF parser.
 
