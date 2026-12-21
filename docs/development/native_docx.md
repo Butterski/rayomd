@@ -55,7 +55,13 @@ word/media/imageN.png|jpg|gif the pictures; an SVG as imageN.svg with the PNG of
 Only the parts a document uses are written; relationship ids of the fixed parts are names
 (`rIdStyles`, `rIdNumbering`, ...), those of links and pictures `rId1`, `rId2`, ... in order. The
 XML and relationship parts are deflated by `Flate::ZlibCompress` (stored when that is not
-smaller), on the helper threads as the EPUB's entries (`ZipPackage`); pictures are stored.
+smaller), on the helper threads as the EPUB's entries (`ZipPackage`); pictures are stored. From
+128 KiB of body, where the process has a CPU to spare, `document.xml` is deflated on a helper while
+it is written (`EntryStream`): the writer hands its buffer over at paragraph ends, and each DEFLATE
+block is compressed once its bytes and the 266 after them have come, the blocks `ZlibCompress`
+makes of the whole part. The bytes are the same either way. On four CPUs (Ryzen 5 PRO 4650GE,
+2026-12-21) fresh exports of bodies from 470 KB to 2.3 MB took 7 to 26 % less time; bodies of
+about 220 KB that compress 20 to 37 times took up to 10 % more.
 
 ## Metadata
 
@@ -218,12 +224,18 @@ A picture drawn is kept for the process (32 MiB in all, 8 MiB a picture) by the 
 scale and the SVG, with what its drawing took of the build's pixels and decode budget: a later
 build takes it where its budgets would allow the drawing and charges them the same, so its DOCX is
 the one an uncached build writes; a picture whose `data:` image could not be decoded is not kept.
-Its PNG is shared with the package, not copied. Where the process has more than one CPU, a file's
-diagrams are drawn ahead on the helper threads while its body is written, each as the first
-picture of a build, and taken the same way: the build draws one that no helper took yet, and the
-next waiting one while a helper draws its own. A document of 16 diagrams (Ryzen 5 PRO 4650GE,
-2026-12-21): a fresh export 60 ms on one CPU and 27 ms on four (75 ms on either before this
-work), and 1.5 ms built again in the same process, as the GUI's second export of it.
+Its PNG is shared with the package, not copied. With `PdfOptions::imageCacheDirectory` (both
+command lines' user cache directory unless `--no-image-cache`) a picture of 32,768 pixels or more
+is kept there too, as an entry of the image cache (`*.pic.rimg`, `LoadCachedPicture`) named by the
+SHA-256 of that key, with the same facts: a later process takes it as a build takes a kept
+picture. Raise `kPictureMagic`'s generation in `image_cache.cpp` with any change to the pixels or
+the PNG a picture gets. Where the process has more than one CPU, a file's diagrams are drawn ahead
+on the helper threads while its body is written, each as the first picture of a build, and taken
+the same way: the build draws one that no helper took yet, and the next waiting one while a helper
+draws its own. A document of 16 diagrams (Ryzen 5 PRO 4650GE, 2026-12-21): a fresh export 60 ms
+on one CPU and 27 ms on four (75 ms on either before this work), 5.8 ms once its pictures are in
+the cache directory (its first export 2 ms more for writing them), and 1.5 ms built again in the
+same process, as the GUI's second export of it.
 
 ## Style
 

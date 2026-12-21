@@ -383,12 +383,34 @@ the faces' files (path and stamp), the scale and the SVG, with what the drawing 
 pixels and decode budget: a later build takes a picture only where its budgets would allow the
 drawing and charges them the same, so a document never depends on what the process kept, and one
 whose `data:` image could not be decoded is not kept. Keep new caching of pictures on this rule.
+With `PdfOptions::imageCacheDirectory` a picture of 32,768 pixels or more is also kept between
+processes, by the SHA-256 of that key with the same facts (`FindKeptPicture`, `KeepDrawnPicture`;
+entries `*.pic.rimg` of the image cache, `LoadCachedPicture`): raise `kPictureMagic`'s generation in
+`image_cache.cpp` with any change to what a picture's PNG holds, and compare DOCX output between
+builds with `--no-image-cache`. A DOCX of 16 diagrams exported again took 5.8 ms in place of 60.
 Its PNG is shared with the package, not copied (`MediaFile::held`, `PackageEntry::held`: read an
 entry's bytes through `PackageEntry::Bytes()`). Where the process has a CPU to spare
 (`FormRasterizer::CanDrawAhead`), a file's diagrams are drawn ahead on the helper threads while its
 body is written (`DrawDiagramsAhead`, `FormRasterizer::DrawAhead`), each as the first picture of a
 build, and taken as kept ones are; the build draws a picture no helper took yet, and one waiting
 while a helper draws its own: on four CPUs a fresh export of a document of 16 diagrams 38 % faster.
+A file's pictures are read straight into the string their entry keeps (`ReadResolvedImage`: no
+zero-filled vector, no copy; tester.md's 260 KB PNG made 17 % of a warm build).
+From `EntryStream::kStreamFromBytes` (128 KiB) of body, where the process has a CPU to spare, the
+body is deflated while it is written: at a paragraph's end (`EndParagraph`, `OfferBody`) the writer
+hands its buffer to an `EntryStream` (`export_shared.cpp`) a step at a time, keeping the last 16
+bytes it reads back (`AfterTable`, `EndWithParagraph`, `Assemble`'s end test); a helper puts the
+pieces together and compresses each DEFLATE block once its bytes and their 266 bytes of look-ahead
+came (`RayoMd::Flate::DeflateStream`: the blocks `ZlibCompress` makes, `CompressBlocks`), and the
+package takes the body packed. So everything the body holds at a paragraph's end is final: a
+writer that goes back over it (a mark it truncates to, bytes it patches) must do so within a
+paragraph, as `AppendOmml` does; the bytes handed over count toward the output limit in
+`Builder::writtenBytes`, as media do (`Stopped` stays as it was: a test of the stream there cost
+lists.md 0.4 % more instructions on one CPU). The bytes are the same on any number of CPUs
+(`CheckDocxStream`, core check 142); on one nothing streams, and a build runs at most 0.3 % more
+instructions. On four CPUs fresh exports of bodies from 470 KB to 2.3 MB took 7 to 26 % less time;
+bodies of about 220 KB that compress 20 to 37 times took up to 10 % more, the helper's start costing
+what their few blocks save.
 WebP images are their alt text.
 Native exports can opt into the `rayomd-source/1` reversible PDF profile.
 Embedding is disabled by default because it exposes the complete source,
@@ -456,8 +478,9 @@ Important image/link details:
   cache directory unless `--no-image-cache`; `--bench` never does. An entry holds the
   RayoMD version and, in `kMagic` of `src/core/image_cache.cpp`, the encoding's
   generation: raise it with any change to the bytes `BuildDecodedPngImage` writes (`kFastMagic`
-  for `--fast-images`' mode, whose entries are `*.fast.rimg`), and compare image output between
-  builds with `--no-image-cache`, or one build reads the other's streams.
+  for `--fast-images`' mode, whose entries are `*.fast.rimg`; `kPictureMagic` for DOCX's
+  pictures, `*.pic.rimg`), and compare image output between builds with `--no-image-cache`, or
+  one build reads the other's streams.
 - `--fast-images` (`PdfOptions::fastImages`) re-encodes such a PNG in the encoder's fast mode
   (`DeflateImageSegment(..., fast)`: one match candidate a position, incompressible data skipped
   sooner): its image streams a few percent larger, the same pixels. Without it the PDF bytes stay
@@ -695,9 +718,9 @@ Important image/link details:
   rather than growing a general PDF parser.
 
 - `src/core/image_cache.h` and `src/core/image_cache.cpp`
-  The persistent cache of re-encoded PNGs: entry format, checks, atomic writes and
-  least-recently-used trimming. Cold code, kept out of `tiny_pdf.cpp`, whose inline
-  budget it would otherwise take from hot calls.
+  The persistent cache of re-encoded PNGs and of DOCX's pictures (an entry kind each, with its
+  magic and file name): entry format, checks, atomic writes and least-recently-used trimming. Cold
+  code, kept out of `tiny_pdf.cpp`, whose inline budget it would otherwise take from hot calls.
 
 - `src/core/inline_markdown.cpp`
   Renderer-neutral inline span parsing for emphasis, code, images, links, and math
@@ -778,7 +801,8 @@ Important image/link details:
   Whole-file reads and writes through C stdio (`RayoMd::File`), wide paths on Windows. On POSIX,
   `WriteAll` overwrites an existing file in place and cuts it to size (no `O_TRUNC`): truncating
   an ext4 file to zero made its close start writeback, 0.1 ms per export. Keep it so; the cost
-  is that a crash can leave old and new bytes mixed.
+  is that a crash can leave old and new bytes mixed. A read into a `std::string` takes its room
+  without filling it first (`ResizeForOverwrite`): the read writes every byte.
 
 - `src/common/path.h` and `src/common/path.cpp`
   The file-system layer in place of the C++17 filesystem library, which the engine and both
@@ -836,9 +860,16 @@ Important image/link details:
   per thread and are never cleared between streams: one calloc block (`HashTables`, 320 KB, so
   mapped fresh), whose entries are written once as a call's hashes first reach them, so a small
   stream faults in a few pages, not 80 (a fresh EPUB of a note 39 % fewer faults, 15 % less CPU).
-  An image segment's matches are extended 16 bytes a step (`RowMatchLength`, SSE2); the other
-  streams keep the byte loop: the SSE2 form in all of them cost EPUB builds up to 1.6 % more
-  instructions (their matches are short). Built at `-O2`: within 1 % of `-O3` at half the code.
+  The token room is allocated without zeroing for the same reason (a vector zeroed 255 KB: a fresh
+  DOCX of essay.md 18 % fewer faults); a match's token carries its distance symbol, which the
+  matcher counts anyway. The blocks are `CompressBlocks` (inlined: a block a call out of line cost
+  1.2 % more instructions), which `ZlibCompress` runs over the input and `DeflateStream` a block at
+  a time over an input still being written: a block reads nothing past its limit and 266 bytes, so
+  with those come it is the block of the whole input; a new test against the input's size in a
+  block must keep that. An image segment's matches are extended 16 bytes a step
+  (`RowMatchLength`, SSE2); the other streams keep the byte loop: the SSE2 form in all of them cost
+  EPUB builds up to 1.6 % more instructions (their matches are short). Built at `-O2`: within 1 %
+  of `-O3` at half the code.
 
 - `src/core/image_encoder.h` and `src/core/image_encoder.cpp`
   `ImagePlanesEncoder`: the colour and alpha planes of a re-encoded PNG compressed in
@@ -964,19 +995,25 @@ Important image/link details:
 
 - `src/core/xml_text.h`, `src/core/xml_text.cpp`, `src/core/export_shared.h` and
   `src/core/export_shared.cpp`
-  What EPUB and DOCX share: `AppendXmlText` (plain ASCII 16 bytes a step), `AppendUnsigned`, and
+  What EPUB and DOCX share: `AppendXmlText` (plain ASCII 16 bytes a step; a run of valid
+  multi-byte UTF-8 copied in one loop, `KeptUtf8Run`, under the rule `DecodeUtf8` and the C1 and
+  U+FFFE/U+FFFF exclusions give, which `CheckXmlTextUtf8` holds it to: CJK text 46 % fewer
+  instructions), `AppendUnsigned` (through `XmlTail::Unsigned`, not `std::to_chars`), and
   `XmlTail`, through which DOCX writes its paragraphs, runs, cells and bookmarks (a raw pointer
   into the string's end, a test of the room left a write: a DOCX of code 14.7 % fewer
   instructions, one of tables 12.0 %, than with `std::string::append`, a call into libstdc++
   each); the escaping is one template over its sink, and EPUB keeps the string's append (through
   `XmlTail` its builds took up to 0.9 % more instructions). `MakeColors` (the PDF's colours, a
-  theme's, `--black-text`'s greys), external URLs (`UsableAuthority`, `AppendExternalUrl`),
-  `WalkBlocks`, `FragmentTarget`, image types and fallback text, `PackageDate`, `NameBasedUuid`, and
-  `ZipPackage`: the deflated entries packed on the helper threads (`PackJob`, largest first, as
-  many helpers as the input besides the largest entry keeps as busy as that one, from 16 KiB of
-  it) and written in order with `ZipWriter::AddPacked`, the bytes of a sequential build: on four
-  CPUs tester.md's EPUB 38 % faster, README.md's 15 %, a fresh export of README.md 6 %. Built at
-  `-Os`.
+  theme's, `--black-text`'s greys), external URLs (`UsableAuthority`, `AppendExternalUrl`: a
+  byte's rule from a table, kept bytes copied in runs; `CheckExternalUrls` holds them to the
+  byte-at-a-time originals), `WalkBlocks`, `FragmentTarget`, image types and fallback text,
+  `PackageDate`, `NameBasedUuid`, and `ZipPackage`: the deflated entries packed on the helper
+  threads (`PackJob`, largest first, as many helpers as the input besides the largest entry keeps
+  as busy as that one, from 16 KiB of it) and written in order with `ZipWriter::AddPacked`, the
+  bytes of a sequential build: on four CPUs tester.md's EPUB 38 % faster, README.md's 15 %, a fresh
+  export of README.md 6 %. An entry deflated while it was written (`EntryStream`, DOCX's body) is
+  sized without waiting (`PackageEntry::Size`), and the building thread packs the others before
+  it waits for the stream's helper. Built at `-Os`.
 
 - `src/core/docx.h`, `src/core/docx.cpp`, `src/core/docx_body.h`, `src/core/docx_body.cpp`,
   `src/core/omml.h`, `src/core/omml.cpp`, `src/core/image_info.h` and `src/core/image_info.cpp`
@@ -997,8 +1034,9 @@ Important image/link details:
   Liberation Sans ...; mapped read-only as the PDF's), its `SvgHost` (Helvetica's metrics, `data:`
   PNGs decoded within 2^30 pixels a build), `EncodePng` and `DecodePng` (also `EncodePngPixels`,
   `DecodePngPixels` for the tests and the `image` fuzz target), the thread's kept buffers (`Kept`,
-  `Region`: 2 MB pages from 1 MiB on Linux, what passes 8 MiB let go), the process's kept pictures
-  (`DrawSvg`) and the pictures drawn ahead (`FormRasterizer::Ahead`, a `HelperJob`). `EncodePng`
+  `Region`: 2 MB pages from 1 MiB on Linux, what passes 8 MiB let go), the kept pictures of the
+  process and of the image cache directory (`DrawSvg`, `FindKeptPicture`, `KeepDrawnPicture`) and
+  the pictures drawn ahead (`FormRasterizer::Ahead`, a `HelperJob`). `EncodePng`
   gives a clear or repeated row its filter without the heuristic's sums and scores and filters an
   RGBA row over its span of unclear pixels only (`UnclearSpan`), the bytes the full heuristic
   gives. Its limits fail closed: a picture is drawn whole or not at all. Built at `-O2`, its
