@@ -14,6 +14,7 @@
 #include "../common/file_io.h"
 #include "../common/path.h"
 #ifdef RAYOMD_VIEWER
+#include "build_session.h"
 #include "docx_source.h"
 #endif
 
@@ -1180,6 +1181,8 @@ void Describe(Package& package, const std::string& fallbackTitle) {
 #ifdef RAYOMD_VIEWER
 // Where the DOCX built on this thread notes what its text comes from; null for every other build.
 thread_local DocxSource* tDocxSource = nullptr;
+// The session it belongs to, or null.
+thread_local DocxSession* tDocxSession = nullptr;
 
 // The blocks and notes a build noted, the notes' markup counted from the start of their part, which
 // has the separators before it.
@@ -1245,9 +1248,34 @@ BuildResult BuildDocxEntries(const std::string& markdown, const PdfOptions& opti
     std::unique_ptr<SourceText> source;
     if (tDocxSource != nullptr) source.reset(new SourceText(markdown, notes));
     builder.source = source.get();
+    // Embedded notes are no lines of the document.
+    DocxSession* const session = tDocxSource != nullptr && !embedScope ? tDocxSession : nullptr;
+    std::unique_ptr<DocxSession::Kept> next;
+    if (session != nullptr) {
+        next.reset(new DocxSession::Kept);
+        builder.next = next.get();
+        builder.markdown = markdown;
+        if (session->kept && SameOptions(session->kept->options, options)) builder.last = session->kept.get();
+    }
     builder.Write(index);
     const BuildResult result = Assemble(options, colors, layout, package, builder, theme, entries);
     if (tDocxSource != nullptr && result.Ok()) TakeSource(builder, entries, *tDocxSource);
+    if (session != nullptr && result.Ok()) {
+        next->options = options;
+        next->options.cancel = nullptr;
+        next->options.sourceMap = nullptr;
+        next->markdown = markdown;
+        next->blocks = std::move(blocks);
+        next->sources = tDocxSource->body;
+        next->lists = std::move(builder.lists);
+        for (PackageEntry& entry : entries) {
+            if (entry.name != "word/document.xml") continue;
+            entry.held = std::make_shared<const std::string>(std::move(entry.data));
+            entry.data = std::string();
+            next->body = entry.held;
+        }
+        session->kept = std::move(next);
+    }
     return result;
 #else
     builder.Write(index);
@@ -1257,14 +1285,20 @@ BuildResult BuildDocxEntries(const std::string& markdown, const PdfOptions& opti
 
 #ifdef RAYOMD_VIEWER
 BuildResult BuildDocxEntriesWithSource(const std::string& markdown, const PdfOptions& options,
-    std::vector<PackageEntry>& entries, DocxSource& source) {
+    std::vector<PackageEntry>& entries, DocxSource& source, DocxSession* session) {
     source = DocxSource();
     DocxSource* const outer = tDocxSource;
+    DocxSession* const outerSession = tDocxSession;
     tDocxSource = &source;
+    tDocxSession = session;
     const BuildResult result = BuildDocxEntries(markdown, options, entries);
     tDocxSource = outer;
+    tDocxSession = outerSession;
     return result;
 }
+
+DocxSession::DocxSession() = default;
+DocxSession::~DocxSession() = default;
 #endif
 
 BuildResult BuildBookDocxEntries(const Book& book, const PdfOptions& options, std::vector<PackageEntry>& entries) {

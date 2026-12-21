@@ -389,6 +389,11 @@ public:
     virtual uint32_t PageOrigin(size_t page) const = 0;
 };
 
+// Whether two blocks are written and laid out the same way, wherever in the Markdown each stands.
+bool SameBlock(const Block& a, const Block& b);
+// Whether two builds take the same options: all of them but `cancel` and `sourceMap`.
+bool SameOptions(const PdfOptions& a, const PdfOptions& b);
+
 // The session of the build running on this thread (BuildSession::Build), or null. Builds without
 // RAYOMD_BUILD_SESSION (the command lines, CMakeLists.txt) have none: their builders keep no session
 // code at all, as MinGW's linker keeps unused functions.

@@ -36,6 +36,8 @@ public:
     // A top-level block (Block::sourceLine) begins: false for one without lines of its own. From here
     // on texts are looked for in its lines, in order.
     bool EnterBlock(const Block& block);
+    // The Markdown's bytes that are the lines of the blocks from `first` to `last`; false without any.
+    bool LinesOf(const Block& first, const Block& last, size_t& begin, size_t& end) const;
     // Note `number` begins: its definition's lines.
     bool EnterNote(size_t number);
     // The Markdown's bytes [Begin(), End()) are the block's or note's lines; offsets written into the

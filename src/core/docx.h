@@ -9,6 +9,7 @@
 #include "rayomd/tiny_pdf.h"
 #include "export_shared.h"
 
+#include <memory>
 #include <vector>
 
 namespace TinyPdf::Internal {
@@ -40,7 +41,22 @@ struct DocxSource {
 //   <w:src s="B" e="E"/>  the formula, picture or note reference that follows is written as [B, E)
 // Text without them has no place in the Markdown of its own (generated, from an embedded note, or
 // from HTML blocks). Only the engine library has it (docx_source.h).
+//
+// `session` keeps what the build made for the next build of the same document (an editor's preview):
+// a top-level block whose lines, and what the ones before it left behind, are as they were takes its
+// markup from it instead of being written again. The parts are byte for byte those made without one.
+// One thread at a time; for the document's entry `held`, which it shares.
+class DocxSession {
+public:
+    DocxSession();
+    ~DocxSession();
+    DocxSession(const DocxSession&) = delete;
+    DocxSession& operator=(const DocxSession&) = delete;
+
+    struct Kept;                  // docx_body.h
+    std::unique_ptr<Kept> kept;   // null before the first build
+};
 BuildResult BuildDocxEntriesWithSource(const std::string& markdown, const PdfOptions& options,
-    std::vector<PackageEntry>& entries, DocxSource& source);
+    std::vector<PackageEntry>& entries, DocxSource& source, DocxSession* session = nullptr);
 
 } // namespace TinyPdf::Internal

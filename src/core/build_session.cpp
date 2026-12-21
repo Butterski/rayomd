@@ -23,12 +23,8 @@
 
 namespace TinyPdf::Internal {
 
-namespace {
-
-thread_local LayoutSession* g_session = nullptr;
-
 // Whether two images of blocks are the same image, sized and linked the same way.
-bool SameImage(const ImageSource& a, const ImageSource& b) {
+static bool SameImage(const ImageSource& a, const ImageSource& b) {
     if (a.src != b.src || a.link != b.link || a.alt != b.alt || a.widthPercent != b.widthPercent ||
         std::memcmp(&a.widthHint, &b.widthHint, sizeof a.widthHint) != 0 ||
         std::memcmp(&a.heightHint, &b.heightHint, sizeof a.heightHint) != 0 || a.row.size() != b.row.size()) {
@@ -61,6 +57,10 @@ bool SameBlock(const Block& a, const Block& b) {
     }
     return true;
 }
+
+namespace {
+
+thread_local LayoutSession* g_session = nullptr;
 
 // Whether laying out the block reads an image (a file or URL that may have changed since) or draws a
 // diagram: such blocks are always laid out again, so the image registry sees what a build without
@@ -1746,13 +1746,7 @@ void UndoParse(SessionBlocks& session) {
     displaced.clear();
 }
 
-} // namespace TinyPdf::Internal
-
-namespace TinyPdf {
-
-namespace {
-
-bool SameTheme(const PdfTheme& a, const PdfTheme& b) {
+static bool SameTheme(const PdfTheme& a, const PdfTheme& b) {
     return a.fontPath == b.fontPath && a.fontBoldPath == b.fontBoldPath && a.fontItalicPath == b.fontItalicPath &&
         a.fontBoldItalicPath == b.fontBoldItalicPath && a.headingColor == b.headingColor && a.linkColor == b.linkColor &&
         a.accentColor == b.accentColor && std::memcmp(&a.palette, &b.palette, sizeof(PdfTheme::Palette)) == 0 &&
@@ -1783,6 +1777,12 @@ bool SameOptions(const PdfOptions& a, const PdfOptions& b) {
         a.backlinks == b.backlinks && a.blackText == b.blackText && a.hideTags == b.hideTags &&
         a.embedFonts == b.embedFonts;
 }
+
+} // namespace TinyPdf::Internal
+
+namespace TinyPdf {
+
+namespace {
 
 // The session of the builds on this thread while one runs.
 class SessionScope {
@@ -1817,7 +1817,7 @@ BuildSession::~BuildSession() = default;
 BuildResult BuildSession::Build(const std::string& markdown, const PdfOptions& options, std::string& pdfBytes) {
     State& session = *state;
     // The tape holds a layout made with the options the session has: other options, no tape.
-    if (!session.built || !SameOptions(session.options, options)) {
+    if (!session.built || !Internal::SameOptions(session.options, options)) {
         session.layout.Forget();
         session.blocks.record.reset();
         session.options = options;

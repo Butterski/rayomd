@@ -142,6 +142,17 @@ bool SourceText::EnterBlock(const Block& block) {
     return true;
 }
 
+bool SourceText::LinesOf(const Block& first, const Block& last, size_t& begin, size_t& end) const {
+    if (first.sourceLine == kNoSourceLine || last.sourceLine == kNoSourceLine || last.sourceLine < first.sourceLine ||
+        last.sourceLine + size_t(1) >= lines_.size()) {
+        return false;
+    }
+    const size_t stop = std::min(lines_.size() - 1, last.sourceLine + std::max<size_t>(1, last.sourceLines));
+    begin = Original(lines_[first.sourceLine], false);
+    end = stop + 1 == lines_.size() ? original_.size() : Original(lines_[stop], false);
+    return begin <= end;
+}
+
 bool SourceText::EnterNote(size_t number) {
     block_.Clear();
     runs_.Clear();
@@ -218,16 +229,17 @@ void SourceText::Starts(std::string_view line, std::vector<uint32_t>& starts) co
         add(at);
         if (at >= line.size()) return;
         const auto ends = [&](size_t after) { return after >= line.size() || IsBlank(line[after]); };
+        const auto blank = [&](size_t after) { return after < line.size() && IsBlank(line[after]); };   // as a list marker needs
         const char c = line[at];
         size_t after = 0;
         if (c == '>') {
             after = at + 1;
         } else if (c == '-' || c == '*' || c == '+') {
-            if (ends(at + 1)) after = at + 1;
+            if (blank(at + 1)) after = at + 1;
         } else if (IsDigit(c)) {
             size_t digits = at;
             while (digits < line.size() && IsDigit(line[digits])) digits++;
-            if (digits < line.size() && (line[digits] == '.' || line[digits] == ')') && ends(digits + 1)) after = digits + 1;
+            if (digits < line.size() && (line[digits] == '.' || line[digits] == ')') && blank(digits + 1)) after = digits + 1;
         } else if (c == '[' && at + 2 < line.size()) {
             const char next = line[at + 1];
             const size_t close = line.find(']', at);

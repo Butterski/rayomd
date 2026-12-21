@@ -75,6 +75,32 @@ struct ListInstance {
     int start = 1;
 };
 
+#ifdef RAYOMD_VIEWER
+// A top-level block, or the list it begins, as a build wrote it: its markup, what that names by numbers
+// counted over the document, and what it depends on besides the block.
+struct WrittenBlock {
+    uint32_t block = 0;            // the blocks [block, block + blocks) of the parse
+    uint32_t blocks = 0;
+    uint32_t source = 0;           // of DocxSource::body, those with its lines
+    uint32_t sources = 0;
+    uint32_t link = 0;             // DocxSession::Kept::links, those it opened
+    uint32_t links = 0;
+    uint32_t list = 0;             // the numbering instances it made
+    uint32_t lists = 0;
+    uint32_t bookmark = 0;         // the w:id of its first bookmark
+    uint32_t bookmarks = 0;
+    uint32_t heading = 0;          // the document's headings before it, which number its bookmarks' names
+    size_t begin = 0;              // its markup in the document part
+    size_t end = 0;
+    size_t omml = 0;               // bytes of it that are formulas
+    bool pageBreak = false;        // began on a new page
+    bool breakLeft = false;        // and left that to the next one
+    bool afterTable = false;       // stood below a table
+    bool math = false;
+    bool own = false;              // depends on more: a note, a picture, a table of contents
+};
+#endif
+
 // One Markdown file of a build: the document, or a file of a book.
 struct SourceFile {
     const std::vector<Block>* blocks = nullptr;
@@ -144,6 +170,9 @@ public:
     // Where the text comes from in the Markdown, for BuildDocxEntriesWithSource's build; null else.
     SourceText* source = nullptr;
     DocxSource sourceBlocks;                // the notes' counted from the start of `notes`
+    const DocxSession::Kept* last = nullptr;   // the session's last build, or none to take blocks from
+    DocxSession::Kept* next = nullptr;         // what this build leaves it, or null without a session
+    std::string_view markdown;                 // the document's
 #endif
 
 private:
@@ -152,3 +181,25 @@ private:
 };
 
 } // namespace TinyPdf::Internal::Docx
+
+#ifdef RAYOMD_VIEWER
+namespace TinyPdf::Internal {
+
+struct DocxSession::Kept {
+    struct Link {
+        std::string target;       // as the document has it
+        std::string bookmark;     // one within the document: the bookmark it led to, empty for none
+        uint32_t id = 0;          // one out of it: its relationship
+    };
+    PdfOptions options;
+    std::string markdown;
+    std::vector<Block> blocks;
+    std::shared_ptr<const std::string> body;   // word/document.xml
+    std::vector<DocxBlock> sources;
+    std::vector<Docx::ListInstance> lists;
+    std::vector<Link> links;
+    std::vector<Docx::WrittenBlock> written;
+};
+
+} // namespace TinyPdf::Internal
+#endif

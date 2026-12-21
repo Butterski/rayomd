@@ -225,6 +225,7 @@ bool CheckSource() {
         { "1. x\n   ```\n   y\n   ```\n", "{x} x\n{y} y\n", "", false },
         { "```\na\n\n>\n> b\n```\n", "{a} a\n{} \n{>} >\n{> b} > b\n", "", false },
         { "> ```\n> >\n>\n> c\n> ```\n", "{>} >\n{} \n{c} c\n", "", false },
+        { "- >*\n- > -\n", "\n{*} *\n\n{-} -\n", "", false },
         { "    code\n", "{code} code\n", "", false },
         { "$$\nx\n$$\n\na $y$\n", "{$$\nx\n$$} <<$$\nx\n$$>>\n{a $y$} a <<$y$>>\n", "", false },
         { "---\n\n[a][r] and [r] ![p][r]\n\n[r]: https://e.com\n",
@@ -271,6 +272,112 @@ bool CheckSource() {
         }
     }
     return true;
+}
+
+// ---- a session's builds -----------------------------------------------------------------------------
+// Each build of a document that is edited is, part by part, the one without a session.
+bool SameBuild(const std::string& markdown, const TinyPdf::PdfOptions& options, TinyPdf::Internal::DocxSession& session,
+    const std::string& edit) {
+    std::vector<PackageEntry> plain, entries;
+    DocxSource plainSource, source;
+    if (!TinyPdf::Internal::BuildDocxEntriesWithSource(markdown, options, plain, plainSource).Ok() ||
+        !TinyPdf::Internal::BuildDocxEntriesWithSource(markdown, options, entries, source, &session).Ok()) {
+        return Fail("a session's build");
+    }
+    bool same = plain.size() == entries.size();
+    if (!same) {
+        for (const PackageEntry& entry : plain) std::cerr << entry.name << ' ';
+        std::cerr << "for ";
+        for (const PackageEntry& entry : entries) std::cerr << entry.name << ' ';
+        std::cerr << std::endl;
+    }
+    for (size_t k = 0; same && k < plain.size(); k++) {
+        if (entries[k].name == plain[k].name && entries[k].Bytes() == plain[k].Bytes()) continue;
+        same = false;
+        const std::string& a = entries[k].Bytes();
+        const std::string& b = plain[k].Bytes();
+        size_t at = 0;
+        while (at < a.size() && at < b.size() && a[at] == b[at]) at++;
+        std::cerr << plain[k].name << " at " << at << ": " << a.substr(at < 60 ? 0 : at - 60, 200) << "\nfor " <<
+            b.substr(at < 60 ? 0 : at - 60, 200) << std::endl;
+    }
+    const auto blocks = [](const std::vector<DocxBlock>& x, const std::vector<DocxBlock>& y) {
+        for (size_t k = 0; k < std::max(x.size(), y.size()); k++) {
+            const DocxBlock p = k < x.size() ? x[k] : DocxBlock(), q = k < y.size() ? y[k] : DocxBlock();
+            if (p.source == q.source && p.sourceEnd == q.sourceEnd && p.begin == q.begin && p.end == q.end) continue;
+            std::cerr << "block " << k << ": " << p.source << '-' << p.sourceEnd << " at " << p.begin << '-' << p.end << " for " <<
+                q.source << '-' << q.sourceEnd << " at " << q.begin << '-' << q.end << std::endl;
+            return false;
+        }
+        return true;
+    };
+    same = same && blocks(source.body, plainSource.body) && blocks(source.notes, plainSource.notes);
+    return same || Fail("a session's build differs after " + edit + "\n" + markdown);
+}
+
+bool CheckSession() {
+    std::string tester;
+    if (!RayoMd::File::ReadAll(RayoMd::File::PathFromUtf8(std::string(RAYOMD_TEST_SOURCE_DIR) + "/tester.md"), 1 << 20, tester)) {
+        return Fail("tester.md");
+    }
+    static const char* const kPieces[] = { "Text *a* b.\n\n", "Two\nlines [l](https://e.com/1) [m](https://e.com/2).\n\n",
+        "[l](https://e.com/2) again, [n](#head) and [o](#gone)\n\n", "# Head\n\n", "## Head\n\n", "- a\n- b\n  - c\n\n", "- d\n",
+        "1. x\n2. y\n\n", "4. z\n\n", "- [ ] t\n- [x] u\n\n", "> q\n\n", "> - in\n>\n> more\n\n", "> [!NOTE]\n> n\n\n",
+        "| a | b |\n|---|---|\n| $x$ | [p](https://e.com/3) |\n\n", "```c\nint x;\n```\n\n", "    code\n\n", "$$\ny\n$$\n\n", "$z^2$\n\n", "---\n\n",
+        "a[^1] b[^2]\n\n", "[^1]: one\n\n", "[^2]: two [q](https://e.com/4)\n\n", "<a id=\"here\"></a>\n\n", "[r][s]\n\n",
+        "[s]: https://e.com/5\n\n", "\\pagebreak\n\n", "<div align=\"center\">\n\nmiddle\n\n</div>\n\n", "![gone](gone.png)\n\n",
+        "```mermaid\ngraph TD; A-->B\n```\n\n", "[TOC]\n\n", "x" };
+    uint32_t seed = 7;
+    const auto next = [&seed](size_t below) {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<size_t>(seed >> 8) % below;
+    };
+    for (int round = 0; round < 60; round++) {
+        TinyPdf::Internal::DocxSession session;
+        TinyPdf::PdfOptions options;
+        options.sourcePath = std::string(RAYOMD_TEST_SOURCE_DIR) + "/tester.md";
+        if (round % 5 == 1) options.dialect = TinyPdf::MarkdownDialect::Obsidian;
+        if (round % 7 == 2) options.numberHeadings = 3;
+        if (round % 7 == 3) options.toc = true;
+        if (round % 7 == 4) options.footnotes = TinyPdf::FootnotePlacement::Page;
+        if (round % 7 == 5) options.pageBreakBeforeLevel = 1;
+        std::string text = round % 4 == 0 ? tester : std::string();
+        for (size_t k = round % 4 == 0 ? 0 : 12; k > 0; k--) text += kPieces[next(sizeof(kPieces) / sizeof(kPieces[0]))];
+        for (int edit = 0; edit < 12; edit++) {
+            if (edit == 6 && round % 3 == 0) options.style = TinyPdf::PdfStyle::Tech;
+            const size_t at = next(text.size() + 1);
+            std::string what;
+            switch (next(4)) {
+            case 0: what = kPieces[next(sizeof(kPieces) / sizeof(kPieces[0]))]; text.insert(at, what); break;
+            case 1: what = "x"; text.insert(at, what); break;
+            case 2: {
+                // A piece between two blocks.
+                const size_t line = text.find("\n\n", at);
+                what = kPieces[next(sizeof(kPieces) / sizeof(kPieces[0]))];
+                text.insert(line == std::string::npos ? text.size() : line + 2, what);
+                break;
+            }
+            default: {
+                const size_t size = std::min(text.size() - at, 1 + next(60));
+                what = "less " + text.substr(at, size);
+                text.erase(at, size);
+                break;
+            }
+            }
+            if (!SameBuild(text, options, session, what)) return false;
+        }
+    }
+    // What stays is taken, not written again.
+    TinyPdf::Internal::DocxSession session;
+    std::string text;
+    for (int k = 0; k < 200; k++) text += "Paragraph " + std::to_string(k) + " with [a link](https://e.com/" + std::to_string(k % 9) + ").\n\n";
+    if (!SameBuild(text, {}, session, "the first build")) return false;
+    text.insert(text.find("100"), "x");
+    std::vector<PackageEntry> entries;
+    DocxSource source;
+    TinyPdf::Internal::BuildDocxEntriesWithSource(text, {}, entries, source, &session);
+    if (!session.kept) return Fail("a session keeps its build");
+    return SameBuild(text, {}, session, "no edit");
 }
 
 // ---- pictures into pixels -------------------------------------------------------------------------
@@ -400,7 +507,7 @@ bool CheckMathPainter() {
 }
 
 bool CheckViewer() {
-    return CheckTrace() && CheckSource() && CheckEpubBlocks() && CheckMathPainter() && CheckPixels();
+    return CheckTrace() && CheckSource() && CheckSession() && CheckEpubBlocks() && CheckMathPainter() && CheckPixels();
 }
 
 } // namespace viewer_tests

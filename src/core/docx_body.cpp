@@ -31,6 +31,7 @@
 // What only a build for a viewer that edits does (docx.h's BuildDocxEntriesWithSource): it writes
 // where the text comes from in the Markdown. The command lines have none of it.
 #ifdef RAYOMD_VIEWER
+#include "build_session.h"
 #include "docx_source.h"
 #define RAYOMD_SOURCE(statement) statement
 #else
@@ -302,6 +303,168 @@ public:
         if (openSource != nullptr) openSource->back().end = out->size();
         openSource = nullptr;
     }
+
+    // ---- what the last build of a session wrote (DocxSession) --------------------------------------
+    WrittenBlock step;              // the one being written, or taken
+    uint32_t headingsBefore = 0;    // of the document, before it
+    size_t lastTaken = 0;           // DocxSession::Kept::written: behind the last one taken from
+
+    void NoteLink(std::string_view target, uint32_t bookmark, uint32_t id) {
+        if (b.next == nullptr || ctx.note) return;
+        b.next->links.push_back({ std::string(target), bookmark != kNone ? targets[bookmark] : std::string(), id });
+    }
+    static uint32_t HeadingsIn(const Block& of) {
+        uint32_t count = of.type == BlockType::Heading ? 1 : 0;
+        for (const Block& child : of.children) count += HeadingsIn(child);
+        return count;
+    }
+    void BeginBlock(size_t at) {
+        step = WrittenBlock();
+        step.block = static_cast<uint32_t>(at);
+        step.source = static_cast<uint32_t>(b.sourceBlocks.body.size());
+        step.link = static_cast<uint32_t>(b.next->links.size());
+        step.list = static_cast<uint32_t>(b.lists.size());
+        step.bookmark = bookmarks;
+        step.heading = headingsBefore;
+        step.begin = out->size();
+        step.omml = b.ommlBytes;
+        step.pageBreak = pendingBreak;
+        step.afterTable = AfterTable();
+        step.math = b.math;
+        step.own = !pending.empty();
+        b.math = false;
+    }
+    void EndBlock(const std::vector<Block>& blocks, size_t next) {
+        step.blocks = static_cast<uint32_t>(next) - step.block;
+        step.sources = static_cast<uint32_t>(b.sourceBlocks.body.size()) - step.source;
+        step.links = static_cast<uint32_t>(b.next->links.size()) - step.link;
+        step.lists = static_cast<uint32_t>(b.lists.size()) - step.list;
+        step.bookmarks = bookmarks - step.bookmark;
+        step.end = out->size();
+        step.omml = b.ommlBytes - step.omml;
+        step.breakLeft = pendingBreak;
+        step.own = step.own || !pending.empty();
+        if (step.sources != 0 && !step.own) {
+            // What "[^label]" is depends on the notes defined anywhere.
+            const size_t from = b.sourceBlocks.body[step.source].source;
+            step.own = b.markdown.substr(from, b.sourceBlocks.body.back().sourceEnd - from).find("[^") != std::string_view::npos;
+        }
+        const bool before = step.math;
+        step.math = b.math;
+        b.math = b.math || before;
+        for (size_t at = step.block; at < next; at++) headingsBefore += HeadingsIn(blocks[at]);
+        b.next->written.push_back(step);
+    }
+
+    // Whether the blocks from `at` on are those of `was`, the ones after them no part of it, and the
+    // document before them has left what it had left then: they are written as they were.
+    bool Same(const std::vector<Block>& blocks, size_t at, const WrittenBlock& was) {
+        const DocxSession::Kept& last = *b.last;
+        const size_t next = at + was.blocks;
+        if (was.own || was.sources == 0 || next > blocks.size() || was.pageBreak != pendingBreak || was.afterTable != AfterTable() ||
+            (was.lists != 0 && was.list != b.lists.size()) || (was.bookmarks != 0 && was.bookmark != bookmarks) ||
+            (was.bookmarks != 0 && (was.heading != headingsBefore || !b.numbers.empty())) ||
+            b.ommlBytes + was.omml >= kMaxOmmlBytes) {
+            return false;
+        }
+        const Block& first = blocks[at];
+        if ((first.type == BlockType::Bullet || first.type == BlockType::Numbered) && next < blocks.size() &&
+            blocks[next].type == first.type && (blocks[next].task != 0) == (first.task != 0)) {
+            return false;   // the list goes on
+        }
+        size_t begin = 0, end = 0;
+        if (!b.source->LinesOf(first, blocks[next - 1], begin, end)) return false;
+        const DocxBlock& from = last.sources[was.source];
+        const size_t size = last.sources[was.source + was.sources - 1].sourceEnd - from.source;
+        if (end - begin != size || std::memcmp(b.markdown.data() + begin, last.markdown.data() + from.source, size) != 0) return false;
+        for (size_t k = 0; k < was.blocks; k++) {
+            const Block& now = blocks[at + k];
+            const Block& then = last.blocks[was.block + k];
+            if (now.sourceLines != then.sourceLines ||
+                now.sourceLine - first.sourceLine != then.sourceLine - last.blocks[was.block].sourceLine || !SameBlock(now, then)) {
+                return false;
+            }
+        }
+        // Its links lead where they led; those new to the document take the next relationships in turn.
+        uint32_t made = b.bodyRelationships.count;
+        for (uint32_t k = was.link; k < was.link + was.links; k++) {
+            const DocxSession::Kept::Link& link = last.links[k];
+            if (link.id == 0) {
+                const uint32_t target = FragmentTargetOf(file, std::string_view(link.target).substr(1));
+                if (link.bookmark != (target != kNone ? std::string_view(targets[target]) : std::string_view())) return false;
+                continue;
+            }
+            const auto known = b.bodyRelationships.links.find(link.target);
+            if (known != b.bodyRelationships.links.end()) {
+                if (known->second != link.id) return false;
+            } else if (link.id <= made) {
+                bool repeated = false;   // one of its own, the second time
+                for (uint32_t earlier = was.link; earlier < k && !repeated; earlier++) {
+                    repeated = last.links[earlier].id == link.id && last.links[earlier].target == link.target;
+                }
+                if (!repeated) return false;
+            } else if (link.id != ++made) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Takes the blocks from `at` on from the last build, when it wrote them from the same: the index
+    // after them, or 0.
+    size_t Take(const std::vector<Block>& blocks, size_t at) {
+        if (b.last == nullptr || !pending.empty() || blocks[at].sourceLine == kNoSourceLine) return 0;
+        const DocxSession::Kept& last = *b.last;
+        const std::vector<WrittenBlock>& wrote = last.written;
+        const WrittenBlock* was = nullptr;
+        size_t index = 0;
+        const auto matches = [&](size_t candidate) {
+            if (candidate >= wrote.size() || !Same(blocks, at, wrote[candidate])) return false;
+            index = candidate;
+            was = &wrote[candidate];
+            return true;
+        };
+        // Behind the last one taken; as far from the document's end; or a few further on.
+        if (!matches(lastTaken)) {
+            const size_t left = blocks.size() - at;
+            if (left <= last.blocks.size()) {
+                const auto aligned = std::lower_bound(wrote.begin(), wrote.end(), last.blocks.size() - left,
+                    [](const WrittenBlock& w, size_t block) { return w.block < block; });
+                if (aligned != wrote.end() && aligned->block == last.blocks.size() - left) matches(static_cast<size_t>(aligned - wrote.begin()));
+            }
+            for (size_t ahead = 1; was == nullptr && ahead <= 8; ahead++) matches(lastTaken + ahead);
+            if (was == nullptr) return 0;
+        }
+        lastTaken = index + 1;
+        LeaveSource();
+        BeginBlock(at);
+        size_t begin = 0, end = 0;
+        b.source->LinesOf(blocks[at], blocks[at + was->blocks - 1], begin, end);
+        const size_t moved = begin - last.sources[was->source].source, shifted = out->size() - was->begin;
+        out->append(*last.body, was->begin, was->end - was->begin);
+        for (uint32_t k = was->source; k < was->source + was->sources; k++) {
+            DocxBlock of = last.sources[k];
+            of.source += moved;
+            of.sourceEnd += moved;
+            of.begin += shifted;
+            of.end += shifted;
+            b.sourceBlocks.body.push_back(of);
+        }
+        for (uint32_t k = was->link; k < was->link + was->links; k++) {
+            if (last.links[k].id != 0) LinkRelationship(last.links[k].target);
+            b.next->links.push_back(last.links[k]);
+        }
+        b.lists.insert(b.lists.end(), last.lists.begin() + was->list, last.lists.begin() + was->list + was->lists);
+        bookmarks += was->bookmarks;
+        b.ommlBytes += was->omml;
+        b.math = was->math;
+        pendingBreak = was->breakLeft;
+        anyContent = true;
+        const size_t next = at + was->blocks;
+        EndBlock(blocks, next);
+        return next;
+    }
+
     // Top-level block `block`, or without one note `number`, begins at the end of `out`.
     void EnterSource(const Block* block, size_t number = 0) {
         if (b.source == nullptr) return;
@@ -505,8 +668,19 @@ public:
                 continue;
             }
             content = true;
+#ifdef RAYOMD_VIEWER
+            if (b.next != nullptr) {
+                if (const size_t next = Take(blocks, at)) {
+                    at = next;
+                    continue;
+                }
+                LeaveSource();
+                BeginBlock(at);
+            }
+#endif
             RAYOMD_SOURCE(EnterSource(&blocks[at]);)
             at = WriteBlockAt(blocks, at);
+            RAYOMD_SOURCE(if (b.next != nullptr) { LeaveSource(); EndBlock(blocks, at); })
         }
         RAYOMD_SOURCE(LeaveSource();)
         if (!pending.empty()) {
@@ -596,6 +770,7 @@ public:
     uint32_t BookmarkStart(uint32_t target) {
         placed[target] = true;
         const uint32_t id = bookmarks++;
+        RAYOMD_SOURCE(if (noteOfReference[target] != kNone) step.own = true;)
         XmlTail w(*out);
         w.Lit("<w:bookmarkStart w:id=\"");
         w.Unsigned(id);
@@ -754,6 +929,7 @@ public:
         const uint32_t id = target != kNone ? BookmarkStart(target) : 0;
         const auto number = b.numbers.find(block.text.data());
         if (number != b.numbers.end()) {
+            RAYOMD_SOURCE(step.own = true;)
             WriteTextRun(number->second, RunProps());
             WriteTextRun(" ", RunProps());
         }
@@ -940,6 +1116,7 @@ public:
     // PDF draws it, its source the alternative text, as the EPUB's; past kMaxDiagramBytes of SVG,
     // or when it cannot be drawn, its code.
     bool WriteDiagram(std::string_view source) {
+        RAYOMD_SOURCE(step.own = true;)
         if (Stopped()) return false;
         auto found = diagrams.find(std::string(source));
         if (found == diagrams.end()) {
@@ -1204,6 +1381,7 @@ public:
     void WriteContents() {
         if (contentsWritten || b.contentsPage || b.contents == nullptr || b.contents->empty()) return;
         contentsWritten = true;
+        RAYOMD_SOURCE(step.own = true;)
         WriteContentsField();
     }
 
@@ -1358,6 +1536,7 @@ public:
     // An image block: its pictures side by side, one of a row that cannot be shown as its alt text
     // among them; with none to show, the PDF's fallback paragraph. Each counts in failedImages.
     void WriteImage(const Block& block) {
+        RAYOMD_SOURCE(step.own = true;)
         const ImageSource& image = *block.image;
         struct Shown {
             const ImageSource* source;
@@ -1603,6 +1782,7 @@ public:
         const std::string_view text = runs.Text(run);
         switch (run.math) {
         case InlineMath::Note: {
+            RAYOMD_SOURCE(step.own = true;)
             if (const Footnotes* fileNotes = b.files[file].notes) {
                 const auto found = fileNotes->numbers.find(NormalizeReferenceLabel(text));
                 if (found != fileNotes->numbers.end() && found->second > 0) {
@@ -1862,6 +2042,7 @@ public:
                 if (target == kNone) target = b.files[index].top;
             }
         }
+        RAYOMD_SOURCE(if (url[0] == '#') NoteLink(url, target, 0);)
         if (target != kNone) {
             XmlTail w(*out);
             w.Lit("<w:hyperlink w:anchor=\"");
@@ -1871,6 +2052,7 @@ public:
         }
         if (url[0] == '#' || url.size() > kMaxLinkBytes || !HasScheme(url) || !UsableAuthority(url)) return false;
         const uint32_t id = LinkRelationship(url);
+        RAYOMD_SOURCE(NoteLink(url, kNone, id);)
         XmlTail w(*out);
         w.Lit("<w:hyperlink r:id=\"rId");
         w.Unsigned(id);
