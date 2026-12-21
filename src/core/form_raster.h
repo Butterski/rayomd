@@ -47,12 +47,10 @@ public:
     // data: image could not be decoded. False as ConvertSvg or Draw are.
     bool DrawSvg(std::string_view svg, double scale, std::shared_ptr<const std::string>& png, double& width,
                  double& height);
-#ifdef RAYOMD_VIEWER
     // Draws `form`, made with Host(), as Draw does, stretched over `width` by `height` pixels and into
     // `image`: for a viewer (rayomd-gui), which draws a picture again at the size it is shown at.
     // Only the engine library has it.
     bool DrawPixels(const SvgForm& form, int width, int height, RayoMd::Raster::Image& image);
-#endif
     // Whether the process has a CPU to spare for DrawAhead.
     static bool CanDrawAhead();
     // Draws `svgs` as DrawSvg would on the process's helper threads (each with its own fonts, buffers
