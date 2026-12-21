@@ -1,6 +1,6 @@
 # Maintainer: Milosz Kucharski <miloszkucharski at gmail dot com>
 pkgname=rayomd
-pkgver=5.4.0
+pkgver=6.0.0
 pkgrel=1
 pkgdesc='Tiny native Markdown to PDF, EPUB and DOCX converter (no browser, LaTeX or Pandoc)'
 arch=('x86_64')
@@ -13,7 +13,7 @@ options=('!debug')
 optdepends=('ttf-dejavu: TrueType font for non-Latin-1 text (Polish, Cyrillic, ...)'
             'noto-fonts: alternative TrueType font and script fallbacks')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('7a05a388ac4fdedfa7a6815d1f5c6e7ead0dfcd40b09c8b87dee7e6b8788b715')
+sha256sums=('5032543d2eac74c3d780c247c2ac72fece4517106adb8291b4983b55a9b51ada')
 
 build() {
   cmake -S "$pkgname-$pkgver" -B build \
