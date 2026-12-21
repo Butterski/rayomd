@@ -9,7 +9,7 @@
 **Markdown to PDF, EPUB and DOCX from a single small executable: a PDF in under a millisecond.**<br>
 No browser. No LaTeX. No Pandoc. No runtime.
 
-<a href="https://github.com/Butterski/rayomd/releases/latest"><img alt="Version: 5.3.0 MathTex" src="https://img.shields.io/badge/version-5.3.0%20MathTex-informational?style=for-the-badge"></a>
+<a href="https://github.com/Butterski/rayomd/releases/latest"><img alt="Version: 5.4.0 MathTex" src="https://img.shields.io/badge/version-5.4.0%20MathTex-informational?style=for-the-badge"></a>
 <a href="https://github.com/Butterski/rayomd/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/Butterski/rayomd/total?style=for-the-badge&color=2ea44f"></a>
 <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg?style=for-the-badge"></a>
 
@@ -32,12 +32,12 @@ No browser. No LaTeX. No Pandoc. No runtime.
 </div>
 
 > [!TIP]
-> **New in 5.3:** `--serve --json`, one warm process for editor plugins and agent tools: each
-> request a JSON line with its own input (a file or the Markdown text), output and flags,
-> answered with its report line; [rayomd-mcp](https://github.com/Butterski/rayomd-mcp) is an MCP
-> server on it. Also an [Agent Skill](skills/rayomd/SKILL.md) for agents with a shell, the
-> container image `ghcr.io/butterski/rayomd`, smaller packages, and an editor's preview of a
-> large document rebuilt about twice as fast after an edit (`TinyPdf::BuildSession`).
+> **New in 5.4:** EPUB 3 and DOCX output from the same parse (`--format=epub|docx`, or an output
+> named `.epub` or `.docx`): EPUBs that EPUBCheck accepts, with formulas and diagrams as SVG, and
+> Word documents in named styles, with Word's lists, endnotes, table of contents and equations, and
+> diagrams as SVG with a PNG for older readers; books, batches and `--serve` take the format. Also
+> twelve more Mermaid diagram types (state, class and ER diagrams, gantt and XY charts, timelines,
+> mind maps, git graphs, and more), the Rayo palette (`--rayo-*` theme keys) and `--help` by topic.
 
 RayoMD parses Markdown and writes PDF, EPUB 3 and DOCX files directly, in its own C++17 code: a
 small command-line tool for Linux and Windows, and an exporter you can embed through the
@@ -103,9 +103,9 @@ veraPDF; EPUBs that **EPUBCheck** accepts, DOCXs the **Open XML SDK**'s validato
 <summary><b>Linux</b>: download and run</summary>
 
 ```sh
-curl -LO https://github.com/Butterski/rayomd/releases/download/v5.3.0/rayomd-5.3.0-linux-x64-static.tar.gz
-tar -xzf rayomd-5.3.0-linux-x64-static.tar.gz
-./rayomd-5.3.0-linux-x64-static/rayomd --export input.md output.pdf
+curl -LO https://github.com/Butterski/rayomd/releases/download/v5.4.0/rayomd-5.4.0-linux-x64-static.tar.gz
+tar -xzf rayomd-5.4.0-linux-x64-static.tar.gz
+./rayomd-5.4.0-linux-x64-static/rayomd --export input.md output.pdf
 ```
 
 </details>
@@ -113,7 +113,7 @@ tar -xzf rayomd-5.3.0-linux-x64-static.tar.gz
 <details>
 <summary><b>Windows</b>: the command-line tool, <code>rayomd.exe</code></summary>
 
-Download `rayomd-5.3.0-windows-x64.zip` from
+Download `rayomd-5.4.0-windows-x64.zip` from
 [Releases](https://github.com/Butterski/rayomd/releases/latest) and unpack it. `rayomd.exe`
 is the same CLI as on Linux:
 
@@ -151,8 +151,8 @@ cmake --build build --config Release
 | `rayomd-<version>-linux-x64-curl.tar.gz` | 711 KB | Linux with HTTP/HTTPS images through libcurl |
 
 > [!NOTE]
-> EPUB and DOCX output are new on `master`, after 5.3.0: until the next release, build from
-> source for them. 5.3.0 writes PDF only: given `out.epub`, it writes `out.epub.pdf`.
+> EPUB and DOCX output are new in 5.4.0: 5.3.0 and older write PDF only, and given `out.epub`
+> they write `out.epub.pdf`.
 
 Every feature below works the same from both command lines and the
 [C++ API](https://github.com/Butterski/rayomd/wiki/C++-API).
