@@ -276,6 +276,91 @@ bool CheckXmlWellFormed() {
     return true;
 }
 
+// The escaping a byte at a time, as AppendXmlText did before its runs of UTF-8: what the runs must
+// give for any bytes.
+std::string ReferenceXmlText(std::string_view text, bool attribute) {
+    std::string out;
+    for (size_t at = 0; at < text.size();) {
+        const unsigned char c = static_cast<unsigned char>(text[at]);
+        if ((c >= 0x20 && c < 0x7F) || c == '\t' || c == '\n' || c == '\r') {
+            if (c == '&') out += "&amp;";
+            else if (c == '<') out += "&lt;";
+            else if (c == '>') out += "&gt;";
+            else if (c == '"' && attribute) out += "&quot;";
+            else out += static_cast<char>(c);
+            at++;
+            continue;
+        }
+        if (c < 0x80) {
+            at++;
+            continue;
+        }
+        uint32_t codePoint = 0;
+        size_t length = 0;
+        if (!RayoMd::Text::DecodeUtf8(text, at, codePoint, length)) {
+            out += "\xEF\xBF\xBD";
+            at++;
+            continue;
+        }
+        if (codePoint > 0x9F && codePoint != 0xFFFE && codePoint != 0xFFFF) out.append(text.substr(at, length));
+        at += length;
+    }
+    return out;
+}
+
+// Every lead byte from 0x80 with up to three bytes after it, each from the edges of the
+// continuation range and outside it, alone and among CJK and ASCII text, through both sinks
+// (AppendXmlText's string and DOCX's XmlTail); then random bytes biased to UTF-8.
+bool CheckXmlTextUtf8() {
+    const unsigned char after[] = { 'a', 0x7F, 0x80, 0x8F, 0x90, 0x9F, 0xA0, 0xBE, 0xBF, 0xC0, 0xE2 };
+    constexpr size_t kAfter = sizeof(after);
+    const auto check = [](const std::string& text) {
+        for (const bool attribute : { false, true }) {
+            std::string viaString = "x";
+            TinyPdf::Internal::AppendXmlText(viaString, text, attribute);
+            std::string viaTail = "x";
+            {
+                TinyPdf::Internal::XmlTail tail(viaTail);
+                tail.Text(text, attribute);
+            }
+            const std::string expected = "x" + ReferenceXmlText(text, attribute);
+            if (viaString != expected || viaTail != expected) return false;
+        }
+        return true;
+    };
+    const std::string cjk = "\xE6\x98\xA5\xE7\x9C\xA0\xE4\xB8\x8D\xE8\xA7\x89\xE6\x99\x93";   // 春眠不觉晓
+    for (unsigned lead = 0x80; lead <= 0xFF; lead++) {
+        // Sequences of 1 + `tail` bytes: every combination of `after` for the bytes after the lead.
+        for (size_t tail = 0; tail <= 3; tail++) {
+            size_t combinations = 1;
+            for (size_t k = 0; k < tail; k++) combinations *= kAfter;
+            for (size_t pick = 0; pick < combinations; pick++) {
+                std::string sequence(1, static_cast<char>(lead));
+                for (size_t k = 0, rest = pick; k < tail; k++, rest /= kAfter) sequence += static_cast<char>(after[rest % kAfter]);
+                if (!check(sequence) || !check(cjk + sequence + cjk) || !check("ab" + sequence + "&<plain ASCII text>")) {
+                    return Fail("XML text: a UTF-8 run against the byte-by-byte escaping");
+                }
+            }
+        }
+    }
+    uint32_t state = 7;
+    for (int round = 0; round < 4000; round++) {
+        std::string text;
+        state = state * 1103515245u + 12345u;
+        const unsigned count = (state >> 16) % 200;
+        for (unsigned k = 0; k < count; k++) {
+            state = state * 1103515245u + 12345u;
+            const unsigned pick = (state >> 16) % 8;
+            if (pick < 3) text += cjk.substr(((state >> 20) % 5) * 3, 3);
+            else if (pick == 3) text += "\xC3\xA9";
+            else if (pick == 4) text += static_cast<char>(0x80 + ((state >> 8) % 0x80));
+            else text += static_cast<char>(0x20 + ((state >> 9) % 0x60));
+        }
+        if (!check(text)) return Fail("XML text: random UTF-8 against the byte-by-byte escaping");
+    }
+    return true;
+}
+
 // Text as XML character data: random strings of pieces whose escaping does not depend on their
 // neighbours (no piece starts with a continuation byte), long plain runs among them so the
 // 16-byte scan meets every kind of byte at every place of a step.
@@ -320,7 +405,7 @@ bool CheckXmlText() {
         TinyPdf::Internal::AppendXmlText(out, text, true);
         if (out != attribute) return Fail("XML attribute");
     }
-    return true;
+    return CheckXmlTextUtf8();
 }
 
 bool CheckEpubPieces() {

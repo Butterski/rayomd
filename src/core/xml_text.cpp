@@ -40,6 +40,42 @@ size_t PlainAsciiRun(const unsigned char* p, size_t size, bool attribute) {
 }
 #endif
 
+// The end of the run from `at`, a byte from 0x80, of complete UTF-8 sequences that XML keeps as
+// they are: those DecodeUtf8 accepts (no overlong form, surrogate or code point past U+10FFFF) of
+// code points above U+009F but U+FFFE and U+FFFF. `at` itself where the first is not one. A
+// character a few compares, where DecodeUtf8 and a vector step for the ASCII after it took 60
+// instructions a CJK character.
+size_t KeptUtf8Run(const unsigned char* p, size_t at, size_t size) {
+    while (at < size) {
+        const unsigned lead = p[at];
+        if (lead < 0xC2 || lead > 0xF4) break;   // ASCII, a continuation byte, an overlong or invalid lead
+        if (lead < 0xE0) {
+            if (size - at < 2) break;
+            const unsigned c1 = p[at + 1];
+            if ((c1 & 0xC0) != 0x80 || (lead == 0xC2 && c1 < 0xA0)) break;   // U+0080..U+009F: C1 controls
+            at += 2;
+        } else if (lead < 0xF0) {
+            if (size - at < 3) break;
+            const unsigned c1 = p[at + 1];
+            const unsigned c2 = p[at + 2];
+            if ((c1 & 0xC0) != 0x80 || (c2 & 0xC0) != 0x80 || (lead == 0xE0 && c1 < 0xA0) ||
+                (lead == 0xED && c1 >= 0xA0) || (lead == 0xEF && c1 == 0xBF && c2 >= 0xBE)) {
+                break;   // overlong, a surrogate, U+FFFE or U+FFFF
+            }
+            at += 3;
+        } else {
+            if (size - at < 4) break;
+            const unsigned c1 = p[at + 1];
+            if ((c1 & 0xC0) != 0x80 || (p[at + 2] & 0xC0) != 0x80 || (p[at + 3] & 0xC0) != 0x80 ||
+                (lead == 0xF0 && c1 < 0x90) || (lead == 0xF4 && c1 >= 0x90)) {
+                break;   // overlong, or past U+10FFFF
+            }
+            at += 4;
+        }
+    }
+    return at;
+}
+
 // `text` escaped (AppendXmlText) into `sink`, a string (StringSink) or an XmlTail: runs of bytes
 // kept as they are copied whole, an entity or U+FFFD between them.
 template <class Sink>
@@ -78,19 +114,22 @@ void EscapeXmlText(Sink& sink, std::string_view text, bool attribute) {
             copied = ++at;
             continue;
         }
+        const size_t kept = KeptUtf8Run(p, at, size);
+        if (kept != at) {
+            at = kept;
+            continue;
+        }
+        // Not kept: a C1 control or U+FFFE/U+FFFF goes, a byte that starts no UTF-8 sequence becomes
+        // U+FFFD.
         uint32_t codePoint = 0;
         size_t length = 0;
         if (!RayoMd::Text::DecodeUtf8(text, at, codePoint, length)) length = 0;
-        if (length != 0 && codePoint > 0x9F && codePoint != 0xFFFE && codePoint != 0xFFFF) {
-            at += length;
-            continue;
-        }
         sink.Bytes(text.data() + copied, at - copied);
         if (length == 0) {
             sink.Bytes("\xEF\xBF\xBD", 3);
             at++;
         } else {
-            at += length;   // a C1 control or a noncharacter XML forbids
+            at += length;
         }
         copied = at;
     }
