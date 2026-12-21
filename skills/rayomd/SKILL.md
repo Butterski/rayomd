@@ -18,7 +18,7 @@ for what renders and what degrades.
 ## 1. Get the binary
 
 ```sh
-rayomd --version          # prints "rayomd 5.4.0"; on Windows: rayomd.exe --version
+rayomd --version          # prints "rayomd 6.0.0"; on Windows: rayomd.exe --version
 ```
 
 If it is not on `PATH`, download the release asset for the platform from
@@ -104,7 +104,7 @@ rayomd --book intro.md usage.md faq.md manual.pdf  # the files given, in that or
 ```
 
 An EPUB 3 for e-readers (chapters at page breaks, pop-up footnotes, formulas and diagrams as SVG
-images) and a Word document (DOCX) come with 5.4.0, whose `rayomd --doctor` prints
+images) and a Word document (DOCX) come with 6.0.0, whose `rayomd --doctor` prints
 `formats=pdf,epub,docx`. Give `--format=epub` or `--format=docx` with the output's name: a build
 without the format then stops with exit 2 instead of writing `report.epub.pdf`. Page options
 (paper, margins, page numbers) are ignored for an EPUB; `--pdfa`, `--pdfua` and `--compress` for
