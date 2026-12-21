@@ -1151,11 +1151,11 @@ public:
         if (imageBytes + svg.size() + png->size() > kMaxAllImageBytes || b.media.size() + 2 > kMaxMediaFiles) return kNone;
         const uint32_t vector = svg.empty() ? kNone : AddMedia(std::move(svg), "svg", "image/svg+xml", 0, 0);
         const uint32_t picture = NewMedia(png->size(), "png", "image/png", width, height);
-        MediaFile& media = b.media[picture];
-        media.held = std::move(png);
-        media.svg = vector;
-        media.pointWidth = pointWidth;
-        media.pointHeight = pointHeight;
+        MediaFile& drawn = b.media[picture];
+        drawn.held = std::move(png);
+        drawn.svg = vector;
+        drawn.pointWidth = pointWidth;
+        drawn.pointHeight = pointHeight;
         return picture;
     }
 
