@@ -45,7 +45,8 @@ C++17 code: a small command-line tool for Linux and Windows, and an exporter you
 the [C++ API](https://github.com/Butterski/rayomd/wiki/C++-API). The output's name picks the format
 (`.pdf`, `.epub`, `.docx`), or `--format`; one set of flags serves all three, each format taking
 what applies to it. The desktop app for Linux and Windows,
-[RayoMD GUI](https://github.com/Butterski/rayomd-gui), lives in its own repository.
+[RayoMD GUI](https://github.com/Butterski/rayomd-gui), shows all three as you type and lets you write
+on the Word pages too; it lives in its own repository.
 
 | Format | For | What RayoMD writes | Checked with |
 |---|---|---|---|
