@@ -203,13 +203,27 @@ metrics, as in the EPUB, and its SVG names `font-family="Helvetica, Arial, sans-
 Word's drawing of the SVG and the PNG show one layout. `data:` JPEG images and OpenType fonts
 with PostScript outlines are left out of the PNG.
 
-The PNG's pixels are unpremultiplied (four a step with SSE2 where they are clear or opaque), each
-row under the image encoder's filter heuristic, and deflated in the encoder's fast mode on the
-building thread. The canvas, the pixels, the rows and the stream are kept for the thread from
-picture to picture (`Kept`; what passes 8 MiB is let go after the picture), on 2 MB pages from
-1 MiB on Linux: with buffers of its own, a fresh export of README.md faulted 2,480 pages in, 1,900
-for its diagram of 0.6 megapixels (10.8 ms against 8.2, both without a font to draw text). With
-the system's fonts the diagram takes 4.8 ms of a fresh export's 8.7 and 3.5 of a warm build's 5.0.
+The PNG's pixels are unpremultiplied (four a step with SSE2 where they are clear or opaque, an
+edge pixel by a reciprocal, not a division), each row under the image encoder's filter heuristic
+(a clear row, and one that repeats the row above, takes its filter without the heuristic's sums;
+an RGBA row is scored and filtered over its span of pixels that are not clear: the same bytes),
+and deflated in the encoder's fast mode through `ImagePlanesEncoder`: from 2^18 pixels the helper
+threads deflate its segments while the building thread filters. The canvas, the pixels and the
+rows are kept for the thread from picture to picture (`Kept`; what passes 8 MiB is let go after
+the picture), the encoder's buffers too (`KeptMemory`), on 2 MB pages from 1 MiB on Linux: with
+buffers of its own, a fresh export of README.md faulted 2,480 pages in, 1,900 for its diagram of
+0.6 megapixels.
+
+A picture drawn is kept for the process (32 MiB in all, 8 MiB a picture) by the faces' files, the
+scale and the SVG, with what its drawing took of the build's pixels and decode budget: a later
+build takes it where its budgets would allow the drawing and charges them the same, so its DOCX is
+the one an uncached build writes; a picture whose `data:` image could not be decoded is not kept.
+Its PNG is shared with the package, not copied. Where the process has more than one CPU, a file's
+diagrams are drawn ahead on the helper threads while its body is written, each as the first
+picture of a build, and taken the same way: the build draws one that no helper took yet, and the
+next waiting one while a helper draws its own. A document of 16 diagrams (Ryzen 5 PRO 4650GE,
+2026-12-21): a fresh export 60 ms on one CPU and 27 ms on four (75 ms on either before this
+work), and 1.5 ms built again in the same process, as the GUI's second export of it.
 
 ## Style
 
@@ -304,8 +318,9 @@ BuildResult BuildBookDocx(const Book& book, const PdfOptions& options, std::stri
 listed and defines `RAYOMD_FORMAT_DOCX` to 0 or 1; `docx.cpp`, `docx_body.cpp` and `image_info.cpp`
 are built at `-Os`, `omml.cpp` with the math units' small-step options, with the EPUB's package
 code (`export_shared.cpp`, `xml_text.cpp`, `zip_writer.cpp`) when either format is built. The
-rasterizer (`src/raster/`, `form_raster.cpp`) is DOCX's alone and built at `-Os`: at `-O2` it was
-32 KB larger and no faster on a diagram, whose time goes into its PNG. A build with DOCX and
+rasterizer (`src/raster/`, `form_raster.cpp`) is DOCX's alone: `form_raster.cpp`, `raster.cpp`,
+`canvas.cpp` and the kernels at `-O2` (diagrams 11 % faster for 17 KB), the stroker, flattener and
+glyph readers at `-Os` (at `-O2` 1 % faster for 11 KB more). A build with DOCX and
 without PDF compiles the PDF's `svg.cpp`, `png_filter.cpp` and `inflate.cpp` for it
 (`RAYOMD_DOCX_PDF_SOURCES`). The core tests and fuzz targets need all three formats. CI builds the
 default and each format alone.
@@ -319,10 +334,12 @@ default and each format alone.
   `tester.md`); themes (`CheckDocxTheme`: the family from a name table, the faces embedded and
   their obfuscation undone independently, header and footer fields and their limit, the cover's
   section, a logo that cannot be read, a book's cover); SVG pictures (`CheckPngCodec`: the PNG
-  writer and decoder, palettes, 16-bit samples, what the decoder refuses; `CheckFormRaster`: fills,
-  a clip, opacity, a gradient, a picture drawn smaller, the operator limit; `CheckDocxSvg`:
-  diagrams, `--black-text`'s greys, SVG files with a `data:` image, one refused and one stored as
-  its PNG alone, an SVG logo).
+  writer and decoder, palettes, 16-bit samples, what the decoder refuses, clear, repeated and
+  sparse rows against the full filter heuristic; `CheckRasterKernels`: the SSE2 and AVX2 kernels
+  against the C++ references; `CheckFormRaster`: fills, a clip, opacity, a gradient, a picture
+  drawn smaller, the operator limit; `CheckDocxSvg`: diagrams, a document of diagrams built again
+  (the same package, nothing drawn), `--black-text`'s greys, SVG files with a `data:` image, one
+  refused and one stored as its PNG alone, an SVG logo).
 - Fuzz target `builddocx` (`tests/fuzz/fuzz_public.cpp`): BuildPdf's inputs and options as a DOCX
   through `DocxChecks::Problems`; `buildbook` builds each book as a DOCX too, `theme` its document
   with each theme as a DOCX; `svg` draws each converted form with `FormRasterizer`, `image` takes

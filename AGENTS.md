@@ -376,9 +376,20 @@ by an `asvg:svgBlip` beside a PNG that `FormRasterizer` (`form_raster.cpp`) draw
 rasterizer: a new operator or form resource in `svg.cpp` goes there too, or the PNG lacks it.
 Text is set in a TrueType face stretched to Helvetica's AFM widths, so the PNG keeps the SVG's
 layout. A picture is drawn whole or not at all (its limits and the build's 2^28 pixels give the
-alt text or a diagram's code). Its canvas, pixels, rows and stream are kept for the thread
-(`Kept`) on 2 MB pages: buffers of their own faulted 1,900 pages in for README.md's diagram, a
-fresh export 10.8 ms instead of 8.2. WebP images are their alt text.
+alt text or a diagram's code). Its canvas, pixels and rows are kept for the thread (`Kept`) on 2 MB
+pages: buffers of their own faulted 1,900 pages in for README.md's diagram, a fresh export 10.8 ms
+instead of 8.2. `FormRasterizer::DrawSvg` keeps what it drew for the process (at most 32 MiB) by
+the faces' files (path and stamp), the scale and the SVG, with what the drawing took of the build's
+pixels and decode budget: a later build takes a picture only where its budgets would allow the
+drawing and charges them the same, so a document never depends on what the process kept, and one
+whose `data:` image could not be decoded is not kept. Keep new caching of pictures on this rule.
+Its PNG is shared with the package, not copied (`MediaFile::held`, `PackageEntry::held`: read an
+entry's bytes through `PackageEntry::Bytes()`). Where the process has a CPU to spare
+(`FormRasterizer::CanDrawAhead`), a file's diagrams are drawn ahead on the helper threads while its
+body is written (`DrawDiagramsAhead`, `FormRasterizer::DrawAhead`), each as the first picture of a
+build, and taken as kept ones are; the build draws a picture no helper took yet, and one waiting
+while a helper draws its own: on four CPUs a fresh export of a document of 16 diagrams 38 % faster.
+WebP images are their alt text.
 Native exports can opt into the `rayomd-source/1` reversible PDF profile.
 Embedding is disabled by default because it exposes the complete source,
 including content not visible on rendered pages. Recovery is byte-exact and
@@ -796,10 +807,18 @@ Important image/link details:
   The inlining hints every translation unit uses: `RAYOMD_HOT_INLINE`, `RAYOMD_HOT_LAMBDA`,
   `RAYOMD_NOINLINE`, `RAYOMD_COLD` and `RAYOMD_SHARED`. Define them here only, never per file.
 
+- `src/common/string_growth.h`
+  A std::string grown without filling it (`SetStringLength`, through libstdc++'s private
+  `_M_set_length` in an explicit instantiation; `ResizeForOverwrite`), a copy in each translation
+  unit that includes it (an unnamed namespace); other libraries fill (`resize`). `tiny_pdf.cpp`'s
+  `TailWriter`, `XmlTail` and the ZIP writer's entry bodies use it.
+
 - `src/hot.ld` and `scripts/hot_sections.py`
   The order in which GNU ld places the code fresh exports run (Release, Linux, dynamic and
-  static). Generated, never edited by hand; regenerate with the script (its docstring has the
-  commands) after larger changes to the code every export runs. Stale names are harmless.
+  static), of all three formats (`--format`): a function goes with the first format that runs it,
+  PDF's first, so the PDF's path stays together. Generated, never edited by hand; regenerate with
+  the script (its docstring has the commands) after larger changes to the code every export runs.
+  Stale names are harmless.
 
 - `src/core/inflate.h` and `src/core/inflate.cpp`
   RayoMD's zlib/DEFLATE decoder (`ZlibReader`): resumable output a piece at a time
@@ -817,18 +836,23 @@ Important image/link details:
   per thread and are never cleared between streams: one calloc block (`HashTables`, 320 KB, so
   mapped fresh), whose entries are written once as a call's hashes first reach them, so a small
   stream faults in a few pages, not 80 (a fresh EPUB of a note 39 % fewer faults, 15 % less CPU).
-  Built at `-O2`: within 1 % of `-O3` at half the code.
+  An image segment's matches are extended 16 bytes a step (`RowMatchLength`, SSE2); the other
+  streams keep the byte loop: the SSE2 form in all of them cost EPUB builds up to 1.6 % more
+  instructions (their matches are short). Built at `-O2`: within 1 % of `-O3` at half the code.
 
 - `src/core/image_encoder.h` and `src/core/image_encoder.cpp`
   `ImagePlanesEncoder`: the colour and alpha planes of a re-encoded PNG compressed in
   segments while they are decoded, by the process's helper threads and the decoding thread; the
-  bytes do not depend on how many threads take part.
+  bytes do not depend on how many threads take part. DOCX's pictures (`EncodePng`) go through it
+  too. What one encoder leaves to the next on its thread (`KeptMemory`, at most 16 MiB: the
+  planes' output buffers, and the region the segment buffers are carved from, on 2 MB pages from
+  1 MiB on Linux) is mapped once a thread, not once an image (16 diagrams: 1,850 page faults less).
 
 - `src/core/helper_pool.h` and `src/core/helper_pool.cpp`
   The process's helper threads (at most three, started on first use, never stopped) that image
-  planes and an EPUB's entries share: a `HelperJob` is queued once for each helper it wants, a
-  helper runs its `Work` until nothing is left, and `LeaveHelpers` waits for them. A job's output
-  never depends on how many helpers came.
+  planes, the entries of an EPUB or a DOCX and DOCX's pictures drawn ahead share: a `HelperJob` is
+  queued once for each helper it wants, a helper runs its `Work` until nothing is left, and
+  `LeaveHelpers` waits for them. A job's output never depends on how many helpers came.
 
 - `src/core/theme.h` and `src/core/theme.cpp`
   The layout of a theme's header, footer and cover page (placeholders, ellipses,
@@ -940,14 +964,19 @@ Important image/link details:
 
 - `src/core/xml_text.h`, `src/core/xml_text.cpp`, `src/core/export_shared.h` and
   `src/core/export_shared.cpp`
-  What EPUB and DOCX share: `AppendXmlText` (plain ASCII 16 bytes a step), `AppendUnsigned`;
-  `MakeColors` (the PDF's colours, a theme's, `--black-text`'s greys), external URLs
-  (`UsableAuthority`, `AppendExternalUrl`), `WalkBlocks`, `FragmentTarget`, image types and fallback
-  text, `PackageDate`, `NameBasedUuid`, and `ZipPackage`: the deflated entries packed on the helper
-  threads (`PackJob`, largest first, as many helpers as the input besides the largest entry keeps
-  as busy as that one, from 16 KiB of it) and written in order with `ZipWriter::AddPacked`, the
-  bytes of a sequential build: on four CPUs tester.md's EPUB 38 % faster, README.md's 15 %, a fresh
-  export of README.md 6 %. Built at `-Os`.
+  What EPUB and DOCX share: `AppendXmlText` (plain ASCII 16 bytes a step), `AppendUnsigned`, and
+  `XmlTail`, through which DOCX writes its paragraphs, runs, cells and bookmarks (a raw pointer
+  into the string's end, a test of the room left a write: a DOCX of code 14.7 % fewer
+  instructions, one of tables 12.0 %, than with `std::string::append`, a call into libstdc++
+  each); the escaping is one template over its sink, and EPUB keeps the string's append (through
+  `XmlTail` its builds took up to 0.9 % more instructions). `MakeColors` (the PDF's colours, a
+  theme's, `--black-text`'s greys), external URLs (`UsableAuthority`, `AppendExternalUrl`),
+  `WalkBlocks`, `FragmentTarget`, image types and fallback text, `PackageDate`, `NameBasedUuid`, and
+  `ZipPackage`: the deflated entries packed on the helper threads (`PackJob`, largest first, as
+  many helpers as the input besides the largest entry keeps as busy as that one, from 16 KiB of
+  it) and written in order with `ZipWriter::AddPacked`, the bytes of a sequential build: on four
+  CPUs tester.md's EPUB 38 % faster, README.md's 15 %, a fresh export of README.md 6 %. Built at
+  `-Os`.
 
 - `src/core/docx.h`, `src/core/docx.cpp`, `src/core/docx_body.h`, `src/core/docx_body.cpp`,
   `src/core/omml.h`, `src/core/omml.cpp`, `src/core/image_info.h` and `src/core/image_info.cpp`
@@ -968,17 +997,25 @@ Important image/link details:
   Liberation Sans ...; mapped read-only as the PDF's), its `SvgHost` (Helvetica's metrics, `data:`
   PNGs decoded within 2^30 pixels a build), `EncodePng` and `DecodePng` (also `EncodePngPixels`,
   `DecodePngPixels` for the tests and the `image` fuzz target), the thread's kept buffers (`Kept`,
-  `Region`: 2 MB pages from 1 MiB on Linux, what passes 8 MiB let go). Its limits fail closed:
-  a picture is drawn whole or not at all. Built at `-Os`.
+  `Region`: 2 MB pages from 1 MiB on Linux, what passes 8 MiB let go), the process's kept pictures
+  (`DrawSvg`) and the pictures drawn ahead (`FormRasterizer::Ahead`, a `HelperJob`). `EncodePng`
+  gives a clear or repeated row its filter without the heuristic's sums and scores and filters an
+  RGBA row over its span of unclear pixels only (`UnclearSpan`), the bytes the full heuristic
+  gives. Its limits fail closed: a picture is drawn whole or not at all. Built at `-O2`, its
+  once-a-picture functions `RAYOMD_COLD`.
 
 - `src/raster/`
   The rasterizer under `form_raster.cpp` (namespace `RayoMd::Raster`): rayomd-gui's `src/gfx` and
   `src/text` core (Apache-2.0, the same authors), anti-aliased scanline rasterizing in bands of
   cells, strokes and dashes, a canvas with clips, masks, opacity and linear gradients, TrueType
   outlines (`sfnt.cpp`, `glyf.cpp`; no CFF), every step bounded by a `WorkBudget` (segments,
-  pixels painted, dash pieces, the cancel flag). Its kernels are scalar (SSE2 only under
-  `__SSE2__`), so it builds for every target; DOCX's alone, 88 KB of the Linux binary with
-  `form_raster.cpp`. Built at `-Os` (at `-O2` 32 KB more, no faster on a diagram). Keep it in step
+  pixels painted, dash pieces, the cancel flag). Its kernels (`kernels.cpp`: a row's coverage,
+  solid, span and mask blends, bilinear rows) are SSE2 on x86-64 and AVX2 where the CPU has it
+  (`ActiveKernels`, chosen once), defined exactly in `kernels.h` and held byte for byte to the C++
+  references (`ScalarKernels`) by `CheckRasterKernels`; other targets take the references. DOCX's
+  alone: 117 KB of object code with `form_raster.cpp`. `kernels.cpp`, `raster.cpp` and
+  `canvas.cpp` are built at `-O2` with `form_raster.cpp` (diagrams.md 11 % faster for 17 KB), the
+  stroker, flattener and glyph readers at `-Os` (at `-O2`: 1 % for 11 KB more). Keep it in step
   with rayomd-gui's copy where a fix applies to both.
 
 - `src/core/zip_writer.cpp`, `src/core/xml_check.cpp` and `src/common/crc32.cpp`
@@ -1286,8 +1323,9 @@ GitHub CI entry points:
   destructor abandons the planes and waits for its helpers. From `kImageThreadPixels`,
   helpers join in for each usable CPU (the affinity mask) that no other decode of the
   process holds, within the decode's share of the pool's three, so a busy batch asks for
-  none. The first encoders of a process carve their buffers from 2 MB pages
-  (`MADV_HUGEPAGE` on Linux), which saves most of a fresh process's page faults.
+  none. An encoder's buffers are what the last encoder on its thread left (`KeptMemory`, at most
+  16 MiB, its segment region on 2 MB pages, `MADV_HUGEPAGE` on Linux), which saves most of a
+  fresh process's page faults.
 - `WriteFixed2` may overwrite all `kFixed2MaxChars` bytes from where it starts (an operand under
   10,000 writes ".dd" after its digits whether it has decimals or not), within the room every
   caller must leave; never call it where bytes after the number must survive.
@@ -1342,9 +1380,10 @@ GitHub CI entry points:
   translation unit of its own behind a small interface, as `theme.cpp` does: inside
   `tiny_pdf.cpp`, the theme layout moved `std::string::push_back` and appends of the
   link annotations out of line (+2.6 % instructions on `baseline.md`). Write output
-  that grows by pieces through `TailWriter`, not per-byte `push_back`. A `TailWriter` writes
-  past the string's size until it ends: nothing else may append to that string meanwhile. Grow
-  a string that is then written whole with `ResizeForOverwrite`, not `resize` (which fills it).
+  that grows by pieces through `TailWriter` (`XmlTail` in the package formats' writers), not
+  per-byte `push_back`. A `TailWriter` writes past the string's size until it ends: nothing else
+  may append to that string meanwhile. Grow a string that is then written whole with
+  `ResizeForOverwrite` (`src/common/string_growth.h`), not `resize` (which fills it).
 - `math_parser.cpp`, `math_layout.cpp`, `cff.cpp` and `omml.cpp` stay at `-Os` but take GCC's
   `small_step_options` (`CMakeLists.txt`): `-mstringop-strategy=vector_loop` and
   `--param=max-inline-insns-size=12`. At plain `-Os` their small struct copies and zeroing are
