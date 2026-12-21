@@ -325,8 +325,72 @@ bool CheckPixels() {
                                                                                                      : Fail("a size out of range");
 }
 
+// The SVG of the pieces a MathPainter gets.
+class SvgPainter final : public TinyPdf::Internal::MathPainter {
+public:
+    std::string svg;
+
+    void Glyph(int face, unsigned code, const TinyPdf::Internal::MathGlyphLook& look, double x, double y, double size) override {
+        std::string d;
+        if (!TinyPdf::Internal::MathGlyphSvgPath(face, code, d)) return;
+        svg += "<path transform=\"matrix(" + std::to_string(look.a) + " " + std::to_string(look.b) + " " + std::to_string(look.c) +
+               " " + std::to_string(look.d) + " " + std::to_string(x) + " " + std::to_string(y) + ") scale(" +
+               std::to_string(size / 1000.0) + ")\"";
+        if (!look.filled) svg += " fill=\"none\"";
+        if (look.stroke > 0) svg += " stroke=\"#000000\" stroke-width=\"" + std::to_string(look.stroke) + "\"";
+        svg += " d=\"" + d + "\"/>";
+    }
+    void Rule(double x, double y, double width, double height) override {
+        svg += "<rect x=\"" + std::to_string(x) + "\" y=\"" + std::to_string(y) + "\" width=\"" + std::to_string(width) +
+               "\" height=\"" + std::to_string(height) + "\"/>";
+    }
+    void Shape(std::string_view path, double x, double y, double stroke, bool round) override {
+        svg += "<path transform=\"translate(" + std::to_string(x) + " " + std::to_string(y) + ")\"";
+        if (stroke > 0) svg += " fill=\"none\" stroke=\"#000000\" stroke-width=\"" + std::to_string(stroke) + "\"";
+        if (round) svg += " stroke-linecap=\"round\"";
+        svg += " d=\"" + std::string(path) + "\"/>";
+    }
+};
+
+// A formula's pieces, put together, are its SVG.
+bool CheckMathPainter() {
+    static const char* const kFormulas[] = {
+        "x^2 + \\alpha_i", "\\frac{a}{b} + \\sqrt{x^2+y^2} + \\sqrt[3]{\\frac{\\frac{a}{b}}{c}}",
+        "\\left( \\begin{matrix} a & b \\\\ c & d \\end{matrix} \\right] \\widehat{abc} \\widetilde{xyz} \\vec{v}",
+        "\\overrightarrow{AB} \\underbrace{a+b+c}_n \\overline{z} \\boxed{E=mc^2} \\cancel{x}",
+        "\\mathbb{R} \\mathbf{\\Omega} \\mathcal{L} \\int_0^\\infty \\sum_{k=1}^n \\langle x | y \\rangle \\Longrightarrow \\nearrow",
+        "\\Biggl\\{ \\left\\lfloor \\frac{1}{2} \\right\\rfloor \\left\\| \\frac{1}{2} \\right\\| \\iiint \\bigodot \\biguplus" };
+    TinyPdf::PdfOptions options;
+    TinyPdf::Internal::FormRasterizer rasterizer(options);
+    for (const char* tex : kFormulas) {
+        const auto formula = TinyPdf::Internal::MathFormula::Layout(tex, 10.0, true, nullptr, 0.0, false, 0.0);
+        std::string whole;
+        SvgPainter painter;
+        if (!formula.EmitSvg(whole, 0) || !formula.Paint(painter)) return Fail("a formula's pieces");
+        const std::string pieces = whole.substr(0, whole.find('>') + 1) + "<g transform=\"matrix(1 0 0 -1 0 0)\">" + painter.svg + "</g></svg>";
+        RayoMd::Raster::Image images[2];
+        for (int k = 0; k < 2; k++) {
+            TinyPdf::Internal::SvgForm form;
+            if (!TinyPdf::Internal::ConvertSvg(k == 0 ? whole : pieces, rasterizer.Host(), form) ||
+                !rasterizer.DrawPixels(form, 400, 120, images[k])) {
+                return Fail("a formula's drawing");
+            }
+        }
+        size_t different = 0;
+        for (size_t k = 0; k < images[0].pixels.size(); k++) {
+            const int a = static_cast<int>(images[0].pixels[k] >> 24), b = static_cast<int>(images[1].pixels[k] >> 24);
+            if (a - b > 24 || b - a > 24) different++;
+        }
+        if (different > 40) {
+            std::cerr << tex << ": " << different << " pixels differ\n";
+            return Fail("a formula's pieces are its SVG");
+        }
+    }
+    return !TinyPdf::Internal::MathFormula().EmitSvg(*std::make_unique<std::string>(), 0);
+}
+
 bool CheckViewer() {
-    return CheckTrace() && CheckSource() && CheckEpubBlocks() && CheckPixels();
+    return CheckTrace() && CheckSource() && CheckEpubBlocks() && CheckMathPainter() && CheckPixels();
 }
 
 } // namespace viewer_tests

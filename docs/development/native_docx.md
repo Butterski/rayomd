@@ -332,7 +332,8 @@ it) has what rayomd-gui's DOCX view needs, in internal headers:
   compiled a second time with notes in it). Text is marked only where its bytes are the source's:
   over 7,000 test documents, in both dialects, no mark was wrong, and of the text of the real ones
   among them 0.1 % had none (HTML blocks, alt texts, generated text).
-- `FormRasterizer::DrawPixels` draws an SVG's form at the size a viewer shows it.
+- `FormRasterizer::DrawPixels` draws an SVG's form at the size a viewer shows it; `MathFormula::Paint`
+  hands a formula's glyphs, rules and shapes to a viewer that draws glyphs itself.
 
 Core check 143 (`tests/viewer_tests.inc`) holds the traced parse to `ParseInlineRuns` on 20,000
 random texts, the marks to the Markdown's bytes and the text shown to the DOCX's, and the pixels to

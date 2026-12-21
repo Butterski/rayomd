@@ -761,7 +761,8 @@ Important image/link details:
   compiled with `-Os`. Also exports `kStandardWordAdvances`, the exact AFM widths the
   standard-font renderer wraps and paints with. `EmitSvg` writes a formula as an SVG of paths
   for EPUB (glyphs from their Type 2 charstrings, read once a thread, `GlyphPathData`; shapes
-  through `EmitShapeTo`'s SVG sink; the PDF sink keeps `PathOut` and its bytes).
+  through `EmitShapeTo`'s SVG sink; the PDF sink keeps `PathOut` and its bytes). `Paint` (viewer builds)
+  hands the same pieces to a `MathPainter`.
 
 - `scripts/generate_math_tables.py`
   Regenerates the math tables from the Adobe Core 14 AFM files and, with `--glyph-dir`,
