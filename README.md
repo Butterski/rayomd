@@ -144,12 +144,12 @@ cmake --build build --config Release
 
 </details>
 
-| Package | Size, 5.4.0 | For |
+| Package | Size, 6.0.0 | For |
 |---|---:|---|
 | `rayomd-<version>-linux-x64-static.tar.gz` | 1,329 KB | Linux, recommended: no dependency, the fastest start |
 | `rayomd-<version>-windows-x64.zip` | 1,061 KB | Windows: every CLI mode in one `rayomd.exe` |
 | `rayomd-<version>-linux-x64.tar.gz` | 943 KB | Linux: needs only glibc |
-| `rayomd-<version>-linux-x64-curl.tar.gz` | 944 KB | Linux with HTTP/HTTPS images through libcurl |
+| `rayomd-<version>-linux-x64-curl.tar.gz` | 945 KB | Linux with HTTP/HTTPS images through libcurl |
 
 > [!NOTE]
 > EPUB and DOCX output are new in 6.0.0: 5.3.0 and older write PDF only, and given `out.epub`
