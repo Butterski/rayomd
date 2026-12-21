@@ -41,6 +41,8 @@
 #include "../src/raster/kernels.h"
 #include "docx_checks.h"
 #include "../src/common/crc32.h"
+#include "../src/common/thread_object.h"
+#include "../src/core/helper_pool.h"
 
 #include <algorithm>
 #include <array>
@@ -2170,6 +2172,31 @@ bool CheckCompression() {
             for (int shift = 24; shift >= 0; shift -= 8) packed.push_back((char)(adler >> shift));
             if (!Inflates(packed, input)) {
                 std::cerr << "DEFLATE segments of " << input.size() << " bytes do not inflate" << std::endl;
+                return false;
+            }
+        }
+    }
+    // DeflateStream: the input handed over in pieces of any size (each a copy that moves), with
+    // a scratch another input used before, is the raw DEFLATE data between ZlibCompress's header
+    // and Adler-32 of the whole input.
+    RayoMd::Flate::Scratch streamScratch;
+    for (const std::string& input : inputs) {
+        std::string whole(RayoMd::Flate::ZlibBound(input.size()), '\0');
+        whole.resize(RayoMd::Flate::ZlibCompress(input, reinterpret_cast<uint8_t*>(&whole[0]), scratch));
+        const std::string_view raw = std::string_view(whole).substr(2, whole.size() - 6);
+        for (int trial = 0; trial < 3; trial++) {
+            RayoMd::Flate::DeflateStream stream(streamScratch);
+            std::string came;
+            while (came.size() < input.size()) {
+                const size_t step = trial == 0 ? 70000 : 1 + next() % (trial == 1 ? 9000 : 140000);
+                std::string moved = came;   // a new buffer each time: the stream must not keep a pointer
+                moved.append(input, came.size(), std::min(step, input.size() - came.size()));
+                came.swap(moved);
+                stream.Take(reinterpret_cast<const uint8_t*>(came.data()), came.size());
+            }
+            stream.Finish(reinterpret_cast<const uint8_t*>(came.data()), came.size());
+            if (stream.Bytes() != raw) {
+                std::cerr << "DeflateStream differs from ZlibCompress for " << input.size() << " bytes" << std::endl;
                 return false;
             }
         }

@@ -352,7 +352,7 @@ bool CheckDocxPages() {
     if (!Built(sample, entries, "defaults") || !Built(sample, pdfOnly, "PDF options", pdf) || entries.size() != pdfOnly.size())
         return Fail("options of the PDF alone");
     for (size_t k = 0; k < entries.size(); k++) {
-        if (entries[k].name != pdfOnly[k].name || entries[k].data != pdfOnly[k].data)
+        if (entries[k].name != pdfOnly[k].name || entries[k].Bytes() != pdfOnly[k].Bytes())
             return Fail("options of the PDF alone changed " + entries[k].name);
     }
     // --black-text: the styles' colours greys.
@@ -989,10 +989,70 @@ bool CheckDocxSvg() {
     return true;
 }
 
+// A large document's body deflated while it is written (EntryStream, on a helper where the process
+// has a second CPU) zips to the bytes the plain packing gives; so does one no helper took, packed
+// when the package asks for it; an abandoned stream lets its helper go.
+bool CheckDocxStream() {
+    std::string markdown;
+    for (int k = 0; k < 3000; k++) {
+        markdown += "## Part " + std::to_string(k) + "\n\nText with a [link](https://example.org/" + std::to_string(k % 50) +
+                    ") and *style* " + std::string(static_cast<size_t>(k % 7), 'x') + ".\n\n";
+    }
+    const auto zipped = [](std::vector<PackageEntry>& entries, std::string& zip) {
+        return TinyPdf::Internal::ZipPackage(TinyPdf::BuildResult(), entries, zip, nullptr).Ok();
+    };
+    std::vector<PackageEntry> entries;
+    if (!Built(markdown, entries, "a body deflated while written")) return false;
+    const bool streams = RayoMd::Thread::UsableCpus() >= 2;
+    if (streams != (entries[2].stream != nullptr)) return Fail("a large body's stream where a CPU is spare");
+    std::vector<PackageEntry> plain;
+    for (const PackageEntry& entry : entries) plain.emplace_back(entry.name, entry.Bytes(), entry.deflate, entry.shared);
+    std::string streamedZip, plainZip;
+    if (!zipped(entries, streamedZip) || !zipped(plain, plainZip) || streamedZip != plainZip)
+        return Fail("a body deflated while written differs from one deflated after");
+    if (!streams) return true;
+
+    // Every helper busy: the stream waits in the queue, and the package packs it itself.
+    struct Hold final : TinyPdf::Internal::HelperJob {
+        std::mutex gate;
+        std::condition_variable opened;
+        bool open = false;
+        std::atomic<unsigned> holding{ 0 };
+        void Work() override {
+            holding++;
+            std::unique_lock<std::mutex> lock(gate);
+            opened.wait(lock, [&] { return open; });
+        }
+    } hold;
+    TinyPdf::Internal::RequestHelpers(hold, TinyPdf::Internal::kMaxHelpers);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (hold.holding < TinyPdf::Internal::kMaxHelpers && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+    bool held = Built(markdown, entries, "a stream no helper took") && entries[2].stream != nullptr;
+    std::string queuedZip;
+    held = held && zipped(entries, queuedZip) && queuedZip == plainZip;
+    {
+        std::lock_guard<std::mutex> lock(hold.gate);
+        hold.open = true;
+    }
+    hold.opened.notify_all();
+    TinyPdf::Internal::LeaveHelpers(hold);
+    if (!held) return Fail("a stream no helper took");
+
+    // Abandoned half-way, with its helper waiting for more; what an offer leaves the builder.
+    std::unique_ptr<TinyPdf::Internal::EntryStream> abandoned = TinyPdf::Internal::EntryStream::Start(size_t(1) << 20, nullptr);
+    if (!abandoned) return Fail("a second stream");
+    std::string written(size_t(100) << 10, 'a');
+    written += "0123456789abcdef";
+    abandoned->Offer(written);
+    if (written != "0123456789abcdef" || abandoned->Size() != (size_t(100) << 10)) return Fail("an offer keeps the last bytes");
+    abandoned.reset();
+    return true;
+}
+
 bool CheckDocx() {
     return CheckDocxBlocks() && CheckDocxNotes() && CheckDocxContents() && CheckDocxPictures() && CheckDocxPages() &&
         CheckDocxBook() && CheckDocxLimits() && CheckDocxMath() && CheckDocxTheme() && CheckPngCodec() && CheckFormRaster() &&
-        CheckDocxSvg();
+        CheckDocxSvg() && CheckDocxStream();
 }
 
 } // namespace docx_tests

@@ -117,7 +117,7 @@ public:
     size_t ommlBytes = 0;             // of the formulas written as OMML, at most kMaxOmmlBytes
     bool cancelled = false;
     bool tooLarge = false;            // writing stopped past kMaxOutputBytes
-    size_t writtenBytes = 0;          // media
+    size_t writtenBytes = 0;          // media, and the body handed to its stream
     // A TOC field was written, its top the level of the headings it lists first, which Word's TOC
     // field and the "toc N" styles start from (a document's title heading, which the table leaves
     // out, makes it 2).
@@ -132,6 +132,7 @@ public:
     std::vector<std::string> bookPaths;                     // its files' paths, normalized
     std::vector<uint32_t> sourceOfBookFile;                 // Book::chapters index -> files index, kNone for a part
     bool contentsPage = false;        // the table of contents has a page of its own (a book's --toc)
+    std::unique_ptr<EntryStream> stream;   // `body` deflated as it is written, or none
 
 private:
     class Impl;

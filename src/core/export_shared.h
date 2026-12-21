@@ -144,8 +144,49 @@ std::string NameBasedUuid(std::string_view source);
 constexpr size_t kMaxFontBytes = size_t(32) << 20;
 
 // ---- the ZIP ----------------------------------------------------------------------------------
+struct ZipPacked;
+
+// An entry deflated on a helper thread while its builder still writes it (a DOCX's document.xml,
+// its largest): the builder hands over what it has written as it goes, the helper puts the pieces
+// together and compresses each DEFLATE block once its bytes have come (RayoMd::Flate::
+// DeflateStream), and the package takes the entry packed as ZipWriter::Pack packs it, the same
+// bytes on any number of CPUs. Writing and deflating then overlap instead of following each other.
+class EntryStream {
+public:
+    // A stream of about `expectedBytes`, when the process has a CPU to spare (one besides the
+    // building thread for each stream, within the helper pool); else nullptr, and the entry is
+    // packed with the others. The helper takes room for the expected bytes at once.
+    static std::unique_ptr<EntryStream> Start(size_t expectedBytes, const std::atomic<bool>* cancel);
+    virtual ~EntryStream() = default;
+
+    // Takes what `written` holds but its last kKeepBytes, which stay for the builder to read back:
+    // those taken are final. Swaps the buffer out: nothing is copied but the bytes kept.
+    virtual void Offer(std::string& written) = 0;
+    // The rest of the entry, all of `rest`, which is left empty. Returns at once; the helper goes on.
+    virtual void Complete(std::string& rest) = 0;
+    // The bytes handed over: the builder's count, without waiting.
+    virtual size_t Size() const = 0;
+    // The whole entry once complete: waits until it is put together (puts it together here if no
+    // helper took the stream).
+    virtual const std::string& Whole() = 0;
+    // The entry packed, compressed here if no helper took it; waits for the helper. False once
+    // the build was cancelled.
+    virtual bool Packed(ZipPacked& packed) = 0;
+
+    // From here an entry has blocks enough to deflate before its end to pay for the helper: on
+    // four CPUs fresh exports of 470 KB to 2.3 MB bodies took 7 to 26 % less time, while bodies of
+    // about 220 KB that compress 20 to 37 times took up to 10 % more (2026-12-21).
+    static constexpr size_t kStreamFromBytes = size_t(128) << 10;
+    // What a builder writes between offers.
+    static constexpr size_t kOfferStep = size_t(32) << 10;
+    // What an offer leaves the builder: the end of a paragraph or a table it may still test.
+    static constexpr size_t kKeepBytes = 16;
+};
+
 // A file of a package, before the ZIP: its bytes in `data`, or in `held` where something else keeps
-// them too (a DOCX picture the process keeps, FormRasterizer::DrawSvg), which Bytes() reads alike.
+// them too (a DOCX picture the process keeps, FormRasterizer::DrawSvg), which Bytes() reads alike,
+// or in `stream`, which deflated them while they were written and gives the package their packed
+// form (Bytes() waits for them there).
 struct PackageEntry {
     PackageEntry() = default;
     PackageEntry(std::string entryName, std::string entryData, bool deflated = true, bool sharedAlike = false)
@@ -156,8 +197,13 @@ struct PackageEntry {
     bool deflate = true;   // false: stored (EPUB's mimetype, and images and fonts, which are compressed)
     bool shared = false;   // the same in every package of these options: deflated once a thread
     std::shared_ptr<const std::string> held;
+    std::unique_ptr<EntryStream> stream;
 
-    const std::string& Bytes() const { return held ? *held : data; }
+    const std::string& Bytes() const { return held ? *held : stream ? StreamBytes() : data; }
+    size_t Size() const { return stream ? stream->Size() : Bytes().size(); }
+
+private:
+    const std::string& StreamBytes() const;   // out of line: the usual entry's Bytes() stays small
 };
 
 // `entries` zipped into `bytes`, in their order, when `result` is Ok: those to deflate deflated

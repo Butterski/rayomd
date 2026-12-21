@@ -2,6 +2,8 @@
 
 #include "flate.h"
 
+#include "../common/string_growth.h"
+
 #include <array>
 #include <cstring>
 #include <new>
@@ -602,30 +604,27 @@ void PutAdler(uint8_t* tail, uint32_t adler) {
     tail[3] = (uint8_t)adler;
 }
 
-} // namespace
-
-size_t ZlibCompress(std::string_view input, uint8_t* out, Scratch& scratch) {
-    const uint8_t* const in = reinterpret_cast<const uint8_t*>(input.data());
-    const size_t size = input.size();
-    out[0] = 0x78;   // deflate, 32 KB window
-    out[1] = 0x5E;   // FLEVEL 1, and (0x785E % 31) == 0
-    BitWriter writer{ out + 2 };
-
-    unsigned bits = 10;
-    const uint32_t base = PrepareTables(size, scratch, bits);
+// The blocks of in[0, size) from `at` on, until one ends at or past `until`: each its matches, then
+// EmitBlock, with the tables PrepareTables gave `base` and `bits`. Returns where the next block
+// starts. `size` is the input's, or (DeflateStream, one block) as many of its bytes as came, at
+// least kBlockStart + kBlockLookahead past `at`: the block reads nothing past them then, and every
+// test against `size` (the block's end, the bytes left to match or to hash, the final block) comes
+// out as against the whole input's. Inlined into each caller with the loop over blocks inside, as
+// ZlibCompress had it: a block a call out of line took 1.2 % more instructions there.
+RAYOMD_HOT_INLINE size_t CompressBlocks(const Scratch& scratch, uint32_t base, unsigned bits, const uint8_t* in,
+    size_t size, size_t at, size_t until, BitWriter& writer) {
     uint32_t* const longTable = scratch.tables.Long();
     uint32_t* const shortTable = scratch.tables.Short();
     uint32_t* const tokens = scratch.tokens.get();
     const unsigned longShift = 64 - bits;
     const unsigned shortShift = 33 - bits;
-    const auto insert = [&](size_t at, uint64_t sequence) {
+    const auto insert = [&](size_t position, uint64_t sequence) {
         uint32_t* const bucket = longTable + 2 * (size_t)((sequence * kLongMultiplier) >> longShift);
         bucket[1] = bucket[0];
-        bucket[0] = base + (uint32_t)at;
-        shortTable[((uint32_t)sequence * kShortMultiplier) >> shortShift] = base + (uint32_t)at;
+        bucket[0] = base + (uint32_t)position;
+        shortTable[((uint32_t)sequence * kShortMultiplier) >> shortShift] = base + (uint32_t)position;
     };
 
-    size_t at = 0;
     do {
         const size_t blockStart = at;
         const size_t limit = std::min(size, blockStart + kBlockStart);
@@ -702,7 +701,30 @@ size_t ZlibCompress(std::string_view input, uint8_t* out, Scratch& scratch) {
         }
         litFreq[256] = 1;   // end of block
         EmitBlock(writer, in + blockStart, at - blockStart, tokens, count, litFreq, distanceFreq, at >= size);
-    } while (at < size);
+    } while (at < until);
+    return at;
+}
+
+// What a block reads past its limit: a match of kMaxMatch from the limit's last byte, and the
+// eight bytes a position's hash takes.
+constexpr size_t kBlockLookahead = kMaxMatch + 8;
+
+// The most a block writes: a stored block of 65535 bytes, its header and pending bits, and the
+// writer's eight bytes of slack.
+constexpr size_t kBlockOutputBound = 65535 + 6 + 8;
+
+} // namespace
+
+size_t ZlibCompress(std::string_view input, uint8_t* out, Scratch& scratch) {
+    const uint8_t* const in = reinterpret_cast<const uint8_t*>(input.data());
+    const size_t size = input.size();
+    out[0] = 0x78;   // deflate, 32 KB window
+    out[1] = 0x5E;   // FLEVEL 1, and (0x785E % 31) == 0
+    BitWriter writer{ out + 2 };
+
+    unsigned bits = 10;
+    const uint32_t base = PrepareTables(size, scratch, bits);
+    CompressBlocks(scratch, base, bits, in, size, 0, size, writer);
 
     if (writer.count > 0) {
         writer.Put(0, 8 - writer.count);
@@ -710,6 +732,50 @@ size_t ZlibCompress(std::string_view input, uint8_t* out, Scratch& scratch) {
     }
     PutAdler(writer.out, Adler32(in, size));
     return (size_t)(writer.out + 4 - out);
+}
+
+size_t DeflateStream::Take(const uint8_t* in, size_t available) {
+    if (available >= at_ + kBlockStart + kBlockLookahead) {
+        // The first block: more than 2^14 bytes came, so the tables have 2^15 buckets whatever
+        // the whole size; the tables' window moves past it at Finish.
+        if (!started_) {
+            base_ = PrepareTables(available, scratch_, bits_);
+            prepared_ = available;
+            started_ = true;
+        }
+        Block(in, available);
+    }
+    return at_ + kBlockStart + kBlockLookahead;
+}
+
+void DeflateStream::Finish(const uint8_t* in, size_t size) {
+    if (!started_) {
+        base_ = PrepareTables(size, scratch_, bits_);
+        started_ = true;
+    } else {
+        scratch_.base += (uint32_t)(size - prepared_);   // past the whole input, as one call's
+    }
+    do Block(in, size);
+    while (at_ < size);
+    uint8_t* const begin = reinterpret_cast<uint8_t*>(&out_[0]);
+    BitWriter writer{ begin + outSize_, bitBuffer_, bitCount_ };
+    if (writer.count > 0) {
+        writer.Put(0, 8 - writer.count);
+        writer.Flush();
+    }
+    outSize_ = (size_t)(writer.out - begin);
+}
+
+void DeflateStream::Block(const uint8_t* in, size_t size) {
+    if (out_.size() < outSize_ + kBlockOutputBound) {
+        ResizeForOverwrite(out_, std::max(2 * out_.size(), outSize_ + kBlockOutputBound));   // the blocks write it
+    }
+    uint8_t* const begin = reinterpret_cast<uint8_t*>(&out_[0]);
+    BitWriter writer{ begin + outSize_, bitBuffer_, bitCount_ };
+    at_ = CompressBlocks(scratch_, base_, bits_, in, size, at_, 0, writer);   // one block
+    outSize_ = (size_t)(writer.out - begin);
+    bitBuffer_ = writer.buffer;
+    bitCount_ = writer.count;
 }
 
 namespace {

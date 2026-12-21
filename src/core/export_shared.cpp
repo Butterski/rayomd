@@ -2,10 +2,12 @@
 
 #include "export_shared.h"
 
+#include "flate.h"
 #include "helper_pool.h"
 #include "rayomd_pdf_source.h"
 #include "xml_check.h"
 #include "zip_writer.h"
+#include "../common/crc32.h"
 #include "../common/exact_math.h"
 #include "../common/thread_object.h"
 
@@ -452,6 +454,186 @@ std::string NameBasedUuid(std::string_view source) {
 // ---- the ZIP ----------------------------------------------------------------------------------
 namespace {
 
+// EntryStream on the process's helpers. The builder hands over its buffer (Offer swaps it out,
+// keeping a few bytes it may read back), so it copies nothing; the helper puts the pieces
+// together in `input_`, compresses each block once its bytes are there, keeps the CRC of what
+// came, and packs the entry once it is complete.
+class EntryStreamJob final : public EntryStream, public HelperJob {
+public:
+    EntryStreamJob(size_t expectedBytes, const std::atomic<bool>* cancel) : cancel_(cancel), expected_(expectedBytes) {}
+    ~EntryStreamJob() override {
+        {
+            std::lock_guard<std::mutex> lock(state_);
+            abandoned_ = true;
+        }
+        stop_.store(true, std::memory_order_relaxed);
+        moved_.notify_all();
+        LeaveHelpers(*this);
+        live--;
+    }
+
+    void Offer(std::string& written) override {
+        if (written.size() <= kKeepBytes) return;
+        std::string next;
+        next.reserve(2 * kOfferStep);
+        next.append(written, written.size() - kKeepBytes, kKeepBytes);
+        written.resize(written.size() - kKeepBytes);
+        Queue(std::move(written), false);
+        written = std::move(next);
+    }
+
+    void Complete(std::string& rest) override { Queue(std::move(rest), true); }
+
+    size_t Size() const override { return size_; }
+
+    const std::string& Whole() override {
+        if (Claim()) {
+            Pack();   // no helper took it: put together (and packed) here
+            return input_;
+        }
+        std::unique_lock<std::mutex> lock(state_);
+        moved_.wait(lock, [&] { return drained_ || ended_; });
+        return input_;
+    }
+
+    bool Packed(ZipPacked& packed) override {
+        LeaveHelpers(*this);   // a helper that took the stream packs it first
+        if (Claim()) Pack();   // none did: the whole entry here, as ZipWriter::Pack would
+        if (!packedOk_ || CancelSet(cancel_)) return false;
+        packed = std::move(packed_);
+        return true;
+    }
+
+    void Work() override {
+        if (Claim()) Pack();
+    }
+
+    static std::atomic<unsigned> live;   // streams of the process
+
+private:
+    void Queue(std::string&& piece, bool complete) {
+        {
+            std::lock_guard<std::mutex> lock(state_);
+            size_ += piece.size();
+            pieces_.push_back(std::move(piece));
+            complete_ = complete;
+        }
+        moved_.notify_all();
+        piece.clear();
+    }
+    // Whether this thread is the first to work on the stream.
+    bool Claim() {
+        std::lock_guard<std::mutex> lock(state_);
+        if (claimed_) return false;
+        claimed_ = true;
+        return true;
+    }
+    // Puts the pieces together and compresses them, until the entry is packed, the build is
+    // cancelled or the stream abandoned; then `ended_`.
+    void Pack() {
+        PackPieces();
+        {
+            std::lock_guard<std::mutex> lock(state_);
+            ended_ = true;
+        }
+        moved_.notify_all();
+    }
+    void PackPieces();
+
+    const std::atomic<bool>* const cancel_;
+    const size_t expected_;          // room the putting together takes at once
+    std::mutex state_;
+    std::condition_variable moved_;   // a piece came, the entry is put together, or abandoned
+    std::vector<std::string> pieces_;   // handed over, not yet in input_ (under state_)
+    size_t size_ = 0;                // bytes handed over: the builder's thread's
+    bool complete_ = false;
+    bool drained_ = false;           // complete and all in input_
+    bool ended_ = false;             // Pack returned
+    bool abandoned_ = false;
+    std::atomic<bool> stop_{ false };   // abandoned, for the compressing thread between blocks
+    bool claimed_ = false;           // a thread runs Pack
+    std::string input_;              // the entry put together: the claiming thread's alone
+    bool packedOk_ = false;
+    ZipPacked packed_;
+};
+
+std::atomic<unsigned> EntryStreamJob::live{ 0 };
+
+void EntryStreamJob::PackPieces() {
+    RAYOMD_THREAD_OBJECT(RayoMd::Flate::Scratch, scratch);
+    input_.reserve(expected_);   // untouched room costs nothing; each growth would copy it all
+    RayoMd::Flate::DeflateStream deflate(scratch);
+    std::vector<std::string> taken;
+    size_t needed = 0;    // the bytes the next block needs
+    uint32_t crc = 0;
+    for (;;) {
+        bool complete = false;
+        {
+            std::unique_lock<std::mutex> lock(state_);
+            moved_.wait(lock, [&] { return abandoned_ || complete_ || !pieces_.empty(); });
+            if (abandoned_) return;
+            taken.swap(pieces_);
+            complete = complete_;
+        }
+        for (std::string& piece : taken) {
+            crc = RayoMd::Crc32(reinterpret_cast<const uint8_t*>(piece.data()), piece.size(), crc);
+            input_ += piece;
+        }
+        taken.clear();
+        if (complete) {
+            {
+                std::lock_guard<std::mutex> lock(state_);
+                drained_ = true;
+            }
+            moved_.notify_all();
+        }
+        // A block at a time, so that a cancelled build or an abandoned stream stops it between
+        // blocks; once complete, the last block or two at once.
+        const uint8_t* const data = reinterpret_cast<const uint8_t*>(input_.data());
+        while (input_.size() >= needed) {
+            if (CancelSet(cancel_) || stop_.load(std::memory_order_relaxed)) return;
+            needed = deflate.Take(data, input_.size());
+        }
+        if (complete) {
+            deflate.Finish(data, input_.size());
+            break;
+        }
+    }
+    // As ZipWriter::Pack: deflated where that is smaller (the entry is under kMaxOutputBytes, far
+    // below what the encoder takes).
+    packed_.crc = crc;
+    packed_.size = static_cast<uint32_t>(input_.size());
+    if (deflate.Bytes().size() < input_.size()) {
+        packed_.method = 8;
+        deflate.Release(packed_.bytes);
+    } else {
+        packed_.method = 0;
+        packed_.bytes = input_;
+    }
+    packedOk_ = true;
+}
+
+} // namespace
+
+std::unique_ptr<EntryStream> EntryStream::Start(size_t expectedBytes, const std::atomic<bool>* cancel) {
+    static const unsigned cpus = RayoMd::Thread::UsableCpus();
+    // A helper for each stream, on a CPU besides the building thread's, within the pool.
+    if (cpus < 2) return nullptr;
+    if (++EntryStreamJob::live > std::min(cpus - 1, kMaxHelpers)) {
+        EntryStreamJob::live--;
+        return nullptr;
+    }
+    std::unique_ptr<EntryStreamJob> job(new EntryStreamJob(expectedBytes, cancel));
+    RequestHelpers(*job, 1);
+    return job;
+}
+
+const std::string& PackageEntry::StreamBytes() const {
+    return stream->Whole();
+}
+
+namespace {
+
 // The entries the same in every package of the same options (PackageEntry::shared), kept packed
 // for the thread while their bytes stay the same: a batch or --serve deflates them once.
 struct SharedEntry {
@@ -527,12 +709,14 @@ BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, s
     size_t room = ZipWriter::kEndBytes;
     std::vector<size_t> order;
     size_t packBytes = 0, largest = 0;
+    bool anyStream = false;
     for (size_t index = 0; index < entries.size(); index++) {
         const PackageEntry& entry = entries[index];
-        const size_t size = entry.Bytes().size();
+        const size_t size = entry.Size();   // a streamed entry's without waiting for its helper
         total += size + entry.name.size() + 76;
         room += ZipWriter::Bound(entry.name.size(), size, entry.deflate);
-        if (entry.deflate && !entry.shared && size != 0) {
+        anyStream = anyStream || entry.stream;
+        if (entry.deflate && !entry.shared && !entry.stream && size != 0) {
             order.push_back(index);
             packBytes += size;
             largest = std::max(largest, size);
@@ -545,13 +729,16 @@ BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, s
         ~Leave() { zipping--; }
     } leave;
     std::unique_ptr<PackJob> job;
-    if (const unsigned helpers = PackHelpers(order.size(), packBytes - largest, largest, zips)) {
+    // With a streamed entry the building thread packs the others itself before it waits for the
+    // stream's helper, which finishes meanwhile; new helpers would cost more than they take over.
+    const unsigned helpers = anyStream ? 0 : PackHelpers(order.size(), packBytes - largest, largest, zips);
+    if (helpers != 0 || (anyStream && !order.empty())) {
         std::stable_sort(order.begin(), order.end(),
             [&](size_t a, size_t b) { return entries[a].Bytes().size() > entries[b].Bytes().size(); });
         job.reset(new PackJob(entries, std::move(order), cancel));
-        RequestHelpers(*job, helpers);
+        if (helpers != 0) RequestHelpers(*job, helpers);
         job->Work();
-        LeaveHelpers(*job);
+        if (helpers != 0) LeaveHelpers(*job);
     }
     bytes.reserve(room);
     ZipWriter zip(bytes);
@@ -564,6 +751,14 @@ BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, s
         if (stopped()) return { BuildError::Cancelled };
         PackageEntry& entry = entries[index];
         const ZipPacked* packed = job ? job->Packed(index) : nullptr;
+        ZipPacked streamed;
+        if (entry.stream) {
+            if (!entry.stream->Packed(streamed)) {
+                bytes.clear();
+                return { BuildError::Cancelled };
+            }
+            packed = &streamed;
+        }
         const bool added = packed         ? zip.AddPacked(entry.name, *packed)
                            : entry.shared  ? AddShared(zip, entry)
                            : entry.deflate ? zip.AddDeflated(entry.name, entry.Bytes())
@@ -572,9 +767,10 @@ BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, s
             bytes.clear();
             return { BuildError::OutputTooLarge };
         }
-        if (packed) job->Release(index);
+        if (packed && !entry.stream) job->Release(index);
         std::string().swap(entry.data);
         entry.held.reset();
+        entry.stream.reset();
     }
     if (stopped()) return { BuildError::Cancelled };   // the last entry, often the main document, may run long
     zip.Finish();

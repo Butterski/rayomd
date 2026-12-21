@@ -263,6 +263,7 @@ public:
     std::unordered_map<std::string, uint32_t> imageIndices;
     std::unordered_map<std::string, uint32_t> sourceIndices;
     size_t imageBytes = 0;
+    size_t nextOffer = EntryStream::kStreamFromBytes;   // the body's size at which OfferBody runs next
     uint32_t drawings = 0;            // wp:docPr ids, across all parts
     uint32_t logo = kNone;            // the theme's logo, once read (Builder::Logo)
     bool logoRead = false;
@@ -370,8 +371,9 @@ public:
         queue.clear();
         std::unique_ptr<FootnoteLabels> footnoteLabels;
         if (notesInFile != 0) footnoteLabels.reset(new FootnoteLabels(f.notes->numbers));
-        // WordprocessingML is several times its Markdown: from 256 KiB of it room is taken once.
-        if (f.sourceBytes >= kReserveFromBytes) b.body.reserve(b.body.size() + f.sourceBytes * 4);
+        // WordprocessingML is several times its Markdown: from 256 KiB of it room is taken once,
+        // unless the body already goes to its stream a piece at a time.
+        if (f.sourceBytes >= kReserveFromBytes && !b.stream) b.body.reserve(b.body.size() + f.sourceBytes * 4);
         if (anyContent) pendingBreak = true;   // a book's file begins a page
         pending.push_back(f.top);
         const std::vector<Block>& blocks = *f.blocks;
@@ -575,10 +577,34 @@ public:
     }
 
     void EndParagraph() {
-        XmlTail w(*out);
-        if (paragraphMath && !paragraphText) w.Lit("<w:r><w:t>\xE2\x80\x8B</w:t></w:r>");
-        paragraphMath = false;
-        w.Lit("</w:p>");
+        {
+            XmlTail w(*out);
+            if (paragraphMath && !paragraphText) w.Lit("<w:r><w:t>\xE2\x80\x8B</w:t></w:r>");
+            paragraphMath = false;
+            w.Lit("</w:p>");
+        }
+        if (b.body.size() >= nextOffer && out == &b.body) OfferBody();
+    }
+
+    // A paragraph's end: what the body holds up to here stays as written. From kStreamFromBytes on
+    // the body is handed to a stream (EntryStream) a step at a time, so that its DEFLATE blocks are
+    // made on a helper while the rest is written; a shorter body has too few blocks to pay for the
+    // helper.
+    RAYOMD_NOINLINE void OfferBody() {
+        if (!b.stream) {
+            // Room for the body the Markdown suggests (four bytes a byte), at least twice what came.
+            size_t source = 0;
+            for (const SourceFile& f : b.files) source += f.sourceBytes;
+            b.stream = EntryStream::Start(std::max(2 * b.body.size(), 4 * source), options.cancel);
+            if (!b.stream) {
+                nextOffer = SIZE_MAX;   // no CPU to spare
+                return;
+            }
+        }
+        const size_t before = b.body.size();
+        b.stream->Offer(b.body);   // leaves the body its last bytes
+        b.writtenBytes += before - b.body.size();   // the output limit counts them (Stopped)
+        nextOffer = b.body.size() + EntryStream::kOfferStep;
     }
 
     void WriteParagraph(std::string_view text, uint8_t align) {

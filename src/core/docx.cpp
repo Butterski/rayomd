@@ -1097,6 +1097,7 @@ BuildResult Assemble(const PdfOptions& options, const Colors& colors, const Layo
     const bool numbering = !builder.lists.empty();
     AppendSection(builder.body, layout, builder, theme);
     Lit(builder.body, "</w:body></w:document>");
+    if (builder.stream) builder.stream->Complete(builder.body);   // its helper packs the rest meanwhile
     package.date = PackageDate(package.front);
     // The header and footer, before the media files move into the package.
     const PdfTheme& t = options.theme;
@@ -1118,7 +1119,12 @@ BuildResult Assemble(const PdfOptions& options, const Colors& colors, const Layo
     entries.reserve(16 + builder.media.size() + theme.fonts.size());
     entries.push_back({ "[Content_Types].xml", ContentTypes(builder, numbering, theme), true });
     entries.push_back({ "_rels/.rels", PackageRelationships(), true, true });
-    entries.push_back({ "word/document.xml", std::move(builder.body), true });
+    if (builder.stream) {
+        entries.push_back({ "word/document.xml", std::string(), true });   // the stream holds its bytes
+        entries.back().stream = std::move(builder.stream);
+    } else {
+        entries.push_back({ "word/document.xml", std::move(builder.body), true });
+    }
     entries.push_back({ "word/_rels/document.xml.rels", DocumentRelationships(builder, numbering, theme), true });
     entries.push_back({ "word/styles.xml", Styles(colors, layout, package, builder, theme), true, true });
     entries.push_back({ "word/settings.xml", Settings(builder, theme), true, true });
