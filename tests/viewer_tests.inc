@@ -223,6 +223,8 @@ bool CheckSource() {
         { "| a |\n|--|\n", "{| a |\n|--|} | a |<\n= >|--|\n", "", false },
         { "```c\nint  a;\n\n  b\n```\n", "{int  a;} int  a;\n{} \n{  b}   b\n", "", false },
         { "1. x\n   ```\n   y\n   ```\n", "{x} x\n{y} y\n", "", false },
+        { "```\na\n\n>\n> b\n```\n", "{a} a\n{} \n{>} >\n{> b} > b\n", "", false },
+        { "> ```\n> >\n>\n> c\n> ```\n", "{>} >\n{} \n{c} c\n", "", false },
         { "    code\n", "{code} code\n", "", false },
         { "$$\nx\n$$\n\na $y$\n", "{$$\nx\n$$} <<$$\nx\n$$>>\n{a $y$} a <<$y$>>\n", "", false },
         { "---\n\n[a][r] and [r] ![p][r]\n\n[r]: https://e.com\n",

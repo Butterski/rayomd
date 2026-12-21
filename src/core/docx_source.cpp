@@ -623,14 +623,18 @@ void SourceText::Code(std::string_view text) {
                     here++;
                 }
             } else {
+                // The line itself, which may be of quote marks alone, or the next one that is not blank.
+                const auto is = [&](size_t candidate) {
+                    const std::string_view source = Line(candidate);
+                    const size_t markers = source.size() - std::min(source.size(), code.size());
+                    return source.substr(markers) == code && source.substr(0, markers).find_first_not_of(" \t>") == kNone &&
+                        (fence || markers > 0);
+                };
                 if (code.find_first_not_of(" \t") != kNone) {
-                    while (here < end_ && blank(here)) here++;
+                    while (here < end_ && blank(here) && !is(here)) here++;
                 }
-                const std::string_view source = here < end_ ? Line(here) : std::string_view();
-                const size_t markers = source.size() - std::min(source.size(), code.size());
-                found = here < end_ && source.substr(markers) == code &&
-                    source.substr(0, markers).find_first_not_of(" \t>") == kNone && (fence || markers > 0);
-                begin = found ? lines_[here] + markers : before;
+                found = here < end_ && is(here);
+                begin = found ? lines_[here] + Line(here).size() - code.size() : before;
                 here++;
             }
             if (!found) break;
