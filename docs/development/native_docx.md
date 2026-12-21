@@ -332,12 +332,19 @@ it) has what rayomd-gui's DOCX view needs, in internal headers:
   compiled a second time with notes in it). Text is marked only where its bytes are the source's:
   over 7,000 test documents, in both dialects, no mark was wrong, and of the text of the real ones
   among them 0.1 % had none (HTML blocks, alt texts, generated text).
+- `DocxSession` keeps a build for the next one of the same document: a top-level block takes its markup
+  from it when its lines are byte for byte the same and parsed to the same block, its links lead where
+  they led (those new to the document get the relationship ids they had), and what is counted over the
+  document stands where it stood before it (list instances, bookmark ids, headings). Blocks with notes, pictures,
+  diagrams, numbered headings or a table of contents are always written. The parts are byte for byte those of
+  a build without a session. One character typed into 364 KB of `tester.md` copies: 4.6 ms instead of 13.4
+  (AMD Zen 2, one thread, of which the parse is 1.7).
 - `FormRasterizer::DrawPixels` draws an SVG's form at the size a viewer shows it; `MathFormula::Paint`
   hands a formula's glyphs, rules and shapes to a viewer that draws glyphs itself.
 
 Core check 143 (`tests/viewer_tests.inc`) holds the traced parse to `ParseInlineRuns` on 20,000
-random texts, the marks to the Markdown's bytes and the text shown to the DOCX's, and the pixels to
-the PNG's.
+random texts, the marks to the Markdown's bytes and the text shown to the DOCX's, a session's builds of
+documents edited at random to builds without one, and the pixels to the PNG's.
 
 ## Command line
 

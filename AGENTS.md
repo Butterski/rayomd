@@ -734,6 +734,13 @@ Important image/link details:
   marker, a join, a rewrite) must be followed there, else that text is not marked and cannot be
   edited on the page. A new append in `ParseInlineRuns` of text that is not what the loop passed needs
   a `RAYOMD_TRACE` note. Core check 143 (`tests/viewer_tests.inc`).
+  A `DocxSession` (`docx.h`; `Take`, `Same`, `BeginBlock`/`EndBlock` in `docx_body.cpp`) gives the next
+  build of an edited document the markup of the top-level blocks whose lines, parse and surroundings are
+  as they were (`WrittenBlock`: what a block's markup names by numbers counted over the document, and what
+  it depends on besides itself). New state of `Builder::Impl` that a later block's markup reads must be
+  noted there and compared in `Same`, or the block written with it marked `step.own`, which is never taken;
+  a new field of `Block` goes into `SameBlock`, a new option into `SameOptions` (`build_session.cpp`).
+  `CheckSession` compares random edits built with and without one, part by part.
 
 - `src/core/inline_markdown.cpp`
   Renderer-neutral inline span parsing for emphasis, code, images, links, and math
