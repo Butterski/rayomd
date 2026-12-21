@@ -9,6 +9,7 @@
 #include "../common/thread_object.h"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <iterator>
@@ -1504,12 +1505,19 @@ void EmitShape(OpWriter& out, const MathItem& item, double ox, double oy, long l
 // ---- SVG (EPUB) ---------------------------------------------------------------------------------
 // The glyph program of `code` in formula face `face` (0 to 4), null for none.
 const MathGlyphProgram* FindGlyphProgram(int face, unsigned code) {
+    // Each face's programs by code, one past their index (0: none), made at compile time: an SVG
+    // formula asks for each glyph's path, Office Math for each glyph's character and bar test, a
+    // binary search over the programs each.
+    static constexpr std::array<uint16_t, kMathFontCount * 256> kIndex = [] {
+        std::array<uint16_t, kMathFontCount * 256> index{};
+        for (size_t k = 0; k < kMathGlyphProgramCount; k++) {
+            index[kMathGlyphPrograms[k].face * 256u + kMathGlyphPrograms[k].code] = static_cast<uint16_t>(k + 1);
+        }
+        return index;
+    }();
     if (face < 0 || face >= kMathFontCount || code > 255) return nullptr;
-    const int key = (face << 8) | static_cast<int>(code);
-    const MathGlyphProgram* program = std::lower_bound(std::begin(kMathGlyphPrograms), std::end(kMathGlyphPrograms),
-        key, [](const MathGlyphProgram& entry, int value) { return ((entry.face << 8) | entry.code) < value; });
-    if (program == std::end(kMathGlyphPrograms) || ((program->face << 8) | program->code) != key) return nullptr;
-    return program;
+    const unsigned entry = kIndex[static_cast<unsigned>(face) * 256u + code];
+    return entry != 0 ? &kMathGlyphPrograms[entry - 1] : nullptr;
 }
 
 // "#rrggbb".
