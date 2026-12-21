@@ -8,7 +8,9 @@
 // Adler-32 of all that. Only those streams reach a PDF; the caller writes the dictionaries. A file
 // that is short, of another version or generation, of another size or whose checksum fails is a
 // miss. A file is written under a temporary name and renamed into place, so no process reads half
-// of one, and the directory is trimmed, least recently used first, past about 256 MB. Cold code.
+// of one, and the directory is trimmed, least recently used first, past about 256 MB. DOCX's
+// pictures of SVG images and diagrams (FormRasterizer) are kept there the same way, as files of a
+// magic and name of their own. Cold code.
 
 #include <cstddef>
 #include <cstdint>
@@ -31,5 +33,14 @@ bool LoadCachedImage(const std::string& directory, const std::string& digest, ui
 // Keeps those streams, when they are within `maxBytes`; any failure leaves the directory as it was.
 void StoreCachedImage(const std::string& directory, const std::string& digest, uint32_t width, uint32_t height,
     uint32_t components, size_t maxBytes, std::string_view color, std::string_view mask, bool fast = false);
+
+// A picture FormRasterizer drew, by the SHA-256 of what decides it (`digest`): its PNG and the facts
+// its caller keeps with it, both within `maxBytes`, as LoadCachedImage reads an image's streams.
+bool LoadCachedPicture(const std::string& directory, const std::string& digest, size_t maxBytes, std::string& png,
+    std::string& facts);
+
+// Keeps a picture as StoreCachedImage keeps an image's streams.
+void StoreCachedPicture(const std::string& directory, const std::string& digest, size_t maxBytes, std::string_view png,
+    std::string_view facts);
 
 } // namespace TinyPdf::Internal

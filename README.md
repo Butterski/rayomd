@@ -620,7 +620,9 @@ as on GitHub, tables with a repeating header row, PNG, JPEG, GIF and SVG images 
 and formulas as Word's own equations (Office Math: fractions, sums and integrals, matrices,
 accents, delimiters), which Word lets you edit and LibreOffice shows. Mermaid diagrams and SVG
 images are written as SVG, which Word 2019 and later draw, with a PNG that RayoMD draws of each
-for older readers. Page size, margins, the style's text size and `--page-numbers` set the page; a
+for older readers; from 32,768 pixels that PNG is kept in the user cache directory, as converted
+PNGs are for a PDF, so a later export of the same diagram skips the drawing (`--no-image-cache`
+keeps nothing). Page size, margins, the style's text size and `--page-numbers` set the page; a
 theme gives its font (by name, the files embedded with `--embed-fonts`), colours, header and
 footer with page fields and the logo, and a cover page. `--book`, `--batch`, `--stdin`,
 `--serve`, `--serve --json` and `--bench` take the format.

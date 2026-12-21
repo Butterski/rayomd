@@ -171,8 +171,10 @@ struct PdfOptions {
     bool embedSource = false;
     // A directory (UTF-8) where re-encoded PNGs with transparency are kept between runs, each
     // named by the SHA-256 of the PNG: a later export of the same image, in any process, reads it
-    // instead of decoding the PNG again. The PDF bytes are the same either way. At most about
-    // 256 MB, the least recently used images removed first. Empty, the default: nothing is kept.
+    // instead of decoding the PNG again. A DOCX's PNGs of its diagrams and SVG images are kept
+    // there too, by the SHA-256 of what draws them. The bytes are the same either way. At most
+    // about 256 MB, the least recently used images removed first. Empty, the default: nothing is
+    // kept.
     std::string imageCacheDirectory;
     // The page number, "N", centred in the bottom margin of every page. "N / M" takes a theme whose
     // footerCenter is "{page} / {pages}".

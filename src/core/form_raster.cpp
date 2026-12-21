@@ -4,10 +4,12 @@
 #include "access_policy.h"
 #include "export_shared.h"
 #include "helper_pool.h"
+#include "image_cache.h"
 #include "image_encoder.h"
 #include "inflate.h"
 #include "math_layout.h"
 #include "png_filter.h"
+#include "rayomd_pdf_source.h"
 #include "../common/compiler.h"
 #include "../common/crc32.h"
 #include "../common/exact_math.h"
@@ -650,6 +652,63 @@ RAYOMD_COLD void KeepPicture(std::string&& key, std::shared_ptr<const KeptPictur
         cache.bytes = 0;
     }
     if (cache.pictures.emplace(std::move(key), std::move(picture)).second) cache.bytes += cost;
+}
+
+// ---- the pictures kept between processes --------------------------------------------------------
+// With PdfOptions::imageCacheDirectory a picture of kImageCacheMinPixels or more is kept there too,
+// named by the SHA-256 of its key, with its facts: the form's size and what drawing it took of the
+// budgets (as KeptPicture). A later process takes it, charging those, instead of drawing it again:
+// a DOCX of 16 diagrams exported again took 5.8 ms in place of 60, its first export 2 ms more for
+// writing them (one CPU, 2026-12-21). The PNG is the one drawing makes; the entry's generation
+// (image_cache.cpp's kPictureMagic) answers for that.
+constexpr size_t kPictureFactsBytes = 32;
+
+void AppendLe64(std::string& out, uint64_t value) {
+    for (int shift = 0; shift < 64; shift += 8) out += static_cast<char>(value >> shift & 0xFF);
+}
+
+uint64_t Le64At(const std::string& in, size_t at) {
+    uint64_t value = 0;
+    for (int k = 7; k >= 0; k--) value = value << 8 | static_cast<uint8_t>(in[at + static_cast<size_t>(k)]);
+    return value;
+}
+
+// The picture of `key` kept in this process or, with a cache directory, by another (then kept for
+// this one too); null for neither. `digest`: the key's SHA-256 once a directory was asked.
+RAYOMD_COLD std::shared_ptr<const KeptPicture> FindKeptPicture(const PdfOptions& options, const std::string& key,
+                                                               std::string& digest) {
+    if (std::shared_ptr<const KeptPicture> picture = FindPicture(key)) return picture;
+    if (options.imageCacheDirectory.empty()) return nullptr;
+    digest = RayoMd::PdfSource::Sha256Hex(key);
+    std::string png, facts;
+    if (!LoadCachedPicture(options.imageCacheDirectory, digest, kMaxOneKeptPictureBytes, png, facts) ||
+        facts.size() != kPictureFactsBytes) {
+        return nullptr;
+    }
+    std::shared_ptr<KeptPicture> picture = std::make_shared<KeptPicture>();
+    picture->png = std::make_shared<const std::string>(std::move(png));
+    const uint64_t width = Le64At(facts, 0), height = Le64At(facts, 8);
+    std::memcpy(&picture->width, &width, sizeof width);
+    std::memcpy(&picture->height, &height, sizeof height);
+    picture->pixels = Le64At(facts, 16);
+    picture->decoded = Le64At(facts, 24);
+    KeepPicture(std::string(key), picture);
+    return picture;
+}
+
+// Keeps a picture drawn for `key` for this process and, with a cache directory, for later ones.
+RAYOMD_COLD void KeepDrawnPicture(const PdfOptions& options, std::string&& key, std::string& digest,
+                                  std::shared_ptr<const KeptPicture> picture) {
+    if (!options.imageCacheDirectory.empty() && picture->pixels >= kImageCacheMinPixels) {
+        if (digest.empty()) digest = RayoMd::PdfSource::Sha256Hex(key);
+        std::string facts;
+        uint64_t width = 0, height = 0;
+        std::memcpy(&width, &picture->width, sizeof width);
+        std::memcpy(&height, &picture->height, sizeof height);
+        for (const uint64_t fact : { width, height, picture->pixels, picture->decoded }) AppendLe64(facts, fact);
+        StoreCachedPicture(options.imageCacheDirectory, digest, kMaxOneKeptPictureBytes, *picture->png, facts);
+    }
+    KeepPicture(std::move(key), std::move(picture));
 }
 
 // ---- content ------------------------------------------------------------------------------------
@@ -1383,19 +1442,20 @@ private:
         return next_++;
     }
 
-    // Draws picture `index` (Claim's) with `drawer`, as the first picture of a build, unless the
+    // Draws picture `index` (Claim's) with `drawer`, as the first picture of a build, unless a
     // process kept it, and hands it over; one another build may not take (Impl::Make) is the build's
     // to draw.
     RAYOMD_COLD void Draw(size_t index, FormRasterizer& drawer) {
         const Item& item = items_[index];
-        std::shared_ptr<const KeptPicture> picture = FindPicture(item.key);
+        std::string digest;
+        std::shared_ptr<const KeptPicture> picture = FindKeptPicture(options_, item.key, digest);
         if (picture == nullptr) {
             Impl& d = *drawer.impl_;
             d.pixels = kMaxBuildPixels;
             d.host.decodeBudget = kMaxDecodedPixels;
             bool usable = false;
             picture = d.Make(drawer, std::string_view(item.key).substr(item.svgAt), scale_, usable);
-            if (picture != nullptr && usable) KeepPicture(std::string(item.key), picture);
+            if (picture != nullptr && usable) KeepDrawnPicture(options_, std::string(item.key), digest, picture);
             else picture = nullptr;
         }
         {
@@ -1477,14 +1537,15 @@ RAYOMD_COLD bool FormRasterizer::DrawSvg(std::string_view svg, double scale, std
     if (CancelSet(i.options.cancel)) return false;
     std::string key = i.Key(svg, scale);
     std::shared_ptr<const KeptPicture> picture = i.ahead ? i.ahead->Take(key) : nullptr;
-    if (picture == nullptr) picture = FindPicture(key);
+    std::string digest;
+    if (picture == nullptr) picture = FindKeptPicture(i.options, key, digest);
     // A picture drawn before is taken only where the drawing would have been: within both budgets,
     // which it charges.
     if (picture == nullptr || !i.Charge(*picture)) {
         bool usable = false;
         picture = i.Make(*this, svg, scale, usable);
         if (picture == nullptr) return false;
-        if (usable) KeepPicture(std::move(key), picture);
+        if (usable) KeepDrawnPicture(i.options, std::move(key), digest, picture);
     }
     png = picture->png;
     width = picture->width;

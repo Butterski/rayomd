@@ -530,6 +530,45 @@ def verify_image_cache(binary: Path, root: Path) -> None:
             raise AssertionError("image cache: a damaged entry was used or not written again")
 
 
+def verify_picture_cache(binary: Path, root: Path) -> None:
+    """A diagram's PNG in a DOCX is kept in the user cache directory as a .pic.rimg entry: a later
+    export takes it without writing it again, a damaged copy is found out and rewritten, and
+    --no-image-cache keeps nothing. The DOCX is the same every time."""
+    saved = os.environ["XDG_CACHE_HOME"], os.environ["LOCALAPPDATA"]
+    os.environ["XDG_CACHE_HOME"] = os.environ["LOCALAPPDATA"] = str(root / "picture-cache")
+    try:
+        cache = root / "picture-cache" / ("RayoMD/cache/images" if os.name == "nt" else "rayomd/images")
+        folder = root / "picture cache"
+        folder.mkdir()
+        source = folder / "diagram.md"
+        source.write_text("```mermaid\nflowchart LR\n  A[A kept picture] --> B[drawn once] --> C[read since]\n```\n",
+                          encoding="utf-8")
+
+        def export(name: str, *flags: str) -> bytes:
+            run(binary, "--export", str(source), str(folder / name), *flags)
+            return (folder / name).read_bytes()
+
+        plain = export("uncached.docx", "--no-image-cache")
+        if cache.exists() and any(cache.iterdir()):
+            raise AssertionError("--no-image-cache: a picture was kept")
+        kept_entries = list(cache.iterdir()) if export("miss.docx") == plain and cache.exists() else []
+        if len(kept_entries) != 1 or not kept_entries[0].name.endswith(".pic.rimg"):
+            raise AssertionError(f"picture cache: no single .pic.rimg entry after the first export: {kept_entries}")
+        entry = kept_entries[0]
+        kept = entry.read_bytes()
+        inode = entry.stat().st_ino
+        if export("hit.docx") != plain or entry.stat().st_ino != inode:
+            raise AssertionError("picture cache: a kept picture was not read, or was written again")
+        middle = len(kept) // 2
+        for damage in (kept[:middle] + bytes((kept[middle] ^ 1,)) + kept[middle + 1:], kept[:-9]):
+            entry.write_bytes(damage)
+            inode = entry.stat().st_ino
+            if export("damaged.docx") != plain or entry.read_bytes() != kept or entry.stat().st_ino == inode:
+                raise AssertionError("picture cache: a damaged entry was used or not written again")
+    finally:
+        os.environ["XDG_CACHE_HOME"], os.environ["LOCALAPPDATA"] = saved
+
+
 def verify_serve_json(binary: Path, root: Path) -> None:
     """--serve --json: a greeting, then one answer a request in order, each the --report record with
     the request's id; options per request, Markdown sent inline whose relative image resolves from
@@ -1212,6 +1251,7 @@ def verify(binary: Path, keep: Path | None) -> None:
             verify_xml_differential(binary, root)
         if "docx" in formats:
             verify_docx(binary, root)
+            verify_picture_cache(binary, root)
         for word, name in (("epub", "EPUB"), ("docx", "DOCX")):
             if word in formats:
                 continue

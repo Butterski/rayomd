@@ -26,13 +26,22 @@ namespace {
 using RayoMd::File::Path;
 using RayoMd::File::PathView;
 
-// The last two digits are the encoding's generation: raise them with any change to the bytes
-// BuildDecodedPngImage writes (the encoder, its image mode, the filter choice), so that no build
-// reads another's streams under the same version.
+// What an entry holds: each kind has a magic of its own, whose last two digits are its generation,
+// and a file name of its own.
+enum class Kind { Image, FastImage, Picture };
+
+// Raise the generation with any change to the bytes BuildDecodedPngImage writes (the encoder, its
+// image mode, the filter choice), so that no build reads another's streams under the same version.
 constexpr char kMagic[8] = { 'R', 'M', 'D', 'I', 'M', 'G', '0', '2' };
 // Streams of --fast-images' mode (PdfOptions::fastImages), with a generation of their own.
 constexpr char kFastMagic[8] = { 'R', 'M', 'D', 'I', 'M', 'F', '0', '1' };
+// DOCX's pictures: raise it with any change to what FormRasterizer draws or the PNG it writes of it.
+constexpr char kPictureMagic[8] = { 'R', 'M', 'D', 'P', 'I', 'C', '0', '1' };
 constexpr uintmax_t kDirectoryBytes = uintmax_t(256) * 1024 * 1024;
+
+const char* MagicOf(Kind kind) {
+    return kind == Kind::Image ? kMagic : kind == Kind::FastImage ? kFastMagic : kPictureMagic;
+}
 
 // The magic, the version's length and text, then width, height, components and the lengths of
 // the two streams, each 32 bits big-endian.
@@ -49,9 +58,10 @@ uint32_t ReadU32(const uint8_t* p) {
     return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
 }
 
-Path EntryPath(const std::string& directory, const std::string& digest, bool fast) {
+Path EntryPath(const std::string& directory, const std::string& digest, Kind kind) {
     Path path = RayoMd::File::PathFromUtf8(directory);
-    RayoMd::File::AppendPath(path, RayoMd::File::PathOfAscii(digest + (fast ? ".fast.rimg" : ".rimg")));
+    const char* const name = kind == Kind::Image ? ".rimg" : kind == Kind::FastImage ? ".fast.rimg" : ".pic.rimg";
+    RayoMd::File::AppendPath(path, RayoMd::File::PathOfAscii(digest + name));
     return path;
 }
 
@@ -100,23 +110,20 @@ void Trim(const Path& directory) {
     }
 }
 
-} // namespace
-
-bool LoadCachedImage(const std::string& directory, const std::string& digest, uint32_t width, uint32_t height,
-    uint32_t components, size_t maxBytes, std::string& color, std::string& mask, bool fast) {
+bool Load(Kind kind, const std::string& directory, const std::string& digest, uint32_t width, uint32_t height,
+    uint32_t components, size_t maxBytes, std::string& color, std::string& mask) {
     const std::string_view version = RAYOMD_VERSION;
     const size_t header = HeaderBytes(version);
-    const char* const magic = fast ? kFastMagic : kMagic;
     uint8_t head[sizeof(kMagic) + 1 + 255 + 5 * 4];
     if (header > sizeof(head)) return false;
-    const Path path = EntryPath(directory, digest, fast);
+    const Path path = EntryPath(directory, digest, kind);
     std::FILE* const file = RayoMd::File::Open(path, "rb");
     if (file == nullptr) return false;
     // The header, then the two streams straight into `color` and `mask`, then the checksum.
     const long long size = RayoMd::File::SizeOf(file);
     bool ok = size >= 0 && (uint64_t)size >= header + 4 && (uint64_t)size <= (uint64_t)header + maxBytes + 4 &&
         RayoMd::File::SeekTo(file, 0) && std::fread(head, 1, header, file) == header &&
-        std::memcmp(head, magic, sizeof(kMagic)) == 0 && head[8] == version.size() &&
+        std::memcmp(head, MagicOf(kind), sizeof(kMagic)) == 0 && head[8] == version.size() &&
         std::memcmp(head + 9, version.data(), version.size()) == 0;
     const uint8_t* const fields = head + 9 + version.size();
     const size_t colorBytes = ok ? ReadU32(fields + 12) : 0;
@@ -141,8 +148,8 @@ bool LoadCachedImage(const std::string& directory, const std::string& digest, ui
     return true;
 }
 
-void StoreCachedImage(const std::string& directory, const std::string& digest, uint32_t width, uint32_t height,
-    uint32_t components, size_t maxBytes, std::string_view color, std::string_view mask, bool fast) {
+void Store(Kind kind, const std::string& directory, const std::string& digest, uint32_t width, uint32_t height,
+    uint32_t components, size_t maxBytes, std::string_view color, std::string_view mask) {
     const std::string_view version = RAYOMD_VERSION;
     if (version.size() > 255 || color.size() + mask.size() > maxBytes || color.size() > UINT32_MAX ||
         mask.size() > UINT32_MAX) {
@@ -150,7 +157,7 @@ void StoreCachedImage(const std::string& directory, const std::string& digest, u
     }
     std::string file;
     file.reserve(HeaderBytes(version) + color.size() + mask.size() + 4);
-    file.append(fast ? kFastMagic : kMagic, sizeof(kMagic));
+    file.append(MagicOf(kind), sizeof(kMagic));
     file += (char)version.size();
     file += version;
     AppendU32(file, width);
@@ -162,7 +169,7 @@ void StoreCachedImage(const std::string& directory, const std::string& digest, u
     file += mask;
     AppendU32(file, RayoMd::Flate::Adler32(reinterpret_cast<const uint8_t*>(file.data()), file.size()));
 
-    const Path path = EntryPath(directory, digest, fast);
+    const Path path = EntryPath(directory, digest, kind);
     const Path folder(RayoMd::File::ParentOf(PathView(path)));
     // Only its user reads the cache: the directory RayoMD creates is 0700 and each entry 0600, as
     // the images of the documents exported are no one else's (POSIX; Windows inherits the ACL
@@ -184,6 +191,29 @@ void StoreCachedImage(const std::string& directory, const std::string& digest, u
     }
     if (!RayoMd::File::Rename(temporary, path)) RayoMd::File::Remove(temporary);
     if (store % 32 == 0) Trim(folder);
+}
+
+} // namespace
+
+bool LoadCachedImage(const std::string& directory, const std::string& digest, uint32_t width, uint32_t height,
+    uint32_t components, size_t maxBytes, std::string& color, std::string& mask, bool fast) {
+    return Load(fast ? Kind::FastImage : Kind::Image, directory, digest, width, height, components, maxBytes, color, mask);
+}
+
+void StoreCachedImage(const std::string& directory, const std::string& digest, uint32_t width, uint32_t height,
+    uint32_t components, size_t maxBytes, std::string_view color, std::string_view mask, bool fast) {
+    Store(fast ? Kind::FastImage : Kind::Image, directory, digest, width, height, components, maxBytes, color, mask);
+}
+
+// A picture's entry has no size or components of its own (zeros): its PNG says them.
+bool LoadCachedPicture(const std::string& directory, const std::string& digest, size_t maxBytes, std::string& png,
+    std::string& facts) {
+    return Load(Kind::Picture, directory, digest, 0, 0, 0, maxBytes, png, facts);
+}
+
+void StoreCachedPicture(const std::string& directory, const std::string& digest, size_t maxBytes, std::string_view png,
+    std::string_view facts) {
+    Store(Kind::Picture, directory, digest, 0, 0, 0, maxBytes, png, facts);
 }
 
 } // namespace TinyPdf::Internal
