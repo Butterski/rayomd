@@ -95,6 +95,27 @@ size_t RunBreak(std::string_view text, size_t from) {
     return from;
 }
 
+// A code block's text as it is written: without a byte order mark, a CR before a LF (a copy into
+// `scratch`, only of code that has one) and the last line's LF.
+std::string_view CodeText(const Block& block, std::string& scratch) {
+    std::string_view text(block.text);
+    if (text.size() >= 3 && std::memcmp(text.data(), "\xEF\xBB\xBF", 3) == 0) text.remove_prefix(3);
+    size_t crlf = text.find("\r\n");
+    if (crlf != std::string_view::npos) {
+        scratch.clear();
+        size_t from = 0;
+        do {
+            scratch.append(text.data() + from, crlf - from);
+            from = crlf + 1;
+            crlf = text.find("\r\n", from);
+        } while (crlf != std::string_view::npos);
+        scratch.append(text.data() + from, text.size() - from);
+        text = scratch;
+    }
+    if (!text.empty() && text.back() == '\n') text.remove_suffix(1);
+    return text;
+}
+
 // The style of a note's text and its number, by where the notes are.
 const char* NoteTextStyle(bool footnotes) {
     return footnotes ? "FootnoteText" : "EndnoteText";
@@ -240,6 +261,7 @@ public:
     bool logoRead = false;
     std::unique_ptr<FormRasterizer> raster;   // the PNGs beside SVG pictures, made on first use
     std::unordered_map<std::string, uint32_t> diagrams;   // a diagram's picture by its source; kNone: code
+    std::unordered_map<std::string, std::string> aheadSvgs;   // SVGs drawn ahead (DrawDiagramsAhead) by source
     size_t diagramBytes = 0;
     std::vector<uint8_t> codeClasses;
     std::string codeText;             // a code block's text with CRLF line ends made LF
@@ -335,6 +357,7 @@ public:
         if (anyContent) pendingBreak = true;   // a book's file begins a page
         pending.push_back(f.top);
         const std::vector<Block>& blocks = *f.blocks;
+        DrawDiagramsAhead(blocks);
         // A page break begins a page where something follows it, after something; blocks that write
         // nothing count as neither.
         bool content = false;
@@ -722,22 +745,7 @@ public:
     // A paragraph a line in the code style, so that a diff's added and removed lines take their
     // tint; highlighted code as a run a stretch of one colour, in the token styles.
     void WriteCode(const Block& block) {
-        std::string_view text(block.text);
-        if (text.size() >= 3 && std::memcmp(text.data(), "\xEF\xBB\xBF", 3) == 0) text.remove_prefix(3);
-        // A CR before a LF goes: a copy, a line at a time, only of code that has one.
-        size_t crlf = text.find("\r\n");
-        if (crlf != std::string_view::npos) {
-            codeText.clear();
-            size_t from = 0;
-            do {
-                codeText.append(text.data() + from, crlf - from);
-                from = crlf + 1;
-                crlf = text.find("\r\n", from);
-            } while (crlf != std::string_view::npos);
-            codeText.append(text.data() + from, text.size() - from);
-            text = codeText;
-        }
-        if (!text.empty() && text.back() == '\n') text.remove_suffix(1);
+        const std::string_view text = CodeText(block, codeText);
         const uint8_t language = block.codeLanguage;
         const bool highlight = language != 0 && language != kMermaidCode && options.highlightCode && !text.empty();
         if (highlight) {
@@ -757,16 +765,13 @@ public:
         if (found == diagrams.end()) {
             uint32_t picture = kNone;
             std::string svg;
-            FormRasterizer& drawer = Raster();
-            if (diagramBytes < kMaxDiagramBytes &&
-                Mermaid::ToSvg(source, drawer.Host(), Mermaid::PaletteFor(options.theme, options.blackText), svg) &&
-                svg.compare(0, 4, "<svg") == 0) {
-                svg.insert(4, " font-family=\"Helvetica, Arial, sans-serif\"");
-                if (options.blackText) svg = GreySvgColors(svg);
-                if (XmlWellFormed(svg) && diagramBytes + svg.size() <= kMaxDiagramBytes) {
-                    diagramBytes += svg.size();
-                    picture = AddSvgPicture(std::move(svg), true);
-                }
+            const auto ahead = aheadSvgs.find(std::string(source));
+            const bool made = ahead != aheadSvgs.end();
+            if (made) svg = std::move(ahead->second);
+            if (diagramBytes < kMaxDiagramBytes && (made || DiagramSvg(source, svg)) &&
+                diagramBytes + svg.size() <= kMaxDiagramBytes) {
+                diagramBytes += svg.size();
+                picture = AddSvgPicture(std::move(svg), true);
             }
             if (Stopped()) return false;   // a cancelled drawing is no failure to keep
             found = diagrams.emplace(std::string(source), picture).first;
@@ -785,6 +790,39 @@ public:
     FormRasterizer& Raster() {
         if (raster == nullptr) raster.reset(new FormRasterizer(options));
         return *raster;
+    }
+
+    // A diagram's SVG as the body draws it: Mermaid's, in the Helvetica of its layout, grey for
+    // --black-text, and well-formed XML (else none).
+    bool DiagramSvg(std::string_view source, std::string& svg) {
+        if (!Mermaid::ToSvg(source, Raster().Host(), Mermaid::PaletteFor(options.theme, options.blackText), svg) ||
+            svg.compare(0, 4, "<svg") != 0) {
+            return false;
+        }
+        svg.insert(4, " font-family=\"Helvetica, Arial, sans-serif\"");
+        if (options.blackText) svg = GreySvgColors(svg);
+        return XmlWellFormed(svg);
+    }
+
+    // The file's diagrams drawn ahead on the helper threads (FormRasterizer::DrawAhead) while its
+    // body is written: their SVGs made here once, which WriteDiagram then takes, up to the bytes it
+    // would draw. Only where the process has a CPU to spare: else the body draws them in turn,
+    // without this pass.
+    void DrawDiagramsAhead(const std::vector<Block>& blocks) {
+        if (!options.diagrams || !FormRasterizer::CanDrawAhead()) return;
+        std::vector<std::string_view> svgs;
+        std::string scratch;
+        size_t bytes = diagramBytes;
+        WalkBlocks(blocks, [&](const Block& block) {
+            if (block.type != BlockType::Code || block.codeLanguage != kMermaidCode || bytes >= kMaxDiagramBytes) return;
+            std::string source(CodeText(block, scratch));
+            if (diagrams.count(source) != 0 || aheadSvgs.count(source) != 0) return;
+            std::string svg;
+            if (!DiagramSvg(source, svg)) return;
+            bytes += svg.size();
+            svgs.push_back(aheadSvgs.emplace(std::move(source), std::move(svg)).first->second);
+        });
+        if (!svgs.empty() && !Stopped()) Raster().DrawAhead(svgs, kPixelsPerPoint);
     }
 
     void WriteCodeLines(std::string_view text, bool highlight, const char* style) {

@@ -15,6 +15,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace TinyPdf::Internal {
 
@@ -46,11 +47,22 @@ public:
     // data: image could not be decoded. False as ConvertSvg or Draw are.
     bool DrawSvg(std::string_view svg, double scale, std::shared_ptr<const std::string>& png, double& width,
                  double& height);
+    // Whether the process has a CPU to spare for DrawAhead.
+    static bool CanDrawAhead();
+    // Draws `svgs` as DrawSvg would on the process's helper threads (each with its own fonts, buffers
+    // and the budgets of a build of one picture) while the build goes on, keeping them as DrawSvg
+    // does, and returns at once. This rasterizer's DrawSvg of one of them then waits for the helper
+    // drawing it, or draws it itself where no helper has yet; it charges the build's budgets as with
+    // a kept picture, so the build's output is the same either way. A later call, and the
+    // rasterizer's end, let no helper take more of the earlier SVGs. The views are read before it
+    // returns.
+    void DrawAhead(const std::vector<std::string_view>& svgs, double scale);
     // For the tests: the pictures the process has drawn (Draw calls that got as far as drawing).
     static uint64_t DrawnPictures();
 
 private:
     struct Impl;
+    struct Ahead;   // DrawAhead's pictures and helpers
     std::unique_ptr<Impl> impl_;
 };
 

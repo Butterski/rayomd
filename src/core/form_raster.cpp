@@ -3,10 +3,12 @@
 
 #include "access_policy.h"
 #include "export_shared.h"
+#include "helper_pool.h"
 #include "image_encoder.h"
 #include "inflate.h"
 #include "math_layout.h"
 #include "png_filter.h"
+#include "../common/compiler.h"
 #include "../common/crc32.h"
 #include "../common/exact_math.h"
 #include "../common/file_io.h"
@@ -18,6 +20,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
@@ -253,6 +256,12 @@ bool UnclearSpan(const uint32_t* source, const uint32_t* above, size_t width, si
 // them, as the PDF's re-encoded PNGs are (tiny_pdf.cpp's kImageThreadPixels).
 constexpr size_t kThreadPixels = size_t(1) << 18;
 
+// The CPUs the process may run on, asked once.
+unsigned UsableCpus() {
+    static const unsigned cpus = RayoMd::Thread::UsableCpus();
+    return cpus;
+}
+
 // The PNG of `width` x `height` premultiplied pixels: its rows unpremultiplied, each under the
 // filter the encoder heuristic picks, deflated as an image's rows are (ZlibCompressImage, in its
 // fast mode: what a PNG of a diagram saves otherwise is a few bytes).
@@ -279,12 +288,12 @@ bool EncodePng(const uint32_t* pixels, size_t width, size_t height, Kept& kept, 
     const size_t rowBytes = width * bpp;
     const size_t lineBytes = rowBytes + 1;
     const size_t size = lineBytes * height;
-    static const unsigned cpus = RayoMd::Thread::UsableCpus();
     static std::atomic<unsigned> encoding{ 0 };
     const unsigned encodes = ++encoding;
     struct Leave {
         ~Leave() { encoding--; }
     } leave;
+    const unsigned cpus = UsableCpus();
     const unsigned share = ImagePlanesEncoder::kMaxHelpers / encodes;
     const unsigned helpers = width * height >= kThreadPixels && cpus > encodes ? std::min(cpus - encodes, share) : 0;
     ImagePlanesEncoder encoder(&size, 1, helpers, true);
@@ -624,14 +633,14 @@ PictureCache& ThePictureCache() {
 
 std::atomic<uint64_t> g_drawnPictures{ 0 };
 
-std::shared_ptr<const KeptPicture> FindPicture(const std::string& key) {
+RAYOMD_COLD std::shared_ptr<const KeptPicture> FindPicture(const std::string& key) {
     PictureCache& cache = ThePictureCache();
     std::lock_guard<std::mutex> lock(cache.mutex);
     const auto found = cache.pictures.find(key);
     return found == cache.pictures.end() ? nullptr : found->second;
 }
 
-void KeepPicture(std::string&& key, std::shared_ptr<const KeptPicture> picture) {
+RAYOMD_COLD void KeepPicture(std::string&& key, std::shared_ptr<const KeptPicture> picture) {
     const size_t cost = key.size() + picture->png->size() + 256;
     if (cost > kMaxOneKeptPictureBytes) return;
     PictureCache& cache = ThePictureCache();
@@ -1237,16 +1246,183 @@ private:
 struct FormRasterizer::Impl {
     explicit Impl(const PdfOptions& buildOptions) : options(buildOptions), host(buildOptions, fonts) {}
 
+    // DrawSvg's key of `svg` at `scale`: the faces' files, the scale and the SVG.
+    std::string Key(std::string_view svg, double scale) const {
+        std::string key;
+        key.reserve(svg.size() + 128);
+        fonts.AppendIdentity(key);
+        key.append(reinterpret_cast<const char*>(&scale), sizeof scale);
+        key.append(svg.data(), svg.size());
+        return key;
+    }
+
+    // A picture drawn before (kept, or drawn ahead) charged to the budgets, where they would allow
+    // its drawing; false where they would not.
+    bool Charge(const KeptPicture& picture) {
+        if (picture.decoded > host.decodeBudget || picture.pixels > pixels) return false;
+        host.decodeBudget -= picture.decoded;
+        pixels -= picture.pixels;
+        return true;
+    }
+
+    // `svg` converted and drawn by `self`, this rasterizer, with what that took of its budgets; null
+    // where it cannot be. `usable`: whether another build may take it, false where a data: image
+    // could not be decoded (with more of the budget left a later build would draw it).
+    RAYOMD_COLD std::shared_ptr<const KeptPicture> Make(FormRasterizer& self, std::string_view svg, double scale, bool& usable) {
+        const uint64_t decodeLeft = host.decodeBudget;
+        const uint64_t pixelsLeft = pixels;
+        const size_t refused = host.refusedImages;
+        SvgForm form;
+        std::string drawn;
+        if (!ConvertSvg(svg, self.Host(), form) || !self.Draw(form, scale, drawn)) return nullptr;
+        std::shared_ptr<KeptPicture> picture = std::make_shared<KeptPicture>();
+        picture->png = std::make_shared<const std::string>(std::move(drawn));
+        picture->width = form.width;
+        picture->height = form.height;
+        picture->pixels = pixelsLeft - pixels;
+        picture->decoded = decodeLeft - host.decodeBudget;
+        usable = host.refusedImages == refused;
+        return picture;
+    }
+
     const PdfOptions& options;
     Fonts fonts;
     bool fontsLoaded = false;
     RasterHost host;
     uint64_t pixels = kMaxBuildPixels;
+    std::unique_ptr<Ahead> ahead;   // DrawAhead's pictures
+};
+
+// DrawAhead's pictures: drawn in their order on the process's helper threads, each helper with a
+// rasterizer of its own (its fonts, its thread's buffers, the budgets of a build of one picture),
+// and kept for the process as DrawSvg keeps its own. The build's DrawSvg takes one (Take): one no
+// one has taken yet it draws itself; while a helper draws one, it draws the next waiting picture
+// for later (as a helper would) or else waits. It charges the build's budgets as with a kept
+// picture, so what the build writes depends on none of this.
+struct FormRasterizer::Ahead final : public HelperJob {
+    Ahead(const PdfOptions& options, double scale, size_t count)
+        : options_(options), scale_(scale), items_(new Item[count]), count_(count) {}
+
+    // Before RequestHelpers: picture `index`'s key (DrawSvg's), which ends with its SVG of `svgBytes`.
+    void Set(size_t index, std::string key, size_t svgBytes) {
+        items_[index].svgAt = key.size() - svgBytes;
+        items_[index].key = std::move(key);
+    }
+
+    void Work() override {
+        FormRasterizer drawer(options_);
+        std::unique_lock<std::mutex> lock(lock_);
+        for (size_t index = Claim(); index != count_; index = Claim()) {
+            lock.unlock();
+            Draw(index, drawer);
+            lock.lock();
+        }
+    }
+
+    // The picture of `key` drawn ahead, once it is; null where no one drew it (no one will then) or
+    // it could not be drawn.
+    RAYOMD_COLD std::shared_ptr<const KeptPicture> Take(std::string_view key) {
+        std::unique_lock<std::mutex> lock(lock_);
+        Item* const item = Find(key);
+        if (item == nullptr) return nullptr;
+        if (item->state == kWaiting) {
+            item->state = kBuild;
+            return nullptr;
+        }
+        while (item->state == kDrawing) {
+            const size_t other = Claim();
+            if (other == count_) {
+                drawn_.wait(lock, [item] { return item->state != kDrawing; });
+                break;
+            }
+            lock.unlock();
+            if (caller_ == nullptr) caller_.reset(new FormRasterizer(options_));
+            Draw(other, *caller_);
+            lock.lock();
+        }
+        return std::move(item->picture);
+    }
+
+    // No helper takes another picture; returns once those drawing have left.
+    void Finish() {
+        {
+            std::lock_guard<std::mutex> lock(lock_);
+            stopped_ = true;
+        }
+        LeaveHelpers(*this);
+    }
+
+private:
+    enum State : uint8_t { kWaiting, kDrawing, kDrawn, kBuild };
+    struct Item {
+        std::string key;
+        size_t svgAt = 0;   // where the SVG begins in the key
+        State state = kWaiting;
+        std::shared_ptr<const KeptPicture> picture;
+    };
+
+    // Under lock_: the item of `key`, null for none. The build takes them in their order, so the
+    // search starts after the last one found.
+    Item* Find(std::string_view key) {
+        for (size_t k = 0; k < count_; k++) {
+            const size_t at = cursor_ + k < count_ ? cursor_ + k : cursor_ + k - count_;
+            if (items_[at].key == key) {
+                cursor_ = at + 1 < count_ ? at + 1 : 0;
+                return &items_[at];
+            }
+        }
+        return nullptr;
+    }
+
+    // Under lock_: the first picture no one has taken, now being drawn; count_ where none is left,
+    // the job is finished or the build cancelled.
+    size_t Claim() {
+        while (next_ < count_ && items_[next_].state != kWaiting) next_++;
+        if (next_ == count_ || stopped_ || CancelSet(options_.cancel)) return count_;
+        items_[next_].state = kDrawing;
+        return next_++;
+    }
+
+    // Draws picture `index` (Claim's) with `drawer`, as the first picture of a build, unless the
+    // process kept it, and hands it over; one another build may not take (Impl::Make) is the build's
+    // to draw.
+    RAYOMD_COLD void Draw(size_t index, FormRasterizer& drawer) {
+        const Item& item = items_[index];
+        std::shared_ptr<const KeptPicture> picture = FindPicture(item.key);
+        if (picture == nullptr) {
+            Impl& d = *drawer.impl_;
+            d.pixels = kMaxBuildPixels;
+            d.host.decodeBudget = kMaxDecodedPixels;
+            bool usable = false;
+            picture = d.Make(drawer, std::string_view(item.key).substr(item.svgAt), scale_, usable);
+            if (picture != nullptr && usable) KeepPicture(std::string(item.key), picture);
+            else picture = nullptr;
+        }
+        {
+            std::lock_guard<std::mutex> lock(lock_);
+            items_[index].picture = std::move(picture);
+            items_[index].state = kDrawn;
+        }
+        drawn_.notify_all();
+    }
+
+    const PdfOptions& options_;
+    const double scale_;
+    const std::unique_ptr<Item[]> items_;   // keys set before the helpers come, then read-only
+    const size_t count_;
+    std::mutex lock_;
+    std::condition_variable drawn_;
+    size_t next_ = 0;     // Claim's first item to look at
+    size_t cursor_ = 0;   // Find's
+    bool stopped_ = false;
+    std::unique_ptr<FormRasterizer> caller_;   // the build's thread's drawer for others' pictures
 };
 
 FormRasterizer::FormRasterizer(const PdfOptions& options) : impl_(new Impl(options)) {}
 
-FormRasterizer::~FormRasterizer() = default;
+FormRasterizer::~FormRasterizer() {
+    if (impl_->ahead) impl_->ahead->Finish();
+}
 
 SvgHost& FormRasterizer::Host() {
     if (!impl_->fontsLoaded) {
@@ -1294,47 +1470,40 @@ bool FormRasterizer::Draw(const SvgForm& form, double scale, std::string& png) {
     return EncodePng(pixels, static_cast<size_t>(width), static_cast<size_t>(height), kept, png);
 }
 
-bool FormRasterizer::DrawSvg(std::string_view svg, double scale, std::shared_ptr<const std::string>& png, double& width,
-                             double& height) {
+RAYOMD_COLD bool FormRasterizer::DrawSvg(std::string_view svg, double scale, std::shared_ptr<const std::string>& png,
+                                         double& width, double& height) {
     Impl& i = *impl_;
-    SvgHost& host = Host();
+    Host();
     if (CancelSet(i.options.cancel)) return false;
-    std::string key;
-    key.reserve(svg.size() + 128);
-    i.fonts.AppendIdentity(key);
-    key.append(reinterpret_cast<const char*>(&scale), sizeof scale);
-    key.append(svg.data(), svg.size());
-    if (const std::shared_ptr<const KeptPicture> kept = FindPicture(key)) {
-        // Taken only where the drawing would have been: within both budgets, which it charges.
-        if (kept->decoded <= i.host.decodeBudget && kept->pixels <= i.pixels) {
-            i.host.decodeBudget -= kept->decoded;
-            i.pixels -= kept->pixels;
-            png = kept->png;
-            width = kept->width;
-            height = kept->height;
-            return true;
-        }
+    std::string key = i.Key(svg, scale);
+    std::shared_ptr<const KeptPicture> picture = i.ahead ? i.ahead->Take(key) : nullptr;
+    if (picture == nullptr) picture = FindPicture(key);
+    // A picture drawn before is taken only where the drawing would have been: within both budgets,
+    // which it charges.
+    if (picture == nullptr || !i.Charge(*picture)) {
+        bool usable = false;
+        picture = i.Make(*this, svg, scale, usable);
+        if (picture == nullptr) return false;
+        if (usable) KeepPicture(std::move(key), picture);
     }
-    const uint64_t decodeBudget = i.host.decodeBudget;
-    const uint64_t pixels = i.pixels;
-    const size_t refused = i.host.refusedImages;
-    SvgForm form;
-    std::string drawn;
-    if (!ConvertSvg(svg, host, form) || !Draw(form, scale, drawn)) return false;
-    png = std::make_shared<const std::string>(std::move(drawn));
-    width = form.width;
-    height = form.height;
-    // A picture whose data: image could not be decoded is not kept: with more of the budget left a
-    // later build would draw it.
-    if (i.host.refusedImages != refused) return true;
-    std::shared_ptr<KeptPicture> picture = std::make_shared<KeptPicture>();
-    picture->png = png;
-    picture->width = width;
-    picture->height = height;
-    picture->pixels = pixels - i.pixels;
-    picture->decoded = decodeBudget - i.host.decodeBudget;
-    KeepPicture(std::move(key), std::move(picture));
+    png = picture->png;
+    width = picture->width;
+    height = picture->height;
     return true;
+}
+
+bool FormRasterizer::CanDrawAhead() {
+    return UsableCpus() > 1;
+}
+
+RAYOMD_COLD void FormRasterizer::DrawAhead(const std::vector<std::string_view>& svgs, double scale) {
+    Impl& i = *impl_;
+    Host();   // the faces, whose files the keys name
+    if (i.ahead) i.ahead->Finish();   // a book's earlier file: drawn or the build's by now
+    i.ahead.reset(new Ahead(i.options, scale, svgs.size()));
+    for (size_t index = 0; index < svgs.size(); index++) i.ahead->Set(index, i.Key(svgs[index], scale), svgs[index].size());
+    const size_t helpers = std::min<size_t>({ kMaxHelpers, UsableCpus() - 1, svgs.size() });
+    if (helpers != 0) RequestHelpers(*i.ahead, static_cast<unsigned>(helpers));
 }
 
 uint64_t FormRasterizer::DrawnPictures() {
