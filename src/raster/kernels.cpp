@@ -141,6 +141,29 @@ inline bool NoCoverage(const uint8_t* coverage) {
     return four == 0;
 }
 
+// The last one to three pixels of a blend, two then one at a time in the low lanes: most runs of
+// partial coverage, a shape's edge, are that short. `source` gives the pixels' source as 16-bit
+// lanes from their index (solid: the colour twice).
+template <typename Source>
+inline void BlendTail(uint32_t* dst, const uint8_t* coverage, size_t i, size_t n, Source source) {
+    const __m128i zero = _mm_setzero_si128();
+    if (i + 2 <= n) {
+        if ((coverage[i] | coverage[i + 1]) != 0) {
+            const __m128i words = _mm_cvtsi32_si128(coverage[i] | coverage[i + 1] << 16);
+            const __m128i pairs = _mm_unpacklo_epi16(words, words);
+            const __m128i d = _mm_unpacklo_epi8(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(dst + i)), zero);
+            const __m128i out = BlendTwo(d, source(i, 2), _mm_unpacklo_epi32(pairs, pairs));
+            _mm_storel_epi64(reinterpret_cast<__m128i*>(dst + i), _mm_packus_epi16(out, zero));
+        }
+        i += 2;
+    }
+    if (i < n && coverage[i] != 0) {
+        const __m128i d = _mm_unpacklo_epi8(_mm_cvtsi32_si128(static_cast<int>(dst[i])), zero);
+        const __m128i out = BlendTwo(d, source(i, 1), _mm_set1_epi16(coverage[i]));
+        dst[i] = static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_packus_epi16(out, zero)));
+    }
+}
+
 void BlendSolidSse2(uint32_t* dst, const uint8_t* coverage, size_t n, uint32_t color) {
     const __m128i zero = _mm_setzero_si128();
     const __m128i colorBytes = _mm_set1_epi32(static_cast<int>(color));
@@ -155,7 +178,7 @@ void BlendSolidSse2(uint32_t* dst, const uint8_t* coverage, size_t n, uint32_t c
         const __m128i high = BlendTwo(_mm_unpackhi_epi8(d, zero), src, covHigh);
         _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i), _mm_packus_epi16(low, high));
     }
-    for (; i < n; i++) dst[i] = BlendPixel(dst[i], color, coverage[i]);
+    BlendTail(dst, coverage, i, n, [&](size_t, size_t) { return src; });
 }
 
 void BlendSpanSse2(uint32_t* dst, const uint32_t* src, const uint8_t* coverage, size_t n) {
@@ -171,7 +194,11 @@ void BlendSpanSse2(uint32_t* dst, const uint32_t* src, const uint8_t* coverage, 
         const __m128i high = BlendTwo(_mm_unpackhi_epi8(d, zero), _mm_unpackhi_epi8(s, zero), covHigh);
         _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i), _mm_packus_epi16(low, high));
     }
-    for (; i < n; i++) dst[i] = BlendPixel(dst[i], src[i], coverage[i]);
+    BlendTail(dst, coverage, i, n, [&](size_t at, size_t count) {
+        const __m128i pixels = count == 2 ? _mm_loadl_epi64(reinterpret_cast<const __m128i*>(src + at))
+                                          : _mm_cvtsi32_si128(static_cast<int>(src[at]));
+        return _mm_unpacklo_epi8(pixels, zero);
+    });
 }
 
 void BlendMaskSse2(uint32_t* dst, size_t dstStride, const uint8_t* mask, size_t maskStride, size_t w, size_t h,
