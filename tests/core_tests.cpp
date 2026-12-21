@@ -38,6 +38,7 @@
 #include "../src/core/epub_xhtml.h"
 #include "../src/core/docx.h"
 #include "../src/core/form_raster.h"
+#include "../src/core/inline_trace.h"
 #include "../src/raster/kernels.h"
 #include "docx_checks.h"
 #include "../src/common/crc32.h"
@@ -1041,6 +1042,7 @@ size_t PeakRssBytes() {
 #include "hardening_tests.inc"
 #include "epub_tests.inc"
 #include "docx_tests.inc"
+#include "viewer_tests.inc"
 #include "dialect_tests.inc"
 #include "embeds_tests.inc"
 #include "path_tests.inc"
@@ -2185,6 +2187,14 @@ bool CheckCompression() {
         whole.resize(RayoMd::Flate::ZlibCompress(input, reinterpret_cast<uint8_t*>(&whole[0]), scratch));
         const std::string_view raw = std::string_view(whole).substr(2, whole.size() - 6);
         for (int trial = 0; trial < 3; trial++) {
+            // One left before its end (a cancelled build's) first: what it put into the tables must be out
+            // of the next stream's reach.
+            {
+                RayoMd::Flate::DeflateStream left(streamScratch);
+                for (size_t came = 70000; came < input.size(); came += 20000) {
+                    left.Take(reinterpret_cast<const uint8_t*>(input.data()), came);
+                }
+            }
             RayoMd::Flate::DeflateStream stream(streamScratch);
             std::string came;
             while (came.size() < input.size()) {
@@ -4523,6 +4533,7 @@ int main() {
     if (!epub_tests::CheckEpub()) return 140;
     if (!docx_tests::CheckDocxPackage()) return 141;
     if (!docx_tests::CheckDocx()) return 142;
+    if (!viewer_tests::CheckViewer()) return 143;
 #ifdef _WIN32
     if (!CheckDirectImageLinks()) return 123;
 #endif

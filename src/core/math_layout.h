@@ -104,6 +104,33 @@ struct MathItem {                 // 24 bytes, trivially copyable
 };
 static_assert(sizeof(MathItem) == 24, "MathItem is a 24-byte record");
 
+// How a formula's glyph is drawn from its outline (MathGlyphSvgPath: 1000 units to the em, y up):
+// through the matrix [a b c d], then filled, stroked `stroke` units wide, or both.
+struct MathGlyphLook {
+    double a = 1.0, b = 0.0, c = 0.0, d = 1.0;
+    double stroke = 0.0;
+    bool filled = true;
+    uint8_t id = 0;   // the same for the same look, below kMathGlyphLooks
+};
+inline constexpr unsigned kMathGlyphLooks = 32;
+
+// Takes a formula piece by piece, for a viewer that draws glyphs itself (rayomd-gui): places and
+// sizes in points from the formula's origin, y up.
+class MathPainter {
+public:
+    // Glyph `code` of face `face` (0 .. 4) at `size` points to the em, its origin at (x, y).
+    virtual void Glyph(int face, unsigned code, const MathGlyphLook& look, double x, double y, double size) = 0;
+    virtual void Rule(double x, double y, double width, double height) = 0;
+    // A shape at (x, y): SVG path data (M, L, C, Z) in points from there, filled with stroke 0, else
+    // stroked that wide, with round caps for `round`. The same shape has the same data everywhere.
+    virtual void Shape(std::string_view path, double x, double y, double stroke, bool round) = 0;
+    // Text the MathFallbackFont given to Layout measured, on its baseline at (x, y).
+    virtual void Text(std::string_view utf8, double x, double y, double size) = 0;
+
+protected:
+    ~MathPainter() = default;
+};
+
 // A laid-out formula. Default-constructible, movable, immutable after layout, safe to Emit many
 // times and from several threads. Holds no reference to the TeX source or the node arena.
 class MathFormula {
@@ -156,6 +183,9 @@ public:
     // glyphs that overhang the box (SvgPad, SvgOverhang). `rgb` 0xRRGGBB. False for an empty
     // formula, a source fallback and one with fallback text items. Writes no non-ASCII byte.
     bool EmitSvg(std::string& svg, uint32_t rgb) const;
+    // Hands the formula's pieces to `painter`; false, with nothing handed over, for an empty formula
+    // and a source fallback. Only the engine library has it (RAYOMD_VIEWER).
+    bool Paint(MathPainter& painter) const;
     double SvgPad() const { return 0.1 * size_; }
     double SvgOverhang() const { return 0.2 * size_; }
 

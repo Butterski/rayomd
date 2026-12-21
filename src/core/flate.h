@@ -102,6 +102,7 @@ public:
 
 private:
     void Block(const uint8_t* in, size_t size);
+    void Extend(size_t size);
 
     Scratch& scratch_;
     std::string out_;          // the blocks so far, then room
@@ -109,7 +110,7 @@ private:
     uint64_t bitBuffer_ = 0;
     unsigned bitCount_ = 0;
     size_t at_ = 0;            // where the next block starts
-    size_t prepared_ = 0;      // the bytes the tables were prepared for at the first block
+    size_t prepared_ = 0;      // the bytes the scratch's base is past
     bool started_ = false;
     uint32_t base_ = 0;
     unsigned bits_ = 0;

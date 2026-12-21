@@ -2200,6 +2200,101 @@ bool MathFormula::EmitSvg(std::string& svg, uint32_t rgb) const {
     return true;
 }
 
+#ifdef RAYOMD_VIEWER
+namespace {
+
+// The attribute `name` (` d="`) of the SVG element `element`, empty for none.
+std::string_view AttributeOf(std::string_view element, std::string_view name) {
+    const size_t at = element.find(name);
+    if (at == std::string_view::npos) return {};
+    const size_t begin = at + name.size();
+    return element.substr(begin, element.find('"', begin) - begin);
+}
+
+// Hands `shape` to `painter` as SvgShapeSink's elements tell it, one for each path it paints.
+void PaintShape(MathPainter& painter, const MathItem& shape, double x, double y) {
+    std::string svg;
+    SvgShapeSink sink{svg, 0, {}};
+    EmitShapeTo(sink, shape, 0.0, 0.0);
+    std::string_view rest = svg;
+    while (!rest.empty()) {
+        const size_t end = rest.find("/>") + 2;
+        const std::string_view element = rest.substr(0, end);
+        double stroke = 0.0;
+        double unit = 1.0;
+        for (const char c : AttributeOf(element, " stroke-width=\"")) {
+            if (c == '.') {
+                unit = 0.1;
+            } else if (unit < 1.0) {
+                stroke += unit * (c - '0');
+                unit *= 0.1;
+            } else {
+                stroke = stroke * 10.0 + (c - '0');
+            }
+        }
+        painter.Shape(AttributeOf(element, " d=\""), x, y, stroke, element.find("linecap") != std::string_view::npos);
+        rest.remove_prefix(end);
+    }
+}
+
+} // namespace
+
+bool MathFormula::Paint(MathPainter& painter) const {
+    if (Empty() || sourceFallback_) return false;
+    for (const MathItem& item : items_) {
+        const double x = item.x * scale_, y = item.y * scale_;
+        if (item.kind == kItemRule) {
+            painter.Rule(x, y, item.a * scale_, item.b * scale_);
+        } else if (item.kind == kItemFallbackText) {
+            painter.Text(std::string_view(text_).substr(item.textOffset, item.textLength), x, y, item.a * scale_);
+        } else if (item.kind == kItemShape) {
+            // A shape made for its size: at another scale it is laid out again, never stretched.
+            MathItem shape = item;
+            shape.a = static_cast<float>(item.a * scale_);
+            shape.b = static_cast<float>(item.b * scale_);
+            shape.c = static_cast<float>(item.c * scale_);
+            if (item.code == kShapeSurd) {
+                // The bar over the radicand as a rule from inside the sign on: the sign's shape then
+                // depends on its height alone.
+                const double s = shape.c, thickness = RuleThickness(s), from = SurdWidth(shape.a, s) - 0.02 * s;
+                painter.Rule(x + from, y + shape.a - thickness, shape.b + 0.02 * s, thickness);
+                shape.b = 0.0f;
+            }
+            shape.x = shape.y = 0.0f;
+            PaintShape(painter, shape, x, y);
+        } else {
+            MathGlyphLook look;
+            const unsigned transform = item.flags >> 5;
+            if (item.flags & kItemSlant) {
+                look.c = 0.18;
+                look.id = 8;
+            } else if (transform != 0) {
+                static constexpr double kMatrices[8][4] = {
+                    {1, 0, 0, 1}, {-1, 0, 0, -1}, {0, 1, -1, 0}, {0.70711, 0.70711, -0.70711, 0.70711},
+                    {0.70711, -0.70711, 0.70711, 0.70711}, {-0.70711, 0.70711, -0.70711, -0.70711},
+                    {-0.70711, -0.70711, 0.70711, -0.70711}, {0.5, 0, 0, 1}};
+                const double* const m = kMatrices[transform];
+                look.a = m[0];
+                look.b = m[1];
+                look.c = m[2];
+                look.d = m[3];
+                look.id = static_cast<uint8_t>(transform);
+            }
+            if (item.flags & kItemHeavy) {
+                look.stroke = 30.0;
+                look.id = static_cast<uint8_t>(look.id + 10);
+            } else if (item.flags & kItemOutline) {
+                look.stroke = 25.0;
+                look.filled = false;
+                look.id = static_cast<uint8_t>(look.id + 20);
+            }
+            painter.Glyph(item.font - 1, item.code, look, x, y, item.a * scale_);
+        }
+    }
+    return true;
+}
+#endif
+
 uint32_t MathGlyphUnicode(int face, unsigned code) {
     const MathGlyphProgram* program = FindGlyphProgram(face, code);
     return program != nullptr ? program->unicode : 0;

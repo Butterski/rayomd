@@ -24,6 +24,13 @@
 // The chapters of an EPUB: the blocks of the parse as XHTML, their links as target tokens, and
 // the media they show (images, diagrams, formulas). Contract: docs/development/native_epub.md.
 
+// Statements that only a viewer's build has (BuildEpubEntriesWithSource).
+#ifdef RAYOMD_VIEWER
+#define RAYOMD_SOURCE(statement) statement
+#else
+#define RAYOMD_SOURCE(statement)
+#endif
+
 namespace TinyPdf::Internal::Epub {
 namespace {
 
@@ -296,6 +303,30 @@ public:
         FinishChapter();
     }
 
+#ifdef RAYOMD_VIEWER
+    // Notes the markup written while it lives as `block`'s: a top-level block's, as only those have
+    // lines.
+    class SourceNote {
+    public:
+        SourceNote(Impl& owner, const Block* block)
+            : impl(owner), noted(owner.b.sourceBlocks != nullptr && block != nullptr && block->sourceLine != kNoSourceLine) {
+            if (!noted) return;
+            index = impl.b.sourceBlocks->size();
+            impl.b.sourceBlocks->push_back({ block->sourceLine, block->sourceLines, impl.chapter, impl.out->size(), 0 });
+        }
+        ~SourceNote() {
+            if (noted) (*impl.b.sourceBlocks)[index].end = impl.out->size();
+        }
+        SourceNote(const SourceNote&) = delete;
+        SourceNote& operator=(const SourceNote&) = delete;
+
+    private:
+        Impl& impl;
+        const bool noted;
+        size_t index = 0;
+    };
+#endif
+
     // ---- blocks ---------------------------------------------------------------------------------
     void WriteBlocks(const std::vector<Block>& blocks) {
         for (size_t at = 0; at < blocks.size() && !Stopped();) at = WriteBlockAt(blocks, at);
@@ -314,6 +345,8 @@ public:
     // The block at `at`, or the list its item begins; the index after what it wrote.
     size_t WriteBlockAt(const std::vector<Block>& blocks, size_t at) {
         const Block& block = blocks[at];
+        RAYOMD_SOURCE(const bool list = block.type == BlockType::Bullet || block.type == BlockType::Numbered;)
+        RAYOMD_SOURCE(const SourceNote note(*this, list ? nullptr : &block);)
         switch (block.type) {
         case BlockType::Bullet:
         case BlockType::Numbered: return WriteList(blocks, at);
@@ -417,6 +450,7 @@ public:
         long long expected = first.number;
         for (size_t at = begin; at < end && !Stopped(); at++) {
             const Block& item = blocks[at];
+            RAYOMD_SOURCE(const SourceNote note(*this, &item);)
             Lit(*out, "<li");
             if (ordered && item.number != expected) {
                 Lit(*out, " value=\"");
@@ -1053,6 +1087,29 @@ void Builder::Resolve(std::string& text, std::string_view start, std::string_vie
     std::memmove(p + start.size(), p, from);
     std::memcpy(p, start.data(), start.size());
 }
+
+#ifdef RAYOMD_VIEWER
+size_t Builder::PlaceSource(size_t first, size_t index, std::string_view body, size_t start, size_t entry) const {
+    size_t token = body.find(kTargetToken);
+    size_t grown = start;   // what Resolve adds before the place looked at
+    std::string href;
+    const auto place = [&](size_t& at) {
+        for (; token < at; token = body.find(kTargetToken, token + 5)) {
+            href.clear();
+            AppendTargetHref(href, TokenTarget(body, token));
+            grown += href.size() - 5;
+        }
+        at += grown;
+    };
+    for (; first < sourceBlocks->size() && (*sourceBlocks)[first].entry == index; first++) {
+        EpubBlock& block = (*sourceBlocks)[first];
+        place(block.begin);
+        place(block.end);
+        block.entry = static_cast<uint32_t>(entry);
+    }
+    return first;
+}
+#endif
 
 std::vector<Builder::NavItem> Builder::NavItems(const std::vector<ContentsEntry>& entries, bool nav) const {
     std::vector<NavItem> items;

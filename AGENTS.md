@@ -723,6 +723,25 @@ Important image/link details:
   magic and file name): entry format, checks, atomic writes and least-recently-used trimming. Cold
   code, kept out of `tiny_pdf.cpp`, whose inline budget it would otherwise take from hot calls.
 
+- `src/core/docx_source.h`, `src/core/docx_source.cpp`, `src/core/inline_trace.h` and
+  `src/core/inline_trace.cpp`
+  A DOCX's parts with where their text comes from in the Markdown, for rayomd-gui's DOCX view, whose
+  user edits the page (`BuildDocxEntriesWithSource`; contract: `docs/development/native_docx.md`, *For a
+  viewer that edits*). Only in builds with `RAYOMD_VIEWER` (the `rayomd_engine` library and the core
+  tests): `docx_body.cpp`'s hooks are `RAYOMD_SOURCE(...)`, `inline_markdown.cpp`'s `RAYOMD_TRACE(...)`,
+  nothing in the command lines (`cmp` of `rayomd` against master's build). `SourceText` finds a
+  Block's text again in the lines the block came from; a new way the parser makes text of lines (a
+  marker, a join, a rewrite) must be followed there, else that text is not marked and cannot be
+  edited on the page. A new append in `ParseInlineRuns` of text that is not what the loop passed needs
+  a `RAYOMD_TRACE` note. Core check 143 (`tests/viewer_tests.inc`).
+  A `DocxSession` (`docx.h`; `Take`, `Same`, `BeginBlock`/`EndBlock` in `docx_body.cpp`) gives the next
+  build of an edited document the markup of the top-level blocks whose lines, parse and surroundings are
+  as they were (`WrittenBlock`: what a block's markup names by numbers counted over the document, and what
+  it depends on besides itself). New state of `Builder::Impl` that a later block's markup reads must be
+  noted there and compared in `Same`, or the block written with it marked `step.own`, which is never taken;
+  a new field of `Block` goes into `SameBlock`, a new option into `SameOptions` (`build_session.cpp`).
+  `CheckSession` compares random edits built with and without one, part by part.
+
 - `src/core/inline_markdown.cpp`
   Renderer-neutral inline span parsing for emphasis, code, images, links, and math
   delimiters. Both renderers consume this model so visible text and link annotations
@@ -749,7 +768,8 @@ Important image/link details:
   compiled with `-Os`. Also exports `kStandardWordAdvances`, the exact AFM widths the
   standard-font renderer wraps and paints with. `EmitSvg` writes a formula as an SVG of paths
   for EPUB (glyphs from their Type 2 charstrings, read once a thread, `GlyphPathData`; shapes
-  through `EmitShapeTo`'s SVG sink; the PDF sink keeps `PathOut` and its bytes).
+  through `EmitShapeTo`'s SVG sink; the PDF sink keeps `PathOut` and its bytes). `Paint` (viewer builds)
+  hands the same pieces to a `MathPainter`.
 
 - `scripts/generate_math_tables.py`
   Regenerates the math tables from the Adobe Core 14 AFM files and, with `--glyph-dir`,

@@ -18,4 +18,18 @@ namespace TinyPdf::Internal {
 BuildResult BuildEpubEntries(const std::string& markdown, const PdfOptions& options, std::vector<PackageEntry>& entries);
 BuildResult BuildBookEpubEntries(const Book& book, const PdfOptions& options, std::vector<PackageEntry>& entries);
 
+// A top-level block of the Markdown (of a list, each item) and its markup in an EPUB.
+struct EpubBlock {
+    uint32_t line = 0;      // its lines: [line, line + lines), counted from 0
+    uint32_t lines = 0;
+    uint32_t entry = 0;     // the chapter: an index of the entries
+    size_t begin = 0;       // its markup: bytes [begin, end) of that entry
+    size_t end = 0;
+};
+
+// BuildEpubEntries, with where the chapters' markup comes from in the Markdown, in document order, for
+// a viewer that keeps an editor and the EPUB together (rayomd-gui). Only the engine library has it.
+BuildResult BuildEpubEntriesWithSource(const std::string& markdown, const PdfOptions& options,
+    std::vector<PackageEntry>& entries, std::vector<EpubBlock>& blocks);
+
 } // namespace TinyPdf::Internal

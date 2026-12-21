@@ -1530,6 +1530,49 @@ bool FormRasterizer::Draw(const SvgForm& form, double scale, std::string& png) {
     return EncodePng(pixels, static_cast<size_t>(width), static_cast<size_t>(height), kept, png);
 }
 
+#ifdef RAYOMD_VIEWER
+bool FormRasterizer::DrawPixels(const SvgForm& form, int width, int height, R::Image& image) {
+    Impl& i = *impl_;
+    struct Release {
+        std::vector<R::Image>& images;
+        ~Release() { std::vector<R::Image>().swap(images); }
+    } release{ i.host.images };
+    image = R::Image();
+    if (!(form.width > 0.0) || !(form.height > 0.0) || width <= 0 || height <= 0 || width > kMaxPictureSide ||
+        height > kMaxPictureSide || CancelSet(i.options.cancel)) {
+        return false;
+    }
+    const uint64_t count = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
+    if (count > kMaxPicturePixels || count > i.pixels) return false;
+    i.pixels -= count;
+    image.width = width;
+    image.height = height;
+    image.pixels.assign(static_cast<size_t>(count), 0);
+    Kept& kept = ThreadKept();
+    R::Canvas& canvas = kept.canvas;
+    canvas.SetTarget(image.AsSurface());
+    R::WorkBudget budget;
+    budget.cancel = i.options.cancel;
+    budget.geometry = uint64_t(1) << 22;
+    budget.pixels = 64 * count + (uint64_t(1) << 24);
+    budget.dashes = uint64_t(1) << 18;
+    canvas.SetBudget(&budget);
+    const double scaleX = width / form.width, scaleY = height / form.height;
+    Interpreter interpreter(form, i.host, canvas, R::Matrix{ scaleX, 0, 0, -scaleY, 0, static_cast<double>(height) }, budget);
+    const bool drawn = interpreter.Run() && !CancelSet(i.options.cancel);
+    canvas.SetBudget(nullptr);
+    kept.Trim();
+    if (!drawn) {
+        image = R::Image();
+        return false;
+    }
+    uint32_t alpha = 0xFFFFFFFFu;
+    for (const uint32_t pixel : image.pixels) alpha &= pixel;
+    image.opaque = alpha >> 24 == 0xFF;
+    return true;
+}
+#endif
+
 RAYOMD_COLD bool FormRasterizer::DrawSvg(std::string_view svg, double scale, std::shared_ptr<const std::string>& png,
                                          double& width, double& height) {
     Impl& i = *impl_;
