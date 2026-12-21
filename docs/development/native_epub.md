@@ -185,6 +185,10 @@ BuildResult BuildBookEpub(const Book& book, const PdfOptions& options, std::stri
 `PdfOptions` stays the one options type (its PDF-only fields are named above); `BuildResult::pages`
 holds the chapter count.
 
+The engine library (`RAYOMD_VIEWER`) also has `BuildEpubEntriesWithSource` (`src/core/epub.h`) for a
+viewer that keeps an editor and the EPUB together: `BuildEpubEntries`' entries, and for each top-level
+block of the Markdown (of a list, each item) its lines and its markup's place in its chapter.
+
 ## Command line
 
 - `--format=pdf|epub|docx`. Without it an output named `.pdf`, `.epub` or `.docx` (any case)

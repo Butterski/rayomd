@@ -425,9 +425,17 @@ BuildResult Assemble(const PdfOptions& options, const Colors& colors, Package& p
         Lit(body, "</section>\n");
         page("OEBPS/contents.xhtml", std::move(body));
     }
+#ifdef RAYOMD_VIEWER
+    size_t placed = 0;   // source blocks
+#endif
     for (size_t index = 0; index < builder.chapters.size(); index++) {
         std::string name = "OEBPS/";
         AppendChapterName(name, index);
+#ifdef RAYOMD_VIEWER
+        if (builder.sourceBlocks != nullptr) {
+            placed = builder.PlaceSource(placed, index, builder.chapters[index], start.size(), entries.size());
+        }
+#endif
         page(std::move(name), std::move(builder.chapters[index]));
     }
     for (MediaFile& file : builder.media) entries.push_back({ "OEBPS/" + file.name, std::move(file.data), !file.stored });
@@ -448,6 +456,11 @@ void Describe(Package& package, const std::string& identifierSource, const std::
                                                  : "Untitled";
     package.modified = PackageDate(package.front);
 }
+
+#ifdef RAYOMD_VIEWER
+// Where the EPUB built on this thread notes its blocks; null for every other build.
+thread_local std::vector<EpubBlock>* tEpubBlocks = nullptr;
+#endif
 
 } // namespace
 
@@ -473,6 +486,9 @@ BuildResult BuildEpubEntries(const std::string& markdown, const PdfOptions& opti
     package.nav = ListContents(blocks, options.tocDepth);
     const Colors colors = MakeColors(options);
     Builder builder(options, colors);
+#ifdef RAYOMD_VIEWER
+    builder.sourceBlocks = tEpubBlocks;
+#endif
     if (options.numberHeadings > 0) {
         const std::vector<HeadingNumber> numbers = NumberHeadings(blocks, options.numberHeadings);
         NumberContents(contents, numbers);
@@ -492,6 +508,18 @@ BuildResult BuildEpubEntries(const std::string& markdown, const PdfOptions& opti
     Describe(package, markdown, fallbackTitle, options.cancel);
     return Assemble(options, colors, package, builder, entries);
 }
+
+#ifdef RAYOMD_VIEWER
+BuildResult BuildEpubEntriesWithSource(const std::string& markdown, const PdfOptions& options,
+    std::vector<PackageEntry>& entries, std::vector<EpubBlock>& blocks) {
+    blocks.clear();
+    std::vector<EpubBlock>* const outer = tEpubBlocks;
+    tEpubBlocks = &blocks;
+    const BuildResult result = BuildEpubEntries(markdown, options, entries);
+    tEpubBlocks = outer;
+    return result;
+}
+#endif
 
 BuildResult BuildBookEpubEntries(const Book& book, const PdfOptions& options, std::vector<PackageEntry>& entries) {
     entries.clear();

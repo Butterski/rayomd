@@ -272,6 +272,33 @@ bool CheckSource() {
 }
 
 // ---- pictures into pixels -------------------------------------------------------------------------
+// Each block of an EPUB is the markup of its lines: a chapter's name counts in it as in the entry.
+bool CheckEpubBlocks() {
+    const std::string markdown =
+        "---\ntitle: T\n---\n# One\n\nTo [two](#two) and [one](#one)[^n].\n\n- a [two](#two)\n- b\n  - c\n\n> q\n\n"
+        "\\pagebreak\n\n## Two\n\n```\ncode\n```\n\n[^n]: Note.\n";
+    TinyPdf::PdfOptions options;
+    std::vector<TinyPdf::Internal::PackageEntry> entries, plain;
+    std::vector<TinyPdf::Internal::EpubBlock> blocks;
+    if (!TinyPdf::Internal::BuildEpubEntriesWithSource(markdown, options, entries, blocks).Ok()) return false;
+    if (!TinyPdf::Internal::BuildEpubEntries(markdown, options, plain).Ok() || plain.size() != entries.size()) return false;
+    for (size_t k = 0; k < plain.size(); k++) {
+        if (plain[k].name != entries[k].name || plain[k].Bytes() != entries[k].Bytes()) return false;
+    }
+    std::string got;
+    for (const TinyPdf::Internal::EpubBlock& block : blocks) {
+        const std::string_view markup =
+            std::string_view(entries[block.entry].Bytes()).substr(block.begin, block.end - block.begin);
+        got += std::to_string(block.line) + "+" + std::to_string(block.lines) + " " + entries[block.entry].name.substr(6, 5) + " " +
+               std::string(markup.substr(0, 3)) + ".." + std::string(markup.substr(markup.size() - 5));
+    }
+    const std::string expected =
+        "3+1 c0001 <h1../h1>\n5+1 c0001 <p>..</p>\n7+1 c0001 <li../li>\n8+3 c0001 <li../li>\n11+1 c0001 <bl..ote>\n"
+        "15+1 c0002 <h2../h2>\n17+3 c0002 <pr..pre>\n";
+    if (got != expected) std::cerr << "EPUB blocks:\n" << got << "for\n" << expected;
+    return got == expected;
+}
+
 bool CheckPixels() {
     TinyPdf::PdfOptions options;
     TinyPdf::Internal::FormRasterizer rasterizer(options);
@@ -299,7 +326,7 @@ bool CheckPixels() {
 }
 
 bool CheckViewer() {
-    return CheckTrace() && CheckSource() && CheckPixels();
+    return CheckTrace() && CheckSource() && CheckEpubBlocks() && CheckPixels();
 }
 
 } // namespace viewer_tests

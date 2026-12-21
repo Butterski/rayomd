@@ -8,6 +8,9 @@
 
 #include "rayomd/tiny_pdf.h"
 #include "contents.h"
+#ifdef RAYOMD_VIEWER
+#include "epub.h"
+#endif
 #include "export_shared.h"
 #include "image_source.h"
 #include "inline_markdown.h"
@@ -82,6 +85,15 @@ public:
     // `text` made `start`, itself with each target token replaced, then `end`, in place: a chapter
     // becomes its XHTML file without a second buffer of its size.
     void Resolve(std::string& text, std::string_view start, std::string_view end) const;
+#ifdef RAYOMD_VIEWER
+    // Where the build notes its blocks, null when nobody asks: `entry` a chapter's index and the
+    // places in its body, until PlaceSource.
+    std::vector<EpubBlock>* sourceBlocks = nullptr;
+    // From source block `first` on: those of chapter `index` get their places in what Resolve makes
+    // of `body`, its body, with `start` bytes in front, and `entry`, the entry that becomes. Returns
+    // the first block of the next chapter.
+    size_t PlaceSource(size_t first, size_t index, std::string_view body, size_t start, size_t entry) const;
+#endif
     // "cNNNN.xhtml#id" of `target` once the chapters are written; without `fragment` its chapter.
     void AppendTargetHref(std::string& out, uint32_t target, bool fragment = true) const;
     // The entries of a table of contents as lists nest them: each at most one level below the
