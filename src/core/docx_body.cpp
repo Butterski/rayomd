@@ -22,8 +22,11 @@
 #include "../common/path.h"
 
 #include <algorithm>
-#include <charconv>
 #include <cstring>
+
+#if defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 // The body of a DOCX and its notes: the blocks of the parse as WordprocessingML paragraphs and
 // tables in named styles (docx.cpp's styles.xml), inline runs as w:r, links and bookmarks, lists
@@ -56,10 +59,40 @@ int ListTextIndent(int level) {
     return kListStep * (level + 2);
 }
 
+// `value` in decimal: digits written backwards into a buffer, one append (at -Os std::to_chars and
+// its length pass took 360 instructions a number of a table's cells). Below 2^32 a digit takes a
+// multiply, as (n * 0xCCCCCCCD) >> 35 is n / 10 for every 32-bit n.
 void AppendInt(std::string& out, long long value) {
     char buffer[24];
-    const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
-    out.append(buffer, static_cast<size_t>(result.ptr - buffer));
+    char* at = buffer + sizeof(buffer);
+    uint64_t rest = value < 0 ? 0 - static_cast<uint64_t>(value) : static_cast<uint64_t>(value);
+    for (; rest > UINT32_MAX; rest /= 10) *--at = static_cast<char>('0' + rest % 10);
+    uint32_t small = static_cast<uint32_t>(rest);
+    do {
+        const uint32_t tenth = static_cast<uint32_t>((uint64_t(small) * 0xCCCCCCCDu) >> 35);
+        *--at = static_cast<char>('0' + (small - tenth * 10));
+        small = tenth;
+    } while (small != 0);
+    if (value < 0) *--at = '-';
+    out.append(at, static_cast<size_t>(buffer + sizeof(buffer) - at));
+}
+
+// The first tab, LF or CR of `text` from `from` on, else its size: 16 bytes a step with SSE2, where
+// the byte loop took 5 instructions a byte of a run's text.
+size_t RunBreak(std::string_view text, size_t from) {
+    const char* const p = text.data();
+    const size_t size = text.size();
+#if defined(__SSE2__)
+    const __m128i tab = _mm_set1_epi8('\t'), lf = _mm_set1_epi8('\n'), cr = _mm_set1_epi8('\r');
+    for (; from + 16 <= size; from += 16) {
+        const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + from));
+        const __m128i hits = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, tab), _mm_cmpeq_epi8(v, lf)), _mm_cmpeq_epi8(v, cr));
+        const unsigned mask = static_cast<unsigned>(_mm_movemask_epi8(hits));
+        if (mask != 0) return from + static_cast<size_t>(__builtin_ctz(mask));
+    }
+#endif
+    while (from < size && p[from] != '\t' && p[from] != '\n' && p[from] != '\r') from++;
+    return from;
 }
 
 // The style of a note's text and its number, by where the notes are.
@@ -419,7 +452,7 @@ public:
     }
 
     bool AfterTable() const {
-        return out->size() >= 8 && out->compare(out->size() - 8, 8, "</w:tbl>") == 0;
+        return out->size() >= 8 && std::memcmp(out->data() + out->size() - 8, "</w:tbl>", 8) == 0;
     }
 
     void StartParagraph(const Para& p) {
@@ -479,10 +512,9 @@ public:
                 }
                 Lit(*out, "/>");
             }
-            if (p.align != 0) {
-                *out += p.align == 2 ? "<w:jc w:val=\"center\"/>" : p.align == 3 ? "<w:jc w:val=\"right\"/>"
-                                                                   : "<w:jc w:val=\"left\"/>";
-            }
+            if (p.align == 2) Lit(*out, "<w:jc w:val=\"center\"/>");
+            else if (p.align == 3) Lit(*out, "<w:jc w:val=\"right\"/>");
+            else if (p.align != 0) Lit(*out, "<w:jc w:val=\"left\"/>");
             Lit(*out, "</w:pPr>");
         }
         if (pageBreak) pendingBreak = false;
@@ -1395,19 +1427,19 @@ public:
                                                              : "<w:vertAlign w:val=\"subscript\"/>";
             Lit(*out, "</w:rPr>");
         }
-        // find_first_of would call memchr on the three separators for every byte of the text.
+        // The pieces between tabs and line breaks (RunBreak), each a w:t.
         size_t from = 0;
         while (from < text.size()) {
-            size_t stop = from;
-            while (stop < text.size() && text[stop] != '\t' && text[stop] != '\n' && text[stop] != '\r') stop++;
+            const size_t stop = RunBreak(text, from);
             if (stop > from) {
                 const std::string_view piece = text.substr(from, stop - from);
-                const bool edges = piece.front() == ' ' || piece.back() == ' ';
-                *out += edges ? "<w:t xml:space=\"preserve\">" : "<w:t>";
+                if (piece.front() == ' ' || piece.back() == ' ') Lit(*out, "<w:t xml:space=\"preserve\">");
+                else Lit(*out, "<w:t>");
                 AppendXmlText(*out, piece);
                 Lit(*out, "</w:t>");
             }
-            if (stop < text.size() && text[stop] != '\r') *out += text[stop] == '\t' ? "<w:tab/>" : "<w:br/>";
+            if (stop < text.size() && text[stop] == '\t') Lit(*out, "<w:tab/>");
+            else if (stop < text.size() && text[stop] == '\n') Lit(*out, "<w:br/>");
             from = stop + 1;
         }
         Lit(*out, "</w:r>");
