@@ -73,6 +73,7 @@ bool ReadAll(const Path& path, size_t maximum, std::string& content, FileIdentit
 // out, and the file is refused. A check of a path and a later open of it by name cannot tell.
 // Elsewhere as ReadAll.
 bool ReadCanonical(const Path& canonical, size_t maximum, std::vector<uint8_t>& content);
+bool ReadCanonical(const Path& canonical, size_t maximum, std::string& content);
 
 // Creates or replaces `path` with `content`. On POSIX systems an existing file is overwritten in
 // place and then cut to size (no O_TRUNC; see file_io.cpp). `ownerOnly`: a new file only, readable

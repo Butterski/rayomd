@@ -1115,10 +1115,10 @@ public:
             if (added != imageIndices.end()) {
                 index = added->second;
             } else {
-                std::vector<uint8_t> bytes;
+                std::string bytes;
                 const bool read = ReadResolvedImage(resolved, options, urlBudget, source.src, bytes);
                 if (Stopped()) return kNone;   // a cancelled read is no failure to keep
-                if (read) index = AddPicture(std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+                if (read) index = AddPicture(std::move(bytes));
                 imageIndices.emplace(resolved.key, index);
             }
         }

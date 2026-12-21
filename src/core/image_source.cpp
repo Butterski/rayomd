@@ -6,6 +6,7 @@
 #include "embeds.h"
 #include "vault.h"
 #include "../common/path.h"
+#include "../common/string_growth.h"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -34,6 +35,7 @@
 #include <climits>
 #include <cstring>
 #include <mutex>
+#include <type_traits>
 
 namespace TinyPdf::Internal {
 
@@ -44,7 +46,8 @@ using RayoMd::File::PathFromUtf8;
 using RayoMd::File::PathToUtf8;
 
 // A whole regular file of at most 64 MB, not empty.
-static bool ReadWholeFile(const RayoMd::File::Path& path, std::vector<uint8_t>& bytes) {
+template <class Bytes>
+static bool ReadWholeFile(const RayoMd::File::Path& path, Bytes& bytes) {
     return RayoMd::File::ReadAll(path, 64u * 1024u * 1024u, bytes) && !bytes.empty();
 }
 
@@ -216,17 +219,23 @@ static DirectLocalImageResult TryOpenDirectLocalImage(
     return DirectLocalImageResult::Opened;
 }
 
-bool ReadLocalImageHandle(WinLocalImageFile& file, std::vector<uint8_t>& bytes) {
+template <class Bytes>
+static bool ReadHandleInto(WinLocalImageFile& file, Bytes& bytes) {
     if (file.handle == INVALID_HANDLE_VALUE || file.size == 0 || file.size > kMaxImageBytes) return false;
-    bytes.resize(file.size);
+    if constexpr (std::is_same_v<Bytes, std::string>) ResizeForOverwrite(bytes, file.size);   // the read fills it
+    else bytes.resize(file.size);
     size_t offset = 0;
     while (offset < bytes.size()) {
         DWORD chunk = (DWORD)std::min<size_t>(bytes.size() - offset, 1024 * 1024);
         DWORD read = 0;
-        if (!ReadFile(file.handle, bytes.data() + offset, chunk, &read, nullptr) || read == 0) return false;
+        if (!ReadFile(file.handle, &bytes[offset], chunk, &read, nullptr) || read == 0) return false;
         offset += read;
     }
     return true;
+}
+
+bool ReadLocalImageHandle(WinLocalImageFile& file, std::vector<uint8_t>& bytes) {
+    return ReadHandleInto(file, bytes);
 }
 #endif
 
@@ -569,7 +578,8 @@ bool LocalImagePolicy::ResolveUnsafe(const std::string& src, std::string& key, s
 // (LocalImagePolicy::Resolve), which holds only while no directory on the way has been swapped for
 // a link since; RayoMd::File::ReadCanonical refuses a file the opened descriptor finds elsewhere
 // (on Windows TryOpenDirect checks the handle's final path).
-bool ReadLocalImageFile(const std::string& pathUtf8, std::vector<uint8_t>& bytes, bool contained) {
+template <class Bytes>
+static bool ReadLocalImageInto(const std::string& pathUtf8, Bytes& bytes, bool contained) {
 #ifdef _WIN32
     (void)contained;
     return ReadWholeFile(PathFromUtf8(pathUtf8), bytes);
@@ -577,6 +587,10 @@ bool ReadLocalImageFile(const std::string& pathUtf8, std::vector<uint8_t>& bytes
     if (!contained) return ReadWholeFile(pathUtf8, bytes);
     return RayoMd::File::ReadCanonical(pathUtf8, 64u * 1024u * 1024u, bytes) && !bytes.empty();
 #endif
+}
+
+bool ReadLocalImageFile(const std::string& pathUtf8, std::vector<uint8_t>& bytes, bool contained) {
+    return ReadLocalImageInto(pathUtf8, bytes, contained);
 }
 
 // PdfOptions::cancel of the fetch running on this thread (FetchUrlBytes), which the transfer's
@@ -911,13 +925,18 @@ bool ResolveImageSource(LocalImagePolicy& policy, const PdfOptions& options, con
 }
 
 bool ReadResolvedImage(ResolvedImage& image, const PdfOptions& options, UrlFetchBudget& budget, const std::string& src,
-    std::vector<uint8_t>& bytes) {
+    std::string& bytes) {
     bytes.clear();
-    if (image.url) return FetchUrlBytes(src, options, budget, bytes) && bytes.size() <= kMaxImageBytes;
+    if (image.url) {
+        std::vector<uint8_t> fetched;
+        if (!FetchUrlBytes(src, options, budget, fetched) || fetched.size() > kMaxImageBytes) return false;
+        bytes.assign(reinterpret_cast<const char*>(fetched.data()), fetched.size());
+        return true;
+    }
 #ifdef _WIN32
-    if (image.opened) return ReadLocalImageHandle(image.direct, bytes) && bytes.size() <= kMaxImageBytes;
+    if (image.opened) return ReadHandleInto(image.direct, bytes) && bytes.size() <= kMaxImageBytes;
 #endif
-    return ReadLocalImageFile(image.pathUtf8, bytes, !options.allowUnsafeLocalImages) && bytes.size() <= kMaxImageBytes;
+    return ReadLocalImageInto(image.pathUtf8, bytes, !options.allowUnsafeLocalImages) && bytes.size() <= kMaxImageBytes;
 }
 
 } // namespace TinyPdf::Internal

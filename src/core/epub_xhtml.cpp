@@ -613,14 +613,10 @@ public:
             if (added != imageNames.end()) {
                 name = added->second;
             } else {
-                std::vector<uint8_t> bytes;
-                const bool read = ReadResolvedImage(resolved, options, urlBudget, source.src, bytes);
+                std::string data;
+                const bool read = ReadResolvedImage(resolved, options, urlBudget, source.src, data);
                 if (Stopped()) return std::string();   // a cancelled read is no failure to keep
-                if (read) {
-                    std::string data(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-                    std::vector<uint8_t>().swap(bytes);
-                    if (!b.AddImage(resolved.key, std::move(data), name)) name.clear();
-                }
+                if (read && !b.AddImage(resolved.key, std::move(data), name)) name.clear();
                 if (name.empty()) failedKeys.insert(resolved.key);
             }
         }

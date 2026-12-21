@@ -2,6 +2,7 @@
 
 #include "file_io.h"
 #include "compiler.h"
+#include "string_growth.h"
 
 #include <algorithm>
 #include <climits>
@@ -137,6 +138,15 @@ bool SeekTo(std::FILE* file, long long offset) {
 #endif
 }
 
+// Makes `content` `size` bytes long for a read to fill: a string without zeroing it first (a
+// picture's 260 KB were written twice), a vector as it must.
+static void SizeForRead(std::string& content, size_t size) {
+    ResizeForOverwrite(content, size);
+}
+static void SizeForRead(std::vector<uint8_t>& content, size_t size) {
+    content.resize(size);
+}
+
 // `size` bytes of the open file `file` (OpenRegular) into `content`, at most `maximum`; closes it.
 template <class Bytes>
 static bool ReadOpened(
@@ -147,7 +157,7 @@ static bool ReadOpened(
 #endif
     uint64_t size, size_t maximum, Bytes& content) {
     bool read = size <= maximum;
-    if (read) content.resize((size_t)size);
+    if (read) SizeForRead(content, (size_t)size);
 #ifdef _WIN32
     for (size_t offset = 0; read && offset < (size_t)size;) {
         DWORD got = 0;
@@ -183,7 +193,8 @@ static bool ReadAllInto(const Path& path, size_t maximum, Bytes& content) {
 #endif
 }
 
-bool ReadCanonical(const Path& canonical, size_t maximum, std::vector<uint8_t>& content) {
+template <class Bytes>
+static bool ReadCanonicalInto(const Path& canonical, size_t maximum, Bytes& content) {
 #ifdef __linux__
     uint64_t size = 0;
     const int fd = OpenRegular(canonical, size);
@@ -202,6 +213,14 @@ bool ReadCanonical(const Path& canonical, size_t maximum, std::vector<uint8_t>& 
 #else
     return ReadAllInto(canonical, maximum, content);
 #endif
+}
+
+bool ReadCanonical(const Path& canonical, size_t maximum, std::vector<uint8_t>& content) {
+    return ReadCanonicalInto(canonical, maximum, content);
+}
+
+bool ReadCanonical(const Path& canonical, size_t maximum, std::string& content) {
+    return ReadCanonicalInto(canonical, maximum, content);
 }
 
 bool ReadAll(const Path& path, size_t maximum, std::string& content) {

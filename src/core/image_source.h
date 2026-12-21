@@ -144,8 +144,9 @@ struct ResolvedImage {
 bool ResolveImageSource(LocalImagePolicy& policy, const PdfOptions& options, const std::string& src, uint32_t embedBase,
     ResolvedImage& image);
 // The bytes of `image` from `src`, at most kMaxImageBytes: a URL through FetchUrlBytes, a file
-// as the policy allows. False when it cannot be read.
+// as the policy allows, read into the string a package entry keeps (no copy, no zero fill). False
+// when it cannot be read.
 bool ReadResolvedImage(ResolvedImage& image, const PdfOptions& options, UrlFetchBudget& budget, const std::string& src,
-    std::vector<uint8_t>& bytes);
+    std::string& bytes);
 
 } // namespace TinyPdf::Internal
