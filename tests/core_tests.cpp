@@ -38,6 +38,7 @@
 #include "../src/core/epub_xhtml.h"
 #include "../src/core/docx.h"
 #include "../src/core/form_raster.h"
+#include "../src/core/inline_trace.h"
 #include "../src/raster/kernels.h"
 #include "docx_checks.h"
 #include "../src/common/crc32.h"
@@ -1041,6 +1042,7 @@ size_t PeakRssBytes() {
 #include "hardening_tests.inc"
 #include "epub_tests.inc"
 #include "docx_tests.inc"
+#include "viewer_tests.inc"
 #include "dialect_tests.inc"
 #include "embeds_tests.inc"
 #include "path_tests.inc"
@@ -4523,6 +4525,7 @@ int main() {
     if (!epub_tests::CheckEpub()) return 140;
     if (!docx_tests::CheckDocxPackage()) return 141;
     if (!docx_tests::CheckDocx()) return 142;
+    if (!viewer_tests::CheckViewer()) return 143;
 #ifdef _WIN32
     if (!CheckDirectImageLinks()) return 123;
 #endif

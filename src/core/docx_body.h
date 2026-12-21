@@ -10,6 +10,9 @@
 #include "contents.h"
 #include "export_shared.h"
 #include "markdown_parser.h"
+#ifdef RAYOMD_VIEWER
+#include "docx.h"
+#endif
 
 #include <cstddef>
 #include <cstdint>
@@ -20,6 +23,10 @@
 #include <vector>
 
 namespace TinyPdf::Internal::Docx {
+
+#ifdef RAYOMD_VIEWER
+class SourceText;
+#endif
 
 constexpr uint32_t kNone = 0xFFFFFFFFu;
 
@@ -133,6 +140,11 @@ public:
     std::vector<uint32_t> sourceOfBookFile;                 // Book::chapters index -> files index, kNone for a part
     bool contentsPage = false;        // the table of contents has a page of its own (a book's --toc)
     std::unique_ptr<EntryStream> stream;   // `body` deflated as it is written, or none
+#ifdef RAYOMD_VIEWER
+    // Where the text comes from in the Markdown, for BuildDocxEntriesWithSource's build; null else.
+    SourceText* source = nullptr;
+    DocxSource sourceBlocks;                // the notes' counted from the start of `notes`
+#endif
 
 private:
     class Impl;

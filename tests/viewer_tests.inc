@@ -1,0 +1,305 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Needs docx_tests (docx_tests.inc) and src/core/docx.h, inline_trace.h and form_raster.h.
+// What the engine library has for a viewer in which a document is edited where it is shown
+// (RAYOMD_VIEWER; core check 143): the inline parse that says which bytes its text stands for, a
+// DOCX's parts with where their text comes from in the Markdown, and pictures drawn into pixels.
+// Included inside the anonymous namespace of tests/core_tests.cpp.
+
+namespace viewer_tests {
+
+using TinyPdf::Internal::DocxBlock;
+using TinyPdf::Internal::DocxSource;
+using TinyPdf::Internal::InlinePiece;
+using TinyPdf::Internal::PackageEntry;
+
+bool Fail(const std::string& what) {
+    std::cerr << "viewer: " << what << std::endl;
+    return false;
+}
+
+// ---- the traced inline parse ----------------------------------------------------------------------
+// `input`'s runs are ParseInlineRuns', and the pieces cover their text in order, what is copied byte
+// for byte. The text with each thing that is not copied as "<source=shown>".
+bool Traced(const std::string& input, std::string& shown) {
+    TinyPdf::Internal::InlineRuns plain, traced;
+    std::vector<InlinePiece> pieces;
+    {
+        const TinyPdf::Internal::KeepSymbolsScope symbols(true);
+        TinyPdf::Internal::ParseInlineRuns(input, plain);
+    }
+    TinyPdf::Internal::TraceInlineRuns(input, traced, pieces);
+    if (traced.text != plain.text || traced.urls != plain.urls || traced.runs.size() != plain.runs.size()) {
+        return Fail("the traced parse differs: " + input);
+    }
+    shown.clear();
+    size_t at = 0, from = 0;
+    for (const InlinePiece& piece : pieces) {
+        if (piece.at != at || piece.length == 0 || piece.from < from || piece.from + size_t(piece.size) > input.size()) {
+            return Fail("pieces in order without a gap: " + input);
+        }
+        const std::string text = traced.text.substr(piece.at, piece.length), source = input.substr(piece.from, piece.size);
+        if (piece.copied) {
+            for (size_t k = 0; k < piece.length; k++) {
+                if (piece.size != piece.length || (text[k] != source[k] && !(text[k] == ' ' && source[k] == '\n'))) {
+                    return Fail("a copied piece is the input's bytes: " + input);
+                }
+            }
+            shown += text;
+        } else {
+            shown += "<" + source + "=" + text + ">";
+        }
+        at += piece.length;
+        from = piece.from + size_t(piece.size);
+    }
+    return at == traced.text.size() || Fail("pieces cover the text: " + input);
+}
+
+bool CheckTrace() {
+    const struct {
+        const char* input;
+        const char* shown;
+    } cases[] = {
+        { "plain text", "plain text" },
+        { "a **b** *c* ~~d~~ `e` __f__", "a b c d e f" },
+        { "\\*x\\* &amp; &copy;", "<\\*=*>x<\\*=*> <&amp;=&> <&copy;=\xC2\xA9>" },
+        { "[a **b** c](https://e.com \"t\") d", "a b c d" },
+        { "[x](y) <https://e.com> https://f.org/a, me@g.com", "x https://e.com https://f.org/a, me@g.com" },
+        { "`` a ` b `` and ` c `", "a ` b and c" },
+        { "H<sub>2</sub>O<sup>a&lt;b</sup> <u>u</u>", "H2Oa<&lt;=<>b u" },
+        { "$x$ and $$y$$ 5$", "<$x$=x> and <$$y$$=y> 5$" },
+        { "![alt](a.png) z", "<![alt](a.png)=image: alt> z" },
+        { "[![alt](a.png)](b) z", "<![alt](a.png)=image: alt> z" },
+        { "one<br>two<!-- no -->three", "one<<br>= >twothree" },
+        { "<q>z</q> \xE2\x9C\x85", "<<q>=\xE2\x80\x9C>z<</q>=\xE2\x80\x9D> \xE2\x9C\x85" },
+        { "un**believ**able *open", "unbelievable *open" },
+    };
+    std::string shown;
+    for (const auto& item : cases) {
+        if (!Traced(item.input, shown)) return false;
+        if (shown != item.shown) return Fail(std::string("traced \"") + item.input + "\" as \"" + shown + "\"");
+    }
+    // Any text: syntax in random order.
+    static const char* const kParts[] = { "a", "b c", " ", "*", "**", "_", "`", "``", "~~", "[", "](u)", "](", "![", "<b>", "</b>",
+        "<sup>", "</sup>", "$", "$$", "\\(", "\\)", "\\", "&lt;", "&", "https://x.y/z", "q@r.st", "<br>", "<!--", "-->", "\n",
+        "\xC4\x85", "\xE2\x9C\x85", "<a href=\"https://e.com\">", "</a>", "<https://k.lm>" };
+    uint32_t seed = 1;
+    const auto next = [&seed](uint32_t below) {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 8) % below;
+    };
+    for (int round = 0; round < 20000; round++) {
+        std::string input;
+        for (uint32_t k = 1 + next(12); k > 0; k--) input += kParts[next(sizeof(kParts) / sizeof(kParts[0]))];
+        if (!Traced(input, shown)) return false;
+    }
+    return true;
+}
+
+// ---- a DOCX's text and its Markdown ---------------------------------------------------------------
+std::string Unescaped(std::string_view text) {
+    std::string out;
+    for (size_t at = 0; at < text.size();) {
+        if (text[at] != '&') {
+            out += text[at++];
+            continue;
+        }
+        const size_t end = text.find(';', at);
+        const std::string_view name = text.substr(at + 1, end - at - 1);
+        out += name == "amp" ? '&' : name == "lt" ? '<' : name == "gt" ? '>' : '"';
+        at = end + 1;
+    }
+    return out;
+}
+
+// The paragraphs of a part, a line each, as "text"; with `source`, each with its range in braces, a
+// thing as "<source=shown>", a mark before a formula, picture or note as "<<source>>", text without
+// a source as "?text?". Every copied text is checked.
+bool Paragraphs(const std::string& xml, const std::vector<DocxBlock>* source, const std::string& markdown, std::string& out) {
+    size_t block = 0;
+    out.clear();
+    const auto attribute = [](std::string_view tag, const char* name, size_t& value) {
+        const std::string key = std::string(" ") + name + "=\"";
+        const size_t at = tag.find(key);
+        if (at == std::string_view::npos) return false;
+        value = std::strtoull(tag.data() + at + key.size(), nullptr, 10);
+        return true;
+    };
+    for (size_t at = xml.find('<'); at != std::string::npos; at = xml.find('<', at + 1)) {
+        const size_t end = xml.find('>', at);
+        const std::string_view tag(xml.data() + at, end - at + 1);
+        size_t base = 0, limit = 0;
+        if (source != nullptr) {
+            while (block < source->size() && (*source)[block].end <= at) block++;
+            if (block < source->size() && (*source)[block].begin <= at) {
+                base = (*source)[block].source;
+                limit = (*source)[block].sourceEnd;
+            }
+        }
+        size_t s = 0, e = 0;
+        const bool placed = attribute(tag, "s", s);
+        const bool thing = attribute(tag, "e", e);
+        if (placed && (source == nullptr || base + std::max(s, e) > limit || (thing && s > e))) return Fail("a range in its block");
+        const std::string from = thing ? markdown.substr(base + s, e - s) : std::string();
+        if (tag == "<w:p>" || tag.compare(0, 5, "<w:p ") == 0) {
+            if (thing) out += "{" + from + "} ";
+        } else if (tag == "</w:p>") {
+            out += "\n";
+        } else if (tag == "<w:t>" || tag.compare(0, 5, "<w:t ") == 0) {
+            const std::string text = Unescaped(std::string_view(xml).substr(end + 1, xml.find("</w:t>", end) - end - 1));
+            if (source == nullptr) {
+                out += text;
+            } else if (!placed) {
+                out += "?" + text + "?";
+            } else if (thing) {
+                out += "<" + from + "=" + text + ">";
+            } else {
+                std::string copied = markdown.substr(base + s, text.size());
+                std::replace(copied.begin(), copied.end(), '\n', ' ');   // a code span's
+                if (copied != text) return Fail("copied text: \"" + text + "\" is \"" + copied + "\"");
+                out += text;
+            }
+        } else if (tag.compare(0, 5, "<w:br") == 0 || tag.compare(0, 7, "<w:tab/") == 0 || tag.compare(0, 7, "<w:tab ") == 0) {
+            out += source != nullptr && placed ? (thing ? "<" + from + "=/>" : std::string("/")) : std::string("/");
+        } else if (tag.compare(0, 7, "<w:src ") == 0) {
+            out += "<<" + from + ">>";
+        }
+    }
+    return true;
+}
+
+// The body and notes of `markdown` built with source positions, as Paragraphs writes them; its text
+// is that of the DOCX BuildDocx writes.
+bool Sourced(const std::string& markdown, const TinyPdf::PdfOptions& options, std::string& body, std::string& notes) {
+    std::vector<PackageEntry> plain, entries;
+    DocxSource source;
+    if (!TinyPdf::Internal::BuildDocxEntries(markdown, options, plain).Ok() ||
+        !TinyPdf::Internal::BuildDocxEntriesWithSource(markdown, options, entries, source).Ok() || plain.size() != entries.size()) {
+        return Fail("a DOCX with source positions is built");
+    }
+    body.clear();
+    notes.clear();
+    for (size_t k = 0; k < entries.size(); k++) {
+        const bool document = entries[k].name == "word/document.xml";
+        const bool isNotes = entries[k].name == "word/endnotes.xml" || entries[k].name == "word/footnotes.xml";
+        if (!document && !isNotes) {
+            if (entries[k].Bytes() != plain[k].Bytes()) return Fail("only the texts' parts differ: " + entries[k].name);
+            continue;
+        }
+        std::string without, with;
+        if (!Paragraphs(plain[k].Bytes(), nullptr, markdown, without)) return false;
+        std::string bare = entries[k].Bytes();
+        for (const char* attribute : { " s=\"", " e=\"" }) {
+            for (size_t at = bare.find(attribute); at != std::string::npos; at = bare.find(attribute, at)) {
+                bare.erase(at, bare.find('"', at + 4) + 1 - at);
+            }
+        }
+        if (!Paragraphs(bare, nullptr, markdown, with)) return false;
+        if (with != without) return Fail("the text shown is the DOCX's: \"" + with + "\" for \"" + without + "\"");
+        if (!Paragraphs(entries[k].Bytes(), document ? &source.body : &source.notes, markdown, document ? body : notes)) return false;
+        size_t end = 0;
+        for (const DocxBlock& block : document ? source.body : source.notes) {
+            if (block.begin < end || block.end < block.begin || block.source > block.sourceEnd || block.sourceEnd > markdown.size())
+                return Fail("blocks in order");
+            end = block.end;
+        }
+    }
+    return true;
+}
+
+bool CheckSource() {
+    const struct {
+        const char* markdown;
+        const char* body;
+        const char* notes;
+        bool obsidian;
+    } cases[] = {
+        { "One *two*\nthree  \nfour\n", "{One *two*\nthree  \nfour} One two<\n= >three<  \n=/>four\n", "", false },
+        { "# A *b* ##\n\nC\n===\n", "{A *b*} A b\n{C} C\n", "", false },
+        { "> a\n> b\n>\n> - c\n>   d\n", "{a\n> b} a<\n> = >b\n{c\n>   d} c<\n>   = >d\n", "", false },
+        { "- a\n  - b\n    1. c\n\n    more\n- [x] d\n- \n", "{a} a\n{b} b\n{c} c\n{more} more\n{d} ?\xE2\x98\x91 ?d\n{} \n", "", false },
+        { "> [!NOTE]\n> text\n", "?Note?\n{text} text\n", "", false },
+        { "| a | b\\|c |\n|---|---|\n| | *d* |\n| e |\n", "{a} a\n{b\\|c} b<\\|=|>c\n{} \n{*d*} d\n{e} e\n\n", "", false },
+        { "| a |\n|--|\n", "{| a |\n|--|} | a |<\n= >|--|\n", "", false },
+        { "```c\nint  a;\n\n  b\n```\n", "{int  a;} int  a;\n{} \n{  b}   b\n", "", false },
+        { "1. x\n   ```\n   y\n   ```\n", "{x} x\n{y} y\n", "", false },
+        { "    code\n", "{code} code\n", "", false },
+        { "$$\nx\n$$\n\na $y$\n", "{$$\nx\n$$} <<$$\nx\n$$>>\n{a $y$} a <<$y$>>\n", "", false },
+        { "---\n\n[a][r] and [r] ![p][r]\n\n[r]: https://e.com\n",
+          "{---} \n{[a][r] and [r] ![p][r]} a and r <![p][r]=image: p>\n", "", false },
+        { "a[^1] b[^1]\n\n[^1]: Note *text*\n    \n    more\n",
+          "{a[^1] b[^1]} a<<[^1]>> b<<[^1]>>?1?\n", "\n\n{Note *text*} ? ?Note text\n{more} more\n", false },
+        { "# H[^n]\n\n[^n]: N\n", "{H[^n]} H<<[^n]>>\n", "\n\n{N} ? ?N\n", false },
+        { "<div>x <b>y</b></div>\n\nz\n", "?x ??y?\n{z} z\n", "", false },
+        { "a \xFF" "b\x01" "c\n", "{a \xFF" "b\x01" "c} a <\xFF=\xEF\xBF\xBD>b<\x01=>c\n", "", false },
+        { "a ==b== %%c%% [[N|d_e]] [[N]]\n", "{a ==b== %%c%% [[N|d_e]] [[N]]} a b  d<_=_>e N\n", "", true },
+        { "> [!tip]- T *i*\n> x ^id\n", "{T *i*} T i\n{x ^id} x\n", "", true },
+    };
+    std::string body, notes;
+    for (const auto& item : cases) {
+        TinyPdf::PdfOptions options;
+        if (item.obsidian) options.dialect = TinyPdf::MarkdownDialect::Obsidian;
+        if (!Sourced(item.markdown, options, body, notes)) return false;
+        if (body != item.body) return Fail(std::string("the body of \"") + item.markdown + "\":\n" + body + "for\n" + item.body);
+        if (notes != item.notes) return Fail(std::string("the notes of \"") + item.markdown + "\":\n" + notes + "for\n" + item.notes);
+    }
+    // The smoke document, with every option that adds blocks, line ends of Windows, in both dialects.
+    std::string tester;
+    if (!RayoMd::File::ReadAll(RayoMd::File::PathFromUtf8(std::string(RAYOMD_TEST_SOURCE_DIR) + "/tester.md"), 1 << 20, tester)) {
+        return Fail("tester.md");
+    }
+    std::string windows;
+    for (const char c : tester) {
+        if (c == '\n') windows += '\r';
+        windows += c;
+    }
+    for (const std::string* markdown : { &tester, &windows }) {
+        for (const auto dialect : { TinyPdf::MarkdownDialect::GitHub, TinyPdf::MarkdownDialect::Obsidian }) {
+            TinyPdf::PdfOptions options;
+            options.dialect = dialect;
+            options.toc = true;
+            options.numberHeadings = 3;
+            options.pageBreakBeforeLevel = 2;
+            options.sourcePath = std::string(RAYOMD_TEST_SOURCE_DIR) + "/tester.md";
+            if (!Sourced(*markdown, options, body, notes)) return false;
+            size_t unplaced = 0;
+            for (size_t at = body.find('?'); at != std::string::npos; at = body.find('?', at + 1)) unplaced++;
+            // The table of contents, the headings' numbers, the images that cannot be shown.
+            if (unplaced > 160) return Fail("tester.md's text has a source: " + std::to_string(unplaced));
+        }
+    }
+    return true;
+}
+
+// ---- pictures into pixels -------------------------------------------------------------------------
+bool CheckPixels() {
+    TinyPdf::PdfOptions options;
+    TinyPdf::Internal::FormRasterizer rasterizer(options);
+    TinyPdf::Internal::SvgForm form;
+    const std::string svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"40\" height=\"20\">"
+                            "<rect x=\"4\" y=\"4\" width=\"16\" height=\"8\" fill=\"#ff0000\"/><circle cx=\"30\" cy=\"10\" r=\"6\" "
+                            "fill=\"#0000ff\" fill-opacity=\"0.5\"/></svg>";
+    if (!TinyPdf::Internal::ConvertSvg(svg, rasterizer.Host(), form)) return Fail("an SVG converts");
+    std::string png;
+    RayoMd::Raster::Image drawn, decoded;
+    uint64_t budget = 1 << 20;
+    if (!rasterizer.Draw(form, 2.0, png) || !TinyPdf::Internal::DecodePngPixels(png, decoded, budget) ||
+        !rasterizer.DrawPixels(form, decoded.width, decoded.height, drawn) || drawn.width != decoded.width || drawn.opaque) {
+        return Fail("a form drawn into pixels");
+    }
+    // The PNG's pixels are the drawn ones, but for the rounding of straight alpha.
+    for (size_t k = 0; k < drawn.pixels.size(); k++) {
+        for (int shift = 0; shift < 32; shift += 8) {
+            const int a = static_cast<int>(drawn.pixels[k] >> shift & 0xFF), b = static_cast<int>(decoded.pixels[k] >> shift & 0xFF);
+            if (a - b > 1 || b - a > 1) return Fail("the pixels are the PNG's");
+        }
+    }
+    return !rasterizer.DrawPixels(form, 0, 5, drawn) && !rasterizer.DrawPixels(form, 20000, 5, drawn) ? true
+                                                                                                     : Fail("a size out of range");
+}
+
+bool CheckViewer() {
+    return CheckTrace() && CheckSource() && CheckPixels();
+}
+
+} // namespace viewer_tests

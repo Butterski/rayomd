@@ -13,6 +13,9 @@
 #include "../common/exact_math.h"
 #include "../common/file_io.h"
 #include "../common/path.h"
+#ifdef RAYOMD_VIEWER
+#include "docx_source.h"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -1174,6 +1177,26 @@ void Describe(Package& package, const std::string& fallbackTitle) {
     package.title = HasText(package.front.title) ? package.front.title : fallbackTitle;
 }
 
+#ifdef RAYOMD_VIEWER
+// Where the DOCX built on this thread notes what its text comes from; null for every other build.
+thread_local DocxSource* tDocxSource = nullptr;
+
+// The blocks and notes a build noted, the notes' markup counted from the start of their part, which
+// has the separators before it.
+void TakeSource(Builder& builder, const std::vector<PackageEntry>& entries, DocxSource& source) {
+    source = std::move(builder.sourceBlocks);
+    for (const PackageEntry& entry : entries) {
+        if (entry.name != "word/endnotes.xml" && entry.name != "word/footnotes.xml") continue;
+        const size_t close = entry.name.size() - 9 + 5;   // "</w:endnotes>": the part's name without word/ and .xml
+        const size_t before = entry.data.size() - close - builder.notes.size();
+        for (DocxBlock& note : source.notes) {
+            note.begin += before;
+            note.end += before;
+        }
+    }
+}
+#endif
+
 } // namespace
 
 BuildResult BuildDocxEntries(const std::string& markdown, const PdfOptions& options, std::vector<PackageEntry>& entries) {
@@ -1218,9 +1241,31 @@ BuildResult BuildDocxEntries(const std::string& markdown, const PdfOptions& opti
     Theme theme = MakeTheme(options, builder);
     DocumentStart(builder.body);
     if (theme.cover) WriteCover(builder, theme, package, layout, colors, options);
+#ifdef RAYOMD_VIEWER
+    std::unique_ptr<SourceText> source;
+    if (tDocxSource != nullptr) source.reset(new SourceText(markdown, notes));
+    builder.source = source.get();
+    builder.Write(index);
+    const BuildResult result = Assemble(options, colors, layout, package, builder, theme, entries);
+    if (tDocxSource != nullptr && result.Ok()) TakeSource(builder, entries, *tDocxSource);
+    return result;
+#else
     builder.Write(index);
     return Assemble(options, colors, layout, package, builder, theme, entries);
+#endif
 }
+
+#ifdef RAYOMD_VIEWER
+BuildResult BuildDocxEntriesWithSource(const std::string& markdown, const PdfOptions& options,
+    std::vector<PackageEntry>& entries, DocxSource& source) {
+    source = DocxSource();
+    DocxSource* const outer = tDocxSource;
+    tDocxSource = &source;
+    const BuildResult result = BuildDocxEntries(markdown, options, entries);
+    tDocxSource = outer;
+    return result;
+}
+#endif
 
 BuildResult BuildBookDocxEntries(const Book& book, const PdfOptions& options, std::vector<PackageEntry>& entries) {
     entries.clear();

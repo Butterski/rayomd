@@ -18,4 +18,29 @@ namespace TinyPdf::Internal {
 BuildResult BuildDocxEntries(const std::string& markdown, const PdfOptions& options, std::vector<PackageEntry>& entries);
 BuildResult BuildBookDocxEntries(const Book& book, const PdfOptions& options, std::vector<PackageEntry>& entries);
 
+// A top-level block of the Markdown, or a footnote's definition, and its markup in a DOCX's body.
+struct DocxBlock {
+    size_t source = 0;      // its lines: bytes [source, sourceEnd) of the Markdown
+    size_t sourceEnd = 0;
+    size_t begin = 0;       // its markup: bytes [begin, end) of word/document.xml, a note's of its part
+    size_t end = 0;
+};
+struct DocxSource {
+    std::vector<DocxBlock> body;     // in document order; markup in none of them was generated
+    std::vector<DocxBlock> notes;    // of word/endnotes.xml or word/footnotes.xml
+};
+
+// BuildDocxEntries for a viewer in which the document is edited where it is shown (rayomd-gui): the
+// same parts, with where their text comes from in the Markdown, for its eyes only, never for a file.
+// In the body and the notes, offsets count from the `source` of the DocxBlock around them:
+//   <w:p s="B" e="E">     the paragraph's content is the Markdown's [B, E), without its markers
+//   <w:t s="B">           its text is copied from B on, byte for byte
+//   <w:t s="B" e="E">     (w:tab, w:br alike) one thing written as [B, E): an escape, a character
+//                         reference, the line end between two lines of a paragraph
+//   <w:src s="B" e="E"/>  the formula, picture or note reference that follows is written as [B, E)
+// Text without them has no place in the Markdown of its own (generated, from an embedded note, or
+// from HTML blocks). Only the engine library has it (docx_source.h).
+BuildResult BuildDocxEntriesWithSource(const std::string& markdown, const PdfOptions& options,
+    std::vector<PackageEntry>& entries, DocxSource& source);
+
 } // namespace TinyPdf::Internal

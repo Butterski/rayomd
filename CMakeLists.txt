@@ -269,6 +269,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/image_info.cpp
         src/core/docx.cpp
         src/core/docx_body.cpp
+        src/core/docx_source.cpp
         src/raster/path.cpp
         src/raster/stroke.cpp
         src/raster/sfnt.cpp
@@ -452,6 +453,14 @@ if(RAYOMD_FORMAT_PDF)
 else()
     set(RAYOMD_SESSION_SOURCES)
 endif()
+# A DOCX's parts with where their text comes from in the Markdown (docx_source.h, for an editor whose
+# user edits the page): only the engine library and the core tests have it, compiled with
+# RAYOMD_VIEWER. inline_trace.cpp compiles inline_markdown.cpp a second time with its notes.
+if(RAYOMD_FORMAT_DOCX)
+    set(RAYOMD_VIEWER_SOURCES src/core/docx_source.cpp src/core/inline_trace.cpp)
+else()
+    set(RAYOMD_VIEWER_SOURCES)
+endif()
 
 if(NOT WIN32)
     if(RAYOMD_USE_CURL)
@@ -461,11 +470,15 @@ endif()
 
 # The exporter as a static library for other programs (rayomd-gui adds this directory with
 # add_subdirectory). Not built by default; rayomd's own executables compile the sources directly.
-add_library(rayomd_engine STATIC EXCLUDE_FROM_ALL ${RAYOMD_ENGINE_SOURCES} ${RAYOMD_SESSION_SOURCES})
+add_library(rayomd_engine STATIC EXCLUDE_FROM_ALL ${RAYOMD_ENGINE_SOURCES} ${RAYOMD_SESSION_SOURCES}
+    ${RAYOMD_VIEWER_SOURCES})
 add_library(rayomd::engine ALIAS rayomd_engine)
 target_include_directories(rayomd_engine PUBLIC include src)
 if(RAYOMD_FORMAT_PDF)
     target_compile_definitions(rayomd_engine PRIVATE RAYOMD_BUILD_SESSION)
+endif()
+if(RAYOMD_FORMAT_DOCX)
+    target_compile_definitions(rayomd_engine PRIVATE RAYOMD_VIEWER)
 endif()
 rayomd_format_definitions(rayomd_engine PUBLIC)
 target_link_libraries(rayomd_engine PUBLIC Threads::Threads)
@@ -572,10 +585,11 @@ if(RAYOMD_TOP_LEVEL AND RAYOMD_FORMAT_PDF AND RAYOMD_FORMAT_EPUB AND RAYOMD_FORM
     include(CTest)
     if(BUILD_TESTING)
         find_package(Python3 COMPONENTS Interpreter QUIET)
-        add_executable(rayomd-core-tests tests/core_tests.cpp ${RAYOMD_ENGINE_SOURCES} ${RAYOMD_SESSION_SOURCES})
+        add_executable(rayomd-core-tests tests/core_tests.cpp ${RAYOMD_ENGINE_SOURCES} ${RAYOMD_SESSION_SOURCES}
+            ${RAYOMD_VIEWER_SOURCES})
         target_include_directories(rayomd-core-tests PRIVATE include)
         target_compile_definitions(rayomd-core-tests PRIVATE RAYOMD_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
-            RAYOMD_BUILD_SESSION)
+            RAYOMD_BUILD_SESSION RAYOMD_VIEWER)
         rayomd_libm(rayomd-core-tests)
         target_link_libraries(rayomd-core-tests PRIVATE rayomd_inflate Threads::Threads)
         if(WIN32)

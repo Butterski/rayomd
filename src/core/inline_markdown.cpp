@@ -21,6 +21,15 @@
 #define RAYOMD_INLINE_AVX2 1
 #endif
 
+// What inline_trace.cpp's copy of this file notes: which input the text appended stands for, where
+// that is not simply what the parse loop passed. Nothing here.
+#ifdef RAYOMD_INLINE_TRACE
+#include "inline_trace.h"
+#define RAYOMD_TRACE(note) note
+#else
+#define RAYOMD_TRACE(note)
+#endif
+
 namespace TinyPdf::Internal {
 namespace {
 
@@ -876,12 +885,15 @@ void AppendScriptText(InlineScanner& scan, std::string& text, size_t begin, size
             uint32_t codePoint = 0;
             const size_t length = MatchCharacterReference(source, at, codePoint);
             if (length != 0 && at + length <= end) {
+                RAYOMD_TRACE(const size_t before = text.size();)
                 AppendReference(text, codePoint);
+                RAYOMD_TRACE(InlineTrace::Current().Thing(at, length, before);)
                 at += length;
                 continue;
             }
         }
         text.push_back(ch == '\n' || ch == '\r' ? ' ' : ch);
+        RAYOMD_TRACE(InlineTrace::Current().Copied(at, 1);)
         at++;
     }
 }
@@ -1862,6 +1874,7 @@ static RAYOMD_NOINLINE void AppendLinkText(std::string_view label, RunWriter& wr
     InlineRuns runs;
     ParseInlineRuns(label, runs, false);
     writer.LinkText(runs, urlBegin, bold, italic, strike);
+    RAYOMD_TRACE(InlineTrace::Current().Nested(label);)
 }
 
 std::string NormalizeSymbols(std::string text) {
@@ -1948,8 +1961,10 @@ void ParseInlineRuns(std::string_view input, InlineRuns& out, bool recognizeMath
     auto ordinary = [&](size_t index) {
         return (classes[(unsigned char)source[index]] & kStops) == 0;
     };
+    RAYOMD_TRACE(InlineTrace trace(source, text);)
 
     for (size_t i = 0; i < source.size();) {
+        RAYOMD_TRACE(trace.Step(i);)
         if (ordinary(i)) {
             // A run of bytes none of which can start inline syntax: taken in one append.
             const size_t end = FindStops(source, i + 1);
@@ -1990,6 +2005,7 @@ void ParseInlineRuns(std::string_view input, InlineRuns& out, bool recognizeMath
                     AppendLinkText(link.label, writer, urlBegin, bold, italic, strike);
                 } else {
                     text.append(link.label.data(), link.label.size());
+                    RAYOMD_TRACE(trace.Copied(static_cast<size_t>(link.label.data() - source.data()), link.label.size());)
                     writer.Close(bold, italic, strike, urlBegin, false);
                 }
                 i = link.end;
@@ -2021,6 +2037,7 @@ void ParseInlineRuns(std::string_view input, InlineRuns& out, bool recognizeMath
                     text.erase(begin, 1);
                     text.pop_back();
                 }
+                RAYOMD_TRACE(trace.Copied(i + run + (end - i - run - (text.size() - begin)) / 2, text.size() - begin);)
                 writer.Close(false, false, false, out.urls.size(), true);
                 i = end + run;
                 continue;
@@ -2056,6 +2073,7 @@ void ParseInlineRuns(std::string_view input, InlineRuns& out, bool recognizeMath
                     if (!web) out.urls += "mailto:";
                     out.urls.append(target.data(), target.size());
                     text.append(target.data(), target.size());
+                    RAYOMD_TRACE(trace.Copied(i + 1, target.size());)
                     writer.Close(bold, italic, strike, urlBegin, false);
                     i = end + 1;
                     continue;
@@ -2156,6 +2174,7 @@ void ParseInlineRuns(std::string_view input, InlineRuns& out, bool recognizeMath
         }
         text.push_back(source[i++]);
     }
+    RAYOMD_TRACE(trace.Step(source.size());)
 
     flush();
 }

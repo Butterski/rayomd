@@ -28,6 +28,15 @@
 #include <emmintrin.h>
 #endif
 
+// What only a build for a viewer that edits does (docx.h's BuildDocxEntriesWithSource): it writes
+// where the text comes from in the Markdown. The command lines have none of it.
+#ifdef RAYOMD_VIEWER
+#include "docx_source.h"
+#define RAYOMD_SOURCE(statement) statement
+#else
+#define RAYOMD_SOURCE(statement)
+#endif
+
 // The body of a DOCX and its notes: the blocks of the parse as WordprocessingML paragraphs and
 // tables in named styles (docx.cpp's styles.xml), inline runs as w:r, links and bookmarks, lists
 // through numbering.xml's instances, pictures as inline drawings. Contract:
@@ -282,6 +291,108 @@ public:
     bool paragraphText = false;
     bool paragraphMath = false;
 
+#ifdef RAYOMD_VIEWER
+    // ---- where the text comes from (BuildDocxEntriesWithSource) -----------------------------------
+    std::vector<DocxBlock>* openSource = nullptr;   // whose last block is being written
+    bool wholeSource = false;                       // the paragraph's range, for the things in it
+    size_t wholeBegin = 0;
+    size_t wholeEnd = 0;
+
+    void LeaveSource() {
+        if (openSource != nullptr) openSource->back().end = out->size();
+        openSource = nullptr;
+    }
+    // Top-level block `block`, or without one note `number`, begins at the end of `out`.
+    void EnterSource(const Block* block, size_t number = 0) {
+        if (b.source == nullptr) return;
+        LeaveSource();
+        if (!(block != nullptr ? b.source->EnterBlock(*block) : b.source->EnterNote(number))) return;
+        openSource = out == &b.notes ? &b.sourceBlocks.notes : &b.sourceBlocks.body;
+        openSource->push_back({ b.source->Begin(), b.source->End(), out->size(), out->size() });
+    }
+    void SourceRange(XmlTail& w, size_t begin, size_t end, bool both) const {
+        w.Lit(" s=\"");
+        w.Unsigned(begin - b.source->Begin());
+        w.Byte('"');
+        if (!both) return;
+        w.Lit(" e=\"");
+        w.Unsigned(end - b.source->Begin());
+        w.Byte('"');
+    }
+    // <w:src/> in front of the thing `text` stands for, a formula or a note reference.
+    void SourceMark(std::string_view text) {
+        if (b.source == nullptr || text.empty()) return;
+        b.source->ForEachPiece(text.substr(0, 1), [&](std::string_view, const SourceText::Piece* piece) {
+            if (piece != nullptr) SourceMark(piece->from, piece->from + piece->size);
+        });
+    }
+    void SourceMark(size_t begin, size_t end) {
+        XmlTail w(*out);
+        w.Lit("<w:src");
+        SourceRange(w, begin, end, true);
+        w.Lit("/>");
+    }
+    // How many bytes of `text` XmlTail::Text writes as they are, and in `next` how many the one thing
+    // after them has that it leaves out or replaces: a control character, a byte that is not UTF-8.
+    static size_t WrittenAsIs(std::string_view text, size_t& next) {
+        size_t at = 0;
+        next = 0;
+        while (at < text.size()) {
+            const unsigned char c = static_cast<unsigned char>(text[at]);
+            if (c >= 0x20 && c < 0x7F) {
+                at++;
+                continue;
+            }
+            uint32_t codePoint = 0;
+            size_t length = 1;
+            const bool whole = c >= 0x80 && RayoMd::Text::DecodeUtf8(text, at, codePoint, length);
+            if (!whole || codePoint < 0xA0 || codePoint == 0xFFFE || codePoint == 0xFFFF) {
+                next = whole ? length : 1;
+                return at;
+            }
+            at += length;
+        }
+        return at;
+    }
+    // A run's text, its pieces each with what it comes from.
+    void SourceRunText(XmlTail& w, std::string_view text) const {
+        b.source->ForEachPiece(text, [&](std::string_view stretch, const SourceText::Piece* piece) {
+            size_t from = 0;
+            const auto range = [&]() {
+                if (piece == nullptr) return;
+                const size_t begin = piece->from + (piece->copied ? from : 0);
+                SourceRange(w, begin, piece->from + piece->size, !piece->copied);
+            };
+            while (from < stretch.size()) {
+                const size_t stop = RunBreak(stretch, from);
+                while (from < stop) {
+                    // Copied text byte for byte; what the DOCX leaves out of it, or replaces, as one thing.
+                    size_t next = 0;
+                    const std::string_view rest = stretch.substr(from, stop - from);
+                    const size_t plain = piece == nullptr || !piece->copied ? rest.size() : WrittenAsIs(rest, next);
+                    w.Lit("<w:t xml:space=\"preserve\"");
+                    if (plain != 0) range();
+                    else SourceRange(w, piece->from + from, piece->from + from + next, true);
+                    w.Byte('>');
+                    w.Text(rest.substr(0, plain != 0 ? plain : next));
+                    w.Lit("</w:t>");
+                    from += plain != 0 ? plain : next;
+                }
+                from = stop;
+                if (stop < stretch.size()) {
+                    if (stretch[stop] != '\r') {
+                        if (stretch[stop] == '\t') w.Lit("<w:tab");
+                        else w.Lit("<w:br");
+                        range();
+                        w.Lit("/>");
+                    }
+                    from++;
+                }
+            }
+        });
+    }
+#endif
+
     // Whether writing ends: the build was cancelled, or what was written passed kMaxOutputBytes.
     bool Stopped() {
         if (!b.cancelled && CancelSet(options.cancel)) b.cancelled = true;
@@ -371,6 +482,7 @@ public:
         queue.clear();
         std::unique_ptr<FootnoteLabels> footnoteLabels;
         if (notesInFile != 0) footnoteLabels.reset(new FootnoteLabels(f.notes->numbers));
+        RAYOMD_SOURCE(if (b.source != nullptr) nextOffer = SIZE_MAX;)   // the viewer takes the body as it is
         // WordprocessingML is several times its Markdown: from 256 KiB of it room is taken once,
         // unless the body already goes to its stream a piece at a time.
         if (f.sourceBytes >= kReserveFromBytes && !b.stream) b.body.reserve(b.body.size() + f.sourceBytes * 4);
@@ -393,8 +505,10 @@ public:
                 continue;
             }
             content = true;
+            RAYOMD_SOURCE(EnterSource(&blocks[at]);)
             at = WriteBlockAt(blocks, at);
         }
+        RAYOMD_SOURCE(LeaveSource();)
         if (!pending.empty()) {
             // A file without a block: its top on an empty paragraph.
             StartParagraph(Para());
@@ -408,6 +522,7 @@ public:
         for (size_t number = 1; number <= notesInFile && !Stopped(); number++) {
             if (written[number - 1] == 0) WriteNoteParagraphs(number);
         }
+        RAYOMD_SOURCE(LeaveSource();)
     }
 
     // Whether a top-level block writes anything: a table of contents once in the flow, an anchor
@@ -506,6 +621,14 @@ public:
         const bool pageBreak = pendingBreak && !ctx.note;
         {
             XmlTail w(*out);
+#ifdef RAYOMD_VIEWER
+            wholeSource = b.source != nullptr && b.source->TakeRange(wholeBegin, wholeEnd);
+            if (wholeSource) {
+                w.Lit("<w:p");
+                SourceRange(w, wholeBegin, wholeEnd, true);
+                w.Byte('>');
+            } else
+#endif
             w.Lit("<w:p>");
             if (p.style != nullptr || p.keepNext || pageBreak || p.numId != 0 || p.bar || p.box || p.fill ||
                 p.indent >= 0 || spaceBefore >= 0 || p.spaceAfter >= 0 || p.align != 0) {
@@ -612,6 +735,7 @@ public:
         p.style = TextStyle();
         p.align = align;
         Contain(p, true);
+        RAYOMD_SOURCE(if (b.source != nullptr) b.source->Text(text);)
         StartParagraph(p);
         WriteInlineText(text, RunProps());
         EndParagraph();
@@ -624,6 +748,7 @@ public:
         p.style = kStyles[level - 1];
         p.align = block.align;
         Contain(p, true);
+        RAYOMD_SOURCE(if (b.source != nullptr) b.source->Heading(block);)
         StartParagraph(p);
         const uint32_t target = HeadingTarget(block.text.data());
         const uint32_t id = target != kNone ? BookmarkStart(target) : 0;
@@ -665,6 +790,7 @@ public:
             title.style = TextStyle();
             title.keepNext = true;
             Contain(title, true);
+            RAYOMD_SOURCE(if (b.source != nullptr && !block.text.empty()) b.source->Title(block.text);)
             StartParagraph(title);
             RunProps props;
             props.bold = true;
@@ -742,6 +868,7 @@ public:
         Para p;
         p.style = "HorizontalRule";
         Contain(p, false);
+        RAYOMD_SOURCE(if (b.source != nullptr) b.source->Whole(BlockType::Rule);)
         StartParagraph(p);
         EndParagraph();
     }
@@ -768,6 +895,7 @@ public:
         long long expected = first.number;
         for (size_t at = begin; at < end && !Stopped(); at++) {
             const Block& item = blocks[at];
+            RAYOMD_SOURCE(if (at > begin && item.sourceLine != kNoSourceLine) EnterSource(&item);)
             if (ordered && item.number != expected) numId = NewList(true, level, item.number);
             expected = static_cast<long long>(item.number) + 1;
             Para p;
@@ -777,6 +905,7 @@ public:
             p.hanging = kListStep;
             Contain(p, true);
             if (numId != 0 && ctx.quoteIndent == 0) p.indent = -1;   // the numbering level's own
+            RAYOMD_SOURCE(if (b.source != nullptr) b.source->Text(item.text);)
             StartParagraph(p);
             if (task) WriteTextRun(item.task == 2 ? "\xE2\x98\x91 " : "\xE2\x98\x90 ", RunProps());
             WriteInlineText(item.text, RunProps());
@@ -803,6 +932,7 @@ public:
             ClassifyCode(language, text, codeClasses.data());
         }
         if (language == kMermaidCode && options.diagrams && WriteDiagram(text)) return;
+        RAYOMD_SOURCE(if (b.source != nullptr) b.source->Code(text);)
         WriteCodeLines(text, highlight, "SourceCode");
     }
 
@@ -830,7 +960,9 @@ public:
         Para p;
         p.style = "Figure";
         Contain(p, false);
+        RAYOMD_SOURCE(if (b.source != nullptr) b.source->Whole(BlockType::Code);)
         StartParagraph(p);
+        RAYOMD_SOURCE(if (wholeSource) SourceMark(wholeBegin, wholeEnd);)
         const double maxW = std::max(36.0, std::min(layout.fitWidth, (layout.textWidth - ctx.inset - Indent()) / 20.0));
         WriteDrawing(found->second, ImageSource(), std::string(source), maxW);
         EndParagraph();
@@ -894,6 +1026,7 @@ public:
                 }
             }
             Contain(p, false);
+            RAYOMD_SOURCE(if (b.source != nullptr) b.source->CodeLine(text.substr(line, lineEnd - line));)
             StartParagraph(p);
             if (!highlight) {
                 WriteTextRun(text.substr(line, lineEnd - line), RunProps());
@@ -952,6 +1085,7 @@ public:
     void WriteMathBlock(const Block& block) {
         std::string_view tex = block.text;
         while (!tex.empty() && tex.back() == '\n') tex.remove_suffix(1);
+        RAYOMD_SOURCE(if (b.source != nullptr) b.source->Whole(BlockType::MathBlock);)
         displayMath.clear();
         if (b.ommlBytes < kMaxOmmlBytes && AppendOmml(displayMath, tex, true, mathParse)) {
             b.ommlBytes += displayMath.size();
@@ -960,6 +1094,7 @@ public:
             p.style = TextStyle();
             Contain(p, true);
             StartParagraph(p);
+            RAYOMD_SOURCE(if (wholeSource) SourceMark(wholeBegin, wholeEnd);)
             *out += displayMath;
             paragraphText = true;
             EndParagraph();
@@ -973,7 +1108,10 @@ public:
         ForEachMathTextSegment(text, [&](std::string_view segment, bool isMath) {
             if (!isMath) {
                 WriteTextRun(segment, base);
-            } else if (segment[0] == kNoteMark) {
+                return;
+            }
+            RAYOMD_SOURCE(SourceMark(segment);)
+            if (segment[0] == kNoteMark) {
                 WriteNoteReference(NoteMarkNumber(segment));
             } else {
                 WriteFormula(segment, false);
@@ -1020,6 +1158,7 @@ public:
         }
         Lit(*out, "</w:tblGrid>");
         const Context saved = ctx;
+        RAYOMD_SOURCE(if (b.source != nullptr) b.source->Table(block);)
         ctx.quotes = 0;   // cells are no quote's paragraphs
         ctx.quoteIndent = 0;
         ctx.listLevel = -1;
@@ -1045,6 +1184,7 @@ public:
                 Para p;
                 p.style = header ? "TableHeading" : "TableText";
                 p.align = align == 0 ? 2 : align == 1 ? 3 : 0;
+                RAYOMD_SOURCE(if (b.source != nullptr && c < cells.size()) b.source->Cell(row, c, cells[c], block.hasMath);)
                 StartParagraph(p);
                 if (c < cells.size()) {
                     if (block.hasMath) WriteMathText(cells[c], RunProps());
@@ -1243,6 +1383,7 @@ public:
         p.style = "Figure";
         p.align = block.align == 1 ? 1 : block.align == 3 ? 3 : 0;
         Contain(p, false);
+        RAYOMD_SOURCE(if (b.source != nullptr) b.source->Whole(BlockType::Image);)
         StartParagraph(p);
         const double maxW = std::max(36.0, std::min(layout.fitWidth, (layout.textWidth - ctx.inset - Indent()) / 20.0));
         bool firstItem = true;
@@ -1251,7 +1392,10 @@ public:
             firstItem = false;
             const bool linked = !item.source->link.empty() && OpenLink(item.source->link);
             if (item.media == kNone) WriteTextRun(ImageFallbackText(*item.source, *item.alt), RunProps());
-            else WriteDrawing(item.media, *item.source, *item.alt, maxW);
+            else {
+                RAYOMD_SOURCE(if (wholeSource) SourceMark(wholeBegin, wholeEnd);)
+                WriteDrawing(item.media, *item.source, *item.alt, maxW);
+            }
             if (linked) Lit(*out, "</w:hyperlink>");
         }
         EndParagraph();
@@ -1330,6 +1474,7 @@ public:
         p.style = TextStyle();
         p.align = block.align;
         Contain(p, true);
+        RAYOMD_SOURCE(if (b.source != nullptr) b.source->Whole(BlockType::Image);)
         StartParagraph(p);
         if (image.row.empty() && image.link.empty()) {
             std::string fallback = block.text.empty() ? image.src : block.text;
@@ -1390,6 +1535,13 @@ public:
             const size_t end = text.find('\n', start);
             WriteRuns(text.substr(start, end == std::string_view::npos ? std::string_view::npos : end - start), base);
             if (end == std::string_view::npos) return;
+#ifdef RAYOMD_VIEWER
+            if (b.source != nullptr) {
+                const bool wrote = paragraphText;
+                WriteTextRun(text.substr(end, 1), RunProps());
+                paragraphText = wrote;
+            } else
+#endif
             Lit(*out, "<w:r><w:br/></w:r>");
             start = end + 1;
         }
@@ -1401,6 +1553,10 @@ public:
     // character reference or a link that is dropped.
     void WriteRuns(std::string_view text, const RunProps& base) {
         if (text.empty()) return;
+#ifdef RAYOMD_VIEWER
+        if (b.source != nullptr) b.source->Parse(text, runs);
+        else
+#endif
         ParseInlineRuns(text, runs);
         std::string_view open;
         size_t openBegin = 0, openEnd = 0;
@@ -1450,6 +1606,7 @@ public:
             if (const Footnotes* fileNotes = b.files[file].notes) {
                 const auto found = fileNotes->numbers.find(NormalizeReferenceLabel(text));
                 if (found != fileNotes->numbers.end() && found->second > 0) {
+                    RAYOMD_SOURCE(SourceMark(text);)
                     WriteNoteReference(static_cast<size_t>(found->second));
                     return;
                 }
@@ -1463,12 +1620,16 @@ public:
         }
         case InlineMath::Inline:
         case InlineMath::Display:
+            RAYOMD_SOURCE(SourceMark(text);)
             WriteFormula(text, run.math == InlineMath::Display);
             return;
         default:
             break;
         }
         if (run.lineBreak) {
+#ifdef RAYOMD_VIEWER
+            if (b.source != nullptr) SourceMark(text);
+#endif
             Lit(*out, "<w:r><w:br/></w:r>");
             return;
         }
@@ -1524,6 +1685,13 @@ public:
             else if (props.script != 0) w.Lit("<w:vertAlign w:val=\"subscript\"/>");
             w.Lit("</w:rPr>");
         }
+#ifdef RAYOMD_VIEWER
+        if (b.source != nullptr) {
+            SourceRunText(w, text);
+            w.Lit("</w:r>");
+            return;
+        }
+#endif
         // The pieces between tabs and line breaks (RunBreak), each a w:t.
         size_t from = 0;
         while (from < text.size()) {
@@ -1605,6 +1773,7 @@ public:
         for (size_t at = 0; at < queue.size() && !Stopped(); at++) {
             const size_t number = queue[at];
             const Block& note = f.notes->notes[number - 1];
+            RAYOMD_SOURCE(EnterSource(nullptr, number);)
             {
                 XmlTail w(*out);
                 w.Lit("<w:");
@@ -1615,6 +1784,7 @@ public:
             }
             Para p;
             p.style = NoteTextStyle(b.footnotes);
+            RAYOMD_SOURCE(if (b.source != nullptr) b.source->Text(NoteBody(note, number));)
             StartParagraph(p);
             const uint32_t id = BookmarkStart(f.noteTargets[number - 1]);
             {
@@ -1636,6 +1806,7 @@ public:
             w.Bytes(element);
             w.Byte('>');
         }
+        RAYOMD_SOURCE(LeaveSource();)
         queue.clear();
         out = &b.body;
         rels = &b.bodyRelationships;
@@ -1650,6 +1821,8 @@ public:
         if (labels[index] == 0) labels[index] = referencedNotes + ++appendedLabels;
         Para p;
         p.style = NoteTextStyle(b.footnotes);
+        RAYOMD_SOURCE(EnterSource(nullptr, number);)
+        RAYOMD_SOURCE(if (b.source != nullptr) b.source->Text(NoteBody(f.notes->notes[index], number));)
         StartParagraph(p);
         const uint32_t id = BookmarkStart(f.noteTargets[index]);
         RunProps props;

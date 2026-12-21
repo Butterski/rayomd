@@ -313,6 +313,31 @@ BuildResult BuildBookDocx(const Book& book, const PdfOptions& options, std::stri
 
 `PdfOptions` stays the one options type; `BuildResult::pages` is 0: Word decides the pages.
 
+### For a viewer that edits
+
+The engine library (`rayomd::engine`, compiled with `RAYOMD_VIEWER`; the command lines carry none of
+it) has what rayomd-gui's DOCX view needs, in internal headers:
+
+- `BuildDocxEntriesWithSource` (`docx.h`): the parts of `BuildDocxEntries`, uncompressed, with where
+  the text of `document.xml` and the notes comes from in the Markdown, and a `DocxBlock` for each
+  top-level block of it: its lines and its markup. `s` and `e` on `w:p` are its content's range, on
+  `w:t`, `w:tab` and `w:br` what the text is copied from (`s` alone, byte for byte) or stands for
+  (both: an escape, a character reference, a line end inside a paragraph); `<w:src/>` tells it of the
+  formula, picture or note reference after it. Offsets count from the block's `source`, so the markup
+  of a block an edit did not touch stays the same. These parts are for the viewer, never for a file.
+- Where a text comes from is found again after the parse (`docx_source.cpp`): each line of a
+  block's text is the end of a line of the block's lines, after the markers in front of it; a
+  reference link's destination and Obsidian's syntax are followed through what the parser made of
+  them; the inline parse says which bytes its text stands for (`inline_trace.cpp`, `inline_markdown.cpp`
+  compiled a second time with notes in it). Text is marked only where its bytes are the source's:
+  over 7,000 test documents, in both dialects, no mark was wrong, and of the text of the real ones
+  among them 0.1 % had none (HTML blocks, alt texts, generated text).
+- `FormRasterizer::DrawPixels` draws an SVG's form at the size a viewer shows it.
+
+Core check 143 (`tests/viewer_tests.inc`) holds the traced parse to `ParseInlineRuns` on 20,000
+random texts, the marks to the Markdown's bytes and the text shown to the DOCX's, and the pixels to
+the PNG's.
+
 ## Command line
 
 - `--format=pdf|epub|docx`. Without it an output named `.pdf`, `.epub` or `.docx` (any case)
