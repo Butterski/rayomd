@@ -737,12 +737,13 @@ size_t ZlibCompress(std::string_view input, uint8_t* out, Scratch& scratch) {
 size_t DeflateStream::Take(const uint8_t* in, size_t available) {
     if (available >= at_ + kBlockStart + kBlockLookahead) {
         // The first block: more than 2^14 bytes came, so the tables have 2^15 buckets whatever
-        // the whole size; the tables' window moves past it at Finish.
+        // the whole size.
         if (!started_) {
             base_ = PrepareTables(available, scratch_, bits_);
             prepared_ = available;
             started_ = true;
         }
+        Extend(available);
         Block(in, available);
     }
     return at_ + kBlockStart + kBlockLookahead;
@@ -751,10 +752,10 @@ size_t DeflateStream::Take(const uint8_t* in, size_t available) {
 void DeflateStream::Finish(const uint8_t* in, size_t size) {
     if (!started_) {
         base_ = PrepareTables(size, scratch_, bits_);
+        prepared_ = size;
         started_ = true;
-    } else {
-        scratch_.base += (uint32_t)(size - prepared_);   // past the whole input, as one call's
     }
+    Extend(size);
     do Block(in, size);
     while (at_ < size);
     uint8_t* const begin = reinterpret_cast<uint8_t*>(&out_[0]);
@@ -764,6 +765,14 @@ void DeflateStream::Finish(const uint8_t* in, size_t size) {
         writer.Flush();
     }
     outSize_ = (size_t)(writer.out - begin);
+}
+
+// The next input's positions start a window past every one this input puts into the tables: before
+// each block, as a stream may be left before Finish (a cancelled build's).
+void DeflateStream::Extend(size_t size) {
+    if (size <= prepared_) return;
+    scratch_.base += (uint32_t)(size - prepared_);
+    prepared_ = size;
 }
 
 void DeflateStream::Block(const uint8_t* in, size_t size) {

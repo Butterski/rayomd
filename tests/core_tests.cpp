@@ -2187,6 +2187,14 @@ bool CheckCompression() {
         whole.resize(RayoMd::Flate::ZlibCompress(input, reinterpret_cast<uint8_t*>(&whole[0]), scratch));
         const std::string_view raw = std::string_view(whole).substr(2, whole.size() - 6);
         for (int trial = 0; trial < 3; trial++) {
+            // One left before its end (a cancelled build's) first: what it put into the tables must be out
+            // of the next stream's reach.
+            {
+                RayoMd::Flate::DeflateStream left(streamScratch);
+                for (size_t came = 70000; came < input.size(); came += 20000) {
+                    left.Take(reinterpret_cast<const uint8_t*>(input.data()), came);
+                }
+            }
             RayoMd::Flate::DeflateStream stream(streamScratch);
             std::string came;
             while (came.size() < input.size()) {
