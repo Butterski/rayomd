@@ -117,7 +117,7 @@ void CheckEpubEntries(const std::vector<TinyPdf::Internal::PackageEntry>& entrie
             return name.size() >= tail.size() && name.compare(name.size() - tail.size(), tail.size(), tail) == 0;
         };
         if ((ends(".xhtml") || ends(".opf") || ends(".ncx") || ends(".xml") || ends(".svg")) &&
-            !TinyPdf::Internal::XmlWellFormed(entry.data)) {
+            !TinyPdf::Internal::XmlWellFormed(entry.Bytes())) {
             std::fprintf(stderr, "rayomd-fuzz: %s is not well-formed XML\n", name.c_str());
             std::abort();
         }

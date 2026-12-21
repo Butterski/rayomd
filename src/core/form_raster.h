@@ -37,6 +37,17 @@ public:
     // the layout gave it; without one the text is left out. False when the build's pixels (2^28)
     // are spent or the build was cancelled. The data: images the form drew are let go after it.
     bool Draw(const SvgForm& form, double scale, std::string& png);
+    // The PNG of an SVG (ConvertSvg with Host(), then Draw) and its form's size in points. Kept for
+    // the process by the faces' files, the scale and the SVG's bytes, with what the drawing took of
+    // the build's pixels and decode budget: a later build (an export of the same document again,
+    // --serve, a batch's shared diagrams) takes it where its budgets would allow the drawing and
+    // charges them the same, so its document is the one an uncached build writes. The bytes are
+    // shared, not copied, with the package that stores them. At most 32 MiB in all; not one whose
+    // data: image could not be decoded. False as ConvertSvg or Draw are.
+    bool DrawSvg(std::string_view svg, double scale, std::shared_ptr<const std::string>& png, double& width,
+                 double& height);
+    // For the tests: the pictures the process has drawn (Draw calls that got as far as drawing).
+    static uint64_t DrawnPictures();
 
 private:
     struct Impl;

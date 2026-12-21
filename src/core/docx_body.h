@@ -45,10 +45,12 @@ struct Relationships {
     uint32_t count = 0;
 };
 
-// A picture of the package (word/media/imageN.ext).
+// A picture of the package (word/media/imageN.ext): its bytes in `data`, or in `held` where the
+// process keeps them too (a PNG of an SVG, FormRasterizer::DrawSvg).
 struct MediaFile {
     std::string name;        // "media/image1.png", relative to word/
     std::string data;
+    std::shared_ptr<const std::string> held;
     const char* extension = "";
     const char* type = "";   // its content type
     uint32_t width = 0;      // pixels

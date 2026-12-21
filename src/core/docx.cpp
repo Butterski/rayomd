@@ -1154,7 +1154,10 @@ BuildResult Assemble(const PdfOptions& options, const Colors& colors, const Layo
     Lit(app, "<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\">"
              "<Application>RayoMD " RAYOMD_VERSION "</Application></Properties>");
     entries.push_back({ "docProps/app.xml", std::move(app), true, true });
-    for (MediaFile& file : builder.media) entries.push_back({ "word/" + file.name, std::move(file.data), false });
+    for (MediaFile& file : builder.media) {
+        entries.push_back({ "word/" + file.name, std::move(file.data), false });
+        entries.back().held = std::move(file.held);
+    }
     BuildResult result;
     result.failedImages = builder.failedImages;
     return result;

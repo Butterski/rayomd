@@ -434,10 +434,10 @@ bool AddShared(ZipWriter& zip, const PackageEntry& entry) {
     RAYOMD_THREAD_OBJECT(std::vector<SharedEntry>, kept);
     auto slot = std::find_if(kept.begin(), kept.end(), [&](const SharedEntry& e) { return e.name == entry.name; });
     if (slot == kept.end()) slot = kept.insert(kept.end(), SharedEntry{ entry.name, {}, {}, false });
-    if (!slot->valid || slot->data != entry.data) {
-        slot->valid = ZipWriter::Pack(entry.data, slot->packed);
+    if (!slot->valid || slot->data != entry.Bytes()) {
+        slot->valid = ZipWriter::Pack(entry.Bytes(), slot->packed);
         if (!slot->valid) return false;
-        slot->data = entry.data;
+        slot->data = entry.Bytes();
     }
     return zip.AddPacked(entry.name, slot->packed);
 }
@@ -454,7 +454,7 @@ public:
     void Work() override {
         for (size_t at; !CancelSet(cancel_) && (at = next_.fetch_add(1, std::memory_order_relaxed)) < order_.size();) {
             const size_t index = order_[at];
-            valid_[index] = ZipWriter::Pack(entries_[index].data, packed_[index]);
+            valid_[index] = ZipWriter::Pack(entries_[index].Bytes(), packed_[index]);
         }
     }
     // Entry `index` packed (once Work returned on the building thread and the helpers left).
@@ -498,12 +498,13 @@ BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, s
     size_t packBytes = 0, largest = 0;
     for (size_t index = 0; index < entries.size(); index++) {
         const PackageEntry& entry = entries[index];
-        total += entry.data.size() + entry.name.size() + 76;
-        room += ZipWriter::Bound(entry.name.size(), entry.data.size(), entry.deflate);
-        if (entry.deflate && !entry.shared && !entry.data.empty()) {
+        const size_t size = entry.Bytes().size();
+        total += size + entry.name.size() + 76;
+        room += ZipWriter::Bound(entry.name.size(), size, entry.deflate);
+        if (entry.deflate && !entry.shared && size != 0) {
             order.push_back(index);
-            packBytes += entry.data.size();
-            largest = std::max(largest, entry.data.size());
+            packBytes += size;
+            largest = std::max(largest, size);
         }
     }
     if (total > kMaxOutputBytes) return { BuildError::OutputTooLarge };
@@ -515,7 +516,7 @@ BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, s
     std::unique_ptr<PackJob> job;
     if (const unsigned helpers = PackHelpers(order.size(), packBytes - largest, largest, zips)) {
         std::stable_sort(order.begin(), order.end(),
-            [&](size_t a, size_t b) { return entries[a].data.size() > entries[b].data.size(); });
+            [&](size_t a, size_t b) { return entries[a].Bytes().size() > entries[b].Bytes().size(); });
         job.reset(new PackJob(entries, std::move(order), cancel));
         RequestHelpers(*job, helpers);
         job->Work();
@@ -534,14 +535,15 @@ BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, s
         const ZipPacked* packed = job ? job->Packed(index) : nullptr;
         const bool added = packed         ? zip.AddPacked(entry.name, *packed)
                            : entry.shared  ? AddShared(zip, entry)
-                           : entry.deflate ? zip.AddDeflated(entry.name, entry.data)
-                                           : zip.AddStored(entry.name, entry.data);
+                           : entry.deflate ? zip.AddDeflated(entry.name, entry.Bytes())
+                                           : zip.AddStored(entry.name, entry.Bytes());
         if (!added) {
             bytes.clear();
             return { BuildError::OutputTooLarge };
         }
         if (packed) job->Release(index);
         std::string().swap(entry.data);
+        entry.held.reset();
     }
     if (stopped()) return { BuildError::Cancelled };   // the last entry, often the main document, may run long
     zip.Finish();

@@ -923,6 +923,14 @@ bool CheckDocxSvg() {
         !Has(document, "B[Two]\"") ||
         !Has(Part(entries, "[Content_Types].xml"), "<Default Extension=\"svg\" ContentType=\"image/svg+xml\"/>"))
         return Fail("a diagram as an SVG with its PNG");
+    // Built again in the process: the kept picture, the same package, nothing drawn.
+    const std::string firstPng = png, firstDocument = document;
+    const uint64_t drawn = TinyPdf::Internal::FormRasterizer::DrawnPictures();
+    if (!Built(diagram + "\n" + diagram, entries, "diagrams again")) return false;
+    if (Part(entries, "word/media/image2.png") != firstPng || Part(entries, "word/document.xml") != firstDocument ||
+        TinyPdf::Internal::FormRasterizer::DrawnPictures() != drawn) {
+        return Fail("a diagram built again: the kept picture, nothing drawn");
+    }
     // --black-text: every pixel of the PNG grey; a diagram that cannot be drawn is code.
     TinyPdf::PdfOptions black;
     black.blackText = true;

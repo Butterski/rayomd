@@ -17,6 +17,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -143,12 +144,20 @@ std::string NameBasedUuid(std::string_view source);
 constexpr size_t kMaxFontBytes = size_t(32) << 20;
 
 // ---- the ZIP ----------------------------------------------------------------------------------
-// A file of a package, before the ZIP.
+// A file of a package, before the ZIP: its bytes in `data`, or in `held` where something else keeps
+// them too (a DOCX picture the process keeps, FormRasterizer::DrawSvg), which Bytes() reads alike.
 struct PackageEntry {
+    PackageEntry() = default;
+    PackageEntry(std::string entryName, std::string entryData, bool deflated = true, bool sharedAlike = false)
+        : name(std::move(entryName)), data(std::move(entryData)), deflate(deflated), shared(sharedAlike) {}
+
     std::string name;
     std::string data;
     bool deflate = true;   // false: stored (EPUB's mimetype, and images and fonts, which are compressed)
     bool shared = false;   // the same in every package of these options: deflated once a thread
+    std::shared_ptr<const std::string> held;
+
+    const std::string& Bytes() const { return held ? *held : data; }
 };
 
 // `entries` zipped into `bytes`, in their order, when `result` is Ok: those to deflate deflated

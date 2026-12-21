@@ -1045,15 +1045,21 @@ public:
     }
 
     uint32_t AddMedia(std::string&& bytes, const char* extension, const char* type, uint32_t width, uint32_t height) {
-        imageBytes += bytes.size();
+        const uint32_t index = NewMedia(bytes.size(), extension, type, width, height);
+        b.media[index].data = std::move(bytes);
+        return index;
+    }
+    // A media file of `size` bytes, counted in the build's image and output bytes; its bytes are
+    // the caller's to give.
+    uint32_t NewMedia(size_t size, const char* extension, const char* type, uint32_t width, uint32_t height) {
+        imageBytes += size;
+        b.writtenBytes += size;
         MediaFile entry;
         entry.name = "media/image" + std::to_string(b.media.size() + 1) + '.' + extension;
         entry.extension = extension;
         entry.type = type;
         entry.width = width;
         entry.height = height;
-        b.writtenBytes += bytes.size();
-        entry.data = std::move(bytes);
         b.media.push_back(std::move(entry));
         return static_cast<uint32_t>(b.media.size() - 1);
     }
@@ -1062,24 +1068,25 @@ public:
     // draw, and beside it the PNG of the form ConvertSvg makes of it (FormRasterizer), which older
     // readers draw; an SVG that is not XML as the EPUB stores it (`wellFormed`, XmlWellFormed) as
     // its PNG alone. The PNG's media index, or kNone when the SVG cannot be drawn (as in the PDF,
-    // which then shows the alt text) or its PNG not made.
+    // which then shows the alt text) or its PNG not made. The PNG's bytes are the rasterizer's, held
+    // by the media file without a copy.
     uint32_t AddSvgPicture(std::string&& svg, bool wellFormed) {
         if (Stopped()) return kNone;
-        FormRasterizer& drawer = Raster();
-        SvgForm form;
-        std::string png;
+        std::shared_ptr<const std::string> png;
+        double pointWidth = 0, pointHeight = 0;
         uint32_t width = 0, height = 0;
-        if (!ConvertSvg(svg, drawer.Host(), form) || !drawer.Draw(form, kPixelsPerPoint, png) ||
-            !ImagePixelSize(png, width, height)) {
+        if (!Raster().DrawSvg(svg, kPixelsPerPoint, png, pointWidth, pointHeight) || !ImagePixelSize(*png, width, height)) {
             return kNone;
         }
         if (!wellFormed) svg.clear();
-        if (imageBytes + svg.size() + png.size() > kMaxAllImageBytes || b.media.size() + 2 > kMaxMediaFiles) return kNone;
+        if (imageBytes + svg.size() + png->size() > kMaxAllImageBytes || b.media.size() + 2 > kMaxMediaFiles) return kNone;
         const uint32_t vector = svg.empty() ? kNone : AddMedia(std::move(svg), "svg", "image/svg+xml", 0, 0);
-        const uint32_t picture = AddMedia(std::move(png), "png", "image/png", width, height);
-        b.media[picture].svg = vector;
-        b.media[picture].pointWidth = form.width;
-        b.media[picture].pointHeight = form.height;
+        const uint32_t picture = NewMedia(png->size(), "png", "image/png", width, height);
+        MediaFile& media = b.media[picture];
+        media.held = std::move(png);
+        media.svg = vector;
+        media.pointWidth = pointWidth;
+        media.pointHeight = pointHeight;
         return picture;
     }
 

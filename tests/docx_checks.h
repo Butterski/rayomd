@@ -24,7 +24,7 @@ using TinyPdf::Internal::PackageEntry;
 
 inline const std::string* Part(const std::vector<PackageEntry>& entries, std::string_view name) {
     for (const PackageEntry& entry : entries)
-        if (entry.name == name) return &entry.data;
+        if (entry.name == name) return &entry.Bytes();
     return nullptr;
 }
 
@@ -157,12 +157,12 @@ inline std::string Problems(const std::vector<PackageEntry>& entries) {
     for (const PackageEntry& entry : entries) {
         if (!names.insert(Lower(entry.name)).second) return "a part twice: " + entry.name;
         const bool xml = EndsWith(entry.name, ".xml") || EndsWith(entry.name, ".rels");
-        if (xml && !TinyPdf::Internal::XmlWellFormed(entry.data)) return "not well-formed: " + entry.name;
-        if (xml && entry.data.find_first_of(std::string_view("\x01\x02\x03", 3)) != std::string::npos)
+        if (xml && !TinyPdf::Internal::XmlWellFormed(entry.Bytes())) return "not well-formed: " + entry.name;
+        if (xml && entry.Bytes().find_first_of(std::string_view("\x01\x02\x03", 3)) != std::string::npos)
             return "a parser sentinel in " + entry.name;
     }
     // Every part has a content type, by its extension or its name.
-    const std::string& types = entries[0].data;
+    const std::string& types = entries[0].Bytes();
     const std::vector<std::string> defaults = ElementValues(types, "Default", "Extension");
     const std::vector<std::string> overrides = ElementValues(types, "Override", "PartName");
     for (const std::string& name : overrides)
@@ -183,7 +183,7 @@ inline std::string Problems(const std::vector<PackageEntry>& entries) {
         const std::string source = entry.name.substr(0, rels) + entry.name.substr(rels + 6, entry.name.size() - rels - 11);
         std::set<std::string> ids;
         std::string problem;
-        ForEachTag(entry.data, [&](const Tag& tag) {
+        ForEachTag(entry.Bytes(), [&](const Tag& tag) {
             if (tag.end || tag.name != "Relationship" || !problem.empty()) return;
             if (!ids.insert(tag.Get("Id")).second) problem = "a relationship id twice in " + entry.name;
             else if (tag.Get("TargetMode") != "External" && Part(entries, ResolveTarget(source, tag.Get("Target"))) == nullptr)

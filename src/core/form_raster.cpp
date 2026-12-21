@@ -20,6 +20,8 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <unordered_map>
 #include <vector>
 
@@ -470,7 +472,8 @@ bool DecodePng(std::string_view bytes, R::Image& image, uint64_t& budget) {
 
 // ---- fonts ------------------------------------------------------------------------------------
 // A face of a font file, mapped read-only where the system maps files (as the PDF's fonts are:
-// only the pages a picture's glyphs read are read), else read whole.
+// only the pages a picture's glyphs read are read), else read whole; with the file's path and its
+// stamp, which tell a kept picture's face from build to build.
 struct Face {
     Face() = default;
     Face(const Face&) = delete;
@@ -486,6 +489,8 @@ struct Face {
     bool mapped = false;
     std::string owned;
     R::FontFace face;
+    std::string path;
+    RayoMd::File::Stamp stamp;
 };
 
 std::unique_ptr<Face> OpenFace(const std::string& path) {
@@ -511,6 +516,8 @@ std::unique_ptr<Face> OpenFace(const std::string& path) {
     face->size = face->owned.size();
 #endif
     if (!face->face.Open(face->data, face->size)) return nullptr;
+    face->path = path;
+    face->stamp = RayoMd::File::StampOf(RayoMd::File::PathFromUtf8(path));
     return face;
 }
 
@@ -575,7 +582,66 @@ struct Fonts {
         }
 #endif
     }
+
+    // What tells the faces apart from build to build: their files' paths and stamps.
+    void AppendIdentity(std::string& key) const {
+        for (const Face* face : { regular.get(), bold.get() }) {
+            if (face != nullptr) {
+                key += face->path;
+                key.append(reinterpret_cast<const char*>(&face->stamp), sizeof face->stamp);
+            }
+            key += '\0';
+        }
+    }
 };
+
+// ---- the pictures this process drew -------------------------------------------------------------
+// FormRasterizer::DrawSvg's PNGs, by the faces, the scale and the SVG's bytes: what the drawing took
+// of the build's budgets with each, so a build that takes one charges them as a drawing would. At
+// most kMaxKeptPictureBytes in all, the lot let go when a new one would pass it, as the PDF's
+// diagram cache does.
+struct KeptPicture {
+    std::shared_ptr<const std::string> png;   // which the build's media file holds too: no copy
+    double width = 0;      // the form's, in points
+    double height = 0;
+    uint64_t pixels = 0;   // of the build's kMaxBuildPixels
+    uint64_t decoded = 0;  // of the build's decode budget, by its data: images
+};
+
+constexpr size_t kMaxKeptPictureBytes = size_t(32) << 20;
+constexpr size_t kMaxOneKeptPictureBytes = size_t(8) << 20;
+
+struct PictureCache {
+    std::mutex mutex;
+    std::unordered_map<std::string, std::shared_ptr<const KeptPicture>> pictures;
+    size_t bytes = 0;
+};
+
+PictureCache& ThePictureCache() {
+    static PictureCache cache;
+    return cache;
+}
+
+std::atomic<uint64_t> g_drawnPictures{ 0 };
+
+std::shared_ptr<const KeptPicture> FindPicture(const std::string& key) {
+    PictureCache& cache = ThePictureCache();
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    const auto found = cache.pictures.find(key);
+    return found == cache.pictures.end() ? nullptr : found->second;
+}
+
+void KeepPicture(std::string&& key, std::shared_ptr<const KeptPicture> picture) {
+    const size_t cost = key.size() + picture->png->size() + 256;
+    if (cost > kMaxOneKeptPictureBytes) return;
+    PictureCache& cache = ThePictureCache();
+    std::lock_guard<std::mutex> lock(cache.mutex);
+    if (cache.bytes + cost > kMaxKeptPictureBytes) {
+        cache.pictures.clear();
+        cache.bytes = 0;
+    }
+    if (cache.pictures.emplace(std::move(key), std::move(picture)).second) cache.bytes += cost;
+}
 
 // ---- content ------------------------------------------------------------------------------------
 bool IsWhite(char c) {
@@ -772,7 +838,10 @@ public:
     bool HasBoldFace() const override { return fonts.bold != nullptr; }
     int AddImage(std::string_view bytes, int& width, int& height) override {
         R::Image image;
-        if (!DecodePng(bytes, image, decodeBudget)) return -1;
+        if (!DecodePng(bytes, image, decodeBudget)) {
+            refusedImages++;
+            return -1;
+        }
         width = image.width;
         height = image.height;
         images.push_back(std::move(image));
@@ -784,6 +853,7 @@ public:
     Fonts& fonts;
     std::vector<R::Image> images;
     uint64_t decodeBudget = kMaxDecodedPixels;
+    size_t refusedImages = 0;   // data: images that could not be decoded (the budget or their bytes)
 
 private:
     std::string latin_;
@@ -1219,8 +1289,56 @@ bool FormRasterizer::Draw(const SvgForm& form, double scale, std::string& png) {
     budget.dashes = uint64_t(1) << 18;
     canvas.SetBudget(&budget);
     Interpreter interpreter(form, i.host, canvas, R::Matrix{ scale, 0, 0, -scale, 0, form.height * scale }, budget);
+    g_drawnPictures.fetch_add(1, std::memory_order_relaxed);
     if (!interpreter.Run() || CancelSet(i.options.cancel)) return false;
     return EncodePng(pixels, static_cast<size_t>(width), static_cast<size_t>(height), kept, png);
+}
+
+bool FormRasterizer::DrawSvg(std::string_view svg, double scale, std::shared_ptr<const std::string>& png, double& width,
+                             double& height) {
+    Impl& i = *impl_;
+    SvgHost& host = Host();
+    if (CancelSet(i.options.cancel)) return false;
+    std::string key;
+    key.reserve(svg.size() + 128);
+    i.fonts.AppendIdentity(key);
+    key.append(reinterpret_cast<const char*>(&scale), sizeof scale);
+    key.append(svg.data(), svg.size());
+    if (const std::shared_ptr<const KeptPicture> kept = FindPicture(key)) {
+        // Taken only where the drawing would have been: within both budgets, which it charges.
+        if (kept->decoded <= i.host.decodeBudget && kept->pixels <= i.pixels) {
+            i.host.decodeBudget -= kept->decoded;
+            i.pixels -= kept->pixels;
+            png = kept->png;
+            width = kept->width;
+            height = kept->height;
+            return true;
+        }
+    }
+    const uint64_t decodeBudget = i.host.decodeBudget;
+    const uint64_t pixels = i.pixels;
+    const size_t refused = i.host.refusedImages;
+    SvgForm form;
+    std::string drawn;
+    if (!ConvertSvg(svg, host, form) || !Draw(form, scale, drawn)) return false;
+    png = std::make_shared<const std::string>(std::move(drawn));
+    width = form.width;
+    height = form.height;
+    // A picture whose data: image could not be decoded is not kept: with more of the budget left a
+    // later build would draw it.
+    if (i.host.refusedImages != refused) return true;
+    std::shared_ptr<KeptPicture> picture = std::make_shared<KeptPicture>();
+    picture->png = png;
+    picture->width = width;
+    picture->height = height;
+    picture->pixels = pixels - i.pixels;
+    picture->decoded = decodeBudget - i.host.decodeBudget;
+    KeepPicture(std::move(key), std::move(picture));
+    return true;
+}
+
+uint64_t FormRasterizer::DrawnPictures() {
+    return g_drawnPictures.load(std::memory_order_relaxed);
 }
 
 bool EncodePngPixels(const RayoMd::Raster::Image& image, std::string& png) {
