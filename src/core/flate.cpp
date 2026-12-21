@@ -306,12 +306,12 @@ void EmitTokens(BitWriter& target, const uint32_t* tokens, size_t count, const C
                 }
             }
         } else {
-            const unsigned length = token >> 16;
+            const unsigned length = (token >> 16) & 0x1FF;
             const unsigned lengthSymbol = kLengthSymbol[length];
             writer.Put(code.litCode[257 + lengthSymbol], code.litLength[257 + lengthSymbol]);
             writer.Put(length - kLengthBase[lengthSymbol], kLengthExtra[lengthSymbol]);
             const uint32_t distanceLessOne = token & 0xFFFF;
-            const unsigned distanceSymbol = DistanceSymbol(distanceLessOne);
+            const unsigned distanceSymbol = token >> 25;   // the matcher's, counted in its frequencies
             writer.Put(code.distanceCode[distanceSymbol], code.distanceLength[distanceSymbol]);
             writer.Put(distanceLessOne + 1 - kDistanceBase[distanceSymbol], kDistanceExtra[distanceSymbol]);
         }
@@ -588,7 +588,10 @@ uint32_t PrepareTables(size_t size, Scratch& scratch, unsigned& bits) {
     const uint32_t base = scratch.base;
     scratch.base += (uint32_t)size + kWindow;
     const size_t tokenRoom = std::min(size, kBlockStart);
-    if (scratch.tokens.size() < tokenRoom) scratch.tokens.resize(tokenRoom);
+    if (scratch.tokenRoom < tokenRoom) {
+        scratch.tokens.reset(new uint32_t[tokenRoom]);   // not cleared: a block writes the tokens it reads
+        scratch.tokenRoom = tokenRoom;
+    }
     return base;
 }
 
@@ -612,7 +615,7 @@ size_t ZlibCompress(std::string_view input, uint8_t* out, Scratch& scratch) {
     const uint32_t base = PrepareTables(size, scratch, bits);
     uint32_t* const longTable = scratch.tables.Long();
     uint32_t* const shortTable = scratch.tables.Short();
-    uint32_t* const tokens = scratch.tokens.data();
+    uint32_t* const tokens = scratch.tokens.get();
     const unsigned longShift = 64 - bits;
     const unsigned shortShift = 33 - bits;
     const auto insert = [&](size_t at, uint64_t sequence) {
@@ -671,9 +674,10 @@ size_t ZlibCompress(std::string_view input, uint8_t* out, Scratch& scratch) {
                 }
             }
             if (best >= kMinMatch) {
-                tokens[count++] = best << 16 | (bestDistance - 1);
+                const unsigned distanceSymbol = DistanceSymbol(bestDistance - 1);
+                tokens[count++] = distanceSymbol << 25 | best << 16 | (bestDistance - 1);
                 litFreq[257 + kLengthSymbol[best]]++;
-                distanceFreq[DistanceSymbol(bestDistance - 1)]++;
+                distanceFreq[distanceSymbol]++;
                 const size_t end = at + best;
                 const size_t insertEnd = std::min(end, size - 7);   // a position needs 8 bytes to hash
                 if (best <= kInsertAll) {
@@ -733,7 +737,7 @@ size_t DeflateImageSegmentImpl(const uint8_t* data, size_t history, size_t size,
     unsigned bits = 10;
     const uint32_t base = PrepareTables(end, scratch, bits);
     uint32_t* const longTable = scratch.tables.Long();
-    uint32_t* const tokens = scratch.tokens.data();
+    uint32_t* const tokens = scratch.tokens.get();
     const unsigned longShift = 64 - bits;
     const auto insert = [&](size_t at, uint64_t sequence) {
         uint32_t* const bucket = longTable + 2 * (size_t)((sequence * kLongMultiplier) >> longShift);
@@ -785,9 +789,10 @@ size_t DeflateImageSegmentImpl(const uint8_t* data, size_t history, size_t size,
                 }
             }
             if (best >= kMinMatch) {
-                tokens[count++] = best << 16 | (bestDistance - 1);
+                const unsigned distanceSymbol = DistanceSymbol(bestDistance - 1);
+                tokens[count++] = distanceSymbol << 25 | best << 16 | (bestDistance - 1);
                 litFreq[257 + kLengthSymbol[best]]++;
-                distanceFreq[DistanceSymbol(bestDistance - 1)]++;
+                distanceFreq[distanceSymbol]++;
                 const size_t matchEnd = at + best;
                 const size_t insertEnd = std::min(matchEnd, end - 7);   // a position needs 8 bytes to hash
                 if (best <= kInsertAll) {

@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <memory>
 #include <string_view>
 #include <vector>
 
@@ -55,7 +56,11 @@ private:
 // Working memory for ZlibCompress, kept from call to call: up to about 600 KB. One per thread.
 struct Scratch {
     HashTables tables;
-    std::vector<uint32_t> tokens;       // literal byte, or length << 16 | (distance - 1)
+    // A block's tokens: literal byte, or distance symbol << 25 | length << 16 | (distance - 1).
+    // Room for the most a block makes, never cleared: a block writes only the tokens it makes, so
+    // a fresh process faults in their pages alone (a vector zeroed all 255 KB).
+    std::unique_ptr<uint32_t[]> tokens;
+    size_t tokenRoom = 0;
     uint32_t base = 0;                  // table position of the next input's first byte
 };
 
