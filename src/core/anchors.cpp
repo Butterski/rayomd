@@ -2,6 +2,7 @@
 
 #include "anchors.h"
 
+#include "../common/string_growth.h"
 #include "../common/text_utils.h"
 
 #include <cstdint>
@@ -48,18 +49,35 @@ bool IsAnchorSign(uint32_t cp) {
     return false;
 }
 
+// What an ASCII byte becomes in an anchor: itself (a to z, digits, '_', '-'), its lower case, '-' for
+// a space, or 0 where it is dropped.
+struct SlugBytes {
+    char of[128] = {};
+    constexpr SlugBytes() {
+        for (int ch = 0; ch < 128; ch++) {
+            if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') of[ch] = static_cast<char>(ch);
+            else if (ch >= 'A' && ch <= 'Z') of[ch] = static_cast<char>(ch + 32);
+            else if (ch == ' ') of[ch] = '-';
+        }
+    }
+};
+constexpr SlugBytes kSlugBytes;
+
 } // namespace
 
 std::string HeadingSlug(std::string_view text) {
+    // A byte gives at most one, a character as many as it has, but İ (two bytes) three.
     std::string slug;
-    slug.reserve(text.size() + 2);
+    ResizeForOverwrite(slug, text.size() + text.size() / 2 + 2);
+    char* const begin = &slug[0];
+    char* out = begin;
     for (size_t at = 0; at < text.size();) {
         const unsigned char ch = (unsigned char)text[at];
         if (ch < 0x80) {
             at++;
-            if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-') slug += (char)ch;
-            else if (ch >= 'A' && ch <= 'Z') slug += (char)(ch + 32);
-            else if (ch == ' ') slug += '-';
+            const char mapped = kSlugBytes.of[ch];
+            *out = mapped;
+            out += mapped != 0;
             continue;
         }
         uint32_t cp = 0;
@@ -71,15 +89,18 @@ std::string HeadingSlug(std::string_view text) {
         at += length;
         if (IsAnchorSign(cp)) continue;
         if (cp == 0x130) {
-            slug += "i\xCC\x87";        // İ: an i and a combining dot above
+            out[0] = 'i';               // İ: an i and a combining dot above
+            out[1] = '\xCC';
+            out[2] = '\x87';
+            out += 3;
             continue;
         }
         cp = LowerCodePoint(cp);
-        char bytes[4];
-        for (size_t index = length; index-- > 1; cp >>= 6) bytes[index] = (char)(0x80 | (cp & 0x3F));
-        bytes[0] = (char)((length == 2 ? 0xC0 : length == 3 ? 0xE0 : 0xF0) | cp);
-        slug.append(bytes, length);
+        for (size_t index = length; index-- > 1; cp >>= 6) out[index] = (char)(0x80 | (cp & 0x3F));
+        out[0] = (char)((length == 2 ? 0xC0 : length == 3 ? 0xE0 : 0xF0) | cp);
+        out += length;
     }
+    slug.resize(static_cast<size_t>(out - begin));
     return slug;
 }
 

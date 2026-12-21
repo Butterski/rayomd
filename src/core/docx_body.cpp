@@ -206,8 +206,11 @@ public:
     std::vector<std::string> targets;
     std::vector<bool> placed;
     std::vector<uint32_t> noteOfReference;
-    std::unordered_map<const char*, uint32_t> headingTargets;
-    std::unordered_map<const char*, int> headingLevels;
+    struct HeadingIndex {
+        uint32_t target;              // its bookmark
+        int level;                    // its level, 1 to 6
+    };
+    std::unordered_map<const char*, HeadingIndex> headingIndex;
     std::unordered_map<const Block*, uint32_t> anchorTargets;
     uint32_t headings = 0;
     uint32_t anchorCount = 0;
@@ -292,9 +295,21 @@ public:
         return static_cast<uint32_t>(targets.size() - 1);
     }
 
+    // A bookmark's name: '_', its kind and a number ("_h12"), made in one piece.
+    static std::string TargetName(char kind, uint64_t number) {
+        char buffer[20];
+        const std::string_view digits = Decimal(buffer, number);
+        std::string name;
+        name.reserve(digits.size() + 2);
+        name += '_';
+        name += kind;
+        name += digits;
+        return name;
+    }
+
     uint32_t HeadingTarget(const char* text) const {
-        const auto found = headingTargets.find(text);
-        return found == headingTargets.end() ? kNone : found->second;
+        const auto found = headingIndex.find(text);
+        return found == headingIndex.end() ? kNone : found->second.target;
     }
 
     // ---- index ----------------------------------------------------------------------------------
@@ -304,26 +319,24 @@ public:
     // Word's 40 characters; their leading '_' hides them in Word's list of bookmarks.
     void Index(size_t index) {
         SourceFile& f = b.files[index];
-        f.top = NewTarget("_f" + std::to_string(index));
+        f.top = NewTarget(TargetName('f', index));
         std::unordered_map<std::string, int> repeats;
         const auto heading = [&](const Block& block) {
             if (block.type != BlockType::Heading) return;
-            const uint32_t target = NewTarget("_h" + std::to_string(headings++));
-            headingTargets.emplace(block.text.data(), target);
-            headingLevels.emplace(block.text.data(), std::clamp(block.level, 1, 6));
+            const uint32_t target = NewTarget(TargetName('h', headings++));
+            headingIndex.emplace(block.text.data(), HeadingIndex{ target, std::clamp(block.level, 1, 6) });
             std::string anchor = HeadingSlug(HeadingText(block));
-            if (f.anchors.count(anchor) != 0) {
-                const std::string base = std::move(anchor);
-                int& repeat = repeats[base];
-                do {
-                    anchor = base + '-' + std::to_string(++repeat);
-                } while (f.anchors.count(anchor) != 0);
-            }
+            if (f.anchors.try_emplace(std::move(anchor), target).second) return;   // moves `anchor` only when it takes it
+            const std::string base = std::move(anchor);
+            int& repeat = repeats[base];
+            do {
+                anchor = base + '-' + std::to_string(++repeat);
+            } while (f.anchors.count(anchor) != 0);
             f.anchors.emplace(std::move(anchor), target);
         };
         const auto anchor = [&](const Block& block) {
             if (block.type != BlockType::Anchor || block.text.empty() || f.anchors.count(block.text) != 0) return;
-            const uint32_t target = NewTarget("_a" + std::to_string(anchorCount++));
+            const uint32_t target = NewTarget(TargetName('a', anchorCount++));
             anchorTargets.emplace(&block, target);
             f.anchors.emplace(block.text, target);
         };
@@ -335,8 +348,8 @@ public:
         const size_t count = noteBlocks != nullptr ? noteBlocks->size() : 0;
         for (size_t number = 1; number <= count; number++) {
             noteNames++;
-            f.noteTargets.push_back(NewTarget("_n" + std::to_string(noteNames)));
-            f.referenceTargets.push_back(NewTarget("_r" + std::to_string(noteNames)));
+            f.noteTargets.push_back(NewTarget(TargetName('n', noteNames)));
+            f.referenceTargets.push_back(NewTarget(TargetName('r', noteNames)));
             noteOfReference.back() = f.noteTargets.back();
         }
         if (f.notes != nullptr) referencedNotes += static_cast<uint32_t>(std::min(f.notes->referenced, count));
@@ -1036,9 +1049,9 @@ public:
         const std::vector<ContentsEntry>& entries = *b.contents;
         // The table's top: the level of the headings it lists first.
         for (const ContentsEntry& entry : entries) {
-            const auto found = headingLevels.find(entry.heading);
-            if (found == headingLevels.end()) continue;
-            b.contentsTop = std::max(1, found->second - entry.level + 1);
+            const auto found = headingIndex.find(entry.heading);
+            if (found == headingIndex.end()) continue;
+            b.contentsTop = std::max(1, found->second.level - entry.level + 1);
             break;
         }
         b.tableOfContents = true;
