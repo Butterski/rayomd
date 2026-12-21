@@ -6,8 +6,11 @@
 // DOCX's parts): literals, character data and attribute values escaped, and decimal numbers.
 // Built at -Os.
 
+#include "../common/string_growth.h"
+
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <string_view>
 
@@ -19,6 +22,60 @@ template <size_t N>
 inline void Lit(std::string& out, const char (&literal)[N]) {
     out.append(literal, N - 1);
 }
+
+// Writes to the end of `out` through a raw pointer, for the elements a document writes many of
+// (paragraphs, runs, cells): a write is a test of the room left, a copy and a step, where
+// std::string::append is a call into libstdc++ (65 instructions with its memcpy). With libstdc++
+// it writes into the string's capacity, whose bytes its end makes the string's (string_growth.h);
+// elsewhere into what Grow adds with resize. Room is made out of line, the string growing as
+// append grows it. Nothing else may change `out` while the writer lives.
+class XmlTail {
+public:
+    RAYOMD_HOT_INLINE explicit XmlTail(std::string& out) : out_(out), cursor_(out.data() + out.size()) {
+#ifdef RAYOMD_STRING_SET_LENGTH
+        end_ = out.data() + out.capacity();
+#else
+        end_ = cursor_;
+#endif
+    }
+    ~XmlTail();
+    XmlTail(const XmlTail&) = delete;
+    XmlTail& operator=(const XmlTail&) = delete;
+
+    template <size_t N>
+    RAYOMD_HOT_INLINE void Lit(const char (&literal)[N]) {
+        Room(N - 1);
+        std::memcpy(cursor_, literal, N - 1);
+        cursor_ += N - 1;
+    }
+    RAYOMD_HOT_INLINE void Bytes(const char* bytes, size_t size) {
+        Room(size);
+        std::memcpy(cursor_, bytes, size);
+        cursor_ += size;
+    }
+    RAYOMD_HOT_INLINE void Bytes(std::string_view bytes) { Bytes(bytes.data(), bytes.size()); }
+    RAYOMD_HOT_INLINE void Byte(char c) {
+        Room(1);
+        *cursor_++ = c;
+    }
+    // `value` in decimal.
+    void Unsigned(uint64_t value);
+    void Int(int64_t value);
+    // `rgb` as six upper-case hexadecimal digits.
+    void Hex(uint32_t rgb);
+    // AppendXmlText's text, which must not lie in the string written.
+    void Text(std::string_view text, bool attribute = false);
+
+private:
+    RAYOMD_HOT_INLINE void Room(size_t size) {
+        if (static_cast<size_t>(end_ - cursor_) < size) Grow(size);
+    }
+    void Grow(size_t size);
+
+    std::string& out_;
+    char* cursor_;
+    char* end_;
+};
 
 // `text` as XML character data, or in an attribute value with `attribute`: & < > (and ")
 // escaped, a byte that is not UTF-8 as U+FFFD, and what XML and HTML forbid or discourage left

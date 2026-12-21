@@ -15,6 +15,7 @@
 #include "../common/text_utils.h"
 #include "../common/compiler.h"
 #include "../common/thread_object.h"
+#include "../common/string_growth.h"
 #include "book.h"
 #include "build_session.h"
 #include "cff.h"
@@ -1446,32 +1447,6 @@ static std::vector<std::wstring> WrapText(const TtfFont& font, std::wstring_view
         lines.emplace_back(line.data(), line.size());
     });
     return lines;
-}
-
-// Growth of a std::string without filling it (C++23's resize_and_overwrite, which C++17 lacks):
-// with libstdc++ the length is set through its private `_M_set_length`, named in an explicit
-// instantiation, where access is not checked; the bytes between the old and the new size are left
-// as they are for the caller to write. Other libraries fill them (`resize`).
-#if defined(__GLIBCXX__) && defined(_GLIBCXX_USE_CXX11_ABI) && _GLIBCXX_USE_CXX11_ABI
-#define RAYOMD_STRING_SET_LENGTH 1
-namespace {
-void SetStringLength(std::string& text, size_t size);
-template <void (std::string::*SetLength)(std::string::size_type)>
-struct StringLengthAccess {
-    friend void SetStringLength(std::string& text, size_t size) { (text.*SetLength)(size); }
-};
-template struct StringLengthAccess<&std::string::_M_set_length>;
-} // namespace
-#endif
-
-// Makes `text` `size` bytes long; what lies past its old size is the caller's to write.
-static RAYOMD_HOT_INLINE void ResizeForOverwrite(std::string& text, size_t size) {
-#ifdef RAYOMD_STRING_SET_LENGTH
-    if (size > text.capacity()) text.reserve(size);
-    SetStringLength(text, size);
-#else
-    text.resize(size);
-#endif
 }
 
 // Lets one drawing operation write its operators through a raw pointer straight into the end of

@@ -59,22 +59,10 @@ int ListTextIndent(int level) {
     return kListStep * (level + 2);
 }
 
-// `value` in decimal: digits written backwards into a buffer, one append (at -Os std::to_chars and
-// its length pass took 360 instructions a number of a table's cells). Below 2^32 a digit takes a
-// multiply, as (n * 0xCCCCCCCD) >> 35 is n / 10 for every 32-bit n.
+// `value` in decimal (XmlTail::Int: a multiply a digit below 2^32, one write).
 void AppendInt(std::string& out, long long value) {
-    char buffer[24];
-    char* at = buffer + sizeof(buffer);
-    uint64_t rest = value < 0 ? 0 - static_cast<uint64_t>(value) : static_cast<uint64_t>(value);
-    for (; rest > UINT32_MAX; rest /= 10) *--at = static_cast<char>('0' + rest % 10);
-    uint32_t small = static_cast<uint32_t>(rest);
-    do {
-        const uint32_t tenth = static_cast<uint32_t>((uint64_t(small) * 0xCCCCCCCDu) >> 35);
-        *--at = static_cast<char>('0' + (small - tenth * 10));
-        small = tenth;
-    } while (small != 0);
-    if (value < 0) *--at = '-';
-    out.append(at, static_cast<size_t>(buffer + sizeof(buffer) - at));
+    XmlTail w(out);
+    w.Int(value);
 }
 
 // The first tab, LF or CR of `text` from `from` on, else its size: 16 bytes a step with SSE2, where
@@ -461,17 +449,19 @@ public:
     uint32_t BookmarkStart(uint32_t target) {
         placed[target] = true;
         const uint32_t id = bookmarks++;
-        Lit(*out, "<w:bookmarkStart w:id=\"");
-        AppendUnsigned(*out, id);
-        Lit(*out, "\" w:name=\"");
-        *out += targets[target];
-        Lit(*out, "\"/>");
+        XmlTail w(*out);
+        w.Lit("<w:bookmarkStart w:id=\"");
+        w.Unsigned(id);
+        w.Lit("\" w:name=\"");
+        w.Bytes(targets[target]);
+        w.Lit("\"/>");
         return id;
     }
     void BookmarkEnd(uint32_t id) {
-        Lit(*out, "<w:bookmarkEnd w:id=\"");
-        AppendUnsigned(*out, id);
-        Lit(*out, "\"/>");
+        XmlTail w(*out);
+        w.Lit("<w:bookmarkEnd w:id=\"");
+        w.Unsigned(id);
+        w.Lit("\"/>");
     }
 
     bool AfterTable() const {
@@ -481,64 +471,67 @@ public:
     void StartParagraph(const Para& p) {
         // The PDF's 9 points below a table.
         const int spaceBefore = p.spaceBefore < 0 && AfterTable() ? 180 : p.spaceBefore;
-        Lit(*out, "<w:p>");
         const bool pageBreak = pendingBreak && !ctx.note;
-        if (p.style != nullptr || p.keepNext || pageBreak || p.numId != 0 || p.bar || p.box || p.fill || p.indent >= 0 ||
-            spaceBefore >= 0 || p.spaceAfter >= 0 || p.align != 0) {
-            Lit(*out, "<w:pPr>");
-            if (p.style != nullptr) {
-                Lit(*out, "<w:pStyle w:val=\"");
-                *out += p.style;
-                Lit(*out, "\"/>");
-            }
-            if (p.keepNext) Lit(*out, "<w:keepNext/>");
-            if (pageBreak) Lit(*out, "<w:pageBreakBefore/>");
-            if (p.numId != 0) {
-                Lit(*out, "<w:numPr><w:ilvl w:val=\"");
-                AppendUnsigned(*out, static_cast<uint64_t>(p.level));
-                Lit(*out, "\"/><w:numId w:val=\"");
-                AppendUnsigned(*out, p.numId);
-                Lit(*out, "\"/></w:numPr>");
-            }
-            if (p.bar) {
-                Lit(*out, "<w:pBdr><w:left w:val=\"single\" w:sz=\"18\" w:space=\"8\" w:color=\"");
-                AppendHexColor(*out, p.barColor);
-                Lit(*out, "\"/></w:pBdr>");
-            }
-            if (p.fill) {
-                Lit(*out, "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"");
-                AppendHexColor(*out, p.fillColor);
-                Lit(*out, "\"/>");
-            }
-            if (spaceBefore >= 0 || p.spaceAfter >= 0) {
-                Lit(*out, "<w:spacing");
-                if (spaceBefore >= 0) {
-                    Lit(*out, " w:before=\"");
-                    AppendInt(*out, spaceBefore);
-                    *out += '"';
+        {
+            XmlTail w(*out);
+            w.Lit("<w:p>");
+            if (p.style != nullptr || p.keepNext || pageBreak || p.numId != 0 || p.bar || p.box || p.fill ||
+                p.indent >= 0 || spaceBefore >= 0 || p.spaceAfter >= 0 || p.align != 0) {
+                w.Lit("<w:pPr>");
+                if (p.style != nullptr) {
+                    w.Lit("<w:pStyle w:val=\"");
+                    w.Bytes(p.style, std::strlen(p.style));
+                    w.Lit("\"/>");
                 }
-                if (p.spaceAfter >= 0) {
-                    Lit(*out, " w:after=\"");
-                    AppendInt(*out, p.spaceAfter);
-                    *out += '"';
+                if (p.keepNext) w.Lit("<w:keepNext/>");
+                if (pageBreak) w.Lit("<w:pageBreakBefore/>");
+                if (p.numId != 0) {
+                    w.Lit("<w:numPr><w:ilvl w:val=\"");
+                    w.Unsigned(static_cast<uint64_t>(p.level));
+                    w.Lit("\"/><w:numId w:val=\"");
+                    w.Unsigned(p.numId);
+                    w.Lit("\"/></w:numPr>");
                 }
-                Lit(*out, "/>");
-            }
-            if (p.indent >= 0) {
-                Lit(*out, "<w:ind w:left=\"");
-                AppendInt(*out, p.indent);
-                *out += '"';
-                if (p.hanging > 0) {
-                    Lit(*out, " w:hanging=\"");
-                    AppendInt(*out, p.hanging);
-                    *out += '"';
+                if (p.bar) {
+                    w.Lit("<w:pBdr><w:left w:val=\"single\" w:sz=\"18\" w:space=\"8\" w:color=\"");
+                    w.Hex(p.barColor);
+                    w.Lit("\"/></w:pBdr>");
                 }
-                Lit(*out, "/>");
+                if (p.fill) {
+                    w.Lit("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"");
+                    w.Hex(p.fillColor);
+                    w.Lit("\"/>");
+                }
+                if (spaceBefore >= 0 || p.spaceAfter >= 0) {
+                    w.Lit("<w:spacing");
+                    if (spaceBefore >= 0) {
+                        w.Lit(" w:before=\"");
+                        w.Int(spaceBefore);
+                        w.Byte('"');
+                    }
+                    if (p.spaceAfter >= 0) {
+                        w.Lit(" w:after=\"");
+                        w.Int(p.spaceAfter);
+                        w.Byte('"');
+                    }
+                    w.Lit("/>");
+                }
+                if (p.indent >= 0) {
+                    w.Lit("<w:ind w:left=\"");
+                    w.Int(p.indent);
+                    w.Byte('"');
+                    if (p.hanging > 0) {
+                        w.Lit(" w:hanging=\"");
+                        w.Int(p.hanging);
+                        w.Byte('"');
+                    }
+                    w.Lit("/>");
+                }
+                if (p.align == 2) w.Lit("<w:jc w:val=\"center\"/>");
+                else if (p.align == 3) w.Lit("<w:jc w:val=\"right\"/>");
+                else if (p.align != 0) w.Lit("<w:jc w:val=\"left\"/>");
+                w.Lit("</w:pPr>");
             }
-            if (p.align == 2) Lit(*out, "<w:jc w:val=\"center\"/>");
-            else if (p.align == 3) Lit(*out, "<w:jc w:val=\"right\"/>");
-            else if (p.align != 0) Lit(*out, "<w:jc w:val=\"left\"/>");
-            Lit(*out, "</w:pPr>");
         }
         if (pageBreak) pendingBreak = false;
         // Bookmarks of the place: HTML ids and a file's top before it.
@@ -552,9 +545,10 @@ public:
     }
 
     void EndParagraph() {
-        if (paragraphMath && !paragraphText) Lit(*out, "<w:r><w:t>\xE2\x80\x8B</w:t></w:r>");
+        XmlTail w(*out);
+        if (paragraphMath && !paragraphText) w.Lit("<w:r><w:t>\xE2\x80\x8B</w:t></w:r>");
         paragraphMath = false;
-        Lit(*out, "</w:p>");
+        w.Lit("</w:p>");
     }
 
     void WriteParagraph(std::string_view text, uint8_t align) {
@@ -975,18 +969,22 @@ public:
         ctx.listLevel = -1;
         for (size_t row = 0; row < block.rows.size() && !Stopped(); row++) {
             const bool header = row == 0;
-            *out += header ? "<w:tr><w:trPr><w:tblHeader/></w:trPr>" : "<w:tr>";
+            if (header) Lit(*out, "<w:tr><w:trPr><w:tblHeader/></w:trPr>");
+            else Lit(*out, "<w:tr>");
             const std::vector<std::string>& cells = block.rows[row];
             for (size_t c = 0; c < columns; c++) {
-                Lit(*out, "<w:tc><w:tcPr><w:tcW w:w=\"");
-                AppendInt(*out, column);
-                Lit(*out, "\" w:type=\"dxa\"/>");
-                if (header) {
-                    Lit(*out, "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"");
-                    AppendHexColor(*out, colors.tableFill);
-                    Lit(*out, "\"/>");
+                {
+                    XmlTail w(*out);
+                    w.Lit("<w:tc><w:tcPr><w:tcW w:w=\"");
+                    w.Int(column);
+                    w.Lit("\" w:type=\"dxa\"/>");
+                    if (header) {
+                        w.Lit("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"");
+                        w.Hex(colors.tableFill);
+                        w.Lit("\"/>");
+                    }
+                    w.Lit("</w:tcPr>");
                 }
-                Lit(*out, "</w:tcPr>");
                 const int align = c < block.aligns.size() ? block.aligns[c] : -1;
                 Para p;
                 p.style = header ? "TableHeading" : "TableText";
@@ -997,7 +995,8 @@ public:
                     else WriteInlineText(cells[c], RunProps());
                 }
                 EndParagraph();
-                Lit(*out, "</w:tc>");
+                XmlTail w(*out);
+                w.Lit("</w:tc>");
             }
             Lit(*out, "</w:tr>");
         }
@@ -1436,34 +1435,35 @@ public:
     void WriteTextRun(std::string_view text, const RunProps& props) {
         if (text.empty()) return;
         paragraphText = true;
-        Lit(*out, "<w:r>");
+        XmlTail w(*out);
+        w.Lit("<w:r>");
         const bool any = props.style != nullptr || props.bold || props.italic || props.strike || props.underline ||
             props.mark || props.mono || props.script != 0 || props.color != kNone;
         if (any) {
-            Lit(*out, "<w:rPr>");
+            w.Lit("<w:rPr>");
             if (props.style != nullptr) {
-                Lit(*out, "<w:rStyle w:val=\"");
-                *out += props.style;
-                Lit(*out, "\"/>");
+                w.Lit("<w:rStyle w:val=\"");
+                w.Bytes(props.style, std::strlen(props.style));
+                w.Lit("\"/>");
             }
-            if (props.mono) Lit(*out, "<w:rFonts w:ascii=\"Courier New\" w:hAnsi=\"Courier New\" w:cs=\"Courier New\"/>");
-            if (props.bold) Lit(*out, "<w:b/><w:bCs/>");
-            if (props.italic) Lit(*out, "<w:i/><w:iCs/>");
-            if (props.strike) Lit(*out, "<w:strike/>");
+            if (props.mono) w.Lit("<w:rFonts w:ascii=\"Courier New\" w:hAnsi=\"Courier New\" w:cs=\"Courier New\"/>");
+            if (props.bold) w.Lit("<w:b/><w:bCs/>");
+            if (props.italic) w.Lit("<w:i/><w:iCs/>");
+            if (props.strike) w.Lit("<w:strike/>");
             if (props.color != kNone) {
-                Lit(*out, "<w:color w:val=\"");
-                AppendHexColor(*out, props.color);
-                Lit(*out, "\"/>");
+                w.Lit("<w:color w:val=\"");
+                w.Hex(props.color);
+                w.Lit("\"/>");
             }
-            if (props.underline) Lit(*out, "<w:u w:val=\"single\"/>");
+            if (props.underline) w.Lit("<w:u w:val=\"single\"/>");
             if (props.mark || props.mono) {
-                Lit(*out, "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"");
-                AppendHexColor(*out, props.mark ? colors.mark : colors.codeFill);
-                Lit(*out, "\"/>");
+                w.Lit("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"");
+                w.Hex(props.mark ? colors.mark : colors.codeFill);
+                w.Lit("\"/>");
             }
-            if (props.script != 0) *out += props.script == 1 ? "<w:vertAlign w:val=\"superscript\"/>"
-                                                             : "<w:vertAlign w:val=\"subscript\"/>";
-            Lit(*out, "</w:rPr>");
+            if (props.script == 1) w.Lit("<w:vertAlign w:val=\"superscript\"/>");
+            else if (props.script != 0) w.Lit("<w:vertAlign w:val=\"subscript\"/>");
+            w.Lit("</w:rPr>");
         }
         // The pieces between tabs and line breaks (RunBreak), each a w:t.
         size_t from = 0;
@@ -1471,16 +1471,16 @@ public:
             const size_t stop = RunBreak(text, from);
             if (stop > from) {
                 const std::string_view piece = text.substr(from, stop - from);
-                if (piece.front() == ' ' || piece.back() == ' ') Lit(*out, "<w:t xml:space=\"preserve\">");
-                else Lit(*out, "<w:t>");
-                AppendXmlText(*out, piece);
-                Lit(*out, "</w:t>");
+                if (piece.front() == ' ' || piece.back() == ' ') w.Lit("<w:t xml:space=\"preserve\">");
+                else w.Lit("<w:t>");
+                w.Text(piece);
+                w.Lit("</w:t>");
             }
-            if (stop < text.size() && text[stop] == '\t') Lit(*out, "<w:tab/>");
-            else if (stop < text.size() && text[stop] == '\n') Lit(*out, "<w:br/>");
+            if (stop < text.size() && text[stop] == '\t') w.Lit("<w:tab/>");
+            else if (stop < text.size() && text[stop] == '\n') w.Lit("<w:br/>");
             from = stop + 1;
         }
-        Lit(*out, "</w:r>");
+        w.Lit("</w:r>");
     }
 
     // ---- notes ----------------------------------------------------------------------------------

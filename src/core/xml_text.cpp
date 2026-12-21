@@ -4,6 +4,7 @@
 
 #include "../common/text_utils.h"
 
+#include <algorithm>
 #include <charconv>
 
 #if defined(__SSE2__) && (defined(__GNUC__) || defined(__clang__))
@@ -39,9 +40,10 @@ size_t PlainAsciiRun(const unsigned char* p, size_t size, bool attribute) {
 }
 #endif
 
-} // namespace
-
-void AppendXmlText(std::string& out, std::string_view text, bool attribute) {
+// `text` escaped (AppendXmlText) into `sink`, a string (StringSink) or an XmlTail: runs of bytes
+// kept as they are copied whole, an entity or U+FFFD between them.
+template <class Sink>
+void EscapeXmlText(Sink& sink, std::string_view text, bool attribute) {
     const auto* p = reinterpret_cast<const unsigned char*>(text.data());
     const size_t size = text.size();
     size_t copied = 0;
@@ -59,8 +61,8 @@ void AppendXmlText(std::string& out, std::string_view text, bool attribute) {
                 static constexpr char kEntities[][7] = { "&amp;", "&lt;", "&gt;", "&quot;" };
                 static constexpr uint8_t kEntityBytes[] = { 5, 4, 4, 6 };
                 const int entity = c == '&' ? 0 : c == '<' ? 1 : c == '>' ? 2 : 3;
-                out.append(text.data() + copied, at - copied);
-                out.append(kEntities[entity], kEntityBytes[entity]);
+                sink.Bytes(text.data() + copied, at - copied);
+                sink.Bytes(kEntities[entity], kEntityBytes[entity]);
                 copied = ++at;
             } else {
                 at++;
@@ -72,7 +74,7 @@ void AppendXmlText(std::string& out, std::string_view text, bool attribute) {
             continue;
         }
         if (c < 0x80) {   // other controls, DEL
-            out.append(text.data() + copied, at - copied);
+            sink.Bytes(text.data() + copied, at - copied);
             copied = ++at;
             continue;
         }
@@ -83,16 +85,81 @@ void AppendXmlText(std::string& out, std::string_view text, bool attribute) {
             at += length;
             continue;
         }
-        out.append(text.data() + copied, at - copied);
+        sink.Bytes(text.data() + copied, at - copied);
         if (length == 0) {
-            Lit(out, "\xEF\xBF\xBD");
+            sink.Bytes("\xEF\xBF\xBD", 3);
             at++;
         } else {
             at += length;   // a C1 control or a noncharacter XML forbids
         }
         copied = at;
     }
-    out.append(text.data() + copied, size - copied);
+    sink.Bytes(text.data() + copied, size - copied);
+}
+
+// AppendXmlText's sink: std::string's append, as the EPUB's writing of a chapter wants (an XmlTail
+// there cost its builds up to 0.9 % more instructions).
+struct StringSink {
+    std::string& out;
+    void Bytes(const char* bytes, size_t size) { out.append(bytes, size); }
+};
+
+} // namespace
+
+XmlTail::~XmlTail() {
+    const size_t size = static_cast<size_t>(cursor_ - out_.data());
+#ifdef RAYOMD_STRING_SET_LENGTH
+    SetStringLength(out_, size);
+#else
+    out_.resize(size);
+#endif
+}
+
+void XmlTail::Grow(size_t size) {
+    const size_t at = static_cast<size_t>(cursor_ - out_.data());
+#ifdef RAYOMD_STRING_SET_LENGTH
+    SetStringLength(out_, at);
+    out_.reserve(at + size);   // twice the capacity at least: libstdc++'s _M_create
+    end_ = out_.data() + out_.capacity();
+#else
+    out_.resize(at + std::max<size_t>(size, 256));
+    end_ = out_.data() + out_.size();
+#endif
+    cursor_ = out_.data() + at;
+}
+
+void XmlTail::Unsigned(uint64_t value) {
+    char buffer[20];
+    char* at = buffer + sizeof(buffer);
+    for (; value > UINT32_MAX; value /= 10) *--at = static_cast<char>('0' + value % 10);
+    // Below 2^32 a digit takes a multiply: (n * 0xCCCCCCCD) >> 35 is n / 10 for every 32-bit n.
+    uint32_t small = static_cast<uint32_t>(value);
+    do {
+        const uint32_t tenth = static_cast<uint32_t>((uint64_t(small) * 0xCCCCCCCDu) >> 35);
+        *--at = static_cast<char>('0' + (small - tenth * 10));
+        small = tenth;
+    } while (small != 0);
+    Bytes(at, static_cast<size_t>(buffer + sizeof(buffer) - at));
+}
+
+void XmlTail::Int(int64_t value) {
+    if (value < 0) Byte('-');
+    Unsigned(value < 0 ? 0 - static_cast<uint64_t>(value) : static_cast<uint64_t>(value));
+}
+
+void XmlTail::Hex(uint32_t rgb) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    Room(6);
+    for (int shift = 20; shift >= 0; shift -= 4) *cursor_++ = kHex[(rgb >> shift) & 15];
+}
+
+void XmlTail::Text(std::string_view text, bool attribute) {
+    EscapeXmlText(*this, text, attribute);
+}
+
+void AppendXmlText(std::string& out, std::string_view text, bool attribute) {
+    StringSink sink{ out };
+    EscapeXmlText(sink, text, attribute);
 }
 
 void AppendUnsigned(std::string& out, uint64_t value, int width) {

@@ -4,6 +4,7 @@
 
 #include "flate.h"
 #include "../common/crc32.h"
+#include "../common/string_growth.h"
 #include "../common/thread_object.h"
 
 #include <cassert>
@@ -60,7 +61,7 @@ uint16_t PackBody(std::string& target, size_t body, std::string_view data, bool 
     packed = data.size();
     if (deflate && !data.empty()) {
         RAYOMD_THREAD_OBJECT(RayoMd::Flate::Scratch, scratch);
-        target.resize(body + RayoMd::Flate::ZlibBound(data.size()));
+        ResizeForOverwrite(target, body + RayoMd::Flate::ZlibBound(data.size()));   // ZlibCompress writes it
         const size_t written =
             RayoMd::Flate::ZlibCompress(data, reinterpret_cast<uint8_t*>(&target[body]), scratch);
         // The raw DEFLATE data between zlib's 2-byte header and its Adler-32 trailer.
@@ -70,7 +71,7 @@ uint16_t PackBody(std::string& target, size_t body, std::string_view data, bool 
             method = 8;
         }
     }
-    target.resize(body + packed);
+    ResizeForOverwrite(target, body + packed);   // a stored entry's bytes copied below
     if (method == 0) std::memcpy(&target[body], data.data(), data.size());
     return method;
 }
