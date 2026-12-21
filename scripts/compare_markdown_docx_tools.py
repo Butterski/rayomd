@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Fresh-process Markdown-to-DOCX comparison: RayoMD against Pandoc.
+"""Fresh-process Markdown-to-DOCX comparison: RayoMD against Pandoc and Calibre's ebook-convert.
 
-Pandoc is optional: without it on PATH only RayoMD is measured. Every command starts in its
-document's folder, so relative images resolve the same way for both. Each output is checked to be
-a DOCX package (a ZIP holding [Content_Types].xml and word/document.xml); the last output of each
-tool stays under ROOT/outputs for a validator and a look. --book-folder converts every Markdown file
-of a folder as one document (RayoMD --book FOLDER, Pandoc of the files in name order). --rss-runs
-adds the peak RSS (GNU time's %M) of each command."""
+Pandoc and Calibre are optional: without them on PATH only RayoMD is measured. Every command starts
+in its document's folder, so relative images resolve the same way for each. Each output is checked
+to be a DOCX package (a ZIP holding [Content_Types].xml and word/document.xml); the last output of
+each tool stays under ROOT/outputs for a validator and a look. --book-folder converts every Markdown
+file of a folder as one document (RayoMD --book FOLDER, Pandoc of the files in name order; Calibre
+takes one file). --rss-runs adds the peak RSS (GNU time's %M) of each command."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from pathlib import Path
 from compare_markdown_epub_tools import peak_rss_kib
 from compare_markdown_pdf_tools import format_measurement, measure, version, write
 
-TOOL_LABELS = {"rayomd": "RayoMD", "pandoc": "Pandoc"}
+TOOL_LABELS = {"rayomd": "RayoMD", "pandoc": "Pandoc", "calibre": "Calibre"}
 
 
 def valid_docx(path: Path) -> int:
@@ -57,6 +57,7 @@ def main() -> int:
     rayomd = str(args.rayomd.resolve())
     outputs = (args.root / "outputs").resolve()
     pandoc = shutil.which("pandoc")
+    calibre = shutil.which("ebook-convert")
 
     # case -> tool -> (command, output); the folder each case's commands start in.
     cases: dict[str, dict[str, tuple[list[str], Path]]] = {}
@@ -70,6 +71,9 @@ def main() -> int:
         if pandoc:
             tools["pandoc"] = ([pandoc, str(src), "-o", str(out / "pandoc.docx"), "-f", args.pandoc_from],
                                out / "pandoc.docx")
+        if calibre:
+            tools["calibre"] = ([calibre, str(src), str(out / "calibre.docx"), "--formatting-type=markdown"],
+                                out / "calibre.docx")
         cases[src.stem] = tools
         folders[src.stem] = src.parent
         inputs[src.stem] = {"path": str(src), "bytes": src.stat().st_size}
@@ -106,6 +110,8 @@ def main() -> int:
     versions = {"rayomd": version([rayomd, "--version"])}
     if pandoc:
         versions["pandoc"] = version([pandoc, "--version"])
+    if calibre:
+        versions["calibre"] = version([calibre, "--version"])
     record = {
         "created_at": datetime.now(timezone.utc).isoformat(),
         "platform": platform.platform(),
