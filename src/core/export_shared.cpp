@@ -206,6 +206,30 @@ bool SpecialScheme(std::string_view url) {
     return false;
 }
 
+// What AppendExternalUrl does with a byte of a URL, and which bytes no host holds: one table look-up
+// a byte, where a host's bytes each took a strchr and a URL's a dozen compares and a push_back.
+enum UrlByte : uint8_t { kUrlKeep, kUrlEncode, kUrlPercent, kUrlHash, kUrlBracket, kUrlAmpersand };
+struct UrlBytes {
+    uint8_t kind[256] = {};
+    bool notInHost[256] = {};
+    constexpr UrlBytes() {
+        for (unsigned c = 0; c < 256; c++) {
+            const bool control = c <= 0x20 || c >= 0x7F;
+            kind[c] = control || c == '"' || c == '<' || c == '>' || c == '\\' || c == '^' || c == '`' || c == '{' ||
+                    c == '|' || c == '}'
+                ? kUrlEncode
+                : c == '%' ? kUrlPercent
+                : c == '#' ? kUrlHash
+                : c == '[' || c == ']' ? kUrlBracket
+                : c == '&' ? kUrlAmpersand
+                : kUrlKeep;
+            notInHost[c] = c <= 0x20 || c == 0x7F || c == '<' || c == '>' || c == '[' || c == ']' || c == '\\' ||
+                c == '^' || c == '|' || c == '"' || c == '`' || c == '{' || c == '}';
+        }
+    }
+};
+constexpr UrlBytes kUrlBytes;
+
 } // namespace
 
 bool UsableAuthority(std::string_view url) {
@@ -231,10 +255,8 @@ bool UsableAuthority(std::string_view url) {
         if (colon != std::string_view::npos) port = authority.substr(colon + 1);
         const std::string_view host = authority.substr(0, colon);
         if (host.empty() && SpecialScheme(url)) return false;
-        for (const char c : host) {
-            const unsigned char u = static_cast<unsigned char>(c);
-            if (u <= 0x20 || u == 0x7F || std::strchr("<>[]\\^|\"`{}", c) != nullptr) return false;
-        }
+        for (const char c : host)
+            if (kUrlBytes.notInHost[static_cast<unsigned char>(c)]) return false;
     }
     for (const char c : port)
         if (c < '0' || c > '9') return false;
@@ -244,26 +266,35 @@ bool UsableAuthority(std::string_view url) {
 void AppendExternalUrl(std::string& out, std::string_view url) {
     static constexpr char kHex[] = "0123456789ABCDEF";
     const size_t authorityEnd = AuthorityEnd(url);
+    XmlTail w(out);
     bool fragment = false;
+    size_t kept = 0;   // where the bytes written as they are begin
     for (size_t at = 0; at < url.size(); at++) {
         const unsigned char c = static_cast<unsigned char>(url[at]);
-        bool encode = c <= 0x20 || c >= 0x7F || c == '"' || c == '<' || c == '>' || c == '\\' || c == '^' ||
-            c == '`' || c == '{' || c == '|' || c == '}' || ((c == '[' || c == ']') && at >= authorityEnd);
-        if (c == '%' && !(at + 2 < url.size() && IsHexDigit(url[at + 1]) && IsHexDigit(url[at + 2]))) encode = true;
-        if (c == '#') {
+        const uint8_t kind = kUrlBytes.kind[c];
+        if (kind == kUrlKeep) continue;
+        // Percent-encoded: what an attribute or a URL may not hold, a '%' not before two hex digits,
+        // a '#' after the first and brackets past the authority; '&' as an entity.
+        bool encode = kind == kUrlEncode;
+        if (kind == kUrlPercent) {
+            encode = !(at + 2 < url.size() && IsHexDigit(url[at + 1]) && IsHexDigit(url[at + 2]));
+        } else if (kind == kUrlHash) {
             encode = fragment;
             fragment = true;
+        } else if (kind == kUrlBracket) {
+            encode = at >= authorityEnd;
         }
+        if (!encode && kind != kUrlAmpersand) continue;
+        w.Bytes(url.data() + kept, at - kept);
         if (encode) {
-            out += '%';
-            out += kHex[c >> 4];
-            out += kHex[c & 15];
-        } else if (c == '&') {
-            Lit(out, "&amp;");
+            const char escaped[3] = { '%', kHex[c >> 4], kHex[c & 15] };
+            w.Bytes(escaped, 3);
         } else {
-            out += static_cast<char>(c);
+            w.Lit("&amp;");
         }
+        kept = at + 1;
     }
+    w.Bytes(url.data() + kept, url.size() - kept);
 }
 
 // ---- images -----------------------------------------------------------------------------------

@@ -65,6 +65,16 @@ void AppendInt(std::string& out, long long value) {
     w.Int(value);
 }
 
+// `value` in decimal, written into the end of `buffer`: a note's label or number without a string.
+std::string_view Decimal(char (&buffer)[20], uint64_t value) {
+    char* at = buffer + sizeof(buffer);
+    do {
+        *--at = static_cast<char>('0' + value % 10);
+        value /= 10;
+    } while (value != 0);
+    return std::string_view(at, static_cast<size_t>(buffer + sizeof(buffer) - at));
+}
+
 // The first tab, LF or CR of `text` from `from` on, else its size: 16 bytes a step with SSE2, where
 // the byte loop took 5 instructions a byte of a run's text.
 size_t RunBreak(std::string_view text, size_t from) {
@@ -115,10 +125,16 @@ const char* NoteReferenceStyle(bool footnotes) {
 // "[N.](#^rN)", in front of note N's first paragraph (footnotes.cpp), which Word's own note number
 // stands for: what follows it, a space less.
 std::string_view NoteBody(const Block& note, size_t number) {
-    std::string prefix = "[" + std::to_string(number) + ".](#^r" + std::to_string(number) + ")";
+    char buffer[20];
+    const std::string_view digits = Decimal(buffer, number);
+    const size_t prefix = digits.size() * 2 + 8;   // "[" N ".](#^r" N ")"
     std::string_view text = note.text;
-    if (text.compare(0, prefix.size(), prefix) != 0) return text;
-    text.remove_prefix(prefix.size());
+    if (text.size() < prefix || text[0] != '[' || text.compare(1, digits.size(), digits) != 0 ||
+        text.compare(1 + digits.size(), 6, ".](#^r") != 0 || text.compare(7 + digits.size(), digits.size(), digits) != 0 ||
+        text[prefix - 1] != ')') {
+        return text;
+    }
+    text.remove_prefix(prefix);
     if (!text.empty() && text[0] == ' ') text.remove_prefix(1);
     return text;
 }
@@ -253,6 +269,7 @@ public:
     size_t diagramBytes = 0;
     std::vector<uint8_t> codeClasses;
     std::string codeText;             // a code block's text with CRLF line ends made LF
+    std::string linkKey;              // LinkRelationship's look-up key, its room kept
     MathParseResult mathParse;        // a formula's parse, reused
     std::string displayMath;          // a display formula's OMML before its paragraph is started
     // What the paragraph being written holds: text (a run or a note's reference), an inline
@@ -1309,14 +1326,17 @@ public:
     }
 
     uint32_t LinkRelationship(std::string_view url) {
-        const std::string key(url);
-        const auto found = rels->links.find(key);
+        linkKey.assign(url.data(), url.size());   // a look-up copies the URL into kept room, not a new string
+        const auto found = rels->links.find(linkKey);
         if (found != rels->links.end()) return found->second;
         const uint32_t id = ++rels->count;
-        rels->links.emplace(key, id);
-        Lit(rels->xml, "<Relationship Id=\"rId");
-        AppendUnsigned(rels->xml, id);
-        Lit(rels->xml, "\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"");
+        rels->links.emplace(linkKey, id);
+        {
+            XmlTail w(rels->xml);
+            w.Lit("<Relationship Id=\"rId");
+            w.Unsigned(id);
+            w.Lit("\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"");
+        }
         AppendExternalUrl(rels->xml, url);
         Lit(rels->xml, "\" TargetMode=\"External\"/>");
         return id;
@@ -1500,11 +1520,15 @@ public:
             written[index] = 1;
             queue.push_back(number);
             const uint32_t id = BookmarkStart(f.referenceTargets[index]);
-            Lit(*out, "<w:r><w:rPr><w:rStyle w:val=\"");
-            *out += style;
-            *out += b.footnotes ? "\"/></w:rPr><w:footnoteReference w:id=\"" : "\"/></w:rPr><w:endnoteReference w:id=\"";
-            AppendUnsigned(*out, wordIds[index]);
-            Lit(*out, "\"/></w:r>");
+            {
+                XmlTail w(*out);
+                w.Lit("<w:r><w:rPr><w:rStyle w:val=\"");
+                w.Bytes(style, std::strlen(style));
+                if (b.footnotes) w.Lit("\"/></w:rPr><w:footnoteReference w:id=\"");
+                else w.Lit("\"/></w:rPr><w:endnoteReference w:id=\"");
+                w.Unsigned(wordIds[index]);
+                w.Lit("\"/></w:r>");
+            }
             BookmarkEnd(id);
             return;
         }
@@ -1515,12 +1539,16 @@ public:
                 appended.push_back(number);
             }
         }
-        Lit(*out, "<w:hyperlink w:anchor=\"");
-        *out += targets[f.noteTargets[index]];
-        Lit(*out, "\">");
+        {
+            XmlTail w(*out);
+            w.Lit("<w:hyperlink w:anchor=\"");
+            w.Bytes(targets[f.noteTargets[index]]);
+            w.Lit("\">");
+        }
         RunProps props;
         props.style = style;
-        WriteTextRun(std::to_string(labels[index]), props);
+        char label[20];
+        WriteTextRun(Decimal(label, labels[index]), props);
         Lit(*out, "</w:hyperlink>");
     }
 
@@ -1533,22 +1561,30 @@ public:
         ctx = Context();
         ctx.note = true;
         const SourceFile& f = b.files[file];
-        const char* element = b.footnotes ? "footnote" : "endnote";
+        const std::string_view element = b.footnotes ? std::string_view("footnote") : std::string_view("endnote");
+        const char* const referenceStyle = NoteReferenceStyle(b.footnotes);
         for (size_t at = 0; at < queue.size() && !Stopped(); at++) {
             const size_t number = queue[at];
             const Block& note = f.notes->notes[number - 1];
-            Lit(*out, "<w:");
-            *out += element;
-            Lit(*out, " w:id=\"");
-            AppendUnsigned(*out, wordIds[number - 1]);
-            Lit(*out, "\">");
+            {
+                XmlTail w(*out);
+                w.Lit("<w:");
+                w.Bytes(element);
+                w.Lit(" w:id=\"");
+                w.Unsigned(wordIds[number - 1]);
+                w.Lit("\">");
+            }
             Para p;
             p.style = NoteTextStyle(b.footnotes);
             StartParagraph(p);
             const uint32_t id = BookmarkStart(f.noteTargets[number - 1]);
-            Lit(*out, "<w:r><w:rPr><w:rStyle w:val=\"");
-            *out += NoteReferenceStyle(b.footnotes);
-            *out += b.footnotes ? "\"/></w:rPr><w:footnoteRef/></w:r>" : "\"/></w:rPr><w:endnoteRef/></w:r>";
+            {
+                XmlTail w(*out);
+                w.Lit("<w:r><w:rPr><w:rStyle w:val=\"");
+                w.Bytes(referenceStyle, std::strlen(referenceStyle));
+                if (b.footnotes) w.Lit("\"/></w:rPr><w:footnoteRef/></w:r>");
+                else w.Lit("\"/></w:rPr><w:endnoteRef/></w:r>");
+            }
             BookmarkEnd(id);
             WriteTextRun(" ", RunProps());
             WriteInlineText(NoteBody(note, number), RunProps());
@@ -1556,9 +1592,10 @@ public:
             WriteBlocks(note.children);
             WriteAppended();
             EndWithParagraph();
-            Lit(*out, "</w:");
-            *out += element;
-            *out += '>';
+            XmlTail w(*out);
+            w.Lit("</w:");
+            w.Bytes(element);
+            w.Byte('>');
         }
         queue.clear();
         out = &b.body;
@@ -1578,7 +1615,8 @@ public:
         const uint32_t id = BookmarkStart(f.noteTargets[index]);
         RunProps props;
         props.style = NoteReferenceStyle(b.footnotes);
-        WriteTextRun(std::to_string(labels[index]), props);
+        char label[20];
+        WriteTextRun(Decimal(label, labels[index]), props);
         BookmarkEnd(id);
         WriteTextRun(" ", RunProps());
         WriteInlineText(NoteBody(f.notes->notes[index], number), RunProps());
@@ -1613,15 +1651,18 @@ public:
             }
         }
         if (target != kNone) {
-            Lit(*out, "<w:hyperlink w:anchor=\"");
-            *out += targets[target];
-            Lit(*out, "\">");
+            XmlTail w(*out);
+            w.Lit("<w:hyperlink w:anchor=\"");
+            w.Bytes(targets[target]);
+            w.Lit("\">");
             return true;
         }
         if (url[0] == '#' || url.size() > kMaxLinkBytes || !HasScheme(url) || !UsableAuthority(url)) return false;
-        Lit(*out, "<w:hyperlink r:id=\"rId");
-        AppendUnsigned(*out, LinkRelationship(url));
-        Lit(*out, "\" w:history=\"1\">");
+        const uint32_t id = LinkRelationship(url);
+        XmlTail w(*out);
+        w.Lit("<w:hyperlink r:id=\"rId");
+        w.Unsigned(id);
+        w.Lit("\" w:history=\"1\">");
         return true;
     }
 

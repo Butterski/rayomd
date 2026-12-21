@@ -408,8 +408,85 @@ bool CheckXmlText() {
     return CheckXmlTextUtf8();
 }
 
+// The URL helpers a byte at a time, as they were before their tables: what AppendExternalUrl and
+// UsableAuthority must give for any URL.
+size_t ReferenceAuthorityEnd(std::string_view url) {
+    const size_t colon = url.find(':');
+    if (colon == std::string_view::npos || url.compare(colon + 1, 2, "//") != 0) return 0;
+    const size_t end = url.find_first_of("/?#", colon + 3);
+    return end == std::string_view::npos ? url.size() : end;
+}
+
+std::string ReferenceExternalUrl(std::string_view url) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    const auto hex = [](char c) { return (c >= '0' && c <= '9') || ((c | 0x20) >= 'a' && (c | 0x20) <= 'f'); };
+    const size_t authorityEnd = ReferenceAuthorityEnd(url);
+    std::string out;
+    bool fragment = false;
+    for (size_t at = 0; at < url.size(); at++) {
+        const unsigned char c = static_cast<unsigned char>(url[at]);
+        bool encode = c <= 0x20 || c >= 0x7F || c == '"' || c == '<' || c == '>' || c == '\\' || c == '^' ||
+            c == '`' || c == '{' || c == '|' || c == '}' || ((c == '[' || c == ']') && at >= authorityEnd);
+        if (c == '%' && !(at + 2 < url.size() && hex(url[at + 1]) && hex(url[at + 2]))) encode = true;
+        if (c == '#') {
+            encode = fragment;
+            fragment = true;
+        }
+        if (encode) {
+            out += '%';
+            out += kHex[c >> 4];
+            out += kHex[c & 15];
+        } else if (c == '&') {
+            out += "&amp;";
+        } else {
+            out += static_cast<char>(c);
+        }
+    }
+    return out;
+}
+
+bool ReferenceHostBytes(std::string_view host) {
+    for (const char c : host) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (u <= 0x20 || u == 0x7F || std::strchr("<>[]\\^|\"`{}", c) != nullptr) return false;
+    }
+    return true;
+}
+
+// Random URLs of pieces that each rule meets (schemes with and without an authority, every byte
+// class of a host, ports, percent signs before hex digits and not, several '#', brackets on both
+// sides of the authority's end, '&', controls and bytes from 0x80): AppendExternalUrl against the
+// reference, and UsableAuthority against it on hosts that differ only in one byte.
+bool CheckExternalUrls() {
+    const char* const pieces[] = { "https://", "http://", "mailto:", "urn:x", "ftp://", "x-y.z://", "//", "example.com",
+        "a", "Z9", ":8080", ":80a", "@user", "/", "?q=1", "#", "#f", "%", "%4", "%41", "%zz", "%4g", "[", "]",
+        "[::1]", "&", "&amp;", " ", "\t", "\"", "<", ">", "\\", "^", "`", "{", "|", "}", "\x7F", "\x01", "\xC3\xA9",
+        "\xFF", "~", "'", "(", ")", "*", "+", ",", ";", "=" };
+    uint32_t state = 11;
+    for (int round = 0; round < 20000; round++) {
+        std::string url;
+        state = state * 1103515245u + 12345u;
+        const unsigned count = 1 + (state >> 16) % 12;
+        for (unsigned k = 0; k < count; k++) {
+            state = state * 1103515245u + 12345u;
+            url += pieces[(state >> 16) % (sizeof(pieces) / sizeof(pieces[0]))];
+        }
+        std::string written = "x";
+        TinyPdf::Internal::AppendExternalUrl(written, url);
+        if (written != "x" + ReferenceExternalUrl(url)) return Fail("AppendExternalUrl against the byte-at-a-time encoding");
+    }
+    for (unsigned byte = 0; byte < 256; byte++) {
+        if (byte == ':' || byte == '/' || byte == '?' || byte == '#' || byte == '@') continue;   // they end or split the host
+        const std::string host = std::string("ab") + static_cast<char>(byte) + "cd";
+        if (TinyPdf::Internal::UsableAuthority("https://" + host + "/p") != ReferenceHostBytes(host)) {
+            return Fail("UsableAuthority against the byte-at-a-time host check");
+        }
+    }
+    return true;
+}
+
 bool CheckEpubPieces() {
-    return CheckCrc32() && CheckZipWriter() && CheckXmlWellFormed() && CheckXmlText();
+    return CheckCrc32() && CheckZipWriter() && CheckXmlWellFormed() && CheckXmlText() && CheckExternalUrls();
 }
 
 // ---- the writer ---------------------------------------------------------------------------------
