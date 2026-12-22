@@ -18,7 +18,7 @@ and what degrades, and for slides its section on decks.
 ## 1. Get the binary
 
 ```sh
-rayomd --version          # prints "rayomd 6.0.0"; on Windows: rayomd.exe --version
+rayomd --version          # prints "rayomd 6.1.0"; on Windows: rayomd.exe --version
 ```
 
 If it is not on `PATH`, download the release asset for the platform from
@@ -105,10 +105,9 @@ rayomd --book intro.md usage.md faq.md manual.pdf  # the files given, in that or
 
 ### Other formats
 
-`rayomd --doctor` prints the formats of a binary, as `formats=pdf,epub,docx` (6.0.0) or
-`formats=pdf,epub,docx,pptx,odt,html,png` (later releases; `--slides` comes with them). Give
-`--format=` with the output's name: a build without the format then stops with exit 2 instead of
-writing `report.epub.pdf`.
+`rayomd --doctor` prints the formats of a binary: `formats=pdf,epub,docx,pptx,odt,html,png` since
+6.1.0, which also brought `--slides`; 6.0.0 has `pdf,epub,docx`. Give `--format=` with the output's
+name: a build without the format then stops with exit 2 instead of writing `report.pptx.pdf`.
 
 - `--format=epub`: an EPUB 3 for e-readers (chapters at page breaks, pop-up footnotes, formulas and
   diagrams as SVG images). Page options (paper, margins, page numbers) are ignored.

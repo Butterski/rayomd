@@ -43,7 +43,7 @@ said; a fresh export is a new `rayomd --export` process, start to exit.
 
 ## Slides, PPTX, PNG, HTML and ODT (2026-12-22)
 
-Four outputs and slide decks after 6.0.0, measured against it: g++ 13.3, Docker, Ryzen 5 PRO 4650GE, both
+6.1.0's four outputs and slide decks, measured against 6.0.0: g++ 13.3, Docker, Ryzen 5 PRO 4650GE, both
 binaries on ext4 and read into the page cache alike. Every PDF, EPUB and DOCX of the warm corpus, the contracts and
 `tester.md` is 6.0.0's byte for byte (150 pairs, with and without a table of contents and a TrueType font).
 

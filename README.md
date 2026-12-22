@@ -9,7 +9,7 @@
 **Markdown to PDF, slides, EPUB, DOCX, HTML and more from a single small executable, a short note in about a millisecond.**<br>
 No browser. No LaTeX. No Pandoc. No runtime.
 
-<a href="https://github.com/Butterski/rayomd/releases/latest"><img alt="Version: 6.0.0 More Formats" src="https://img.shields.io/badge/version-6.0.0%20More%20Formats-informational?style=for-the-badge"></a>
+<a href="https://github.com/Butterski/rayomd/releases/latest"><img alt="Version: 6.1.0 Slides" src="https://img.shields.io/badge/version-6.1.0%20Slides-informational?style=for-the-badge"></a>
 <a href="https://github.com/Butterski/rayomd/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/Butterski/rayomd/total?style=for-the-badge&color=2ea44f"></a>
 <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg?style=for-the-badge"></a>
 
@@ -32,18 +32,12 @@ No browser. No LaTeX. No Pandoc. No runtime.
 </div>
 
 > [!TIP]
-> **New in 6.0, More Formats:** EPUB 3 and DOCX output from the same parse (`--format=epub|docx`,
-> or an output named `.epub` or `.docx`): EPUBs that EPUBCheck accepts, with formulas and diagrams
-> as SVG, and Word documents in named styles, with Word's lists, endnotes, table of contents and
-> equations, and diagrams as SVG with a PNG for older readers; books, batches and `--serve` take
-> the format. Also twelve more Mermaid diagram types (state, class and ER diagrams, gantt and XY
-> charts, timelines, mind maps, git graphs, and more), the Rayo palette (`--rayo-*` theme keys) and
-> `--help` by topic.
->
-> **On `master`, after 6.0:** [slides](#slides-pdf-pptx-png) from Marp's and Slidev's Markdown, as PDF and as
-> PowerPoint slides (PPTX), pages and slides as [PNG images](#png-images),
-> [HTML pages](#html-pages), a book also as a folder of them, and
-> [OpenDocument text](#opendocument-text-odt) (ODT).
+> **New in 6.1, Slides:** [decks in Marp's and Slidev's Markdown](#slides-pdf-pptx-png) as PDF pages and
+> as PowerPoint slides (PPTX) of text, tables and equations you can edit, in the tools' built-in
+> themes; pages and slides as [PNG images](#png-images); [HTML pages](#html-pages) complete in one
+> file, a book also as a folder of them; and [OpenDocument text](#opendocument-text-odt) (ODT) with
+> formulas LibreOffice edits. Name the output `.pptx`, `.png`, `.html` or `.odt`, or give `--format`.
+> 6.0 brought [EPUB 3](#epub-e-books) and [Word documents](#word-documents-docx).
 
 RayoMD reads Markdown once and writes it as a PDF, an EPUB 3, a Word document (DOCX), PowerPoint
 slides (PPTX), an OpenDocument text (ODT), an HTML page or PNG images, in its own C++17 code: a
@@ -144,11 +138,11 @@ Named styles, real lists, notes and tables of contents, and formulas you can edi
 <summary><b>Linux</b>: download and run</summary>
 
 ```sh
-curl -LO https://github.com/Butterski/rayomd/releases/download/v6.0.0/rayomd-6.0.0-linux-x64-static.tar.gz
-tar -xzf rayomd-6.0.0-linux-x64-static.tar.gz
-./rayomd-6.0.0-linux-x64-static/rayomd --export input.md output.pdf
-./rayomd-6.0.0-linux-x64-static/rayomd --export input.md output.epub
-./rayomd-6.0.0-linux-x64-static/rayomd --export input.md output.docx
+curl -LO https://github.com/Butterski/rayomd/releases/download/v6.1.0/rayomd-6.1.0-linux-x64-static.tar.gz
+tar -xzf rayomd-6.1.0-linux-x64-static.tar.gz
+./rayomd-6.1.0-linux-x64-static/rayomd --export input.md output.pdf
+./rayomd-6.1.0-linux-x64-static/rayomd --export input.md output.docx
+./rayomd-6.1.0-linux-x64-static/rayomd --export slides.md slides.pptx
 ```
 
 </details>
@@ -156,14 +150,14 @@ tar -xzf rayomd-6.0.0-linux-x64-static.tar.gz
 <details>
 <summary><b>Windows</b>: the command-line tool, <code>rayomd.exe</code></summary>
 
-Download `rayomd-6.0.0-windows-x64.zip` from
+Download `rayomd-6.1.0-windows-x64.zip` from
 [Releases](https://github.com/Butterski/rayomd/releases/latest) and unpack it. `rayomd.exe`
 is the same CLI as on Linux:
 
 ```sh
 rayomd.exe --export input.md output.pdf
-rayomd.exe --export input.md output.epub
 rayomd.exe --export input.md output.docx
+rayomd.exe --export slides.md slides.pptx
 ```
 
 Since 5.0.0, `rayomd.exe` started without arguments prints its usage; up to 4.7.0 it opened a
@@ -182,7 +176,6 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build --config Release
 ./build/rayomd --doctor
 ./build/rayomd --export input.md output.pdf
-./build/rayomd --export input.md output.epub
 ./build/rayomd --export input.md output.docx
 ./build/rayomd --export slides.md slides.pptx
 ```
@@ -197,9 +190,9 @@ cmake --build build --config Release
 | `rayomd-<version>-linux-x64-curl.tar.gz` | 945 KB | Linux with HTTP/HTTPS images through libcurl |
 
 > [!NOTE]
-> EPUB and DOCX output are new in 6.0.0: 5.3.0 and older write PDF only, and given `out.epub`
-> they write `out.epub.pdf`. Slides and PPTX, ODT, HTML and PNG output are new on `master`, after
-> 6.0.0: until the next release, build from source for them.
+> Slides and PPTX, ODT, HTML and PNG output are new in 6.1.0, EPUB and DOCX output in 6.0.0. A version
+> without a format takes its extension for a part of the name: 6.0.0 given `out.pptx` writes
+> `out.pptx.pdf`.
 
 ## Performance
 
@@ -263,16 +256,16 @@ empty attribute values).
 
 #### Slides
 
-RayoMD's `master` on 2026-12-22, on the same four cores in a Debian 12 container: each tool converts
+RayoMD 6.1.0 on 2026-12-22, on the same four cores in a Debian 12 container: each tool converts
 a sample deck in its own Markdown, [`slides_marp.md`](docs/slides_marp.md) (10 slides) or
 [`slides_slidev.md`](docs/slides_slidev.md) (16 slides), median of 20 fresh processes.
 
 | Tool | Version | PDF | PPTX | PNG images | Peak memory | A slide of the PPTX is |
 |---|---|---:|---:|---:|---:|---|
-| **RayoMD**, Marp's deck | `master` | **6.9 ms** | **4.8 ms** | **23 ms** (1920×1080) | **45 MiB**, PPTX 6.2 | text, tables and equations |
+| **RayoMD**, Marp's deck | 6.1.0 | **6.9 ms** | **4.8 ms** | **23 ms** (1920×1080) | **45 MiB**, PPTX 6.2 | text, tables and equations |
 | Marp CLI | 4.5.1, Chromium 156 | 1,935 ms (280×) | 2,814 ms (581×) | 2,255 ms (99×, 1280×720) | 220 MiB² | a picture |
 | Pandoc | 3.15 | – | 91 ms (19×) | – | 76 MiB | text in Pandoc's own layout |
-| **RayoMD**, Slidev's deck | `master` | **6.8 ms** | **3.4 ms** | **31 ms** (1920×1080) | **46 MiB**, PPTX 4.1 | text, tables and equations |
+| **RayoMD**, Slidev's deck | 6.1.0 | **6.8 ms** | **3.4 ms** | **31 ms** (1920×1080) | **46 MiB**, PPTX 4.1 | text, tables and equations |
 | Slidev | 53.5.2, Chromium | 5,302 ms (775×) | 7,761 ms (2,269×) | 6,967 ms (221×, 1960×1104) | 422 MiB² | a picture |
 
 Most of RayoMD's PDF time is the decks' 1024×1024 PNG with transparency: with the image cache, the
@@ -313,8 +306,8 @@ RayoMD 6.0.0 alone, each document as a PDF, an EPUB and a DOCX: a fresh process 
 A PDF converts the PNG, which an EPUB or a DOCX stores as it is; an EPUB writes each formula as an
 SVG file of its own, and a DOCX also draws a PNG of each diagram for Word before 2019.
 
-The formats that `master` adds, the same way on 2026-12-22 (what 6.0.0 writes as a PDF, an EPUB or a
-DOCX it writes byte for byte, but for a deck's PDF, and as fast, within 4 %):
+The formats 6.1.0 adds, the same way on 2026-12-22 (a PDF, an EPUB or a DOCX is 6.0.0's byte for byte,
+but for a deck's PDF, and takes as long, within 4 %):
 
 | Document | HTML | ODT | PPTX | PNG pages, 144 dpi |
 |---|---:|---:|---:|---:|

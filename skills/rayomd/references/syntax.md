@@ -165,7 +165,7 @@ the vault, `--vault=DIR`), `^block ids` left out, `#tags` left out with `--hide-
 
 ### Slides (a deck: PDF, PPTX, PNG)
 
-Releases after 6.0.0. Everything above works on a slide (except page breaks and `[TOC]`). A deck in
+Since 6.1.0. Everything above works on a slide (except page breaks and `[TOC]`). A deck in
 Marp's Markdown:
 
 ```markdown
