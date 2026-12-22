@@ -108,9 +108,9 @@ struct PdfTheme {
 
 enum class BuildError : uint8_t {
     None,
-    // No longer returned: a document whose characters need a TrueType font that cannot be
-    // found is drawn in the standard fonts, and BuildResult::missingCharacters counts what
-    // they could not show.
+    // BuildPng, BuildBookPng: no TrueType font was found to draw text with, neither RAYOMD_FONT nor a
+    // system font. A PDF needs none: its text then stands in the standard fonts, and
+    // BuildResult::missingCharacters counts what they could not show.
     FontUnavailable = 1,
     SourceTooLarge = 4,
     InvalidSourceUtf8 = 5,
@@ -120,9 +120,11 @@ enum class BuildError : uint8_t {
     // PdfOptions::pdfa or pdfua, but no TrueType or OpenType font to embed: neither RAYOMD_FONT
     // nor a system font.
     PdfaFontUnavailable = 8,
-    // PdfOptions::cancel was set: the build was abandoned, and no PDF made.
+    // PdfOptions::cancel was set (or PngPages::Page returned false): the build was abandoned, and
+    // nothing made.
     Cancelled = 9,
-    // BuildEpub, BuildDocx: the package would pass 1 GiB.
+    // The output would pass 1 GiB (EPUB, DOCX, PPTX, ODT, HTML), or a page's pixels cannot be
+    // allocated (PNG).
     OutputTooLarge = 10,
 };
 
@@ -130,7 +132,7 @@ struct BuildResult {
     BuildError error = BuildError::None;
     // Characters no available font could show, drawn as their base letter or as '?'.
     uint32_t missingCharacters = 0;
-    // Pages in the PDF.
+    // Pages in the PDF, slides of a PPTX, page images of a PNG, pages of a site.
     uint32_t pages = 0;
     // Standalone images that could not be loaded or decoded and show their fallback text.
     uint32_t failedImages = 0;
@@ -160,6 +162,17 @@ enum class MarkdownDialect : uint8_t { GitHub, Obsidian };
 // Where footnotes are set: after the text, as GitHub shows them, or at the foot of the page of
 // their first reference, as in a book.
 enum class FootnotePlacement : uint8_t { End, Page };
+
+// Whether a document is slides, for PDF, PPTX and PNG output (docs/development/native_slides.md): a
+// page or slide each, written in Marp's or in Slidev's Markdown. A PPTX is always slides: Auto and
+// Off count as On there.
+enum class SlideSyntax : uint8_t {
+    Auto,     // when its front matter has "marp: true"
+    Off,      // never
+    On,       // always, in the syntax its front matter and separators show, else Marp's
+    Marp,
+    Slidev,
+};
 
 struct PdfOptions {
     PdfStyle style = PdfStyle::Elegant;
@@ -242,8 +255,13 @@ struct PdfOptions {
     // Obsidian's dialect only: its #tags (outside code, formulas and comments) are left out, each
     // with a space next to it; a line of tags alone becomes a blank line.
     bool hideTags = false;
-    // EPUB: embed the theme's font files whole (fonts' licences often forbid it, hence off).
+    // EPUB, DOCX, HTML, ODT: embed the theme's font files whole (fonts' licences often forbid it,
+    // hence off).
     bool embedFonts = false;
+    // PDF, PPTX, PNG: the document as slides.
+    SlideSyntax slides = SlideSyntax::Auto;
+    // PNG: the pixels an inch of a page takes, 36 to 600 (144: two pixels a point).
+    int dpi = 144;
 };
 
 // Legacy error reporting is retained for the bool-returning compatibility
@@ -357,6 +375,50 @@ BuildResult BuildBookEpub(const Book& book, const PdfOptions& options, std::stri
 BuildResult BuildDocx(const std::string& markdown, const PdfOptions& options, std::string& docxBytes);
 // A book's files as one DOCX, each from a new page, as BuildBookPdf reads them.
 BuildResult BuildBookDocx(const Book& book, const PdfOptions& options, std::string& docxBytes);
+
+// A PPTX of `markdown` (docs/development/native_pptx.md): a slide each of the deck it is read as
+// (SlideSyntax), laid out as BuildPdf lays the slides out, its text, lists, tables, pictures, links
+// and speaker notes as PowerPoint's own. BuildResult::pages holds the slides.
+BuildResult BuildPptx(const std::string& markdown, const PdfOptions& options, std::string& pptxBytes);
+
+// An ODT of `markdown` (docs/development/native_odt.md): the same parse as OpenDocument text in
+// named styles, as BuildDocx writes it, formulas as MathML. BuildResult::pages is 0.
+BuildResult BuildOdt(const std::string& markdown, const PdfOptions& options, std::string& odtBytes);
+// A book's files as one ODT, each from a new page, as BuildBookPdf reads them.
+BuildResult BuildBookOdt(const Book& book, const PdfOptions& options, std::string& odtBytes);
+
+// An HTML page of `markdown` (docs/development/native_html.md), complete in one file: its style
+// sheet, images (as data: URIs), diagrams and formulas inside, no script. BuildResult::pages is 1.
+BuildResult BuildHtml(const std::string& markdown, const PdfOptions& options, std::string& htmlBytes);
+// A book's files as one such page, a section each under a table of contents.
+BuildResult BuildBookHtml(const Book& book, const PdfOptions& options, std::string& htmlBytes);
+
+// A file of an output of several: its name relative to the output's folder, UTF-8, '/' between
+// folders.
+struct OutputFile {
+    std::string name;
+    std::string bytes;
+};
+// A book as a folder of linked pages, index.html first, then a page a file, style.css and the
+// images. BuildResult::pages holds the pages.
+BuildResult BuildBookSite(const Book& book, const PdfOptions& options, std::vector<OutputFile>& files);
+
+// Where BuildPng's pages go.
+class PngPages {
+public:
+    virtual ~PngPages() = default;
+    // Page `index` of `pages` as a PNG file: each page once, from several threads at once, in any
+    // order but the first page last. `png` is the builder's and changes after the call. False stops
+    // the build, which then returns BuildError::Cancelled.
+    virtual bool Page(size_t index, size_t pages, const std::string& png) = 0;
+};
+// The pages BuildPdf makes of `markdown`, each as an image of PdfOptions::dpi pixels an inch
+// (docs/development/native_png.md), drawn on this thread and the process's helper threads. PDF/A,
+// PDF/UA, compression, the embedded source and the source map do not apply. BuildResult::pages holds
+// the pages.
+BuildResult BuildPng(const std::string& markdown, const PdfOptions& options, PngPages& pages);
+// The pages BuildBookPdf makes of a book.
+BuildResult BuildBookPng(const Book& book, const PdfOptions& options, PngPages& pages);
 
 // Compatibility entry points for the pre-typed C++ API. They intentionally
 // keep their established success/error behavior while all in-tree callers use

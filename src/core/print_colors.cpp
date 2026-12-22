@@ -12,6 +12,7 @@
 #include "../common/text_utils.h"
 #include "../common/thread_object.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -227,9 +228,15 @@ bool IsStop(char c) {
     return (u & 0xFE) == 0x28 || (u & 0xFD) == 0x3C || (u | 0x20) == 'g' || u == '\\';
 }
 
-// Byte by byte, without the memo: the reference, and the scan of streams under 64 bytes and of
-// machines without SSE2.
-RAYOMD_COLD void Reference(char* begin, char* end) {
+// Whether a colour operator's last byte, 'g' or 'G' at `at`, ends a token there.
+bool EndsToken(const char* at, const char* end) {
+    return at + 1 == end || (ClassOf(at[1]) & (kSpace | kDelimiter)) != 0;
+}
+
+// Byte by byte: the reference, and the scan of streams under 64 bytes and of machines without
+// SSE2. `step` gets the last byte of each colour operator.
+template <class Step>
+RAYOMD_COLD void Reference(char* begin, char* end, Step&& step) {
     char* skip = begin;   // bytes before this one are read: an escaped byte, "<<"'s second '<'
     int depth = 0;        // the nesting of the literal string the scan is in, 0 outside
     bool hex = false;     // in a hex string
@@ -247,11 +254,18 @@ RAYOMD_COLD void Reference(char* begin, char* end) {
         } else if (c == '<') {
             if (at + 1 < end && at[1] == '<') skip = at + 2;
             else hex = true;
-        } else if ((c | 0x20) == 'g' && (at + 1 == end || (ClassOf(at[1]) & (kSpace | kDelimiter)) != 0)) {
-            Operator(begin, at, end, nullptr);
+        } else if ((c | 0x20) == 'g' && EndsToken(at, end)) {
+            step(at);
         }
     }
 }
+
+// PrintColors' step without the memo.
+struct GreyReference {
+    char* begin;
+    char* end;
+    void operator()(char* at) const { Operator(begin, at, end, nullptr); }
+};
 
 #if RAYOMD_PRINT_SSE2
 // The stops of 64 bytes, a bit each, and a window's bytes against a memo entry's (Simd::Stops,
@@ -320,11 +334,11 @@ bool UseAvx2() {
 // The scan of at least 64 bytes, 64 a step (the last step overlapping the one before), each stop
 // taken by the state of strings it is in: outside, in a literal string (the standard renderer's
 // text, the Unicode renderer's two-byte codes: anything but '(' ')' '\\' passes) or in a hex
-// string (to its '>'). Inlined into each Simd's caller, so the vector code is the caller's.
-template <class Simd>
-RAYOMD_HOT_INLINE void Scan(char* const begin, char* const end, OperandMemo& memo) {
+// string (to its '>'). Inlined into each Simd's caller, so the vector code is the caller's. `step`
+// gets each 'g' and 'G' outside strings.
+template <class Simd, class Step>
+RAYOMD_HOT_INLINE void Scan(char* const begin, char* const end, Step step) {
     char* const stop = end - 64;            // the last step's bytes
-    char* const keyed = begin + kWindow;    // from here an operator's window and the byte before it are read
     char* block = begin;                    // the stops' bits are of the 64 bytes from here
     uint64_t bits = Simd::Stops(block);
     const auto next = [&]() RAYOMD_HOT_LAMBDA -> char* {
@@ -369,26 +383,101 @@ RAYOMD_HOT_INLINE void Scan(char* const begin, char* const end, OperandMemo& mem
                 } while (*at != '>');
             }
         } else if ((c | 0x20) == 'g') {
-            char* const after = at + 1;
-            const char* const delta = after < end && after >= keyed ? memo.Find<Simd>(after + 1) : nullptr;
-            if (delta != nullptr) Simd::Apply(after + 1 - kWindow, delta);
-            else if (after == end || (ClassOf(*after) & (kSpace | kDelimiter)) != 0) Operator(begin, at, end, &memo);
+            step(at);
         }
     }
 }
 
+// PrintColors' step: what the memo has of the operator, else Operator.
+template <class Simd>
+struct GreyStep {
+    char* const begin;
+    char* const end;
+    OperandMemo& memo;
+
+    RAYOMD_HOT_INLINE void operator()(char* at) const {
+        char* const after = at + 1;
+        // From kWindow bytes on an operator's window and the byte before it are read.
+        const char* const delta = after < end && after >= begin + kWindow ? memo.Find<Simd>(after + 1) : nullptr;
+        if (delta != nullptr) Simd::Apply(after + 1 - kWindow, delta);
+        else if (EndsToken(at, end)) Operator(begin, at, end, &memo);
+    }
+};
+
 RAYOMD_SHARED void ScanSse2(char* begin, char* end, OperandMemo& memo) {
-    Scan<Sse2>(begin, end, memo);
+    Scan<Sse2>(begin, end, GreyStep<Sse2>{ begin, end, memo });
 }
 
 #if RAYOMD_PRINT_AVX2
 RAYOMD_AVX2 RAYOMD_SHARED void ScanAvx2(char* begin, char* end, OperandMemo& memo) {
-    Scan<Avx2>(begin, end, memo);
+    Scan<Avx2>(begin, end, GreyStep<Avx2>{ begin, end, memo });
 }
 #endif
 #endif
 
+// RecolorContent's step: the operands of an "rg" or "RG" that are an entry's, byte for byte.
+struct RecolorStep {
+    char* const begin;
+    char* const end;
+    const OperandColor* const colors;
+    const size_t count;
+
+    void operator()(char* at) const {
+        const bool stroke = *at == 'G';
+        if (at - begin < 6 || at[-1] != (stroke ? 'R' : 'r') || (ClassOf(at[-2]) & kSpace) == 0 || !EndsToken(at, end)) return;
+        char* const last = at - 2;   // the white space after the operands
+        for (size_t index = 0; index < count; index++) {
+            const OperandColor& color = colors[index];
+            const auto size = static_cast<ptrdiff_t>(color.from.size());
+            if (last - begin < size || memcmp(last - size, color.from.data(), color.from.size()) != 0) continue;
+            if (last - begin > size && (ClassOf(last[-size - 1]) & kSpace) == 0) continue;
+            Write(last - size, static_cast<size_t>(size), stroke ? color.stroke : color.fill);
+            return;
+        }
+    }
+
+    // `rgb` in the `size` bytes at `out`, with as many decimals as go there, three at most.
+    static void Write(char* out, size_t size, uint32_t rgb) {
+        for (unsigned decimals = 3;; decimals--) {
+            char text[kColorOperandBytes];
+            const size_t length = WriteColorOperands(text, rgb, decimals);
+            if (length > size && decimals > 0) continue;
+            memcpy(out, text, std::min(length, size));
+            if (length < size) memset(out + length, ' ', size - length);
+            return;
+        }
+    }
+};
+
 } // namespace
+
+size_t WriteColorOperands(char* out, uint32_t rgb, unsigned decimals) {
+    static constexpr unsigned kScale[] = { 1, 10, 100, 1000 };
+    char* const start = out;
+    for (int shift = 16; shift >= 0; shift -= 8) {
+        if (out != start) *out++ = ' ';
+        const unsigned scaled = (((rgb >> shift) & 0xFF) * kScale[decimals] * 2 + 255) / 510;
+        if (scaled == 0 || scaled == kScale[decimals]) {
+            *out++ = scaled == 0 ? '0' : '1';
+            continue;
+        }
+        *out++ = '.';
+        unsigned rest = scaled;
+        for (unsigned place = kScale[decimals] / 10; rest != 0; place /= 10) {
+            *out++ = static_cast<char>('0' + rest / place);
+            rest %= place;
+        }
+    }
+    return static_cast<size_t>(out - start);
+}
+
+void RecolorContent(char* begin, char* end, const OperandColor* colors, size_t count) {
+    const RecolorStep step{ begin, end, colors, count };
+#if RAYOMD_PRINT_SSE2
+    if (end - begin >= 64) return Scan<Sse2>(begin, end, step);
+#endif
+    Reference(begin, end, step);
+}
 
 void PrintColors(char* begin, char* end) {
 #if RAYOMD_PRINT_SSE2
@@ -399,17 +488,17 @@ void PrintColors(char* begin, char* end) {
         return ScanSse2(begin, end, ThreadMemo());
     }
 #endif
-    Reference(begin, end);
+    PrintColorsScalar(begin, end);
 }
 
 void PrintColorsScalar(char* begin, char* end) {
-    Reference(begin, end);
+    Reference(begin, end, GreyReference{ begin, end });
 }
 
 #if RAYOMD_PRINT_SSE2
 void PrintColorsSse2(char* begin, char* end) {
     if (end - begin >= 64) ScanSse2(begin, end, ThreadMemo());
-    else Reference(begin, end);
+    else PrintColorsScalar(begin, end);
 }
 #endif
 

@@ -56,6 +56,10 @@ bool LooksLikeSvg(std::string_view bytes);
 // rules whose selectors it does not match); the caller then shows the image's alt text.
 bool ConvertSvg(std::string_view svg, SvgHost& host, SvgForm& form);
 
+// A CSS colour (a name, #rgb, #rrggbb, with or without alpha digits, rgb(), hsl()) as 0xRRGGBB, its
+// opacity left out; false, `rgb` untouched, for anything else and for one that is fully transparent.
+bool ParseCssColor(std::string_view text, uint32_t& rgb);
+
 // How many data: images of SVGs (SvgHost::AddImage) the documents' builds have decoded in this
 // process: each once, kept by its SHA-256 for later builds (tiny_pdf.cpp's ImageRegistry). Read by
 // the tests.

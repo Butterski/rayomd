@@ -21,6 +21,7 @@
 #include "cff.h"
 #include "image_cache.h"
 #include "image_encoder.h"
+#include "image_info.h"
 #include "inflate.h"
 #include "contents.h"
 #include "dialect.h"
@@ -33,9 +34,12 @@
 #include "math_layout.h"
 #include "page_notes.h"
 #include "page_numbers.h"
+#include "page_scene.h"
 #include "pdfa.h"
 #include "png_filter.h"
 #include "print_colors.h"
+#include "slides.h"
+#include "deck_looks.h"
 #include "shared_url.h"
 #include "svg.h"
 #include "tagged.h"
@@ -3383,6 +3387,22 @@ static bool DecodeImageBytes(const std::vector<uint8_t>& bytes, PdfImage& image,
     return false;
 }
 
+// Whether PNG pages show a PNG or JPEG file, or GIF: those a PDF shows. On Windows, whose WIC reads more for a
+// PDF, those page_raster.cpp's readers take.
+RAYOMD_COLD static bool IsDrawable(std::string_view bytes) {
+#ifdef _WIN32
+    return bytes[0] == '\xFF' || (bytes[0] == '\x89' && bytes.size() > 28 && bytes[28] == 0);   // not interlaced
+#else
+    const std::vector<uint8_t> file(bytes.begin(), bytes.end());
+    PdfImage parsed;
+    if (ParseJpegImage(file, parsed)) return true;
+    PngInfo png;
+    size_t rowBytes = 0;
+    size_t bpp = 0;
+    return ParsePngChunks(file, png) && (BuildFastPngImage(png, file, parsed) || DecodedPngRows(png, rowBytes, bpp));
+#endif
+}
+
 // How many data: images of SVGs the process has decoded (ImageRegistry::AddDecoded).
 static std::atomic<uint64_t> g_svgImageDecodes{ 0 };
 
@@ -3396,9 +3416,15 @@ RAYOMD_COLD static void EmbeddedSourceKey(std::string& key, uint32_t base) {
     key = "embed:" + std::to_string(base) + ':';
 }
 
+// What a build makes of its raster images: streams of a PDF (Decoded), or their files' bytes and their
+// size alone (PdfImage::filter "raw"), for a layout that no PDF is made of: any image whose header tells
+// its size (Sized: a PPTX, which stores the files), or one that page_raster.cpp draws (Drawable: IsDrawable).
+enum class ImageBytes : uint8_t { Decoded, Sized, Drawable };
+
 class ImageRegistry {
 public:
-    explicit ImageRegistry(const PdfOptions& opts) : options(opts), localPolicy(opts), embedImages(Internal::EmbedsActive()) {}
+    explicit ImageRegistry(const PdfOptions& opts, ImageBytes imageBytes = ImageBytes::Decoded)
+        : options(opts), localPolicy(opts), embedImages(Internal::EmbedsActive()), bytesOf(imageBytes) {}
 
     // The book's file whose images follow (BuildBookPdf). A path resolves from its folder, so the
     // same `src` in a file of another folder is another image.
@@ -3426,7 +3452,8 @@ public:
     // --fast-images nor the persistent cache.
     RAYOMD_COLD int AddDecoded(std::string_view bytes, int& width, int& height) {
         if (bytes.size() > kMaxImageBytes) return -1;
-        const std::string key = "svg-image:" + RayoMd::PdfSource::Sha256Hex(bytes);
+        std::string key = "svg-image:" + RayoMd::PdfSource::Sha256Hex(bytes);
+        if (bytesOf != ImageBytes::Decoded) key = RawKey(key);
         const RayoMd::File::Stamp none;
         SharedPdfImage shared = LoadDecodedImageFromCache(key, none);
         if (shared) {
@@ -3437,7 +3464,8 @@ public:
         } else {
             if (IsKnownFailure(key, none)) return -1;
             PdfImage image;
-            const bool decoded = DecodeImageBytes(std::vector<uint8_t>(bytes.begin(), bytes.end()), image, {}, false, &budget);
+            const bool decoded = bytesOf != ImageBytes::Decoded ? KeepBytes(bytes, image)
+                : DecodeImageBytes(std::vector<uint8_t>(bytes.begin(), bytes.end()), image, {}, false, &budget);
             if (!budget.refused) g_svgImageDecodes.fetch_add(1, std::memory_order_relaxed);
             if (!decoded) {
                 if (budget.refused) failed++;
@@ -3459,6 +3487,14 @@ public:
         const bool resolved = ResolveSource(src, alt, index, embedImages ? Internal::EmbedImageBase(image) : 0);
         failed += !resolved;
         return resolved;
+    }
+    // The image at `path` also as `name`, which a layout's copy of the blocks calls it (slides.cpp). False, and no
+    // failed image, when it cannot be shown.
+    RAYOMD_COLD bool Name(const std::string& path, const std::string& name) {
+        int index = -1;
+        if (!ResolveSource(path, std::string(), index, 0)) return false;
+        indexByKey.emplace("source:" + name, index);
+        return true;
     }
     uint32_t FailedImages() const { return failed; }
     // What a layout that is thrown away (the measuring of page footnotes, SetNotesAside) changed:
@@ -3486,6 +3522,23 @@ public:
     // images, its text in the document's font; false when diagrams are off or its type, syntax or
     // a limit is not supported, and the block shows its source. Defined after the hosts.
     RAYOMD_COLD bool AddDiagram(std::string_view source, int& index);
+
+    // An SVG of the build's own (slides.h) as a form among the document's images, once for each text.
+    RAYOMD_COLD bool AddVector(std::string_view svg, int& index) {
+        std::string key = "vector:";
+        key += svg;
+        const auto known = indexByKey.find(key);
+        if (known != indexByKey.end()) {
+            index = known->second;
+            return true;
+        }
+        PdfImage image;
+        if (!ConvertSvgImage(svg, image)) return false;
+        index = (int)images.size();
+        images.push_back(std::make_shared<PdfImage>(std::move(image)));
+        indexByKey.emplace(std::move(key), index);
+        return true;
+    }
 
     // An image a theme names, such as its logo: the caller's own configuration, as a font is, so
     // outside the policy for images in documents. False, and one more failed image, when it cannot
@@ -3537,10 +3590,10 @@ public:
         if (!sharedImage) {
             std::vector<uint8_t> bytes;
             budget.refused = false;
-            if (IsKnownFailure(key, stamp) || (!TakeConvertedSvg(key, stamp, sharedImage) &&
+            if (IsKnownFailure(FailureKey(key), stamp) || (!TakeConvertedSvg(key, stamp, sharedImage) &&
                 (!ReadLocalImageFile(PathToUtf8(normalized), bytes) || bytes.size() > kMaxImageBytes ||
                 !Decode(key, stamp, bytes, sharedImage)))) {
-                if (!BuildCancelled() && !budget.refused) StoreFailure(key, stamp);
+                if (!BuildCancelled() && !budget.refused) StoreFailure(FailureKey(key), stamp);
                 failed++;
                 return false;
             }
@@ -3601,7 +3654,7 @@ private:
         std::string keyStorage;
         SharedPdfImage sharedImage = LoadDecodedImageFromCache(CacheKey(key, keyStorage), stamp);
         if (sharedImage && !budget.Take(sharedImage->decodedPixels)) return false;
-        if (!sharedImage && IsKnownFailure(key, stamp)) return FailSource(std::move(sourceKey));
+        if (!sharedImage && IsKnownFailure(FailureKey(key), stamp)) return FailSource(std::move(sourceKey));
         if (!sharedImage && !TakeConvertedSvg(key, stamp, sharedImage)) {
             std::vector<uint8_t> bytes;
             budget.refused = false;
@@ -3624,7 +3677,7 @@ private:
                 if (BuildCancelled() || (options.cancel != nullptr && options.cancel->load(std::memory_order_relaxed)) ||
                     budget.refused)
                     return false;
-                StoreFailure(key, stamp);
+                StoreFailure(FailureKey(key), stamp);
                 return FailSource(std::move(sourceKey));
             }
         }
@@ -3662,7 +3715,10 @@ private:
         PdfImage image;
         const std::string_view view(reinterpret_cast<const char*>(bytes.data()), bytes.size());
         if (Internal::LooksLikeSvg(view)) return ConvertSvgFile(key, stamp, view, shared);
-        if (!DecodeImageBytes(bytes, image, options.imageCacheDirectory, options.fastImages, &budget)) return false;
+        if (bytesOf != ImageBytes::Decoded ? !KeepBytes(view, image)
+                                           : !DecodeImageBytes(bytes, image, options.imageCacheDirectory, options.fastImages, &budget)) {
+            return false;
+        }
         std::string keyStorage;
         shared = StoreDecodedImageInCache(CacheKey(key, keyStorage), stamp, std::move(image));
         return true;
@@ -3671,9 +3727,33 @@ private:
     // The process cache's key of an image: --fast-images' streams under keys of their own, made in
     // `storage`; others under `key` itself.
     const std::string& CacheKey(const std::string& key, std::string& storage) const {
+        if (bytesOf != ImageBytes::Decoded) return storage = RawKey(key);
         if (!options.fastImages) return key;
         storage = "fast:" + key;
         return storage;
+    }
+    // Images kept as their files' bytes, their failures and the forms of SVGs that name them, under keys
+    // of their own.
+    RAYOMD_COLD std::string RawKey(const std::string& key) const {
+        return (bytesOf == ImageBytes::Sized ? "sized:" : "drawable:") + key;
+    }
+    std::string FailureKey(const std::string& key) const { return bytesOf == ImageBytes::Decoded ? key : RawKey(key); }
+    // An image of a layout without a PDF (ImageBytes): its bytes, its size, and its pixels charged to the
+    // build's budget.
+    RAYOMD_COLD bool KeepBytes(std::string_view bytes, PdfImage& image) {
+        uint32_t width = 0;
+        uint32_t height = 0;
+        if (!Internal::ImagePixelSize(bytes, width, height) || width > INT_MAX || height > INT_MAX) return false;
+        if (bytesOf == ImageBytes::Drawable && !IsDrawable(bytes)) return false;
+        const uint64_t pixels = static_cast<uint64_t>(width) * height;
+        budget.refused = false;
+        if (pixels > UINT32_MAX || !budget.Take(pixels)) return false;
+        image.width = static_cast<int>(width);
+        image.height = static_cast<int>(height);
+        image.filter = "raw";
+        image.stream.assign(bytes);
+        image.decodedPixels = static_cast<uint32_t>(pixels);
+        return true;
     }
 
     // An SVG as a form XObject (svg.h), its text in the document's font; defined after the hosts.
@@ -3690,9 +3770,12 @@ private:
     // changed, when there is none or the budget refuses an image: the file is then read and
     // converted, which does what it does without a cache.
     RAYOMD_COLD bool TakeConvertedSvg(const std::string& key, const RayoMd::File::Stamp& stamp, SharedPdfImage& shared);
-    // What decides the forms of this registry's SVG files besides their bytes.
-    Internal::SvgFileKey SvgKey(const std::string& key) const {
-        return { svgFont != nullptr, svgFont != nullptr ? svgFont->loadId : 0, svgBoldFont != nullptr ? svgBoldFont->loadId : 0, key };
+    // What decides the forms of this registry's SVG files besides their bytes; it views `key`, or the one
+    // made in `storage` (RawKey).
+    Internal::SvgFileKey SvgKey(const std::string& key, std::string& storage) const {
+        if (bytesOf != ImageBytes::Decoded) storage = RawKey(key);
+        return { svgFont != nullptr, svgFont != nullptr ? svgFont->loadId : 0, svgBoldFont != nullptr ? svgBoldFont->loadId : 0,
+            bytesOf != ImageBytes::Decoded ? storage : key };
     }
     // The glyphs of a kept form's text (AddDiagram, TakeConvertedSvg) added to the document's sets,
     // as converting it added them.
@@ -3701,6 +3784,7 @@ private:
     const PdfOptions& options;
     LocalImagePolicy localPolicy;
     const bool embedImages;   // the build embeds notes (Internal::EmbedsActive), whose images resolve from their folders
+    const ImageBytes bytesOf;
     std::vector<SharedPdfImage> images;
     std::unordered_map<std::string, int> indexByKey;
     std::string chapterFolder;   // a book's file's folder and a NUL, before its sources' keys (SetChapter)
@@ -3915,12 +3999,14 @@ bool ImageRegistry::ConvertSvgFile(const std::string& key, const RayoMd::File::S
     kept->image = shared;
     kept->base = base;
     kept->stamp = stamp;
-    Internal::KeepConvertedSvg(SvgKey(key), kept, bytes);
+    std::string storage;
+    Internal::KeepConvertedSvg(SvgKey(key, storage), kept, bytes);
     return true;
 }
 
 bool ImageRegistry::TakeConvertedSvg(const std::string& key, const RayoMd::File::Stamp& stamp, SharedPdfImage& shared) {
-    const std::shared_ptr<const Internal::ConvertedSvg> kept = Internal::FindConvertedSvg(SvgKey(key), stamp, images.size());
+    std::string storage;
+    const std::shared_ptr<const Internal::ConvertedSvg> kept = Internal::FindConvertedSvg(SvgKey(key, storage), stamp, images.size());
     if (!kept) return false;
     const DecodeBudget before = budget;
     for (const std::shared_ptr<const void>& raster : kept->images) {
@@ -5862,6 +5948,118 @@ RAYOMD_COLD static void RenderWithFootnotes(RendererType& renderer, const std::v
     renderer.RenderFootnotes();
 }
 
+// What a build has besides its text and options; each member acts only where it is set.
+struct BuildExtras {
+    // A deck (BuildDeck), whose text is built: its slides, a page each.
+    Internal::Deck* deck = nullptr;
+    const std::string* source = nullptr;             // the document as given, which a reversible PDF embeds
+    const PdfOptions* options = nullptr;             // the caller's: the slides' colours, page numbers
+    const PdfOptions* pictures = nullptr;            // what images and diagrams are made with
+    Internal::DeckGeometry* geometry = nullptr;      // where the slides' blocks are, instead of a PDF
+    Internal::PageSink* pages = nullptr;             // what gets the pages, instead of a PDF
+};
+
+// Slides: what RenderDeck, one copy for both renderers (slides.h), asks of each renderer.
+template <typename RendererType>
+struct DeckLayout {
+    struct State {
+        RendererType& renderer;
+        ImageRegistry::Snapshot images{};
+        NoteMeasure counts{};
+    };
+
+    RAYOMD_COLD static bool Call(void* data, SlideCall what, size_t index, void* argument) {
+        State& state = *static_cast<State*>(data);
+        RendererType& r = state.renderer;
+        const auto shown = [&r](SlideImage& image) {
+            const PdfImage& found = r.images->Get(image.index);
+            image.width = found.width;
+            image.height = found.height;
+            return true;
+        };
+        switch (what) {
+        case SlideCall::NewPage: r.NewPage(); return true;
+        case SlideCall::Block: {
+            const Block* const block = static_cast<const Block*>(argument);
+            bool pageBreakPending = false;
+            RenderBlockRange(r, block, block + 1, block + 1, pageBreakPending);
+            return true;
+        }
+        case SlideCall::AlignedParagraph: {
+            const SlideParagraph& paragraph = *static_cast<const SlideParagraph*>(argument);
+            r.RenderAlignedParagraph(paragraph.text, paragraph.align);
+            return true;
+        }
+        case SlideCall::MathHeading: {
+            const SlideHeading& heading = *static_cast<const SlideHeading*>(argument);
+            r.RenderMathTextLines(heading.block.text, heading.block.level, r.margin, r.pageW - r.margin * 2.0, heading.size, heading.color,
+                heading.bold, false, nullptr, heading.align);
+            return true;
+        }
+        case SlideCall::ImageText: {
+            const std::string text = ImageRowText(*static_cast<const Block*>(argument));
+            if (index >= 2) r.RenderAlignedParagraph(text, static_cast<uint8_t>(index));
+            else r.RenderParagraph(text);
+            return true;
+        }
+        case SlideCall::Note: {
+            // As the end section sets one (RenderFootnoteSection).
+            const Block& note = r.footnotes->notes[index];
+            r.RenderParagraph(note.text);
+            if (note.children.empty()) return true;
+            const double margin = r.margin;
+            r.Indent(kNoteIndent);
+            RenderBlocks(r, note.children);
+            r.RestoreMargin(margin);
+            return true;
+        }
+        case SlideCall::Picture: {
+            SlidePicture& picture = *static_cast<SlidePicture*>(argument);
+            if (picture.name != nullptr) return r.images->Name(picture.path, *picture.name);
+            return r.images->Resolve(picture.path, std::string(), picture.image.index, picture.source) && shown(picture.image);
+        }
+        case SlideCall::Diagram: {
+            SlideDrawing& drawing = *static_cast<SlideDrawing*>(argument);
+            std::string utf8;
+            if constexpr (!RendererType::kTagged) {
+                if (r.winAnsiText && !IsAllAscii(drawing.text)) utf8 = RayoMd::Text::WinAnsiToUtf8(std::string(drawing.text));
+            }
+            return r.images->AddDiagram(utf8.empty() ? drawing.text : std::string_view(utf8), drawing.image.index) && shown(drawing.image);
+        }
+        case SlideCall::Vector: {
+            SlideDrawing& drawing = *static_cast<SlideDrawing*>(argument);
+            return r.images->AddVector(drawing.text, drawing.image.index) && shown(drawing.image);
+        }
+        case SlideCall::Save:
+            state.images = r.images->Save();
+            if constexpr (RendererType::kTagged) r.BeginMeasure(state.counts);
+            return true;
+        case SlideCall::Restore:
+            r.images->Restore(state.images);
+            if constexpr (RendererType::kTagged) r.EndMeasure(state.counts);
+            return true;
+        }
+        return false;
+    }
+
+    // The slides of extras.deck, whose parse `blocks` and `footnotes` are, with `font` for the text of
+    // the slides' own; `winAnsi`: the blocks' text is.
+    RAYOMD_COLD static void Render(RendererType& r, std::vector<Block>& blocks, Internal::Footnotes& footnotes,
+        const BuildExtras& extras, const Internal::ThemeTextFont& font, bool winAnsi) {
+        std::unique_ptr<const Internal::FootnoteLabels> labels;
+        if (!footnotes.notes.empty()) {
+            labels = std::make_unique<const Internal::FootnoteLabels>(footnotes.numbers);
+            r.SetFootnotes(&footnotes);
+            r.noteMarks.notes.assign(footnotes.notes.size(), NoteMarks::Point{});
+        }
+        State state{ r };
+        const SlideHost host{ &state, r.y, r.margin, r.textBottom, r.bodySize, r.lineHeight, r.pageW, r.pageH, r.fitH, r.fullH, r.content,
+            r.pageStarts, r.pageLinks, r.headings, r.ids, r.noteMarks, r.sourceMap, blocks, footnotes, font, winAnsi, RendererType::kTagged,
+            &Call };
+        RenderDeck(host, *extras.deck, *extras.options, extras.geometry);
+    }
+};
+
 // A book for the builders (BuildBookPdf): its files' Markdown and the titles as the renderer
 // reads them, transcoded to WinAnsi when the standard fonts show the book.
 struct BookSource {
@@ -6049,6 +6247,14 @@ constexpr DocumentColors kStyleDocumentColors = {
     "0.95 0.95 0.93", "0.97 0.97 0.95", "0.91 0.93 0.95", "0.45 0.45 0.45",
     std::string_view(kCellStroke, sizeof("q 0.72 0.72 0.72 RG 0.45 w ") - 1), {} };
 
+// A slide's (slides.h), whose operands then become its own colours (slides.cpp's kStyleOperands): the
+// style's, with operands of their own for the parts that share the text's shade with others.
+constexpr DocumentColors kDeckDocumentColors = {
+    kStyleDocumentColors.body, kStyleDocumentColors.headerCell,
+    { "0.10 0.10 0.09", kStyleDocumentColors.cell.code, kStyleDocumentColors.cell.codeFill },
+    kStyleDocumentColors.codeTile, kStyleDocumentColors.sourceTile, kStyleDocumentColors.tableFill, kStyleDocumentColors.leaders,
+    kStyleDocumentColors.cellStroke, "0.08 0.08 0.07" };
+
 // The document colours a theme's palette sets, with the operands they view.
 struct ThemedDocumentColors {
     DocumentColors colors;
@@ -6061,7 +6267,8 @@ struct ThemedDocumentColors {
 // none. Built for one export, which the renderer holding its strings must not outlive.
 class ThemePalette {
 public:
-    explicit ThemePalette(const PdfTheme& theme)
+    // `own`: the document's colours instead of the style's (kDeckDocumentColors), for a theme that sets none.
+    explicit ThemePalette(const PdfTheme& theme, const DocumentColors* own = nullptr)
         : heading(Pick(theme.headingColor, "0.02 0.02 0.02", storage[0])),
           link(Pick(theme.linkColor, "0.05 0.30 0.68", storage[1])),
           rule(Pick(theme.accentColor, "0.68 0.68 0.68", storage[2])),
@@ -6069,7 +6276,7 @@ public:
           text(Pick(theme.palette.fg, {}, storage[4])),
           muted(Pick(theme.palette.muted, {}, storage[5])),
           document(text.empty() && muted.empty() && theme.palette.surface < 0 && theme.palette.border < 0
-                       ? kStyleDocumentColors : Themed(theme.palette)) {}
+                       ? own != nullptr ? *own : kStyleDocumentColors : Themed(theme.palette)) {}
     ThemePalette(const ThemePalette&) = delete;
     ThemePalette& operator=(const ThemePalette&) = delete;
 
@@ -6301,6 +6508,8 @@ private:
     friend void RenderBook(RendererType&, ImageRegistry&, const BookSource&, BookParse&, bool, bool);
     template <typename RendererType>
     friend struct PageNoteLayout;
+    template <typename RendererType>
+    friend struct DeckLayout;
 
     const TtfFont& font;
     int fontId = 0;
@@ -8147,9 +8356,9 @@ private:
     // Heading lines that contain formulas: plain text and formulas in one colour,
     // each line as tall as its tallest formula needs. `quote` adds the quote strip. The
     // heading, at `level`, is noted once its first line has found its page, as `markText` when
-    // that is given (the text without its number).
+    // that is given (the text without its number). `align`: a slide's heading (DeckLayout).
     RAYOMD_MATH_COLD void RenderMathTextLines(const std::string& text, int level, double x, double width, double size,
-        std::string_view color, bool bold, bool quote, const std::string* markText = nullptr) {
+        std::string_view color, bool bold, bool quote, const std::string* markText = nullptr, uint8_t align = 0) {
         math.Clear();
         double lh = size * 1.35;
         bool marked = false;
@@ -8167,7 +8376,8 @@ private:
                 marked = true;
             }
             y -= extent.above;
-            PaintMathTextLine(line, x, y - size, size, color, bold);
+            const double shift = align < 2 ? 0.0 : AlignShift(width, MathLineWidth(line, size, bold), align);
+            PaintMathTextLine(line, x + shift, y - size, size, color, bold);
             y -= lh + extent.below;
         }
     }
@@ -10111,6 +10321,8 @@ private:
     friend void RenderBook(RendererType&, ImageRegistry&, const BookSource&, BookParse&, bool, bool);
     template <typename RendererType>
     friend struct PageNoteLayout;
+    template <typename RendererType>
+    friend struct DeckLayout;
 
     ImageRegistry* images = nullptr;
     PdfStyle style = PdfStyle::Elegant;
@@ -11468,9 +11680,9 @@ private:
     // Heading lines that contain formulas: plain text and formulas in one colour,
     // each line as tall as its tallest formula needs. `quote` adds the quote strip. The
     // heading, at `level`, is noted once its first line has found its page, as `markText` when
-    // that is given (the text without its number).
+    // that is given (the text without its number). `align`: a slide's heading (DeckLayout).
     RAYOMD_MATH_COLD void RenderMathTextLines(const std::string& text, int level, double x, double width, double size,
-        std::string_view color, bool bold, bool quote, const std::string* markText = nullptr) {
+        std::string_view color, bool bold, bool quote, const std::string* markText = nullptr, uint8_t align = 0) {
         math.Clear();
         double lh = size * 1.35;
         bool marked = false;
@@ -11488,7 +11700,8 @@ private:
                 marked = true;
             }
             y -= extent.above;
-            PaintMathTextLine(line, x, y - size, size, color, bold);
+            const double shift = align < 2 ? 0.0 : AlignShift(width, MathLineWidth(line, size, bold), align);
+            PaintMathTextLine(line, x + shift, y - size, size, color, bold);
             y -= lh + extent.below;
         }
     }
@@ -12458,11 +12671,17 @@ RAYOMD_COLD static Internal::ThemeLogoImage ThemeLogo(const PdfTheme& theme, Ima
 
 // The theme's header and footer streams, one per page, and its cover page's stream, `coverHeight`
 // high (a long page's nominal height). {title} is the front matter's title, else the first
-// heading's text (WinAnsi with `winAnsi`).
+// heading's text (WinAnsi with `winAnsi`). `colors`: the theme whose colours they take instead of
+// `palette`, which a deck's slides are drawn with.
 RAYOMD_COLD static void LayOutTheme(const PdfOptions& options, const Internal::ThemeTextFont& font,
     const DocumentMetadata& metadata, const std::vector<HeadingMark>& headings, bool winAnsi, size_t pages,
     const Internal::ThemePage& page, double coverHeight, const Internal::ThemeLogoImage& logo, const ThemePalette& palette,
-    std::vector<std::string>& bands, std::string& cover) {
+    std::vector<std::string>& bands, std::string& cover, const PdfTheme* colors = nullptr) {
+    if (colors != nullptr) {
+        const ThemePalette own(*colors);
+        LayOutTheme(options, font, metadata, headings, winAnsi, pages, page, coverHeight, logo, own, bands, cover);
+        return;
+    }
     const std::string title = !metadata.title.empty() || headings.empty() ? metadata.title
         : winAnsi ? RayoMd::Text::WinAnsiToUtf8(headings.front().text) : std::string(headings.front().text);
     const Internal::ThemeDocument document{ title, metadata.author, metadata.subject, metadata.date };
@@ -12888,11 +13107,130 @@ RAYOMD_COLD static const std::vector<HeadingMark>& NumberedHeadings(const std::v
     return out.marks;
 }
 
+// What a build keeps of its raster images: a layout for a PPTX their sizes, one for PNG pages their files.
+static ImageBytes RasterBytes(const BuildExtras* extras) {
+    return extras == nullptr ? ImageBytes::Decoded : extras->geometry != nullptr ? ImageBytes::Sized
+        : extras->pages != nullptr ? ImageBytes::Drawable : ImageBytes::Decoded;
+}
+
+// A deck's blocks, just parsed: which stand on which slide. A table of contents is no part of one.
+RAYOMD_COLD static void ReadSlides(Internal::Deck& deck, std::vector<Block>& blocks, Internal::Footnotes& notes,
+    std::vector<Internal::ContentsEntry>& contents) {
+    contents.clear();
+    Internal::DivideDeck(deck, blocks, notes);
+}
+
+// A font as PNG pages are drawn with it; none for null.
+RAYOMD_COLD static Internal::DocumentFont SceneFont(const TtfFont* font) {
+    Internal::DocumentFont scene;
+    if (font == nullptr) return scene;
+    scene.font = font;
+    scene.file = std::string_view(reinterpret_cast<const char*>(font->bytes.data()), font->bytes.size());
+    scene.cff = font->cff.get();
+    scene.glyphs = font->glyphForBmp.data();
+    scene.width = [](const void* of, uint16_t cid) { return static_cast<const TtfFont*>(of)->WidthForCid(cid); };
+    scene.load = font->loadId;
+    return scene;
+}
+
+static const TtfFont* GetCachedFont();
+struct FallbackCheck;
+RAYOMD_COLD static bool NeedsRebuild(FallbackCheck& check, const TtfFont& font, const CidList& used, bool formulas, bool svg);
+
+// What the end of a build without a PDF (BuildExtras::geometry, pages) takes from its builder.
+struct LaidOut {
+    const PdfOptions& options;
+    const BuildExtras& extras;
+    const std::string& source;                                // the document as given
+    const BookSource* book;
+    bool notes;                                               // headings may hold footnote references
+    const std::vector<Internal::ContentsEntry>& contents;
+    const ThemePalette& palette;
+    ImageRegistry& images;
+    const Internal::ThemeTextFont& text;
+    bool winAnsi;
+    const TtfFont* const* fonts;                              // the regular, bold, italic and bold italic, or null
+    std::string& content;                                     // of the pages, from the renderer's PageStarts on
+    BuildResult& stats;
+};
+
+// The end of such a build: the pages, with what a PDF puts on them after the layout (a theme's bands and
+// cover, the page numbers, those of a table of contents), go to BuildExtras::pages. With `check` the
+// document is not finished when it should be drawn in another font: `check` says so (NeedsRebuild).
+template <typename RendererType>
+RAYOMD_COLD static bool FinishWithoutPdf(RendererType& renderer, const LaidOut& b, FallbackCheck* check, size_t* missing) {
+    const PdfOptions& options = b.options;
+    const bool pages = b.extras.pages != nullptr;
+    const std::vector<size_t>& starts = renderer.PageStarts();
+    const double* const bottoms = renderer.PageBottoms();
+    std::vector<std::string> overlays, bands;
+    std::string cover;
+    if (pages) {
+        std::vector<HeadingMark> titled;
+        std::vector<std::string> titles;
+        const std::vector<HeadingMark>& headings = b.notes ? TitledHeadings(renderer.Headings(), titled, titles) : renderer.Headings();
+        std::vector<size_t> targets;
+        overlays = ContentsOverlays(renderer, b.contents, targets);
+        if (Internal::HasThemeBands(options.theme) || options.theme.cover) {
+            const DocumentMetadata metadata = b.extras.deck != nullptr ? b.extras.deck->meta
+                : b.book == nullptr ? FrontMatterMetadata(b.source) : BookMetadata(*b.book->book);
+            LayOutTheme(options, b.text, metadata, headings, b.winAnsi, starts.size(),
+                { renderer.PageWidth(), renderer.PageHeight(), renderer.Margin(), bottoms }, renderer.FitHeight(),
+                ThemeLogo(options.theme, b.images), b.palette, bands, cover,
+                b.extras.deck != nullptr ? &b.extras.options->theme : nullptr);
+        }
+    }
+    if constexpr (std::is_same<RendererType, Renderer>::value) {
+        if (check != nullptr && NeedsRebuild(*check, *b.fonts[0], renderer.UsedCids(), renderer.FormulasLaidOut(), b.images.SvgAttempted())) {
+            return true;
+        }
+        *missing = renderer.MissingCharacters();
+    }
+    b.stats.pages = static_cast<uint32_t>(pages ? starts.size() + (options.theme.cover ? 1 : 0) : b.extras.deck->slides.size());
+    b.stats.failedImages = b.images.FailedImages();
+    if (!pages) return true;
+
+    if (options.blackText) Internal::PrintColors(b.content, starts, bands, cover, overlays);
+    const Internal::PageNumberObjects* const numbers = options.pageNumbers && bands.empty()
+        ? &Internal::WritePageNumbers(starts.size(), renderer.Margin(), renderer.PageWidth(), b.fonts != nullptr ? "FN" : "F1", bottoms,
+            options.blackText)
+        : nullptr;
+    Internal::PageScene scene;
+    scene.width = renderer.PageWidth();
+    if (options.theme.cover) scene.pages.push_back({ { cover, {}, {} }, 0.0, renderer.FitHeight() });
+    for (size_t page = 0; page < starts.size(); page++) {
+        const size_t end = page + 1 < starts.size() ? starts[page + 1] - PageGapBefore(page + 1) : b.content.size();
+        Internal::ScenePage shown;
+        shown.layers[0] = std::string_view(b.content).substr(starts[page], end - starts[page]);
+        if (!bands.empty()) {
+            shown.layers[1] = bands[page];
+        } else if (numbers != nullptr) {
+            constexpr std::string_view kBegin = "stream\n", kEnd = "\nendstream";
+            shown.layers[1] = numbers->Object(page);
+            shown.layers[1].remove_prefix(shown.layers[1].find(kBegin) + kBegin.size());
+            shown.layers[1].remove_suffix(kEnd.size());
+        }
+        if (page < overlays.size()) shown.layers[2] = overlays[page];
+        shown.bottom = bottoms != nullptr ? bottoms[page] : 0.0;
+        shown.top = renderer.PageHeight();
+        scene.pages.push_back(shown);
+    }
+    for (const SharedPdfImage& image : b.images.Images()) scene.images.push_back({ image->width, image->height, image->stream, image->svg.get() });
+    for (int face = 0; b.fonts != nullptr && face < 4; face++) scene.fonts[face] = SceneFont(b.fonts[face]);
+    scene.fallback = [] { return SceneFont(GetCachedFont()); };
+    const BuildResult drawn = b.extras.pages->Take(scene);
+    b.stats.failedImages += drawn.failedImages;
+    if (drawn) return true;
+    g_lastError = static_cast<int>(drawn.error);
+    return false;
+}
+
 // `text` is ASCII, or with `winAnsi` the document transcoded to WinAnsiEncoding; `source` is
 // the document as given, which a reversible PDF embeds. With `book`, the book's files instead,
 // and `text` all of their text.
 static bool BuildStandardPdfBytes(const std::string& text, const std::string& source, bool winAnsi,
-    const PdfOptions& options, std::string& pdfBytes, BuildResult& stats, const BookSource* book = nullptr) {
+    const PdfOptions& options, std::string& pdfBytes, BuildResult& stats, const BookSource* book = nullptr,
+    const BuildExtras* extras = nullptr) {
     // Character references come out as the WinAnsi codes the standard fonts show.
     const Internal::WinAnsiReferences references;
 #ifdef RAYOMD_BUILD_SESSION
@@ -12907,7 +13245,9 @@ static bool BuildStandardPdfBytes(const std::string& text, const std::string& so
     std::unique_ptr<BookParse> bookParse;   // a book's files: off the stack, which single documents keep as it was
     {
         RayoMd::Profiling::ScopedPhase profile(RayoMd::Profiling::Phase::Parse);
-        if (book == nullptr) {
+        if (extras != nullptr && extras->geometry != nullptr) {
+            CopyDeck(*extras->geometry, winAnsi, blocks, footnotes);
+        } else if (book == nullptr) {
             blocks = ParseMarkdown(text, &footnotes);
             if (options.pageBreakBeforeLevel > 0) Internal::BreakBeforeHeadings(blocks, options.pageBreakBeforeLevel);
 #ifdef RAYOMD_BUILD_SESSION
@@ -12920,6 +13260,8 @@ static bool BuildStandardPdfBytes(const std::string& text, const std::string& so
             contents = ParseBook(*book, options, *bookParse);
         }
     }
+    Internal::Deck* const deck = extras != nullptr ? extras->deck : nullptr;
+    if (deck != nullptr && extras->geometry == nullptr) ReadSlides(*deck, blocks, footnotes, contents);
     if (BuildCancelled()) return CancelBuild();
     std::vector<Internal::HeadingNumber> numbers;   // --number-headings
     if (options.numberHeadings > 0) numbers = NumberDocument(options, blocks, book, bookParse.get(), contents);
@@ -12934,9 +13276,9 @@ static bool BuildStandardPdfBytes(const std::string& text, const std::string& so
     int fontBoldId = pdf.Add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>");
     int fontMonoId = pdf.Add("<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>");
 
-    ImageRegistry imageRegistry(options);
+    ImageRegistry imageRegistry(deck != nullptr ? *extras->pictures : options, RasterBytes(extras));
     PrepareOutput(pdfBytes, text.size() * 4 + 32 * 1024);
-    const ThemePalette palette(options.theme);
+    const ThemePalette palette(options.theme, deck != nullptr ? &kDeckDocumentColors : nullptr);
     StandardRenderer renderer(pdfBytes, options.style, options.margin, options.pageSize, &imageRegistry, winAnsi, palette);
     if (!options.highlightCode) renderer.DisableHighlighting();
     if (!contents.empty()) renderer.SetContents(&contents);
@@ -12952,10 +13294,15 @@ static bool BuildStandardPdfBytes(const std::string& text, const std::string& so
         const bool notesAtFoot = options.footnotes == FootnotePlacement::Page;
         if (book != nullptr) RenderBook(renderer, imageRegistry, *book, *bookParse, !book->title.empty() && !options.theme.cover, notesAtFoot);
         else if (session != nullptr) session->calls.render[0](&renderer, blocks, footnotes, contents, numbers, notesAtFoot, *session, winAnsi ? 1 : 0);
+        else if (deck != nullptr) DeckLayout<StandardRenderer>::Render(renderer, blocks, footnotes, *extras, StandardThemeText(), winAnsi);
         else if (footnotes.notes.empty()) renderer.Render(blocks);
         else RenderWithFootnotes(renderer, blocks, footnotes, notesAtFoot);
     }
     if (BuildCancelled()) return CancelBuild();
+    if (extras != nullptr && (extras->geometry != nullptr || extras->pages != nullptr)) {
+        return FinishWithoutPdf(renderer, LaidOut{ options, *extras, source, book, !footnotes.notes.empty() || (bookParse && bookParse->files.notes),
+            contents, palette, imageRegistry, StandardThemeText(), winAnsi, nullptr, pdfBytes, stats }, nullptr, nullptr);
+    }
     if (session != nullptr) session->calls.endLayout[0](&renderer, *session, options.sourceMap);
 #ifdef RAYOMD_BUILD_SESSION
     // A session's build takes what it can of the last build's assembly (AssemblyTape).
@@ -12994,14 +13341,14 @@ static bool BuildStandardPdfBytes(const std::string& text, const std::string& so
     const int fontBoldObliqueId = renderer.BoldObliqueUsed()
         ? pdf.Add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-BoldOblique /Encoding /WinAnsiEncoding >>") : 0;
 
-    const DocumentMetadata metadata = book == nullptr ? FrontMatterMetadata(source) : BookMetadata(*book->book);
+    const DocumentMetadata metadata = deck != nullptr ? deck->meta : book == nullptr ? FrontMatterMetadata(source) : BookMetadata(*book->book);
     const double* const bottoms = renderer.PageBottoms();   // long pages' boxes, or nullptr
     std::vector<std::string> bands;   // a theme's header and footer, one stream per page
     std::string cover;                // and its cover page
     if (Internal::HasThemeBands(options.theme) || options.theme.cover) {
         LayOutTheme(options, StandardThemeText(), metadata, headings, winAnsi, renderer.PageStarts().size(),
             { renderer.PageWidth(), renderer.PageHeight(), renderer.Margin(), bottoms }, renderer.FitHeight(), logo,
-            palette, bands, cover);
+            palette, bands, cover, deck != nullptr ? &extras->options->theme : nullptr);
     }
     std::vector<bool> flatePages;   // --compress: the pages whose content stream is compressed
     if (options.blackText) Internal::PrintColors(pdfBytes, renderer.PageStarts(), bands, cover, contentsOverlays);
@@ -13334,9 +13681,10 @@ static bool ContainsSvgNoCase(std::string_view text) {
 
 // Whether a document may be drawn in a fallback font guessed before its layout (GuessFallbackFont):
 // not when what layout adds besides the text could differ between two fonts: a theme's bands and
-// cover, page numbers in the document's font, or images from URLs, which may be SVG.
+// cover, page numbers in the document's font, images from URLs, which may be SVG, or a deck's slides
+// (BuildDeck sets `slides` On).
 static bool FallbackGuessAllowed(const PdfOptions& options) {
-    return !Internal::HasThemeBands(options.theme) && !options.theme.cover &&
+    return options.slides != SlideSyntax::On && !Internal::HasThemeBands(options.theme) && !options.theme.cover &&
         !((options.pdfa || options.pdfua) && options.pageNumbers) && !options.enableUrlImages;
 }
 
@@ -13564,7 +13912,7 @@ RAYOMD_COLD static void ThemeFaceStyle(const TtfFont& face, int& flags, int& ita
 // `faces`, a theme's bold and italic faces, which draw the text in their styles.
 static bool BuildUnicodePdfBytes(const std::string& markdown, const TtfFont& font, const PdfOptions& options,
     std::string& pdfBytes, FallbackCheck* check, size_t& missingCharacters, BuildResult& stats,
-    const BookSource* book = nullptr, const ThemeFaces* faces = nullptr) {
+    const BookSource* book = nullptr, const ThemeFaces* faces = nullptr, const BuildExtras* extras = nullptr) {
 #ifdef RAYOMD_BUILD_SESSION
     // A BuildSession's builds parse into its blocks, which its next build's parse reuses.
     std::vector<Block> ownBlocks;
@@ -13577,7 +13925,9 @@ static bool BuildUnicodePdfBytes(const std::string& markdown, const TtfFont& fon
     std::unique_ptr<BookParse> bookParse;   // a book's files: off the stack, which single documents keep as it was
     {
         RayoMd::Profiling::ScopedPhase profile(RayoMd::Profiling::Phase::Parse);
-        if (book == nullptr) {
+        if (extras != nullptr && extras->geometry != nullptr) {
+            CopyDeck(*extras->geometry, false, blocks, footnotes);
+        } else if (book == nullptr) {
             blocks = ParseMarkdown(markdown, &footnotes);
             if (options.pageBreakBeforeLevel > 0) Internal::BreakBeforeHeadings(blocks, options.pageBreakBeforeLevel);
 #ifdef RAYOMD_BUILD_SESSION
@@ -13590,6 +13940,8 @@ static bool BuildUnicodePdfBytes(const std::string& markdown, const TtfFont& fon
             contents = ParseBook(*book, options, *bookParse);
         }
     }
+    Internal::Deck* const deck = extras != nullptr ? extras->deck : nullptr;
+    if (deck != nullptr && extras->geometry == nullptr) ReadSlides(*deck, blocks, footnotes, contents);
     if (BuildCancelled()) return CancelBuild();
     std::vector<Internal::HeadingNumber> numbers;   // --number-headings
     if (options.numberHeadings > 0) numbers = NumberDocument(options, blocks, book, bookParse.get(), contents);
@@ -13606,9 +13958,9 @@ static bool BuildUnicodePdfBytes(const std::string& markdown, const TtfFont& fon
     int type0FontId = pdf.Reserve();
     int pagesId = pdf.Reserve();
 
-    ImageRegistry imageRegistry(options);
+    ImageRegistry imageRegistry(deck != nullptr ? *extras->pictures : options, RasterBytes(extras));
     PrepareOutput(pdfBytes, markdown.size() * 8 + 256 * 1024);
-    const ThemePalette palette(options.theme);
+    const ThemePalette palette(options.theme, deck != nullptr ? &kDeckDocumentColors : nullptr);
     Renderer renderer(pdfBytes, font, type0FontId, options.style, options.margin, options.pageSize, &imageRegistry, palette);
     // PDF/UA shows formulas as their TeX source: they have no structure tags yet.
     if (options.pdfua) renderer.DisableMath();
@@ -13644,6 +13996,10 @@ static bool BuildUnicodePdfBytes(const std::string& markdown, const TtfFont& fon
         const bool notesAtFoot = options.footnotes == FootnotePlacement::Page;
         if (book != nullptr) RenderBook(renderer, imageRegistry, *book, *bookParse, !book->title.empty() && !options.theme.cover, notesAtFoot);
         else if (session != nullptr) session->calls.render[1](&renderer, blocks, footnotes, contents, numbers, notesAtFoot, *session, 2);
+        else if (deck != nullptr) {
+            DeckLayout<Renderer>::Render(renderer, blocks, footnotes, *extras, UnicodeThemeText(font, renderer.Cids(), faceFonts[1],
+                faceFonts[1] ? renderer.FaceCidSet(1) : nullptr), false);
+        }
         else if (footnotes.notes.empty()) renderer.Render(blocks);
         else RenderWithFootnotes(renderer, blocks, footnotes, notesAtFoot);
     }
@@ -13652,6 +14008,11 @@ static bool BuildUnicodePdfBytes(const std::string& markdown, const TtfFont& fon
     if (renderer.Guess() != nullptr) {
         check->guess = renderer.Guess();
         return true;
+    }
+    if (extras != nullptr && (extras->geometry != nullptr || extras->pages != nullptr)) {
+        return FinishWithoutPdf(renderer, LaidOut{ options, *extras, markdown, book, !footnotes.notes.empty() || (bookParse && bookParse->files.notes),
+            contents, palette, imageRegistry, UnicodeThemeText(font, renderer.Cids(), faceFonts[1], faceFonts[1] ? renderer.FaceCidSet(1) : nullptr),
+            false, faceFonts, pdfBytes, stats }, check, &missingCharacters);
     }
     if (session != nullptr) session->calls.endLayout[1](&renderer, *session, options.sourceMap);
 #ifdef RAYOMD_BUILD_SESSION
@@ -13697,7 +14058,7 @@ static bool BuildUnicodePdfBytes(const std::string& markdown, const TtfFont& fon
 
     // A theme's header and footer, one stream per page, PDF/A's and PDF/UA's page numbers, and a
     // theme's cover page, before the font subset is made, which then has their glyphs.
-    DocumentMetadata metadata = book == nullptr ? FrontMatterMetadata(markdown) : BookMetadata(*book->book);
+    DocumentMetadata metadata = deck != nullptr ? deck->meta : book == nullptr ? FrontMatterMetadata(markdown) : BookMetadata(*book->book);
     const double* const bottoms = renderer.PageBottoms();   // long pages' boxes, or nullptr
     std::vector<std::string> bands;
     std::string cover;
@@ -13705,7 +14066,7 @@ static bool BuildUnicodePdfBytes(const std::string& markdown, const TtfFont& fon
         LayOutTheme(options, UnicodeThemeText(font, renderer.Cids(), faceFonts[1], faceFonts[1] ? renderer.FaceCidSet(1) : nullptr),
             metadata, headings, false,
             renderer.PageStarts().size(), { renderer.PageWidth(), renderer.PageHeight(), renderer.Margin(), bottoms },
-            renderer.FitHeight(), logo, palette, bands, cover);
+            renderer.FitHeight(), logo, palette, bands, cover, deck != nullptr ? &extras->options->theme : nullptr);
     }
     if (tags) MarkArtifacts(bands, cover, contentsOverlays);
     const CidList& used = renderer.UsedCids();
@@ -13853,11 +14214,12 @@ static bool BuildUnicodePdfBytes(const std::string& markdown, const TtfFont& fon
         pageIds, false, outline.value);
 #endif
     const char* const producer = kUnicodeProducer;
+    const std::string& source = deck != nullptr ? *extras->source : markdown;
     if (options.pdfa || tags) {
         AddArchivalCatalogEntries(pdf, catalog, metadata, headings, producer,
-            options.embedSource ? std::string_view(markdown) : std::string_view(), options.pdfa, structTreeRoot);
+            options.embedSource ? std::string_view(source) : std::string_view(), options.pdfa, structTreeRoot);
     }
-    if (options.embedSource) AddReversibleSource(pdf, catalog, markdown, !options.pdfa && !tags);
+    if (options.embedSource) AddReversibleSource(pdf, catalog, source, !options.pdfa && !tags);
     AppendLit(catalog, " >>");
     int catalogId = pdf.Add(std::move(catalog));
     const std::vector<HeadingMark> noHeadings;      // PDF/A and PDF/UA: `metadata` has the title
@@ -13995,7 +14357,7 @@ RAYOMD_COLD static void TranscodeBook(BookSource& source, bool lossy) {
 // A document, or with `book` that book, of which `markdown` is then all the text, in the fonts its
 // text takes (ChooseFonts); `missingCharacters` gets how many characters they could not show.
 static bool BuildDocument(const std::string& markdown, const PdfOptions& options, std::string& pdfBytes,
-    BuildResult& stats, uint32_t& missingCharacters, BookSource* book) {
+    BuildResult& stats, uint32_t& missingCharacters, BookSource* book, const BuildExtras* extras = nullptr) {
     KeptLocal<std::string, 3> keptWinAnsi;  // the transcoded text, kept from export to export
     std::string& winAnsi = keptWinAnsi.value;
 #ifdef RAYOMD_BUILD_SESSION
@@ -14008,21 +14370,21 @@ static bool BuildDocument(const std::string& markdown, const PdfOptions& options
     switch (ChooseFonts(markdown, options, winAnsi)) {
 #endif
     case TextFonts::Ascii:
-        return BuildStandardPdfBytes(markdown, markdown, false, options, pdfBytes, stats, book);
+        return BuildStandardPdfBytes(markdown, markdown, false, options, pdfBytes, stats, book, extras);
     case TextFonts::WinAnsi:
         if (book != nullptr) TranscodeBook(*book, false);
-        return BuildStandardPdfBytes(standard, markdown, true, options, pdfBytes, stats, book);
+        return BuildStandardPdfBytes(standard, markdown, true, options, pdfBytes, stats, book, extras);
     case TextFonts::TrueType:
         break;
     }
     return BuildInTrueType(options, missingCharacters,
         [&](const TtfFont& font, FallbackCheck* check, size_t& missing, const ThemeFaces* faces) {
-            return BuildUnicodePdfBytes(markdown, font, options, pdfBytes, check, missing, stats, book, faces);
+            return BuildUnicodePdfBytes(markdown, font, options, pdfBytes, check, missing, stats, book, faces, extras);
         },
         [&](size_t& missing) {
             missing = RayoMd::Text::TranscodeToWinAnsiLossy(markdown, winAnsi);
             if (book != nullptr) TranscodeBook(*book, true);
-            return BuildStandardPdfBytes(winAnsi, markdown, true, options, pdfBytes, stats, book);
+            return BuildStandardPdfBytes(winAnsi, markdown, true, options, pdfBytes, stats, book, extras);
         });
 }
 
@@ -14031,7 +14393,7 @@ static bool BuildDocument(const std::string& markdown, const PdfOptions& options
 // in (EmbedScope), transcoded with it for the standard fonts. -1 when it embeds no note, and the
 // caller builds it as any other document; else whether it was built.
 RAYOMD_COLD static int BuildWithEmbeds(const std::string& markdown, const PdfOptions& options, std::string& pdfBytes,
-    BuildResult& stats, uint32_t& missingCharacters) {
+    BuildResult& stats, uint32_t& missingCharacters, const BuildExtras* extras = nullptr) {
     Internal::EmbedSet embeds;
     if (!Internal::ResolveEmbeds(markdown, options, embeds)) return -1;
     const Internal::EmbedScope scope(embeds);
@@ -14050,23 +14412,147 @@ RAYOMD_COLD static int BuildWithEmbeds(const std::string& markdown, const PdfOpt
     std::string winAnsi;
     switch (ChooseFonts(embeds.all, options, winAnsi)) {
     case TextFonts::Ascii:
-        return BuildStandardPdfBytes(markdown, markdown, false, options, pdfBytes, stats);
+        return BuildStandardPdfBytes(markdown, markdown, false, options, pdfBytes, stats, nullptr, extras);
     case TextFonts::WinAnsi:
         transcode(false);
         winAnsi.clear();
         RayoMd::Text::TranscodeToWinAnsi(markdown, &winAnsi);
-        return BuildStandardPdfBytes(winAnsi, markdown, true, options, pdfBytes, stats);
+        return BuildStandardPdfBytes(winAnsi, markdown, true, options, pdfBytes, stats, nullptr, extras);
     case TextFonts::TrueType:
         break;
     }
     return BuildInTrueType(options, missingCharacters,
         [&](const TtfFont& font, FallbackCheck* check, size_t& missing, const ThemeFaces* faces) {
-            return BuildUnicodePdfBytes(markdown, font, options, pdfBytes, check, missing, stats, nullptr, faces);
+            return BuildUnicodePdfBytes(markdown, font, options, pdfBytes, check, missing, stats, nullptr, faces, extras);
         },
         [&](size_t& missing) {
             missing = RayoMd::Text::TranscodeToWinAnsiLossy(markdown, winAnsi) + transcode(true);
-            return BuildStandardPdfBytes(winAnsi, markdown, true, options, pdfBytes, stats);
+            return BuildStandardPdfBytes(winAnsi, markdown, true, options, pdfBytes, stats, nullptr, extras);
         });
+}
+
+// A document that is a deck of slides (Internal::BuildsDeck), a page a slide: its text as the deck's pass
+// gives it (Internal::ReadDeck, into `extras`' deck), built as BuildDocument builds one, in fonts chosen for
+// it and for the slides' headers and footers, but not for the notes, which are not shown. The deck decides
+// its pages: what the options say of page size, margin, style and contents has no part in it.
+RAYOMD_COLD static bool BuildDeck(const std::string& markdown, const PdfOptions& options, std::string& pdfBytes,
+    BuildResult& stats, uint32_t& missingCharacters, BuildExtras& extras) {
+    Internal::Deck& deck = *extras.deck;
+    if (!Internal::ReadDeck(markdown, options, deck)) return CancelBuild();
+    const auto own = std::make_unique<PdfOptions>(options);
+    own->style = PdfStyle::Elegant;
+    own->margin = PdfMargin::CustomPoints(40.0);
+    own->pageSize = PdfPageSize{ deck.width, deck.height };
+    own->pageNumbers = own->toc = false;
+    own->pageBreakBeforeLevel = own->numberHeadings = 0;
+    own->footnotes = FootnotePlacement::End;
+    own->slides = SlideSyntax::On;
+    own->theme.headingColor = own->theme.linkColor = own->theme.accentColor = PdfTheme::kStyleColor;
+    own->theme.palette = PdfTheme::Palette();
+    const auto pictures = std::make_unique<PdfOptions>(options);
+    Internal::DiagramPalette(deck, pictures->theme.palette);
+    extras.source = &markdown;
+    extras.options = &options;
+    extras.pictures = pictures.get();
+
+    std::string winAnsi;
+    TextFonts fonts = ChooseFonts(deck.text + deck.bands, *own, winAnsi);
+    winAnsi.clear();
+    if (fonts == TextFonts::WinAnsi) {
+        RayoMd::Text::TranscodeToWinAnsi(deck.text, &winAnsi);
+    } else if (fonts == TextFonts::TrueType && extras.geometry != nullptr && options.theme.fontPath.empty()) {
+        // A layout for text that Arial will show: letters the standard fonts have without their marks
+        // are as wide in Arial as those (Polish, Czech), so Helvetica's widths are the right ones.
+        RayoMd::Text::TranscodeToWinAnsiLossy(deck.text, winAnsi);
+        if (std::count(winAnsi.begin(), winAnsi.end(), '?') == std::count(deck.text.begin(), deck.text.end(), '?')) fonts = TextFonts::WinAnsi;
+    }
+    if (extras.geometry != nullptr) {
+        // One parse for the layout and the PPTX, whose fonts have the status symbols.
+        const Internal::KeepSymbolsScope symbols(true);
+        Internal::DeckGeometry& geometry = *extras.geometry;
+        geometry.blocks = ParseMarkdown(deck.text, &geometry.notes);
+        Internal::MarkContents(geometry.blocks);
+        Internal::DivideDeck(deck, geometry.blocks, geometry.notes);
+    }
+    if (fonts != TextFonts::TrueType) {
+        const bool latin = fonts == TextFonts::WinAnsi;
+        return BuildStandardPdfBytes(latin ? winAnsi : deck.text, markdown, latin, *own, pdfBytes, stats, nullptr, &extras);
+    }
+    return BuildInTrueType(*own, missingCharacters,
+        [&](const TtfFont& font, FallbackCheck* check, size_t& missing, const ThemeFaces* faces) {
+            return BuildUnicodePdfBytes(deck.text, font, *own, pdfBytes, check, missing, stats, nullptr, faces, &extras);
+        },
+        [&](size_t& missing) {
+            missing = RayoMd::Text::TranscodeToWinAnsiLossy(deck.text, winAnsi);
+            return BuildStandardPdfBytes(winAnsi, markdown, true, *own, pdfBytes, stats, nullptr, &extras);
+        });
+}
+
+// BuildPdf's deck: a PDF of its slides.
+RAYOMD_COLD static bool BuildSlides(const std::string& markdown, const PdfOptions& options, std::string& pdfBytes, BuildResult& stats,
+    uint32_t& missingCharacters) {
+    const auto deck = std::make_unique<Internal::Deck>();
+    BuildExtras extras;
+    extras.deck = deck.get();
+    return BuildDeck(markdown, options, pdfBytes, stats, missingCharacters, extras);
+}
+
+// The options of a build that makes no PDF: without what is a PDF's alone.
+RAYOMD_COLD static std::unique_ptr<PdfOptions> WithoutPdf(const PdfOptions& options) {
+    auto own = std::make_unique<PdfOptions>(options);
+    own->pdfa = own->pdfua = own->embedSource = own->compress = false;
+    own->sourceMap = nullptr;
+    return own;
+}
+
+BuildResult LayOutDeck(const std::string& markdown, const PdfOptions& options, Internal::Deck& deck, Internal::DeckGeometry& geometry) {
+    g_lastError = 0;
+    const CancelScope cancelScope(options.cancel);
+    const Internal::DialectScope dialectScope(options.dialect, options.hideTags);
+    const auto own = WithoutPdf(options);
+    BuildExtras extras;
+    extras.deck = &deck;
+    extras.geometry = &geometry;
+    std::string content;
+    BuildResult result;
+    if (BuildCancelled() || !BuildDeck(markdown, *own, content, result, result.missingCharacters, extras) || BuildCancelled()) {
+        return { BuildCancelled() ? BuildError::Cancelled : static_cast<BuildError>(g_lastError) };
+    }
+    return result;
+}
+
+// The result of a build for PNG pages.
+RAYOMD_COLD static BuildResult PagesResult(bool built, BuildResult& stats, uint32_t missingCharacters) {
+    if (BuildCancelled()) built = CancelBuild();
+    if (!built) return { static_cast<BuildError>(g_lastError) };
+    stats.missingCharacters = missingCharacters;
+    return stats;
+}
+
+RAYOMD_COLD BuildResult Internal::DrawPages(const std::string& markdown, const PdfOptions& options, PageSink& sink) {
+    g_lastError = 0;
+    const CancelScope cancelScope(options.cancel);
+    const DialectScope dialectScope(options.dialect, options.hideTags);
+    const auto own = WithoutPdf(options);
+    BuildExtras extras;
+    extras.pages = &sink;
+    std::unique_ptr<Deck> deck;
+    std::string content;
+    BuildResult stats;
+    uint32_t missingCharacters = 0;
+    // As BuildPdf chooses.
+    int built = -1;
+    if (BuildCancelled()) {
+        built = 0;
+    } else if (BuildsDeck(markdown, *own)) {
+        deck = std::make_unique<Deck>();
+        extras.deck = deck.get();
+        built = BuildDeck(markdown, *own, content, stats, missingCharacters, extras);
+    } else if (options.dialect == MarkdownDialect::Obsidian && MayEmbedNotes(markdown, *own)) {
+        built = BuildWithEmbeds(markdown, *own, content, stats, missingCharacters, &extras);
+    }
+    if (built < 0) built = BuildDocument(markdown, *own, content, stats, missingCharacters, nullptr, &extras);
+    return PagesResult(built != 0, stats, missingCharacters);
 }
 
 BuildResult BuildPdf(const std::string& markdown, const PdfOptions& options, std::string& pdfBytes) {
@@ -14091,11 +14577,12 @@ BuildResult BuildPdf(const std::string& markdown, const PdfOptions& options, std
     const Internal::DialectScope dialectScope(options.dialect, options.hideTags);
     uint32_t missingCharacters = 0;
     BuildResult stats;
-    // Obsidian's note embeds: nothing for any other document.
-    const int embedded = options.dialect == MarkdownDialect::Obsidian && Internal::MayEmbedNotes(markdown, options) &&
-        !BuildCancelled() ? BuildWithEmbeds(markdown, options, pdfBytes, stats, missingCharacters) : -1;
-    bool built = embedded >= 0 ? embedded != 0
-        : !BuildCancelled() && BuildDocument(markdown, options, pdfBytes, stats, missingCharacters, nullptr);
+    // Slides, and Obsidian's note embeds: nothing for any other document.
+    const int special = BuildCancelled() ? 0
+        : Internal::BuildsDeck(markdown, options) ? BuildSlides(markdown, options, pdfBytes, stats, missingCharacters)
+        : options.dialect == MarkdownDialect::Obsidian && Internal::MayEmbedNotes(markdown, options)
+        ? BuildWithEmbeds(markdown, options, pdfBytes, stats, missingCharacters) : -1;
+    bool built = special >= 0 ? special != 0 : BuildDocument(markdown, options, pdfBytes, stats, missingCharacters, nullptr);
     if (BuildCancelled()) {
         pdfBytes.clear();
         built = CancelBuild();
@@ -14112,19 +14599,16 @@ BuildResult BuildPdf(const std::string& markdown, const PdfOptions& options, std
     return result;
 }
 
-BuildResult BuildBookPdf(const Book& book, const PdfOptions& options, std::string& pdfBytes) {
-    const auto profileBefore = RayoMd::Profiling::Capture();
-    g_lastError = 0;
-    const CancelScope cancelScope(options.cancel);
-    const Internal::DialectScope dialectScope(options.dialect, options.hideTags);
+// A book (BuildBookPdf, DrawBookPages) built as one document: its files' text as the renderer reads it, and
+// all of it, for the choice of its fonts and the output buffer's first size.
+static bool BuildBook(const Book& book, const PdfOptions& options, std::string& pdfBytes, BuildResult& stats,
+    uint32_t& missingCharacters, const BuildExtras* extras = nullptr) {
     PdfOptions bookOptions = options;
     bookOptions.sourceMap = nullptr;
     bookOptions.embedSource = false;
     bookOptions.sourcePath = book.directory.empty() ? std::string() : book.directory + '/';
     // A book's images lie in its folder, which is the vault of linked notes (ReadLinkedBook).
     bookOptions.vaultRoot.clear();
-    // Its text as the renderer reads it, and all of it, for the choice of its fonts and the output
-    // buffer's first size.
     BookSource source;
     source.book = &book;
     source.title = book.title;
@@ -14140,9 +14624,17 @@ BuildResult BuildBookPdf(const Book& book, const PdfOptions& options, std::strin
         all += '\n';
         all += source.texts[index];
     }
+    return !BuildCancelled() && BuildDocument(all, bookOptions, pdfBytes, stats, missingCharacters, &source, extras);
+}
+
+BuildResult BuildBookPdf(const Book& book, const PdfOptions& options, std::string& pdfBytes) {
+    const auto profileBefore = RayoMd::Profiling::Capture();
+    g_lastError = 0;
+    const CancelScope cancelScope(options.cancel);
+    const Internal::DialectScope dialectScope(options.dialect, options.hideTags);
     uint32_t missingCharacters = 0;
     BuildResult stats;
-    bool built = !BuildCancelled() && BuildDocument(all, bookOptions, pdfBytes, stats, missingCharacters, &source);
+    bool built = BuildBook(book, options, pdfBytes, stats, missingCharacters);
     if (BuildCancelled()) {
         pdfBytes.clear();
         built = CancelBuild();
@@ -14152,6 +14644,19 @@ BuildResult BuildBookPdf(const Book& book, const PdfOptions& options, std::strin
     BuildResult result = stats;
     result.missingCharacters = missingCharacters;
     return result;
+}
+
+RAYOMD_COLD BuildResult Internal::DrawBookPages(const Book& book, const PdfOptions& options, PageSink& sink) {
+    g_lastError = 0;
+    const CancelScope cancelScope(options.cancel);
+    const DialectScope dialectScope(options.dialect, options.hideTags);
+    BuildExtras extras;
+    extras.pages = &sink;
+    std::string content;
+    BuildResult stats;
+    uint32_t missingCharacters = 0;
+    const bool built = BuildBook(book, *WithoutPdf(options), content, stats, missingCharacters, &extras);
+    return PagesResult(built, stats, missingCharacters);
 }
 
 bool BuildPdfBytes(const std::string& markdown, const BuildOptions& options, std::string& pdfBytes) {

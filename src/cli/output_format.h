@@ -2,14 +2,17 @@
 
 #pragma once
 
-// The output formats of both command lines: which a build compiled in (RAYOMD_FORMATS), the
-// extension and name of each, and which one an export writes (docs/development/native_epub.md,
-// native_docx.md): --format, else an output named .pdf, .epub or .docx, else the build's first
-// format.
+// The output formats of both command lines, one table (kFormats): which a build compiled in
+// (RAYOMD_FORMATS), the extension, name and --format word of each and how a complete file of it
+// ends; which one an export writes: --format, else the one its output is named after, else the
+// build's first; and the options a format or a book refuses. Contracts: docs/development/native_*.md.
 
 #include "rayomd/tiny_pdf.h"
+#include "../common/batch_report.h"
 #include "../common/path.h"
 
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -23,25 +26,81 @@
 #ifndef RAYOMD_FORMAT_DOCX
 #define RAYOMD_FORMAT_DOCX 1
 #endif
+#ifndef RAYOMD_FORMAT_PPTX
+#define RAYOMD_FORMAT_PPTX 1
+#endif
+#ifndef RAYOMD_FORMAT_ODT
+#define RAYOMD_FORMAT_ODT 1
+#endif
+#ifndef RAYOMD_FORMAT_HTML
+#define RAYOMD_FORMAT_HTML 1
+#endif
+#ifndef RAYOMD_FORMAT_PNG
+#define RAYOMD_FORMAT_PNG 1
+#endif
 
 namespace RayoMd::Cli {
 
-enum class OutputFormat : uint8_t { Unset, Pdf, Epub, Docx };
+enum class OutputFormat : uint8_t { Unset, Pdf, Epub, Docx, Pptx, Odt, Html, Png };
 
-inline const char* FormatExtension(OutputFormat format) {
-    return format == OutputFormat::Epub ? ".epub" : format == OutputFormat::Docx ? ".docx" : ".pdf";
+// A format: the extension of its files, its name in messages, the word --format takes for it, how a
+// complete file of it ends (--skip-unchanged) and whether this build makes it.
+struct FormatSpec {
+    OutputFormat format;
+    const char* extension;
+    const char* name;
+    const char* word;
+    RayoMd::Batch::FileEnd end;
+    bool built;
+};
+
+// In the order they are listed in, which is OutputFormat's (SpecOf).
+inline constexpr FormatSpec kFormats[] = {
+    { OutputFormat::Pdf, ".pdf", "PDF", "pdf", RayoMd::Batch::FileEnd::Pdf, RAYOMD_FORMAT_PDF != 0 },
+    { OutputFormat::Epub, ".epub", "EPUB", "epub", RayoMd::Batch::FileEnd::Zip, RAYOMD_FORMAT_EPUB != 0 },
+    { OutputFormat::Docx, ".docx", "DOCX", "docx", RayoMd::Batch::FileEnd::Zip, RAYOMD_FORMAT_DOCX != 0 },
+    { OutputFormat::Pptx, ".pptx", "PPTX", "pptx", RayoMd::Batch::FileEnd::Zip, RAYOMD_FORMAT_PPTX != 0 },
+    { OutputFormat::Odt, ".odt", "ODT", "odt", RayoMd::Batch::FileEnd::Zip, RAYOMD_FORMAT_ODT != 0 },
+    { OutputFormat::Html, ".html", "HTML", "html", RayoMd::Batch::FileEnd::Html, RAYOMD_FORMAT_HTML != 0 },
+    { OutputFormat::Png, ".png", "PNG", "png", RayoMd::Batch::FileEnd::Png, RAYOMD_FORMAT_PNG != 0 },
+};
+
+constexpr bool FormatsInOrder() {
+    size_t index = 0;
+    for (const FormatSpec& spec : kFormats) {
+        if (static_cast<size_t>(spec.format) != ++index) return false;
+    }
+    return true;
+}
+static_assert(FormatsInOrder(), "SpecOf finds a format by its place in the table");
+
+// The build's first format, which an export writes when nothing names another.
+constexpr OutputFormat DefaultFormat() {
+    for (const FormatSpec& spec : kFormats) {
+        if (spec.built) return spec.format;
+    }
+    return OutputFormat::Unset;
+}
+static_assert(DefaultFormat() != OutputFormat::Unset, "a build has a format");
+
+constexpr const FormatSpec& SpecOf(OutputFormat format) {
+    return kFormats[static_cast<size_t>(format != OutputFormat::Unset ? format : DefaultFormat()) - 1];
 }
 
-inline const char* FormatName(OutputFormat format) {
-    return format == OutputFormat::Epub ? "EPUB" : format == OutputFormat::Docx ? "DOCX" : "PDF";
+inline const char* FormatExtension(OutputFormat format) { return SpecOf(format).extension; }
+inline const char* FormatName(OutputFormat format) { return SpecOf(format).name; }
+inline const char* FormatWord(OutputFormat format) { return SpecOf(format).word; }
+inline bool FormatBuilt(OutputFormat format) { return format != OutputFormat::Unset && SpecOf(format).built; }
+
+// The format whose word --format gives as `word` (lower case); Unset for any other.
+inline OutputFormat FormatOfWord(std::string_view word) {
+    for (const FormatSpec& spec : kFormats) {
+        if (word == spec.word) return spec.format;
+    }
+    return OutputFormat::Unset;
 }
 
-// The word --format takes for it: "pdf", "epub" or "docx".
-inline const char* FormatWord(OutputFormat format) {
-    return format == OutputFormat::Epub ? "epub" : format == OutputFormat::Docx ? "docx" : "pdf";
-}
-
-// The format a file's extension names, in any letter case; Unset for any other.
+// The format a file's extension names, in any letter case (.htm too); Unset for any other.
 inline OutputFormat FormatOfPath(RayoMd::File::PathView path) {
     const RayoMd::File::PathView extension = RayoMd::File::ExtensionOf(path);
     const auto is = [&extension](std::string_view known) {
@@ -52,36 +111,43 @@ inline OutputFormat FormatOfPath(RayoMd::File::PathView path) {
         }
         return true;
     };
-    if (is(".pdf")) return OutputFormat::Pdf;
-    if (is(".epub")) return OutputFormat::Epub;
-    if (is(".docx")) return OutputFormat::Docx;
-    return OutputFormat::Unset;
-}
-
-inline bool FormatBuilt(OutputFormat format) {
-    switch (format) {
-    case OutputFormat::Pdf: return RAYOMD_FORMAT_PDF != 0;
-    case OutputFormat::Epub: return RAYOMD_FORMAT_EPUB != 0;
-    case OutputFormat::Docx: return RAYOMD_FORMAT_DOCX != 0;
-    case OutputFormat::Unset: break;
+    for (const FormatSpec& spec : kFormats) {
+        if (is(spec.extension)) return spec.format;
     }
-    return false;
-}
-
-// The build's first format: PDF where it has it, else EPUB, else DOCX.
-inline OutputFormat DefaultFormat() {
-    return RAYOMD_FORMAT_PDF ? OutputFormat::Pdf : RAYOMD_FORMAT_EPUB ? OutputFormat::Epub : OutputFormat::Docx;
+    return is(".htm") ? OutputFormat::Html : OutputFormat::Unset;
 }
 
 // "pdf,epub,docx": the formats the build has (--doctor).
 inline std::string BuiltFormats() {
     std::string formats;
-    for (const OutputFormat format : { OutputFormat::Pdf, OutputFormat::Epub, OutputFormat::Docx }) {
-        if (!FormatBuilt(format)) continue;
+    for (const FormatSpec& spec : kFormats) {
+        if (!spec.built) continue;
         if (!formats.empty()) formats += ',';
-        formats += FormatWord(format);
+        formats += spec.word;
     }
     return formats;
+}
+
+// "--format must be pdf, epub, ... or png", for a word that names no format.
+inline std::string FormatWordError() {
+    std::string error = "--format must be ";
+    constexpr size_t count = sizeof(kFormats) / sizeof(kFormats[0]);
+    for (size_t index = 0; index < count; index++) {
+        if (index > 0) error += index + 1 < count ? ", " : " or ";
+        error += kFormats[index].word;
+    }
+    return error;
+}
+
+// "<output.pdf|.epub|...>": the output's place in a usage error.
+inline std::string OutputForms() {
+    std::string forms = "<output";
+    for (const FormatSpec& spec : kFormats) {
+        if (&spec != kFormats) forms += '|';
+        forms += spec.extension;
+    }
+    forms += '>';
+    return forms;
 }
 
 // The format an export to `output` writes: `asked` (--format), else the one its name gives, else
@@ -102,46 +168,137 @@ inline OutputFormat ResolveFormat(OutputFormat asked, RayoMd::File::PathView out
     return format;
 }
 
-// The build of `format` (resolved: ResolveFormat) of a document, and of a book.
-inline TinyPdf::BuildResult BuildDocument(const std::string& markdown, const TinyPdf::PdfOptions& options,
-    OutputFormat format, std::string& bytes) {
-#if RAYOMD_FORMAT_EPUB
-    if (format == OutputFormat::Epub) return TinyPdf::BuildEpub(markdown, options, bytes);
-#endif
-#if RAYOMD_FORMAT_DOCX
-    if (format == OutputFormat::Docx) return TinyPdf::BuildDocx(markdown, options, bytes);
-#endif
-#if RAYOMD_FORMAT_PDF
-    return TinyPdf::BuildPdf(markdown, options, bytes);
-#elif RAYOMD_FORMAT_EPUB
-    static_cast<void>(format);
-    return TinyPdf::BuildEpub(markdown, options, bytes);
-#else
-    static_cast<void>(format);
-    return TinyPdf::BuildDocx(markdown, options, bytes);
-#endif
+// Why an export in `format` cannot be made with these options, of a `book` (--book,
+// --follow-links) or of one file; nothing when it can.
+inline const char* OptionConflict(OutputFormat format, TinyPdf::SlideSyntax slides, bool pdfua, bool book) {
+    const bool deck = slides != TinyPdf::SlideSyntax::Auto && slides != TinyPdf::SlideSyntax::Off;
+    if (deck && book) return "--slides takes one file, not a book.";
+    if (deck && format != OutputFormat::Pdf && format != OutputFormat::Pptx && format != OutputFormat::Png) {
+        return "--slides is for PDF, PPTX and PNG output.";
+    }
+    if (deck && pdfua) return "--pdfua cannot tag slides.";
+    if (book && format == OutputFormat::Pptx) return "PPTX is written from one file, not a book.";
+    return nullptr;
 }
 
+// The format of an export to `output` (empty for a folder's) of a `book` or one file into
+// `options.format`, of a command line's options; false, `error` said, when the build lacks it or the
+// options contradict it.
+template <class Options>
+bool SettleFormat(Options& options, RayoMd::File::PathView output, bool book, std::string& error) {
+    options.format = ResolveFormat(options.format, output, error);
+    if (options.format == OutputFormat::Unset) return false;
+    const char* const conflict = OptionConflict(options.format, options.slides, options.pdfua, book);
+    if (conflict != nullptr) error = conflict;
+    return conflict == nullptr;
+}
+
+// Where --book's output stands in its arguments (from 2 on): the last path before the options, which
+// begin at the first "--name" or at the style and margin words before it; below 3 without one after an
+// input. `isOption` tells such words.
+template <class Char, class IsOption>
+int BookOutput(int argc, const Char* const* argv, const IsOption& isOption) {
+    int end = 2;
+    while (end < argc && !(argv[end][0] == '-' && argv[end][1] == '-')) end++;
+    while (end > 2 && isOption(argv[end - 1])) end--;
+    return end - 1;
+}
+
+// --dpi=N: 36 to 600.
+constexpr char kDpiError[] = "--dpi must be 36 to 600";
+inline bool ParseDpi(std::string_view text, int& dpi) {
+    int value = 0;
+    for (const char c : text) {
+        if (c < '0' || c > '9' || value > 600) return false;
+        value = value * 10 + (c - '0');
+    }
+    if (value < 36 || value > 600) return false;
+    dpi = value;
+    return true;
+}
+
+#if RAYOMD_FORMAT_PNG
+// The pages of a PNG that no one writes (--bench, --doctor): the first kept in `first`, all counted.
+class CountedPages final : public TinyPdf::PngPages {
+public:
+    explicit CountedPages(std::string& firstPage) : first(firstPage) {}
+    bool Page(size_t index, size_t, const std::string& png) override {
+        if (index == 0) first = png;
+        bytes.fetch_add(png.size(), std::memory_order_relaxed);
+        return true;
+    }
+    std::string& first;
+    std::atomic<uint64_t> bytes{ 0 };
+};
+#endif
+
+// The build of `format` (resolved: ResolveFormat) of a document into `bytes`; `written`, when
+// given, its size. A PNG's first page alone goes into `bytes`, and `written` counts all of them:
+// an export writes its pages as they come instead (PngFiles, output_files.h).
+inline TinyPdf::BuildResult BuildDocument(const std::string& markdown, const TinyPdf::PdfOptions& options,
+    OutputFormat format, std::string& bytes, uint64_t* written = nullptr) {
+    TinyPdf::BuildResult result;
+    switch (format) {
+#if RAYOMD_FORMAT_PDF
+    case OutputFormat::Pdf: result = TinyPdf::BuildPdf(markdown, options, bytes); break;
+#endif
+#if RAYOMD_FORMAT_EPUB
+    case OutputFormat::Epub: result = TinyPdf::BuildEpub(markdown, options, bytes); break;
+#endif
+#if RAYOMD_FORMAT_DOCX
+    case OutputFormat::Docx: result = TinyPdf::BuildDocx(markdown, options, bytes); break;
+#endif
+#if RAYOMD_FORMAT_PPTX
+    case OutputFormat::Pptx: result = TinyPdf::BuildPptx(markdown, options, bytes); break;
+#endif
+#if RAYOMD_FORMAT_ODT
+    case OutputFormat::Odt: result = TinyPdf::BuildOdt(markdown, options, bytes); break;
+#endif
+#if RAYOMD_FORMAT_HTML
+    case OutputFormat::Html: result = TinyPdf::BuildHtml(markdown, options, bytes); break;
+#endif
+#if RAYOMD_FORMAT_PNG
+    case OutputFormat::Png: {
+        CountedPages pages(bytes);
+        result = TinyPdf::BuildPng(markdown, options, pages);
+        if (written != nullptr) *written = pages.bytes.load(std::memory_order_relaxed);
+        return result;
+    }
+#endif
+    default: break;   // ResolveFormat gives a format the build has
+    }
+    if (written != nullptr) *written = bytes.size();
+    return result;
+}
+
+// The same of a book as one file. PPTX takes no book (OptionConflict), a PNG's pages go to PngFiles.
 inline TinyPdf::BuildResult BuildBook(const TinyPdf::Book& book, const TinyPdf::PdfOptions& options, OutputFormat format,
     std::string& bytes) {
+    static_cast<void>(book);
+    static_cast<void>(options);
+    static_cast<void>(bytes);
+    switch (format) {
+#if RAYOMD_FORMAT_PDF
+    case OutputFormat::Pdf: return TinyPdf::BuildBookPdf(book, options, bytes);
+#endif
 #if RAYOMD_FORMAT_EPUB
-    if (format == OutputFormat::Epub) return TinyPdf::BuildBookEpub(book, options, bytes);
+    case OutputFormat::Epub: return TinyPdf::BuildBookEpub(book, options, bytes);
 #endif
 #if RAYOMD_FORMAT_DOCX
-    if (format == OutputFormat::Docx) return TinyPdf::BuildBookDocx(book, options, bytes);
+    case OutputFormat::Docx: return TinyPdf::BuildBookDocx(book, options, bytes);
 #endif
-#if RAYOMD_FORMAT_PDF
-    return TinyPdf::BuildBookPdf(book, options, bytes);
-#elif RAYOMD_FORMAT_EPUB
-    static_cast<void>(format);
-    return TinyPdf::BuildBookEpub(book, options, bytes);
-#else
-    static_cast<void>(format);
-    return TinyPdf::BuildBookDocx(book, options, bytes);
+#if RAYOMD_FORMAT_ODT
+    case OutputFormat::Odt: return TinyPdf::BuildBookOdt(book, options, bytes);
 #endif
+#if RAYOMD_FORMAT_HTML
+    case OutputFormat::Html: return TinyPdf::BuildBookHtml(book, options, bytes);
+#endif
+    default: break;
+    }
+    return {};
 }
 
-// "PDF file", "EPUB file" or "DOCX file", for write errors.
+// "PDF file", "EPUB file", ...: for write errors.
 inline std::string OutputFileWord(OutputFormat format) {
     return std::string(FormatName(format)) + " file";
 }

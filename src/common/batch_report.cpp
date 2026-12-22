@@ -201,7 +201,7 @@ void AppendJsonString(std::string& out, std::string_view text) {
     }
 }
 
-bool OutputUpToDate(const RayoMd::File::Path& input, const RayoMd::File::Path& output, bool zip) {
+bool OutputUpToDate(const RayoMd::File::Path& input, const RayoMd::File::Path& output, FileEnd end) {
     RayoMd::File::FileStatus outputStatus;
     RayoMd::File::FileStatus inputStatus;
     if (!RayoMd::File::StatusOf(output, outputStatus) || !RayoMd::File::StatusOf(input, inputStatus) ||
@@ -213,12 +213,22 @@ bool OutputUpToDate(const RayoMd::File::Path& input, const RayoMd::File::Path& o
     const long long size = RayoMd::File::SizeOf(file);
     const long long tail = std::min<long long>(size, 32);
     char bytes[32];
-    const bool read = tail >= (zip ? 22 : 5) && RayoMd::File::SeekTo(file, size - tail) &&
+    const bool read = tail >= 0 && RayoMd::File::SeekTo(file, size - tail) &&
         std::fread(bytes, 1, static_cast<size_t>(tail), file) == static_cast<size_t>(tail);
     std::fclose(file);
+    if (!read) return false;
+    const std::string_view text(bytes, static_cast<size_t>(tail));
+    const auto endsWith = [text](std::string_view last) {
+        return text.size() >= last.size() && text.compare(text.size() - last.size(), last.size(), last) == 0;
+    };
+    switch (end) {
+    case FileEnd::Pdf: return text.find("%%EOF") != std::string_view::npos;
     // RayoMD's packages have no ZIP comment: their last 22 bytes are the end record.
-    if (zip) return read && std::memcmp(bytes + tail - 22, "PK\x05\x06", 4) == 0;
-    return read && std::string_view(bytes, static_cast<size_t>(tail)).find("%%EOF") != std::string_view::npos;
+    case FileEnd::Zip: return text.size() >= 22 && text.compare(text.size() - 22, 4, "PK\x05\x06") == 0;
+    case FileEnd::Html: return endsWith("</html>\n");
+    case FileEnd::Png: return endsWith("IEND\xAE\x42\x60\x82");
+    }
+    return false;
 }
 
 // Whether a file's extension names Markdown: .md or .markdown, in any letter case (README.MD).

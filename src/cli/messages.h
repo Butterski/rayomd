@@ -53,7 +53,14 @@ inline std::string ExportFailure(const TinyPdf::BuildResult& result, const std::
         message += " PDF/A embeds every font, but no TrueType/OpenType font was found; set RAYOMD_FONT to one." +
             UnreadableFontVariables();
     }
-    if (result.error == TinyPdf::BuildError::OutputTooLarge) message += std::string(" The ") + format + " would pass 1 GiB.";
+    if (result.error == TinyPdf::BuildError::FontUnavailable) {
+        message += " No TrueType font was found to draw the text with; install one (Liberation Sans, DejaVu Sans)"
+            " or set RAYOMD_FONT to one." + UnreadableFontVariables();
+    }
+    if (result.error == TinyPdf::BuildError::OutputTooLarge) {
+        message += std::string_view(format) == "PNG" ? " A page's pixels do not fit in memory; a lower --dpi makes them fewer."
+                                                     : std::string(" The ") + format + " would pass 1 GiB.";
+    }
     return message;
 }
 
@@ -239,9 +246,10 @@ inline std::string PdfGivenAsMarkdown(const std::string& inputLabel) {
 }
 
 // The argument error for "-" as the output while standard output is a terminal, where a PDF's
-// bytes would only scramble the screen. `format`: "PDF" or "EPUB", `extension` its ".pdf".
+// bytes would only scramble the screen. `format`: its name ("PDF"), `extension` its ".pdf".
 inline std::string TerminalOutput(const char* format, const char* extension) {
-    return std::string(format[0] == 'E' ? "an " : "a ") + format + " is not written to a terminal: redirect standard " +
+    const bool vowel = format[0] == 'E' || format[0] == 'H' || format[0] == 'O';   // an EPUB, an HTML, an ODT
+    return std::string(vowel ? "an " : "a ") + format + " is not written to a terminal: redirect standard " +
         "output (> out" + extension + ") or name a file.";
 }
 

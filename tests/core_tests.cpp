@@ -40,6 +40,9 @@
 #include "../src/core/form_raster.h"
 #include "../src/core/image_source.h"
 #include "../src/core/inline_trace.h"
+#include "../src/core/deck.h"
+#include "../src/core/deck_looks.h"
+#include "../src/core/slides.h"
 #include "../src/raster/kernels.h"
 #include "docx_checks.h"
 #include "../src/common/crc32.h"
@@ -1046,6 +1049,7 @@ size_t PeakRssBytes() {
 #include "viewer_tests.inc"
 #include "dialect_tests.inc"
 #include "embeds_tests.inc"
+#include "deck_tests.inc"
 #include "path_tests.inc"
 #include "mermaid_tests.inc"
 #include "long_page_tests.inc"
@@ -4446,6 +4450,7 @@ bool CheckSourceMap() {
 }
 
 #include "page_notes_tests.inc"
+#include "slides_tests.inc"
 
 } // namespace
 
@@ -4535,6 +4540,8 @@ int main() {
     if (!docx_tests::CheckDocxPackage()) return 141;
     if (!docx_tests::CheckDocx()) return 142;
     if (!viewer_tests::CheckViewer()) return 143;
+    if (!deck_tests::CheckDecks()) return 144;
+    if (!slides_tests::CheckSlides()) return 145;
 #ifdef _WIN32
     if (!CheckDirectImageLinks()) return 123;
 #endif

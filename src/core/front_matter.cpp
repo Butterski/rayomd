@@ -238,4 +238,98 @@ DocumentMetadata FrontMatterMetadata(std::string_view markdown) {
     return metadata;
 }
 
+std::vector<YamlEntry> YamlEntries(std::string_view yaml, bool loose) {
+    constexpr size_t kNone = std::string_view::npos;
+    std::vector<YamlEntry> entries;
+    std::string parent;          // the key whose value is a map, once a line further in follows it
+    size_t outer = kNone;        // where the outer map's keys begin
+    size_t inner = kNone;        // where those of `parent`'s map do
+    bool list = false;           // "- " lines are items of the last entry
+    size_t at = 0;
+    const auto nextLine = [&]() {
+        const size_t end = std::min(yaml.find('\n', at), yaml.size());
+        const std::string_view line = yaml.substr(at, end - at);
+        at = end + 1;
+        return line;
+    };
+    const auto scalar = [loose](std::string_view value) {
+        value = TrimYamlSpace(value);
+        if (value.empty() || (value.front() == '#' && !loose)) return std::string();
+        if (value.front() == '"' || value.front() == '\'') {
+            size_t end = 0;
+            return YamlQuoted(value, end);
+        }
+        return std::string(TrimYamlSpace(value.substr(0, value.find(" #", 1))));
+    };
+    const auto addItem = [&entries](const std::string& item) {
+        YamlEntry& entry = entries.back();
+        entry.list = true;
+        if (item.empty()) return;
+        if (!entry.value.empty()) entry.value += ", ";
+        entry.value += item;
+    };
+    while (at < yaml.size()) {
+        const std::string_view line = nextLine();
+        const std::string_view trimmed = TrimYamlSpace(line);
+        if (trimmed.empty() || trimmed.front() == '#') continue;
+        if (trimmed == "-" || trimmed.compare(0, 2, "- ") == 0) {
+            if (list) addItem(scalar(trimmed.substr(1)));
+            continue;
+        }
+        std::string_view key, value;
+        if (!YamlMapEntry(trimmed, key, value)) continue;
+        if (entries.size() == kMaxYamlEntries) break;
+        const size_t indent = line.find_first_not_of(" \t");
+        if (outer == kNone) outer = indent;
+        if (indent <= outer) {
+            parent.clear();
+            inner = kNone;
+        } else if (inner == kNone) {
+            // The first line further in: the map of the entry before it.
+            parent = entries.back().key;
+            inner = indent;
+        } else if (indent != inner) {
+            continue;   // a map further down
+        }
+        YamlEntry& entry = entries.emplace_back();
+        entry.parent = parent;
+        entry.key = std::string(TrimYamlSpace(key));
+        value = TrimYamlSpace(value);
+        list = false;
+        if (value.empty() || (value.front() == '#' && !loose)) {
+            list = true;
+        } else if (value.front() == '[') {
+            std::vector<std::string> items;
+            YamlFlowItems(value, items);
+            entry.list = true;
+            for (const std::string& item : items) addItem(item);
+        } else if (value.front() == '|' || value.front() == '>') {
+            // The lines after it that are further in, without the indentation they share.
+            const char separator = value.front() == '|' ? '\n' : ' ';
+            size_t shared = kNone;
+            while (at < yaml.size()) {
+                const size_t before = at;
+                const std::string_view next = nextLine();
+                const size_t start = next.find_first_not_of(" \t\r");
+                if (start == kNone) {
+                    entry.value += '\n';
+                    continue;
+                }
+                if (start <= indent) {
+                    at = before;
+                    break;
+                }
+                shared = std::min(shared, start);
+                if (!entry.value.empty() && entry.value.back() != '\n') entry.value += separator;
+                const std::string_view content = next.substr(shared);
+                entry.value += content.substr(0, content.find_last_not_of('\r') + 1);
+            }
+            while (!entry.value.empty() && (entry.value.back() == '\n' || entry.value.back() == ' ')) entry.value.pop_back();
+        } else {
+            entry.value = scalar(value);
+        }
+    }
+    return entries;
+}
+
 } // namespace TinyPdf::Internal
