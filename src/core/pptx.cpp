@@ -1,0 +1,555 @@
+// SPDX-License-Identifier: Apache-2.0
+
+#include "pptx.h"
+#include "pptx_shapes.h"
+
+#include "access_policy.h"
+#include "font_names.h"
+#include "inline_markdown.h"
+#include "../common/path.h"
+
+#include <algorithm>
+#include <memory>
+#include <string_view>
+
+// A PPTX's build: the deck laid out (LayOutDeck) and parsed again for its text, its slides
+// (pptx_shapes.cpp), a master with its theme and two layouts for each look the slides have, the notes,
+// the package's other parts and the ZIP. Contract: docs/development/native_pptx.md.
+
+namespace TinyPdf::Internal {
+
+using namespace Pptx;
+
+namespace {
+
+constexpr char kNamespaces[] =
+    " xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\""
+    " xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\""
+    " xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\">";
+// The start of a part's shapes: the group they are in, and what follows a slide's or layout's.
+constexpr char kTreeStart[] =
+    "<p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm>"
+    "<a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"0\" cy=\"0\"/></a:xfrm></p:grpSpPr>";
+constexpr char kMasterColors[] = "<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>";
+constexpr size_t kMaxEntries = 65000;
+
+// The numbers of a part's name: "slide12.xml".
+std::string Numbered(const char* before, size_t number, const char* after) {
+    std::string name = before;
+    AppendUnsigned(name, number);
+    name += after;
+    return name;
+}
+
+void AppendSolid(std::string& s, uint32_t rgb) {
+    Lit(s, "<a:solidFill><a:srgbClr val=\"");
+    AppendHexColor(s, rgb);
+    Lit(s, "\"/></a:solidFill>");
+}
+
+void AppendBackground(std::string& s, uint32_t rgb) {
+    Lit(s, "<p:bg><p:bgPr>");
+    AppendSolid(s, rgb);
+    Lit(s, "<a:effectLst/></p:bgPr></p:bg>");
+}
+
+// A placeholder of a master or layout: `type` and `extra` its attributes, `text` what it shows there.
+void AppendPlaceholder(std::string& s, int id, const char* name, const char* placeholder, const SlideRect& box, const char* paragraph) {
+    Lit(s, "<p:sp><p:nvSpPr><p:cNvPr id=\"");
+    AppendUnsigned(s, static_cast<uint64_t>(id));
+    Lit(s, "\" name=\"");
+    s += name;
+    Lit(s, "\"/><p:cNvSpPr><a:spLocks noGrp=\"1\"/></p:cNvSpPr><p:nvPr><p:ph ");
+    s += placeholder;
+    Lit(s, "/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"");
+    AppendEmu(s, box.x);
+    Lit(s, "\" y=\"");
+    AppendEmu(s, box.top);
+    Lit(s, "\"/><a:ext cx=\"");
+    AppendEmu(s, std::max(box.width, 1.0));
+    Lit(s, "\" cy=\"");
+    AppendEmu(s, std::max(box.height, 1.0));
+    Lit(s, "\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr wrap=\"square\" lIns=\"0\" tIns=\"0\" "
+           "rIns=\"0\" bIns=\"0\" rtlCol=\"0\" anchor=\"t\"><a:normAutofit/></a:bodyPr><a:lstStyle/>");
+    s += paragraph;
+    Lit(s, "</p:txBody></p:sp>");
+}
+
+// A look of the deck as a master has it: its colours, and the parts of a slide in it.
+struct Look {
+    DeckLook look = DeckLook::Normal;
+    DeckColors colors;
+    SlideFrame frame;
+    SlideRect title;
+    SlideRect body;
+    SlideRect number;
+};
+
+Look MakeLook(const Deck& deck, DeckLook of, const PdfOptions& options) {
+    Look look;
+    Slide plain;
+    plain.look = of;
+    look.look = of;
+    look.colors = ColorsOf(deck, plain, options);
+    look.frame = FrameOf(deck, plain, look.colors);
+    const SlideRect& main = look.frame.main;
+    // Within the slide also where the deck's pixels are large (`canvasWidth`).
+    look.title = { main.x, main.top, main.width, std::min(look.frame.headings[1] * 1.35, main.height * 0.4) };
+    const double below = std::min(look.title.height + look.frame.headingBottom, main.height * 0.6);
+    look.body = { main.x, main.top + below, main.width, main.height - below };
+    const double width = std::min(120.0 * deck.pixel, deck.width * 0.25);
+    const double height = std::min(32.0 * deck.pixel, deck.height * 0.1);
+    look.number = { std::max(deck.width - width - 30.0 * deck.pixel, 0.0), std::max(deck.height - height - 21.0 * deck.pixel, 0.0), width, height };
+    return look;
+}
+
+constexpr char kTitleText[] = "<a:p><a:r><a:rPr lang=\"en-US\"/><a:t>Click to edit Master title style</a:t></a:r></a:p>";
+constexpr char kBodyText[] = "<a:p><a:pPr lvl=\"0\"/><a:r><a:rPr lang=\"en-US\"/><a:t>Click to edit Master text styles</a:t></a:r></a:p>";
+constexpr char kNumberText[] =
+    "<a:p><a:fld id=\"{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}\" type=\"slidenum\"><a:rPr lang=\"en-US\"/><a:t>\xE2\x80\xB9#\xE2\x80\xBA</a:t></a:fld>"
+    "<a:endParaRPr lang=\"en-US\"/></a:p>";
+
+void AppendPlaceholders(std::string& s, const Look& look, bool content) {
+    int id = 2;
+    if (content) {
+        AppendPlaceholder(s, id++, "Title 1", "type=\"title\"", look.title, kTitleText);
+        AppendPlaceholder(s, id++, "Content 2", "idx=\"1\"", look.body, kBodyText);
+    }
+    AppendPlaceholder(s, id, "Slide Number 3", "type=\"sldNum\" sz=\"quarter\" idx=\"12\"", look.number, kNumberText);
+}
+
+// A level of a text style: `size` in points, `color` a colour of the theme.
+void AppendLevel(std::string& s, const char* element, double size, bool bold, const char* color, const char* font, int align, const std::string& lang) {
+    s += '<';
+    s += element;
+    Lit(s, " marL=\"0\" indent=\"0\"");
+    if (align == 2) Lit(s, " algn=\"ctr\"");
+    Lit(s, "><a:buNone/><a:defRPr");
+    if (!lang.empty()) {
+        Lit(s, " lang=\"");
+        AppendXmlText(s, lang, true);
+        s += '"';
+    }
+    Lit(s, " sz=\"");
+    AppendUnsigned(s, static_cast<uint64_t>(TextSize(size)));
+    Lit(s, "\" b=\"");
+    s += bold ? '1' : '0';
+    Lit(s, "\"><a:solidFill><a:schemeClr val=\"");
+    s += color;
+    Lit(s, "\"/></a:solidFill><a:latin typeface=\"");
+    s += font;
+    Lit(s, "-lt\"/><a:ea typeface=\"");
+    s += font;
+    Lit(s, "-ea\"/><a:cs typeface=\"");
+    s += font;
+    Lit(s, "-cs\"/></a:defRPr></");
+    s += element;
+    s += '>';
+}
+
+constexpr char kLevels[9][11] = { "a:lvl1pPr", "a:lvl2pPr", "a:lvl3pPr", "a:lvl4pPr", "a:lvl5pPr", "a:lvl6pPr", "a:lvl7pPr", "a:lvl8pPr", "a:lvl9pPr" };
+
+constexpr char kColorMap[] =
+    "<p:clrMap bg1=\"lt1\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\" accent1=\"accent1\" accent2=\"accent2\" accent3=\"accent3\" accent4=\"accent4\" "
+    "accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folHlink=\"folHlink\"/>";
+
+std::string Master(const Look& look, size_t index, const std::string& lang) {
+    std::string s = kXmlHead;
+    Lit(s, "<p:sldMaster");
+    s += kNamespaces;
+    Lit(s, "<p:cSld>");
+    AppendBackground(s, look.colors.background);
+    s += kTreeStart;
+    AppendPlaceholder(s, 2, "Title 1", "type=\"title\"", look.title, kTitleText);
+    AppendPlaceholder(s, 3, "Text 2", "type=\"body\" idx=\"1\"", look.body, kBodyText);
+    AppendPlaceholder(s, 4, "Slide Number 3", "type=\"sldNum\" sz=\"quarter\" idx=\"4\"", look.number, kNumberText);
+    Lit(s, "</p:spTree></p:cSld>");
+    s += kColorMap;
+    Lit(s, "<p:sldLayoutIdLst>");
+    for (int layout = 0; layout < 2; layout++) {
+        Lit(s, "<p:sldLayoutId id=\"");
+        AppendUnsigned(s, uint64_t{ 2147483649u } + index * 3 + static_cast<uint64_t>(layout));
+        Lit(s, "\" r:id=\"rIdLayout");
+        AppendUnsigned(s, static_cast<uint64_t>(layout) + 1);
+        Lit(s, "\"/>");
+    }
+    Lit(s, "</p:sldLayoutIdLst><p:txStyles><p:titleStyle>");
+    AppendLevel(s, kLevels[0], look.frame.headings[1], look.frame.bold, "tx2", "+mj", look.frame.align, lang);
+    Lit(s, "</p:titleStyle><p:bodyStyle>");
+    for (const auto& level : kLevels) AppendLevel(s, level, look.frame.body, false, "tx1", "+mn", look.frame.align, lang);
+    Lit(s, "</p:bodyStyle><p:otherStyle>");
+    for (const auto& level : kLevels) AppendLevel(s, level, look.frame.body, false, "tx1", "+mn", 1, lang);
+    Lit(s, "</p:otherStyle></p:txStyles></p:sldMaster>");
+    return s;
+}
+
+std::string LayoutPart(const Look& look, bool content) {
+    std::string s = kXmlHead;
+    Lit(s, "<p:sldLayout");
+    s += kNamespaces;
+    s.pop_back();
+    if (content) Lit(s, " type=\"obj\" preserve=\"1\"><p:cSld name=\"Title and Content\">");
+    else Lit(s, " type=\"blank\" preserve=\"1\"><p:cSld name=\"Blank\">");
+    s += kTreeStart;
+    AppendPlaceholders(s, look, content);
+    Lit(s, "</p:spTree></p:cSld>");
+    s += kMasterColors;
+    Lit(s, "</p:sldLayout>");
+    return s;
+}
+
+// A theme: the look's colours, its font for headings and text, and Office's plain fills, lines and effects.
+std::string Theme(const DeckColors& colors, const std::string& font, const char* name) {
+    std::string s = kXmlHead;
+    Lit(s, "<a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" name=\"");
+    s += name;
+    Lit(s, "\"><a:themeElements><a:clrScheme name=\"");
+    s += name;
+    Lit(s, "\">");
+    const Colors& c = colors.roles;
+    const uint32_t values[12] = { c.text, colors.background, colors.title, c.codeTile, c.link, c.alerts[2], c.alerts[3], c.alerts[4], c.alerts[5],
+        c.alerts[6], c.link, c.link };
+    static constexpr char kNames[12][9] = { "dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink" };
+    for (int index = 0; index < 12; index++) {
+        Lit(s, "<a:");
+        s += kNames[index];
+        Lit(s, "><a:srgbClr val=\"");
+        AppendHexColor(s, values[index]);
+        Lit(s, "\"/></a:");
+        s += kNames[index];
+        s += '>';
+    }
+    Lit(s, "</a:clrScheme><a:fontScheme name=\"");
+    s += name;
+    Lit(s, "\">");
+    for (const char* element : { "a:majorFont", "a:minorFont" }) {
+        s += '<';
+        s += element;
+        Lit(s, "><a:latin typeface=\"");
+        AppendXmlText(s, font, true);
+        Lit(s, "\"/><a:ea typeface=\"\"/><a:cs typeface=\"\"/></");
+        s += element;
+        s += '>';
+    }
+    Lit(s, "</a:fontScheme><a:fmtScheme name=\"Office\"><a:fillStyleLst>");
+    for (int fill = 0; fill < 3; fill++) Lit(s, "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>");
+    Lit(s, "</a:fillStyleLst><a:lnStyleLst>");
+    for (const char* width : { "6350", "12700", "19050" }) {
+        Lit(s, "<a:ln w=\"");
+        s += width;
+        Lit(s, "\" cap=\"flat\" cmpd=\"sng\" algn=\"ctr\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:prstDash val=\"solid\"/>"
+               "<a:miter lim=\"800000\"/></a:ln>");
+    }
+    Lit(s, "</a:lnStyleLst><a:effectStyleLst>");
+    for (int effect = 0; effect < 3; effect++) Lit(s, "<a:effectStyle><a:effectLst/></a:effectStyle>");
+    Lit(s, "</a:effectStyleLst><a:bgFillStyleLst>");
+    for (int fill = 0; fill < 3; fill++) Lit(s, "<a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill>");
+    Lit(s, "</a:bgFillStyleLst></a:fmtScheme></a:themeElements></a:theme>");
+    return s;
+}
+
+// The notes' master: the slide's picture over its notes.
+std::string NotesMaster(const Deck& deck) {
+    std::string s = kXmlHead;
+    Lit(s, "<p:notesMaster");
+    s += kNamespaces;
+    Lit(s, "<p:cSld>");
+    AppendBackground(s, 0xFFFFFF);
+    s += kTreeStart;
+    // On a page of 540 by 720 points.
+    const double width = std::min(432.0, 243.0 * deck.width / deck.height);
+    const double height = width * deck.height / deck.width;
+    Lit(s, "<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"Slide Image 1\"/><p:cNvSpPr><a:spLocks noGrp=\"1\" noRot=\"1\" noChangeAspect=\"1\"/></p:cNvSpPr>"
+           "<p:nvPr><p:ph type=\"sldImg\" idx=\"2\"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"");
+    AppendEmu(s, (540.0 - width) * 0.5);
+    Lit(s, "\" y=\"");
+    AppendEmu(s, 72.0);
+    Lit(s, "\"/><a:ext cx=\"");
+    AppendEmu(s, width);
+    Lit(s, "\" cy=\"");
+    AppendEmu(s, height);
+    Lit(s, "\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:noFill/></p:spPr></p:sp>");
+    AppendPlaceholder(s, 3, "Notes 2", "type=\"body\" sz=\"quarter\" idx=\"3\"", { 54.0, 346.0, 432.0, 300.0 }, kBodyText);
+    Lit(s, "</p:spTree></p:cSld>");
+    s += kColorMap;
+    Lit(s, "<p:notesStyle>");
+    for (const auto& level : kLevels) AppendLevel(s, level, 12.0, false, "tx1", "+mn", 1, std::string());
+    Lit(s, "</p:notesStyle></p:notesMaster>");
+    return s;
+}
+
+// A slide's notes, a paragraph a line.
+std::string NotesSlide(const std::string& notes) {
+    std::string s = kXmlHead;
+    Lit(s, "<p:notes");
+    s += kNamespaces;
+    Lit(s, "<p:cSld>");
+    s += kTreeStart;
+    Lit(s, "<p:sp><p:nvSpPr><p:cNvPr id=\"2\" name=\"Slide Image 1\"/><p:cNvSpPr><a:spLocks noGrp=\"1\" noRot=\"1\" noChangeAspect=\"1\"/></p:cNvSpPr>"
+           "<p:nvPr><p:ph type=\"sldImg\"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp><p:sp><p:nvSpPr><p:cNvPr id=\"3\" name=\"Notes 2\"/><p:cNvSpPr>"
+           "<a:spLocks noGrp=\"1\"/></p:cNvSpPr><p:nvPr><p:ph type=\"body\" sz=\"quarter\" idx=\"1\"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/>"
+           "<a:lstStyle/>");
+    for (size_t at = 0; at <= notes.size();) {
+        const size_t end = std::min(notes.find('\n', at), notes.size());
+        std::string_view line = std::string_view(notes).substr(at, end - at);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        if (HasText(std::string(line))) {
+            Lit(s, "<a:p><a:r><a:rPr lang=\"en-US\"/><a:t>");
+            AppendXmlText(s, line);
+            Lit(s, "</a:t></a:r></a:p>");
+        } else {
+            Lit(s, "<a:p/>");
+        }
+        at = end + 1;
+    }
+    Lit(s, "</p:txBody></p:sp></p:spTree></p:cSld>");
+    s += kMasterColors;
+    Lit(s, "</p:notes>");
+    return s;
+}
+
+std::string SlideXml(const SlidePart& part, uint32_t masterBackground) {
+    std::string s;
+    s.reserve(part.shapes.size() + 1024);
+    s += kXmlHead;
+    Lit(s, "<p:sld");
+    s += kNamespaces;
+    Lit(s, "<p:cSld>");
+    if (part.background != masterBackground) AppendBackground(s, part.background);
+    s += kTreeStart;
+    s += part.shapes;
+    Lit(s, "</p:spTree></p:cSld>");
+    s += kMasterColors;
+    Lit(s, "</p:sld>");
+    return s;
+}
+
+std::string Presentation(const Deck& deck, size_t looks, bool notes, const std::string& lang) {
+    std::string s = kXmlHead;
+    Lit(s, "<p:presentation");
+    s += kNamespaces;
+    s.pop_back();
+    Lit(s, " saveSubsetFonts=\"1\"><p:sldMasterIdLst>");
+    for (size_t look = 0; look < looks; look++) {
+        Lit(s, "<p:sldMasterId id=\"");
+        AppendUnsigned(s, uint64_t{ 2147483648u } + look * 3);
+        Lit(s, "\" r:id=\"rIdMaster");
+        AppendUnsigned(s, look + 1);
+        Lit(s, "\"/>");
+    }
+    Lit(s, "</p:sldMasterIdLst>");
+    if (notes) Lit(s, "<p:notesMasterIdLst><p:notesMasterId r:id=\"rIdNotesMaster\"/></p:notesMasterIdLst>");
+    Lit(s, "<p:sldIdLst>");
+    for (size_t slide = 0; slide < deck.slides.size(); slide++) {
+        Lit(s, "<p:sldId id=\"");
+        AppendUnsigned(s, 256 + slide);
+        Lit(s, "\" r:id=\"rIdSlide");
+        AppendUnsigned(s, slide + 1);
+        Lit(s, "\"/>");
+    }
+    Lit(s, "</p:sldIdLst><p:sldSz cx=\"");
+    AppendEmu(s, deck.width);
+    Lit(s, "\" cy=\"");
+    AppendEmu(s, deck.height);
+    Lit(s, "\"/><p:notesSz cx=\"6858000\" cy=\"9144000\"/><p:defaultTextStyle>");
+    for (const auto& level : kLevels) AppendLevel(s, level, 18.0, false, "tx1", "+mn", 1, lang);
+    Lit(s, "</p:defaultTextStyle></p:presentation>");
+    return s;
+}
+
+std::string PresentationRelationships(size_t slides, size_t looks, bool notes) {
+    std::string s = kRelationshipsStart;
+    for (size_t look = 1; look <= looks; look++) {
+        AppendRelationship(s, Numbered("rIdMaster", look, "").c_str(), "slideMaster", Numbered("slideMasters/slideMaster", look, ".xml").c_str());
+    }
+    for (size_t slide = 1; slide <= slides; slide++) {
+        AppendRelationship(s, Numbered("rIdSlide", slide, "").c_str(), "slide", Numbered("slides/slide", slide, ".xml").c_str());
+    }
+    if (notes) AppendRelationship(s, "rIdNotesMaster", "notesMaster", "notesMasters/notesMaster1.xml");
+    AppendRelationship(s, "rIdProperties", "presProps", "presProps.xml");
+    AppendRelationship(s, "rIdTheme", "theme", "theme/theme1.xml");
+    Lit(s, "</Relationships>");
+    return s;
+}
+
+std::string ContentTypes(const Deck& deck, const std::vector<Picture>& pictures, size_t looks, const std::vector<bool>& noted, bool notes) {
+    std::string s = kXmlHead;
+    Lit(s, "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+           "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
+           "<Default Extension=\"xml\" ContentType=\"application/xml\"/>");
+    for (const char* extension : { "png", "jpg", "gif", "svg" }) {
+        const auto file = std::find_if(pictures.begin(), pictures.end(),
+            [extension](const Picture& picture) { return std::string_view(picture.extension) == extension; });
+        if (file == pictures.end()) continue;
+        Lit(s, "<Default Extension=\"");
+        s += extension;
+        Lit(s, "\" ContentType=\"");
+        s += file->type;
+        Lit(s, "\"/>");
+    }
+    const auto part = [&s](const std::string& name, const char* type) {
+        Lit(s, "<Override PartName=\"/");
+        s += name;
+        Lit(s, "\" ContentType=\"application/vnd.openxmlformats-");
+        s += type;
+        Lit(s, "+xml\"/>");
+    };
+    part("ppt/presentation.xml", "officedocument.presentationml.presentation.main");
+    part("ppt/presProps.xml", "officedocument.presentationml.presProps");
+    for (size_t look = 1; look <= looks; look++) {
+        part(Numbered("ppt/slideMasters/slideMaster", look, ".xml"), "officedocument.presentationml.slideMaster");
+        part(Numbered("ppt/slideLayouts/slideLayout", look * 2 - 1, ".xml"), "officedocument.presentationml.slideLayout");
+        part(Numbered("ppt/slideLayouts/slideLayout", look * 2, ".xml"), "officedocument.presentationml.slideLayout");
+    }
+    for (size_t theme = 1; theme <= looks + notes; theme++) part(Numbered("ppt/theme/theme", theme, ".xml"), "officedocument.theme");
+    for (size_t slide = 0; slide < deck.slides.size(); slide++) {
+        part(Numbered("ppt/slides/slide", slide + 1, ".xml"), "officedocument.presentationml.slide");
+        if (noted[slide]) part(Numbered("ppt/notesSlides/notesSlide", slide + 1, ".xml"), "officedocument.presentationml.notesSlide");
+    }
+    if (notes) part("ppt/notesMasters/notesMaster1.xml", "officedocument.presentationml.notesMaster");
+    part("docProps/core.xml", "package.core-properties");
+    part("docProps/app.xml", "officedocument.extended-properties");
+    Lit(s, "</Types>");
+    return s;
+}
+
+} // namespace
+
+BuildResult BuildPptxEntries(const std::string& markdown, const PdfOptions& options, std::vector<PackageEntry>& entries) {
+    entries.clear();
+    if (markdown.size() > (size_t(128) << 20)) return { BuildError::SourceTooLarge };
+    const auto own = std::make_unique<PdfOptions>(options);
+    if (own->slides == SlideSyntax::Auto || own->slides == SlideSyntax::Off) own->slides = SlideSyntax::On;
+    const auto deck = std::make_unique<Deck>();
+    DeckGeometry geometry;
+    BuildResult result = LayOutDeck(markdown, *own, *deck, geometry);
+    if (!result.Ok()) return result;
+
+    // Status symbols as written, also in the text's inline Markdown: PowerPoint's fonts have them.
+    const KeepSymbolsScope symbols(true);
+    const std::vector<Block>& blocks = geometry.blocks;
+    const Footnotes& notes = geometry.notes;
+    const auto pictures = std::make_unique<PdfOptions>(*own);
+    DiagramPalette(*deck, pictures->theme.palette);
+    SlideWriter writer(*own, *pictures, *deck, blocks, notes, geometry);
+    if (options.diagrams) writer.pictures.DrawDiagramsAhead(blocks);
+
+    std::vector<Look> looks;
+    std::vector<size_t> lookOf(deck->slides.size());
+    for (size_t index = 0; index < deck->slides.size(); index++) {
+        const DeckLook look = options.blackText ? DeckLook::Normal : deck->slides[index].look;
+        size_t at = 0;
+        while (at < looks.size() && looks[at].look != look) at++;
+        if (at == looks.size()) looks.push_back(MakeLook(*deck, look, *own));
+        lookOf[index] = at;
+    }
+    std::vector<bool> noted(deck->slides.size());
+    for (size_t index = 0; index < noted.size(); index++) noted[index] = HasText(deck->slides[index].notes);
+    const bool anyNotes = std::find(noted.begin(), noted.end(), true) != noted.end();
+
+    // The slides first: what they need decides the other parts.
+    std::vector<PackageEntry> slides;
+    slides.reserve(deck->slides.size() * (anyNotes ? 4 : 2));
+    for (size_t index = 0; index < deck->slides.size(); index++) {
+        SlidePart part;
+        writer.Write(index, part);
+        if (writer.Cancelled() || CancelSet(options.cancel)) return { BuildError::Cancelled };
+        if (writer.TooLarge()) return { BuildError::OutputTooLarge };
+        const size_t look = lookOf[index];
+        slides.push_back({ Numbered("ppt/slides/slide", index + 1, ".xml"), SlideXml(part, looks[look].colors.background), true });
+        std::string& relationships = part.relationships.xml;
+        AppendRelationship(relationships, "rIdLayout", "slideLayout",
+            Numbered("../slideLayouts/slideLayout", look * 2 + (part.content ? 1 : 2), ".xml").c_str());
+        if (noted[index]) {
+            const std::string file = Numbered("notesSlide", index + 1, ".xml");
+            AppendRelationship(relationships, "rIdNotes", "notesSlide", ("../notesSlides/" + file).c_str());
+            std::string back;
+            AppendRelationship(back, "rId1", "notesMaster", "../notesMasters/notesMaster1.xml");
+            AppendRelationship(back, "rId2", "slide", Numbered("../slides/slide", index + 1, ".xml").c_str());
+            slides.push_back({ "ppt/notesSlides/" + file, NotesSlide(deck->slides[index].notes), true });
+            slides.push_back({ "ppt/notesSlides/_rels/" + file + ".rels", RelationshipsPart(back), true });
+        }
+        slides.push_back({ Numbered("ppt/slides/_rels/slide", index + 1, ".xml.rels"), RelationshipsPart(relationships), true });
+    }
+    std::vector<Picture>& files = writer.pictures.all;
+    if (slides.size() + files.size() + looks.size() * 8 + 16 > kMaxEntries) return { BuildError::OutputTooLarge };
+
+    // The text's font: the theme's by its family, else Arial, which has Helvetica's widths.
+    std::string font;
+    const std::string& fontPath = options.theme.fontPath;
+#ifdef _WIN32
+    if (!fontPath.empty() && IsLocalThemeFile(fontPath)) font = FileFontFamily(fontPath);
+#else
+    if (!fontPath.empty()) font = FileFontFamily(fontPath);
+#endif
+    if (font.empty()) font = "Arial";
+
+    const std::string& lang = deck->meta.lang;
+    entries.reserve(slides.size() + files.size() + looks.size() * 8 + 16);
+    entries.push_back({ "[Content_Types].xml", ContentTypes(*deck, files, looks.size(), noted, anyNotes), true });
+    entries.push_back({ "_rels/.rels", PackageRelationships("ppt/presentation.xml"), true, true });
+    entries.push_back({ "ppt/presentation.xml", Presentation(*deck, looks.size(), anyNotes, lang), true });
+    entries.push_back({ "ppt/_rels/presentation.xml.rels", PresentationRelationships(deck->slides.size(), looks.size(), anyNotes), true });
+    std::string properties = kXmlHead;
+    Lit(properties, "<p:presentationPr");
+    properties += kNamespaces;
+    Lit(properties, "</p:presentationPr>");
+    entries.push_back({ "ppt/presProps.xml", std::move(properties), true, true });
+    for (size_t index = 0; index < looks.size(); index++) {
+        const Look& look = looks[index];
+        entries.push_back({ Numbered("ppt/slideMasters/slideMaster", index + 1, ".xml"), Master(look, index, lang), true, true });
+        std::string relationships;
+        AppendRelationship(relationships, "rIdLayout1", "slideLayout", Numbered("../slideLayouts/slideLayout", index * 2 + 1, ".xml").c_str());
+        AppendRelationship(relationships, "rIdLayout2", "slideLayout", Numbered("../slideLayouts/slideLayout", index * 2 + 2, ".xml").c_str());
+        AppendRelationship(relationships, "rIdTheme", "theme", Numbered("../theme/theme", index + 1, ".xml").c_str());
+        entries.push_back({ Numbered("ppt/slideMasters/_rels/slideMaster", index + 1, ".xml.rels"), RelationshipsPart(relationships), true, true });
+        for (size_t layout = 1; layout <= 2; layout++) {
+            entries.push_back({ Numbered("ppt/slideLayouts/slideLayout", index * 2 + layout, ".xml"), LayoutPart(look, layout == 1), true, true });
+            std::string back;
+            AppendRelationship(back, "rId1", "slideMaster", Numbered("../slideMasters/slideMaster", index + 1, ".xml").c_str());
+            entries.push_back({ Numbered("ppt/slideLayouts/_rels/slideLayout", index * 2 + layout, ".xml.rels"), RelationshipsPart(back), true, true });
+        }
+        const char* const name = look.look == DeckLook::Normal ? "RayoMD" : look.look == DeckLook::Invert ? "RayoMD Inverted" : "RayoMD Gaia";
+        entries.push_back({ Numbered("ppt/theme/theme", index + 1, ".xml"), Theme(look.colors, font, name), true, true });
+    }
+    if (anyNotes) {
+        entries.push_back({ "ppt/notesMasters/notesMaster1.xml", NotesMaster(*deck), true, true });
+        std::string back;
+        AppendRelationship(back, "rId1", "theme", Numbered("../theme/theme", looks.size() + 1, ".xml").c_str());
+        entries.push_back({ "ppt/notesMasters/_rels/notesMaster1.xml.rels", RelationshipsPart(back), true, true });
+        DeckColors plain;
+        plain.roles = MakeColors(PdfOptions());
+        entries.push_back({ Numbered("ppt/theme/theme", looks.size() + 1, ".xml"), Theme(plain, font, "RayoMD Notes"), true, true });
+    }
+    for (PackageEntry& slide : slides) entries.push_back(std::move(slide));
+    std::string title = deck->meta.title;
+    if (!HasText(title) && !FirstHeading(blocks, title)) title = std::string(RayoMd::File::StemOf(options.sourcePath));
+    entries.push_back({ "docProps/core.xml", CoreProperties(deck->meta, title, PackageDate(deck->meta)), true });
+    entries.push_back({ "docProps/app.xml", AppProperties(), true, true });
+    for (size_t index = 0; index < files.size(); index++) {
+        std::string name = "ppt/media/";
+        AppendMediaName(name, static_cast<uint32_t>(index), files[index].extension);
+        entries.push_back({ std::move(name), std::move(files[index].data), false });
+        entries.back().held = std::move(files[index].held);
+    }
+    result.pages = static_cast<uint32_t>(deck->slides.size());
+    // The layout's: images it could not show, for which the slides have their text; or the writer's.
+    result.failedImages = std::max(result.failedImages, writer.pictures.failed);
+    result.missingCharacters = 0;   // the fonts of the reader show the text
+    return result;
+}
+
+} // namespace TinyPdf::Internal
+
+namespace TinyPdf {
+
+BuildResult BuildPptx(const std::string& markdown, const PdfOptions& options, std::string& pptxBytes) {
+    std::vector<Internal::PackageEntry> entries;
+    if (&markdown == &pptxBytes) {
+        const std::string source = markdown;
+        return Internal::ZipPackage(Internal::BuildPptxEntries(source, options, entries), entries, pptxBytes, options.cancel);
+    }
+    return Internal::ZipPackage(Internal::BuildPptxEntries(markdown, options, entries), entries, pptxBytes, options.cancel);
+}
+
+} // namespace TinyPdf

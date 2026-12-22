@@ -43,8 +43,10 @@
 #include "../src/core/deck.h"
 #include "../src/core/deck_looks.h"
 #include "../src/core/slides.h"
+#include "../src/core/pptx.h"
 #include "../src/raster/kernels.h"
 #include "docx_checks.h"
+#include "pptx_checks.h"
 #include "../src/common/crc32.h"
 #include "../src/common/thread_object.h"
 #include "../src/core/helper_pool.h"
@@ -4451,6 +4453,7 @@ bool CheckSourceMap() {
 
 #include "page_notes_tests.inc"
 #include "slides_tests.inc"
+#include "pptx_tests.inc"
 
 } // namespace
 
@@ -4542,6 +4545,7 @@ int main() {
     if (!viewer_tests::CheckViewer()) return 143;
     if (!deck_tests::CheckDecks()) return 144;
     if (!slides_tests::CheckSlides()) return 145;
+    if (!pptx_tests::CheckPptx()) return 146;
 #ifdef _WIN32
     if (!CheckDirectImageLinks()) return 123;
 #endif
