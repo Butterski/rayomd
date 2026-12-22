@@ -18,7 +18,7 @@ and what degrades, and for slides its section on decks.
 ## 1. Get the binary
 
 ```sh
-rayomd --version          # prints "rayomd 6.1.0"; on Windows: rayomd.exe --version
+rayomd --version          # prints "rayomd 6.1.1"; on Windows: rayomd.exe --version
 ```
 
 If it is not on `PATH`, download the release asset for the platform from

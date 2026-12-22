@@ -9,7 +9,7 @@
 **Markdown to PDF, slides, EPUB, DOCX, HTML and more from a single small executable, a short note in about a millisecond.**<br>
 No browser. No LaTeX. No Pandoc. No runtime.
 
-<a href="https://github.com/Butterski/rayomd/releases/latest"><img alt="Version: 6.1.0 Slides" src="https://img.shields.io/badge/version-6.1.0%20Slides-informational?style=for-the-badge"></a>
+<a href="https://github.com/Butterski/rayomd/releases/latest"><img alt="Version: 6.1.1 Slides" src="https://img.shields.io/badge/version-6.1.1%20Slides-informational?style=for-the-badge"></a>
 <a href="https://github.com/Butterski/rayomd/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/Butterski/rayomd/total?style=for-the-badge&color=2ea44f"></a>
 <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg?style=for-the-badge"></a>
 
@@ -72,7 +72,7 @@ in 7 to 11 ms, 2 ms once converted. Batches run on up to 64 threads.
 <td width="33%" valign="top">
 
 ### Small
-A **943 KB** Linux download and a 1,061 KB Windows download. No browser engine, TeX stack or
+A **1.2 MB** Linux download and a 1.3 MB Windows download. No browser engine, TeX stack or
 runtime to install.
 
 </td>
@@ -138,11 +138,11 @@ Named styles, real lists, notes and tables of contents, and formulas you can edi
 <summary><b>Linux</b>: download and run</summary>
 
 ```sh
-curl -LO https://github.com/Butterski/rayomd/releases/download/v6.1.0/rayomd-6.1.0-linux-x64-static.tar.gz
-tar -xzf rayomd-6.1.0-linux-x64-static.tar.gz
-./rayomd-6.1.0-linux-x64-static/rayomd --export input.md output.pdf
-./rayomd-6.1.0-linux-x64-static/rayomd --export input.md output.docx
-./rayomd-6.1.0-linux-x64-static/rayomd --export slides.md slides.pptx
+curl -LO https://github.com/Butterski/rayomd/releases/download/v6.1.1/rayomd-6.1.1-linux-x64-static.tar.gz
+tar -xzf rayomd-6.1.1-linux-x64-static.tar.gz
+./rayomd-6.1.1-linux-x64-static/rayomd --export input.md output.pdf
+./rayomd-6.1.1-linux-x64-static/rayomd --export input.md output.docx
+./rayomd-6.1.1-linux-x64-static/rayomd --export slides.md slides.pptx
 ```
 
 </details>
@@ -150,7 +150,7 @@ tar -xzf rayomd-6.1.0-linux-x64-static.tar.gz
 <details>
 <summary><b>Windows</b>: the command-line tool, <code>rayomd.exe</code></summary>
 
-Download `rayomd-6.1.0-windows-x64.zip` from
+Download `rayomd-6.1.1-windows-x64.zip` from
 [Releases](https://github.com/Butterski/rayomd/releases/latest) and unpack it. `rayomd.exe`
 is the same CLI as on Linux:
 
@@ -182,12 +182,12 @@ cmake --build build --config Release
 
 </details>
 
-| Package | Size, 6.0.0 | For |
+| Package | Size, 6.1 | For |
 |---|---:|---|
-| `rayomd-<version>-linux-x64-static.tar.gz` | 1,329 KB | Linux, recommended: no dependency, the fastest start |
-| `rayomd-<version>-windows-x64.zip` | 1,061 KB | Windows: every CLI mode in one `rayomd.exe` |
-| `rayomd-<version>-linux-x64.tar.gz` | 943 KB | Linux: needs only glibc |
-| `rayomd-<version>-linux-x64-curl.tar.gz` | 945 KB | Linux with HTTP/HTTPS images through libcurl |
+| `rayomd-<version>-linux-x64-static.tar.gz` | 1,537 KB | Linux, recommended: no dependency, the fastest start |
+| `rayomd-<version>-windows-x64.zip` | 1,269 KB | Windows: every CLI mode in one `rayomd.exe` |
+| `rayomd-<version>-linux-x64.tar.gz` | 1,151 KB | Linux: needs only glibc |
+| `rayomd-<version>-linux-x64-curl.tar.gz` | 1,152 KB | Linux with HTTP/HTTPS images through libcurl |
 
 > [!NOTE]
 > Slides and PPTX, ODT, HTML and PNG output are new in 6.1.0, EPUB and DOCX output in 6.0.0. A version
@@ -984,7 +984,7 @@ commands for the common asks, checking the result (`pages`, `failed_images`,
 `missing_characters`) and what to do when a count is not zero, and in
 [`references/syntax.md`](skills/rayomd/references/syntax.md) what renders and what degrades.
 Releases also publish a container image, the static binary on `scratch` with DejaVu Sans (about
-1.5 MB), for CI jobs and sandboxes; [RayoMD GUI](https://github.com/Butterski/rayomd-gui) shows
+2 MB), for CI jobs and sandboxes; [RayoMD GUI](https://github.com/Butterski/rayomd-gui) shows
 the live preview of a note an agent rewrites.
 
 ```sh
