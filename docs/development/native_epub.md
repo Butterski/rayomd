@@ -7,7 +7,8 @@ renderers is used. Formulas are laid out by the PDF's math layout and written as
 
 This file is the engineering contract for the format. Keep it accurate when the writer, the
 CLI or the build change. DOCX, which shares the package code (`export_shared.cpp`), has its own:
-`native_docx.md`.
+`native_docx.md`; so has HTML, whose text the EPUB's body writer (`epub_xhtml.cpp`) writes too:
+`native_html.md`.
 
 ## Guarantees
 
@@ -196,7 +197,7 @@ block of the Markdown (of a list, each item) its lines and its markup's place in
   an output named with another format's extension is exit 2 (`--format=epub, but the output is
   named .pdf`). Any other extension gets the format's appended, as for PDF (`out.txt` becomes
   `out.txt.epub`). Default outputs, folders and batches take the format's extension.
-- `--book`'s output is the first argument ending in `.pdf`, `.epub` or `.docx`.
+- `--book`'s output is the first argument that ends as a format's file does.
 - `--stdin`, `--stdin-batch`, `--batch`, `--serve` and `--serve --json` (a request's `args` may
   hold `--format`) take the format. `--skip-unchanged` takes an EPUB as up to date when it is
   newer than its Markdown and ends in the ZIP end-of-central-directory record.
@@ -205,9 +206,9 @@ block of the Markdown (of a list, each item) its lines and its markup's place in
 
 ## Build
 
-`RAYOMD_FORMATS` (CMake list, default `pdf;epub;docx`) compiles a format's sources only when it is
-listed, and defines `RAYOMD_FORMAT_PDF`, `RAYOMD_FORMAT_EPUB` and `RAYOMD_FORMAT_DOCX` to 0 or 1.
-The selection is at compile time, as MinGW's linker keeps unused functions. A build without
-PDF has no `BuildSession`, `--inspect-source` or `--recover-source`, but still compiles
-`rayomd_pdf_source.cpp` (SHA-256, UTF-8 checks) and the math units. CI builds the default, `pdf`
-alone, `epub` alone and `docx` alone.
+`RAYOMD_FORMATS` (CMake list, default `pdf;epub;docx;pptx;odt;html;png`) compiles a format's sources only
+when it is listed, and defines `RAYOMD_FORMAT_PDF`, `RAYOMD_FORMAT_EPUB` and so on to 0 or 1. The selection
+is at compile time, as MinGW's linker keeps unused functions. `epub_xhtml.cpp` is shared with HTML
+([native_html.md](native_html.md)). A build without PDF has no `BuildSession`, `--inspect-source` or
+`--recover-source`, but still compiles `rayomd_pdf_source.cpp` (SHA-256, UTF-8 checks) and the math units.
+CI builds the default and each format alone.

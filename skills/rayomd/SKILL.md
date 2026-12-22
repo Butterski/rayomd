@@ -1,19 +1,19 @@
 ---
 name: rayomd
-description: Converts Markdown to PDF, EPUB 3 or Word (DOCX) with the rayomd command-line tool (one small binary, no browser, TeX, Pandoc or Word), with formulas, Mermaid diagrams, highlighted code, tables, tables of contents, page numbers, books of several files, PDF/A, PDF/UA, e-books that e-readers reflow and Word documents to edit further. Use when the user wants a PDF, an EPUB or a Word document of Markdown the agent wrote or was given (a report, summary, release notes, documentation, a note, a folder of notes or a book).
+description: Converts Markdown to PDF, slides (PDF, PowerPoint PPTX), EPUB 3, Word (DOCX), LibreOffice (ODT), HTML or PNG images with the rayomd command-line tool (one small binary, no browser, TeX, Pandoc or Office), with formulas, Mermaid diagrams, highlighted code, tables, tables of contents, page numbers, books of several files, PDF/A and PDF/UA. Use when the user wants a PDF, a slide deck or presentation (also from Marp or Slidev Markdown), an e-book, a Word, PowerPoint or LibreOffice document, a self-contained web page or page images of Markdown the agent wrote or was given (a report, summary, talk, release notes, documentation, a note, a folder of notes or a book).
 license: Apache-2.0
 compatibility: Needs a shell and the rayomd binary (Linux x64 or Windows x64 release, or the ghcr.io/butterski/rayomd container); network access only to download it.
 metadata:
   source: https://github.com/Butterski/rayomd
 ---
 
-# Markdown to PDF, EPUB and DOCX with RayoMD
+# Markdown to PDF, slides, EPUB, Office documents and HTML with RayoMD
 
-RayoMD reads Markdown and writes the PDF, EPUB or DOCX itself: one export of a short note takes
-about a millisecond, the same input and flags give the same bytes, and a document never fails
-over a missing image, an unknown TeX command or an unsupported diagram (each degrades to
-readable text). Before writing the Markdown, read [references/syntax.md](references/syntax.md)
-for what renders and what degrades.
+RayoMD reads Markdown and writes the output itself: one export of a short note takes about a
+millisecond, the same input and flags give the same bytes, and a document never fails over a
+missing image, an unknown TeX command or an unsupported diagram (each degrades to readable text).
+Before writing the Markdown, read [references/syntax.md](references/syntax.md) for what renders
+and what degrades, and for slides its section on decks.
 
 ## 1. Get the binary
 
@@ -103,23 +103,53 @@ rayomd --book chapters manual.pdf --toc            # a folder's .md files by nam
 rayomd --book intro.md usage.md faq.md manual.pdf  # the files given, in that order
 ```
 
-An EPUB 3 for e-readers (chapters at page breaks, pop-up footnotes, formulas and diagrams as SVG
-images) and a Word document (DOCX) come with 6.0.0, whose `rayomd --doctor` prints
-`formats=pdf,epub,docx`. Give `--format=epub` or `--format=docx` with the output's name: a build
-without the format then stops with exit 2 instead of writing `report.epub.pdf`. Page options
-(paper, margins, page numbers) are ignored for an EPUB; `--pdfa`, `--pdfua` and `--compress` for
-both.
+### Other formats
 
-A DOCX is for a document the user will edit in Word or LibreOffice: Word's heading, quote and code
-styles, lists, endnotes (`--footnotes=page`: footnotes), a table of contents Word fills in when
-it updates fields, formulas as Word equations, diagrams and SVG images as pictures; the paper,
-margins, `--page-numbers` and a `--theme`'s font, colours, header, footer and cover apply.
+`rayomd --doctor` prints the formats of a binary, as `formats=pdf,epub,docx` (6.0.0) or
+`formats=pdf,epub,docx,pptx,odt,html,png` (later releases; `--slides` comes with them). Give
+`--format=` with the output's name: a build without the format then stops with exit 2 instead of
+writing `report.epub.pdf`.
+
+- `--format=epub`: an EPUB 3 for e-readers (chapters at page breaks, pop-up footnotes, formulas and
+  diagrams as SVG images). Page options (paper, margins, page numbers) are ignored.
+- `--format=docx`: a document the user will edit in Word or LibreOffice: Word's heading, quote and
+  code styles, lists, endnotes (`--footnotes=page`: footnotes), a table of contents Word fills in
+  when it updates fields, formulas as Word equations, diagrams and SVG images as pictures; the
+  paper, margins, `--page-numbers` and a `--theme`'s font, colours, header, footer and cover apply.
+- `--format=odt`: the same for LibreOffice; its formulas are LibreOffice Math's, its table of
+  contents has page numbers.
+- `--format=html`: one file with its images, diagrams and formulas inside, for a browser, a mail or
+  a web server. A book gives one page, or a folder of linked pages when the output is a folder.
+- `--format=png`: the PDF's pages, an image each: `report.png` for one page, else `report-001.png`,
+  `report-002.png`, … (`--dpi=N`, 36-600, default 144). `--page-size=210mmxauto` gives one long image.
+
+`--pdfa`, `--pdfua`, `--compress` and `--embed-source` are for PDFs and ignored elsewhere.
 
 ```sh
 rayomd --export report.md report.epub --format=epub --toc
-rayomd --book docs/SUMMARY.md manual.epub --format=epub
 rayomd --export report.md report.docx --format=docx --toc --page-numbers
+rayomd --export report.md report.odt --format=odt --toc --page-numbers
+rayomd --export report.md report.html --format=html --toc
+rayomd --book docs/SUMMARY.md manual.epub --format=epub
+rayomd --book docs/SUMMARY.md site --format=html      # site/index.html and a page a file
 ```
+
+### Slides
+
+A deck is Markdown in Marp's syntax (or Slidev's) with `marp: true` in its front matter and `---`
+between the slides ([references/syntax.md](references/syntax.md) has a template). Its PDF has a page
+a slide, its PPTX real PowerPoint text, lists, tables, equations and speaker notes, its PNG images
+1920 × 1080 a slide:
+
+```sh
+rayomd --export talk.md talk.pdf
+rayomd --export talk.md talk.pptx --format=pptx
+rayomd --export talk.md talk.png --format=png         # talk-001.png, talk-002.png, ...
+```
+
+`--slides=marp` or `--slides=slidev` reads a file without `marp: true` as slides; `--no-slides`
+prints a deck as a document. A slide with too much on it is drawn smaller until it fits: keep one to
+about seven lines or twelve lines of code. Look at the PNGs before handing a deck over.
 
 Options go after the output path, in any order. Style and margin are bare words:
 
@@ -145,6 +175,10 @@ Options go after the output path, in any order. Style and margin are bare words:
 | Company look (font, colours, header, footer, cover) | `--theme=FILE` |
 | E-book that reflows (EPUB 3) | `--format=epub` and an output named `.epub` (see above); `--embed-fonts` embeds a theme's font files |
 | Word document to edit (DOCX) | `--format=docx` and an output named `.docx` (see above); `--embed-fonts` embeds a theme's TrueType faces |
+| LibreOffice document to edit (ODT) | `--format=odt` and an output named `.odt`; `--embed-fonts` as for a DOCX |
+| Slides, a presentation | a deck (*Slides*, above) to a `.pdf`, or `--format=pptx` to a `.pptx`; `--slides=marp`, `--slides=slidev`, `--no-slides` |
+| Web page (HTML) | `--format=html` and an output named `.html`; for a `--book` also a folder |
+| Page images (PNG) | `--format=png` and an output named `.png`; `--dpi=N` |
 
 Examples:
 
@@ -156,8 +190,8 @@ rayomd --export policy.md policy.pdf --pdfa --pdfua --compress
 rayomd --export report.md report.pdf --black-text --page-numbers
 ```
 
-YAML front matter (`title`, `author`, `subject`, `keywords`, `lang`) fills the PDF's, EPUB's or
-DOCX's metadata and is not printed.
+YAML front matter (`title`, `author`, `subject`, `keywords`, `lang`) fills the output's metadata and
+is not printed.
 
 ### Many documents
 
@@ -203,9 +237,10 @@ echo report.md | rayomd --stdin-batch out --report=- --toc --page-numbers
 ```
 
 `out` is created if needed; the file there, `out/<name>.pdf` (with `--format=epub`
-`out/<name>.epub`, whose `pages` counts chapters; with `--format=docx` `out/<name>.docx`, whose
-`pages` is 0, as Word decides the pages), is the one `--export` with the same flags
-writes. A one-request `--serve --json` session (see above for which binaries have
+`out/<name>.epub`, whose `pages` counts chapters; `.docx` and `.odt`, whose `pages` is 0, as the
+word processor decides the pages; `.pptx`, whose `pages` are its slides; `.html`, 1; with
+`--format=png` `output` names the first image and `bytes` counts all), is the one `--export` with
+the same flags writes. A one-request `--serve --json` session (see above for which binaries have
 it) gives the same record for any output path:
 
 ```sh

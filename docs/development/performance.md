@@ -41,6 +41,59 @@ said; a fresh export is a new `rayomd --export` process, start to exit.
   (4.0: digit-pair numbers, one-lookup widths, formulas without a string per
   word, the static runtime).
 
+## Slides, PPTX, PNG, HTML and ODT (2026-12-22)
+
+Four outputs and slide decks after 6.0.0, measured against it: g++ 13.3, Docker, Ryzen 5 PRO 4650GE, both
+binaries on ext4 and read into the page cache alike. Every PDF, EPUB and DOCX of the warm corpus, the contracts and
+`tester.md` is 6.0.0's byte for byte (150 pairs, with and without a table of contents and a TrueType font).
+
+- **What the old formats pay.** Warm instructions over the eight warm documents: PDF +0.05 % (at most +0.19 %),
+  EPUB -0.17 %, DOCX +0.16 % (at most +0.28 %). Fresh exports on one CPU: a short note -3.8 % (83 page faults,
+  88 before), `tester.md` without images 0.0 %, the essay -0.7 %, its EPUB -2.2 %, README.md as a DOCX +1.1 %, with
+  an A/A noise of 1 to 4 %. A build has one pointer more to test (`BuildExtras`) and one byte (`BuildsDeck`).
+- **The order of the code** (`src/hot.ld`) was what a fresh export felt. Sorted by how many exports of all formats
+  ran a function, seven formats put what they share (SVG, diagrams, DEFLATE) between the parts of a note's path: 91
+  page faults and +3.9 %. `hot_sections.py` now counts a format's own exports, short notes first, with an image
+  cache as real exports have one. Compare binaries on one file system: with the new one on tmpfs and 6.0.0's on ext4
+  the same +3.9 % read as +13 %.
+- **`tiny_pdf.cpp` again**: 55 cold lines that copy a parse for the PPTX's layout (`CopyDeck`) left
+  `StandardRenderer::Text` out of line in headings, +0.32 % on notes.md. In `slides.cpp` they cost nothing (+0.15 %).
+- **Sizes.** Linux 1,731,840 to 2,116,928 bytes, static 3,023,280, `rayomd.exe` 2,417,152. By edition: PDF
+  1,539,136, EPUB 879,648, DOCX 1,047,712, ODT 1,059,936, HTML 855,072, PNG 1,682,432, PPTX 1,768,512 (it has the
+  PDF's layout). `string_instances.cpp` needed `insert(pos, n, ch)` and `rfind(s, pos, n)`: without them 15 KB of
+  `rayomd.exe` were libstdc++'s whole `string-inst.o`.
+
+Fresh processes, medians of 40 on four CPUs, on one where it differs:
+
+| Document | PDF | PPTX | PNG | HTML | ODT |
+|---|---:|---:|---:|---:|---:|
+| Short note | 0.75 ms | 1.40 ms | 6.59 ms (2 pages) | 0.77 ms | 1.17 ms |
+| Essay, 10,000 words | 1.06 ms | 3.79 / 4.17 ms | 51.8 / 105.8 ms (19 pages) | 0.97 ms | 1.57 ms |
+| `tester.md` without images | 1.19 ms | 4.15 ms | 14.1 / 17.0 ms (5 pages) | 1.06 ms | 1.56 ms |
+| `docs/slides_marp.md`, 10 slides | 6.99 / 10.5 ms | 5.01 / 5.69 ms | 23.0 / 32.9 ms | – | – |
+| the same with the image cache, its default | 1.99 ms | 3.33 ms | 23 ms | – | – |
+
+Where it goes, in instructions of one fresh export of `tester.md` without images:
+
+- **HTML** 2.0 M, 58 % of it formulas: 32 % the outlines of their glyphs, once a page (`AppendMathGlyphDefs`), 26 %
+  laying them out and placing the glyphs. Writing them through `OpWriter` in place of a `std::string::append` a piece
+  took 2,608,539 to 2,035,994.
+- **ODT** 4.3 M, 68 % of it DEFLATE, 16 % the text, 8 % MathML and StarMath. `content.xml` cannot stream as a DOCX's
+  body does: its automatic styles, known at the end, stand before the text.
+- **PPTX** 18.4 M: 41 % drawing and encoding four pictures, the display formulas for readers without Office Math and
+  the diagram, 28 % laying the slides out, 19 % DEFLATE. The sample deck's 22.8 M: 57 % its two such pictures, 26 %
+  the DEFLATE of 53 parts, 10 % reading the deck and laying it out.
+- **PNG** 115.7 M, 23 M a page of 1190x1684: 57 % `EncodePagePng` (matches, codes, filters), 39 % drawing the
+  operators, most of it text. Rows that repeat the one above cost next to nothing, and most of a page is those.
+
+Goals set before (four CPUs): ten PNGs of the sample deck in 25 ms, 60 on one CPU, `tester.md` as HTML in 1.5 and as
+ODT in 1.8 ms are met. The deck as PDF in 1.3 ms is met without its picture (1.17); with it, from the image cache, it
+takes 1.99, as 260 KB are read, hashed and written out. Its PPTX in 3 ms is met without the picture too (2.41); with it
+3.33 with the image cache, which keeps the drawn formula and diagram, 5.01 without. What is left in that one: those two
+go through the encoder of a DOCX's (`EncodePng`), whose bytes are pinned, not through the pages' (`EncodePagePng`),
+which skips what repeats; the image file is read twice, for its size and to store it; each small part builds DEFLATE
+codes of its own (5 % of the instructions).
+
 ## Diagrams: the SVG writer, the layered layout and the converter (2026-12-01)
 
 A Mermaid fence is drawn in two stages: `Mermaid::ToSvg` lays it out and writes an SVG, which
@@ -1344,6 +1397,9 @@ python3 tools/benchmark.py ab -- --baseline build/before/rayomd --candidate buil
 python3 tools/benchmark.py fresh -- --baseline build/before/rayomd --candidate build/linux/rayomd --corpus CORPUS --root benchmark-output/fresh
 python tools/benchmark.py reversible -- --binary build/windows/rayomd.exe --platform windows --suite full --samples 5
 python tools/benchmark.py competitors -- --rayomd build/windows/rayomd.exe --node-modules path/to/node_modules --root benchmark-output/competitors
+python3 tools/benchmark.py competitors-epub -- --rayomd build/linux/rayomd --root benchmark-output/competitors-epub
+python3 tools/benchmark.py competitors-docx -- --rayomd build/linux/rayomd --root benchmark-output/competitors-docx
+python3 tools/benchmark.py competitors-slides -- --rayomd build/linux/rayomd --runs 20 --root benchmark-output/competitors-slides
 ```
 
 The standard `run` workflow covers cold export, warm `--bench`, folder batch,
@@ -1395,6 +1451,14 @@ python3 tools/benchmark.py competitors -- --rayomd build/linux/rayomd --node-mod
   --glu /opt/glu/glu --document tester-local.md --pandoc-from markdown+tex_math_single_backslash-raw_tex \
   --runs 20 --timeout 120 --preflight-timeout 120 --root benchmark-output/competitors-tester
 ```
+
+`competitors-epub` measures Pandoc, Calibre and mdBook with mdbook-epub, `competitors-docx` Pandoc and
+Calibre, `competitors-slides` Marp CLI, Slidev and Pandoc on the two sample decks of `docs/`
+(`slides_marp.md`, `slides_slidev.md`), each as PDF, PPTX and PNG images; `--rss-runs` adds the peak
+memory. Marp CLI and Slidev need Node.js and Chromium; Slidev writes a `node_modules` beside its deck,
+so give it a copy. The README's slides table was taken this way on 2026-12-22 in the container the
+wiki's [comparison](https://github.com/Butterski/rayomd/wiki/Slides-HTML-and-ODT-Comparison-2026-12-22)
+describes.
 
 `tester-local.md` is `tester.md` without the lines that test fallbacks (the remote and
 missing images and the paragraph with an unknown TeX command): with them XeLaTeX and glu
