@@ -22,14 +22,13 @@ namespace TinyPdf::Internal {
 
 // ---- colours ----------------------------------------------------------------------------------
 void AppendColor(std::string& out, uint32_t rgb) {
-    static constexpr char kHex[] = "0123456789abcdef";
-    out += '#';
-    for (int shift = 20; shift >= 0; shift -= 4) out += kHex[(rgb >> shift) & 15];
+    char text[7] = { '#' };
+    for (int digit = 0; digit < 6; digit++) text[1 + digit] = "0123456789abcdef"[rgb >> (20 - 4 * digit) & 15];
+    out.append(text, sizeof(text));
 }
 
 void AppendHexColor(std::string& out, uint32_t rgb) {
-    static constexpr char kHex[] = "0123456789ABCDEF";
-    for (int shift = 20; shift >= 0; shift -= 4) out += kHex[(rgb >> shift) & 15];
+    XmlTail(out).Hex(rgb);
 }
 
 namespace {

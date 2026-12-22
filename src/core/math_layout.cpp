@@ -2074,14 +2074,17 @@ void WriteGlyphId(OpWriter& out, int face, unsigned code) {
 void AppendMathGlyphDefs(std::string& out, const MathGlyphUse& use) {
     OpWriter defs(out);
     for (int face = 0; face < kMathFontCount; ++face) {
-        for (unsigned code = 0; code < 256; ++code) {
-            const MathGlyphProgram* program = use.Has(face, code) ? FindGlyphProgram(face, code) : nullptr;
-            if (program == nullptr) continue;
-            defs.Lit("<path id=\"");
-            WriteGlyphId(defs, face, code);
-            defs.Lit("\" d=\"");
-            defs.Text(GlyphPathData(*program));
-            defs.Lit("\"/>");
+        for (unsigned word = 0; word < 4; ++word) {
+            for (uint64_t codes = use.bits[face][word]; codes != 0; codes &= codes - 1) {
+                const unsigned code = 64 * word + RayoMd::Text::Detail::LowestBit64(codes);
+                const MathGlyphProgram* const program = FindGlyphProgram(face, code);
+                if (program == nullptr) continue;
+                defs.Lit("<path id=\"");
+                WriteGlyphId(defs, face, code);
+                defs.Lit("\" d=\"");
+                defs.Text(GlyphPathData(*program));
+                defs.Lit("\"/>");
+            }
         }
     }
 }
