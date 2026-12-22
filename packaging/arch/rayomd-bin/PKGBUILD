@@ -1,7 +1,7 @@
 # Maintainer: Milosz Kucharski <miloszkucharski at gmail dot com>
 pkgname=rayomd-bin
 _pkgname=rayomd
-pkgver=6.0.0
+pkgver=6.1.1
 pkgrel=1
 pkgdesc='Tiny native Markdown to PDF, slides, EPUB, DOCX, ODT and HTML converter (prebuilt static release binary)'
 arch=('x86_64')
@@ -13,7 +13,7 @@ provides=("$_pkgname=$pkgver")
 conflicts=("$_pkgname")
 options=('!strip' '!debug')
 source=("$url/releases/download/v$pkgver/$_pkgname-$pkgver-linux-x64-static.tar.gz")
-sha256sums=('9251bd07c754355dd3c0a1c6abe74f1abff6cd445189cd47e28d905abd20d917')
+sha256sums=('c43808abb32f5ede64c775545ab97276450700b13ce1434d0a2e9feb5107c69a')
 
 package() {
   cd "$_pkgname-$pkgver-linux-x64-static"
