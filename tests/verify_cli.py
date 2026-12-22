@@ -244,7 +244,7 @@ def verify_book(binary: Path, root: Path) -> None:
     # The table, one and two (titled from SUMMARY.md) on pages of their own; no link left as a URI.
     if data.count(b"/Type /Page ") != 3 or b"(Two) Tj" not in data or b"/URI" in data:
         raise AssertionError("--book: unexpected pages or links")
-    (book / "page.html").write_text("# Page\n", encoding="utf-8")
+    (book / "page.html").write_bytes(b"# Page\n")
     run(binary, "--book", str(book / "one.md"), str(book / "page.html"), str(book / "part" / "two b.md"), str(root / "named.pdf"),
         "modern", "--toc")
     if require_pdf(root / "named.pdf", b"(Page) Tj").count(b"/Type /Page ") != 4 or (book / "page.html").read_bytes() != b"# Page\n":

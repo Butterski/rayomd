@@ -17,6 +17,9 @@ constexpr size_t kLocalHeaderBytes = 30;
 constexpr size_t kDirectoryHeaderBytes = 46;
 constexpr uint64_t kMaxOffset = 0xFFFFFFFFu;
 constexpr uint16_t kDosDate = 0x0021;   // 1980-01-01; the time is 00:00
+// Entries from this size on are deflated a block of 64 KiB at a time where a build can be cancelled: one call
+// for a chapter of 8 MB took 26 ms after the flag.
+constexpr size_t kPolledBytes = size_t(1) << 20;
 
 void Put16(char* at, uint32_t value) {
     at[0] = (char)(value & 0xFF);
@@ -55,12 +58,28 @@ void PutCommon(char* at, uint16_t method, uint32_t crc, uint32_t packed, uint32_
 }
 
 // The entry's bytes of `data` at `body` in `target`, which ends after them: deflated where that is
-// smaller, else stored. Returns the method and sets `packed` to their length.
-uint16_t PackBody(std::string& target, size_t body, std::string_view data, bool deflate, size_t& packed) {
-    uint16_t method = 0;
+// smaller, else stored. Sets `method` and `packed`, their length; false once `cancel` is set.
+bool PackBody(std::string& target, size_t body, std::string_view data, bool deflate, const std::atomic<bool>* cancel,
+    uint16_t& method, size_t& packed) {
+    method = 0;
     packed = data.size();
-    if (deflate && !data.empty()) {
-        RAYOMD_THREAD_OBJECT(RayoMd::Flate::Scratch, scratch);
+    RAYOMD_THREAD_OBJECT(RayoMd::Flate::Scratch, scratch);
+    if (deflate && cancel != nullptr && data.size() >= kPolledBytes) {
+        // The blocks ZlibCompress makes (flate.h), one by one.
+        const auto* const in = reinterpret_cast<const uint8_t*>(data.data());
+        RayoMd::Flate::DeflateStream stream(scratch);
+        for (size_t needed = 0; needed <= data.size(); needed = stream.Take(in, data.size())) {
+            if (cancel->load(std::memory_order_relaxed)) return false;
+        }
+        stream.Finish(in, data.size());
+        if (stream.Bytes().size() < data.size()) {
+            packed = stream.Bytes().size();
+            target.resize(body);
+            target.append(stream.Bytes());
+            method = 8;
+            return true;
+        }
+    } else if (deflate && !data.empty()) {
         ResizeForOverwrite(target, body + RayoMd::Flate::ZlibBound(data.size()));   // ZlibCompress writes it
         const size_t written =
             RayoMd::Flate::ZlibCompress(data, reinterpret_cast<uint8_t*>(&target[body]), scratch);
@@ -73,7 +92,7 @@ uint16_t PackBody(std::string& target, size_t body, std::string_view data, bool 
     }
     ResizeForOverwrite(target, body + packed);   // a stored entry's bytes copied below
     if (method == 0) std::memcpy(&target[body], data.data(), data.size());
-    return method;
+    return true;
 }
 
 uint32_t CrcOf(std::string_view data) {
@@ -82,7 +101,7 @@ uint32_t CrcOf(std::string_view data) {
 
 } // namespace
 
-ZipWriter::ZipWriter(std::string& target) : out(target) {
+ZipWriter::ZipWriter(std::string& target, const std::atomic<bool>* flag) : out(target), cancel(flag) {
     out.clear();
 }
 
@@ -110,13 +129,12 @@ size_t ZipWriter::Bound(size_t nameBytes, size_t dataBytes, bool deflate) {
     return kLocalHeaderBytes + kDirectoryHeaderBytes + 2 * nameBytes + body;
 }
 
-bool ZipWriter::Pack(std::string_view data, ZipPacked& packed) {
+bool ZipWriter::Pack(std::string_view data, ZipPacked& packed, const std::atomic<bool>* cancel) {
     if (data.size() > kMaxOffset) return false;
     packed.crc = CrcOf(data);
     packed.size = (uint32_t)data.size();
     size_t length = 0;
-    packed.method = PackBody(packed.bytes, 0, data, data.size() <= RayoMd::Flate::kMaxInput, length);
-    return true;
+    return PackBody(packed.bytes, 0, data, data.size() <= RayoMd::Flate::kMaxInput, cancel, packed.method, length);
 }
 
 bool ZipWriter::Add(std::string_view name, std::string_view data, bool deflate) {
@@ -126,7 +144,8 @@ bool ZipWriter::Add(std::string_view name, std::string_view data, bool deflate) 
         return false;
     const uint32_t crc = CrcOf(data);
     size_t packed = 0;
-    const uint16_t method = PackBody(out, at + kLocalHeaderBytes + name.size(), data, deflate, packed);
+    uint16_t method = 0;
+    if (!PackBody(out, at + kLocalHeaderBytes + name.size(), data, deflate, cancel, method, packed)) return false;
     Record(name, at, method, crc, packed, data.size());
     return true;
 }

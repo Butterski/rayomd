@@ -649,7 +649,7 @@ public:
     void Work() override {
         for (size_t at; !CancelSet(cancel_) && (at = next_.fetch_add(1, std::memory_order_relaxed)) < order_.size();) {
             const size_t index = order_[at];
-            valid_[index] = ZipWriter::Pack(entries_[index].Bytes(), packed_[index]);
+            valid_[index] = ZipWriter::Pack(entries_[index].Bytes(), packed_[index], cancel_);
         }
     }
     // Entry `index` packed (once Work returned on the building thread and the helpers left).
@@ -723,7 +723,7 @@ BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, s
         if (helpers != 0) LeaveHelpers(*job);
     }
     bytes.reserve(room);
-    ZipWriter zip(bytes);
+    ZipWriter zip(bytes, cancel);
     const auto stopped = [&]() {
         if (!CancelSet(cancel)) return false;
         bytes.clear();
@@ -746,8 +746,9 @@ BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, s
                            : entry.deflate ? zip.AddDeflated(entry.name, entry.Bytes())
                                            : zip.AddStored(entry.name, entry.Bytes());
         if (!added) {
+            const bool cancelled = CancelSet(cancel);
             bytes.clear();
-            return { BuildError::OutputTooLarge };
+            return { cancelled ? BuildError::Cancelled : BuildError::OutputTooLarge };
         }
         if (packed && !entry.stream) job->Release(index);
         std::string().swap(entry.data);
