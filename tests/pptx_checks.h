@@ -65,7 +65,7 @@ inline std::string SlideProblems(const std::string& xml, const std::vector<std::
                 return fail("a relationship id of no relationship: " + std::string(attribute.second));
             }
             static const std::set<std::string> kSizes{ "w", "h", "cx", "cy", "marL", "marR", "marT", "marB", "lIns", "tIns", "rIns", "bIns" };
-            if (attribute.second[0] == '-' && kSizes.count(std::string(attribute.first)) != 0) {
+            if (attribute.second.substr(0, 1) == "-" && kSizes.count(std::string(attribute.first)) != 0) {
                 return fail("a size below zero: " + std::string(tag.name) + " " + std::string(attribute.first) + " " + std::string(attribute.second));
             }
         }

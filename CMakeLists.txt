@@ -660,11 +660,12 @@ if(RAYOMD_TOP_LEVEL AND RAYOMD_FORMAT_PDF AND RAYOMD_FORMAT_EPUB AND RAYOMD_FORM
     include(CTest)
     if(BUILD_TESTING)
         find_package(Python3 COMPONENTS Interpreter QUIET)
+        # With libstdc++'s checks of indexes and iterators, which some distributions build everything with (Arch).
         add_executable(rayomd-core-tests tests/core_tests.cpp ${RAYOMD_ENGINE_SOURCES} ${RAYOMD_SESSION_SOURCES}
             ${RAYOMD_VIEWER_SOURCES})
         target_include_directories(rayomd-core-tests PRIVATE include)
         target_compile_definitions(rayomd-core-tests PRIVATE RAYOMD_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
-            RAYOMD_BUILD_SESSION RAYOMD_VIEWER)
+            RAYOMD_BUILD_SESSION RAYOMD_VIEWER _GLIBCXX_ASSERTIONS)
         rayomd_libm(rayomd-core-tests)
         target_link_libraries(rayomd-core-tests PRIVATE rayomd_inflate Threads::Threads)
         if(WIN32)
