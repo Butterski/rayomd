@@ -35,12 +35,13 @@ struct GlyphKey {
 };
 
 struct GlyphKeyHash {
-    size_t operator()(const GlyphKey& key) const {
+    size_t operator()(const GlyphKey& key) const { return static_cast<size_t>(Mix(key)); }
+    static uint64_t Mix(const GlyphKey& key) {
         uint64_t h = static_cast<uint64_t>(key.face) << 32 | static_cast<uint64_t>(key.glyph) << 16 |
                      static_cast<uint64_t>(key.slant) << 8 | key.phase;
         h ^= (static_cast<uint64_t>(key.stretch) << 32 | key.size64) * 0x9E3779B97F4A7C15ull;
         h = (h ^ h >> 29) * 0xBF58476D1CE4E5B9ull;
-        return static_cast<size_t>(h ^ h >> 32);
+        return h ^ h >> 32;
     }
 };
 

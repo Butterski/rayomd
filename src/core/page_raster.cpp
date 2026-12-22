@@ -312,6 +312,7 @@ struct PageBuffers {
     R::Canvas canvas;
     std::unique_ptr<R::Palette> palette;   // 12 KB, which every thread of a process would take here
     R::DisplayList list;          // the page, where it is drawn in bands
+    R::LetterRepeats repeats;     // and its letters
     Region entries;               // a page, or a band of it, in the palette's colours
     Region region;                // one in pixels
     int columns = 0, rows = 0;    // the page in `region`; 0 for none
@@ -445,15 +446,20 @@ private:
             if (buffers.palette == nullptr) buffers.palette.reset(new R::Palette);
             R::Palette& palette = *buffers.palette;
             palette.Reset(background);
+            if (banded) buffers.repeats.Reset(stride);
             for (size_t top = 0; top < rowCount && !palette.Failed(); top += bandRows) {
                 const size_t count = std::min(bandRows, rowCount - top);
                 if (top != 0) std::memmove(before, before + bandRows * stride, history * stride);
                 if (CancelSet(options_.cancel)) return BuildError::Cancelled;
                 std::memset(band, 0, count * stride + kIndexedMargin);
                 canvas.SetTarget(R::IndexedSurface{ band + 1, columns, static_cast<int>(count), static_cast<int>(stride) }, palette, static_cast<int>(top));
-                if (banded) canvas.Draw(list);
-                else if (!draw()) return BuildError::Cancelled;
-                if (!palette.Failed()) encoder.Encode(band, count);
+                if (banded) {
+                    canvas.Draw(list);
+                    buffers.repeats.Read(list, static_cast<int>(top), static_cast<int>(top + count));
+                } else if (!draw()) {
+                    return BuildError::Cancelled;
+                }
+                if (!palette.Failed()) encoder.Encode(band, count, banded ? &buffers.repeats : nullptr);
             }
             host.Release();
             if (!palette.Failed()) {

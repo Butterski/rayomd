@@ -80,20 +80,28 @@ inline uint32_t LiteralToken(uint8_t literal) {
 constexpr size_t kTokenLead = 1;
 constexpr size_t kTokenSlack = 8;
 
+// Sixteen literals at `in`, two a token, put at `token`.
+inline void StoreLiterals(uint32_t* token, const uint8_t* in) {
+#if RAYOMD_FLATE_SSE2
+    const __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i*>(in)), zero = _mm_setzero_si128();
+    const __m128i first = _mm_set1_epi32(0xFF);
+    // A pair b << 8 | a becomes b << 9 | a.
+    const auto spread = [&](__m128i pairs) { return _mm_add_epi32(pairs, _mm_andnot_si128(first, pairs)); };
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(token), spread(_mm_unpacklo_epi16(bytes, zero)));
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(token + 4), spread(_mm_unpackhi_epi16(bytes, zero)));
+#else
+    for (int k = 0; k < 8; k++) token[k] = in[2 * k] | (uint32_t)in[2 * k + 1] << 9;
+#endif
+}
+
 // The tokens of the literals in[from, to), two a token, put at `token`; returns where the next goes.
 // `size` is the input's, past which nothing is read. How many literals stand between two matches is as good
 // as random, so up to 16 of them, and none, take the same path.
 inline uint32_t* PutLiterals(uint32_t* token, const uint8_t* in, size_t from, size_t to, size_t size) {
 #if RAYOMD_FLATE_SSE2
     if (from + 16 <= size) {
-        const __m128i zero = _mm_setzero_si128();
-        const __m128i first = _mm_set1_epi32(0xFF);
         do {
-            const __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i*>(in + from));
-            // A pair b << 8 | a becomes b << 9 | a.
-            const auto spread = [&](__m128i pairs) { return _mm_add_epi32(pairs, _mm_andnot_si128(first, pairs)); };
-            _mm_storeu_si128(reinterpret_cast<__m128i*>(token), spread(_mm_unpacklo_epi16(bytes, zero)));
-            _mm_storeu_si128(reinterpret_cast<__m128i*>(token + 4), spread(_mm_unpackhi_epi16(bytes, zero)));
+            StoreLiterals(token, in + from);
             from += 16;
             token += 8;
         } while (from < to && from + 16 <= size);

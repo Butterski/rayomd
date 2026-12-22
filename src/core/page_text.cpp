@@ -386,8 +386,8 @@ void PageText::Show(ContentPainter& painter, const std::string& bytes) {
                         const int x0 = static_cast<int>(whole) + mask.left, y0 = baseline + mask.top;
                         if (x0 != static_cast<int16_t>(x0) || y0 != static_cast<int16_t>(y0)) break;   // beyond any page
                         if (placed == std::size(line)) draw();
-                        line[placed++] = { mask.alpha.data(), static_cast<int16_t>(x0), static_cast<int16_t>(y0), static_cast<uint16_t>(mask.width),
-                                           static_cast<uint16_t>(mask.height) };
+                        line[placed++] = { mask.alpha.data(), R::GlyphKeyHash::Mix(key), static_cast<int16_t>(x0), static_cast<int16_t>(y0),
+                                           static_cast<uint16_t>(mask.width), static_cast<uint16_t>(mask.height) };
                         continue;
                     }
                 }

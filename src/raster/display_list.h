@@ -10,14 +10,16 @@
 #include <cstddef>
 #include <climits>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 namespace RayoMd::Raster {
 
 // A letter's mask (glyph_masks.h) where it is drawn: `height` rows of `width` bytes of coverage, each filled up
-// with zeros to a multiple of 16, the first pixel at (x, y).
+// with zeros to a multiple of 16, the first pixel at (x, y). Masks of one `id` are alike, wherever they are kept.
 struct MaskPlace {
     const uint8_t* alpha;
+    uint64_t id;
     int16_t x, y;
     uint16_t width, height;
 
@@ -46,6 +48,7 @@ public:
 
 private:
     friend class Canvas;
+    friend class LetterRepeats;
 
     enum class Kind : uint8_t { Masks, Path, ClipRect, ClipPath, PopClip };
     struct Call {
@@ -94,6 +97,42 @@ private:
     std::vector<Shape> shapes_;   // shapeCount_ of them in use, the others' room kept
     size_t shapeCount_ = 0;
     bool whole_ = true;
+};
+
+// Where the letters of a kept drawing were drawn before: what an encoder of its rows would search for. The rows are
+// `stride` bytes, a pixel each after one of their own (PNG's filter).
+class LetterRepeats {
+public:
+    // Of a new drawing.
+    void Reset(size_t stride);
+    // Reads the letters on rows [y0, y1).
+    void Read(const DisplayList& list, int y0, int y1);
+    // For each byte of row `y` of those read last, how many bytes before it the same byte of the same letter is, if
+    // nothing else was drawn there, or 0; null where no letters are.
+    const uint16_t* Row(int y) const { return rows_[static_cast<size_t>(y - y0_)]; }
+
+private:
+    // The letters of a line of text, which its pieces share.
+    struct Line {
+        int y0, y1;
+        uint16_t* distances;
+    };
+    // Where a letter in a colour, which make its key, was drawn last.
+    struct Letter {
+        uint64_t key = 0;    // 0 for none
+        int x = 0, y = 0;
+    };
+    Letter& Find(uint64_t key);
+
+    size_t stride_ = 0;
+    int y0_ = 0;
+    std::vector<const uint16_t*> rows_;
+    std::vector<Line> lines_;
+    std::vector<std::unique_ptr<uint16_t[]>> room_;   // of a line's distances
+    // By their keys, open addressing, at most half full: whatever letters a page has, each is known, so that what is
+    // found depends on the page alone.
+    std::vector<Letter> letters_;
+    size_t letterCount_ = 0;
 };
 
 } // namespace RayoMd::Raster

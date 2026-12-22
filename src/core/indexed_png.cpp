@@ -224,6 +224,8 @@ struct Work {
     std::unique_ptr<uint32_t[]> tokens;   // a block's, after kTokenLead; neither cleared
     size_t tokenRoom = 0;
     std::unique_ptr<uint32_t[]> places;   // where four pixels were last, by their hash
+    std::unique_ptr<uint16_t[]> none;     // a row without a letter drawn before
+    size_t noneRoom = 0;
     std::string stream;                   // the deflated rows
 
     void Trim() {
@@ -240,12 +242,16 @@ Work& ThreadWork() {
 class RowDeflater {
 public:
     RowDeflater(size_t rowBytes, Work& work) : rowBytes_(rowBytes), work_(work), out_(work.stream) {
-        const size_t words = (rowBytes + 63) / 64 + 2;
+        const size_t words = (rowBytes + 63) / 64 + 4;
         for (std::vector<uint64_t>* bits : { &work_.bits.left, &work_.bits.above, &work_.bits.start }) bits->assign(words, 0);
         blockTokens_ = std::max(kBlockTokens, RowTokens());
         if (work_.tokenRoom < blockTokens_) {
             work_.tokens.reset(new uint32_t[Flate::kTokenLead + blockTokens_]);
             work_.tokenRoom = blockTokens_;
+        }
+        if (work_.noneRoom < rowBytes) {
+            work_.none.reset(new uint16_t[rowBytes]());
+            work_.noneRoom = rowBytes;
         }
         if (!work_.places) work_.places.reset(new uint32_t[size_t(1) << kHashBits]);
         std::memset(work_.places.get(), 0, sizeof(uint32_t) << kHashBits);
@@ -254,7 +260,7 @@ public:
     }
 
     // The next `count` rows; those before them are there as far back as the window reaches.
-    void Rows(uint8_t* rows, size_t count) {
+    void Rows(uint8_t* rows, size_t count, const RayoMd::Raster::LetterRepeats* repeats) {
         const ReadRowFunction readRow = ActiveReadRow();
         // The row above as it was drawn: the last one that did not repeat it.
         const size_t back = (next_ - drawn_ + 1) * rowBytes_;
@@ -281,7 +287,9 @@ public:
                 std::memset(row + 1, 0, rowBytes_ - 1);
                 zeros_ = rowBytes_ - 1;
             } else {
-                Row(row, facts, above != nullptr && static_cast<size_t>(row - above) <= kWindow ? static_cast<size_t>(row - above) : 0);
+                const size_t reach = above != nullptr && static_cast<size_t>(row - above) <= kWindow ? static_cast<size_t>(row - above) : 0;
+                if (repeats == nullptr) Row<false>(row, facts, reach, nullptr);
+                else Row<true>(row, facts, reach, repeats->Row(static_cast<int>(next_)));
                 above = row;
                 drawn_ = next_ + 1;
             }
@@ -335,27 +343,44 @@ private:
         const uint64_t* const above = work_.bits.above.data();
         uint64_t* const start = work_.bits.start.data();
         const size_t end = last >> 6;
+#if RAYOMD_FLATE_SSE2
+        for (size_t word = 0; word <= end; word += 2) {   // two words after the last are there too
+            const auto load = [](const uint64_t* from) { return _mm_loadu_si128(reinterpret_cast<const __m128i*>(from)); };
+            const auto shifted = [&](const uint64_t* bits, int by) {
+                return _mm_or_si128(_mm_srli_epi64(load(bits + word), by), _mm_slli_epi64(load(bits + word + 1), 64 - by));
+            };
+            const auto both = [](__m128i a, __m128i b) { return _mm_and_si128(a, b); };
+            const __m128i run = both(load(left + word), both(shifted(left, 1), shifted(left, 2)));
+            const __m128i up = both(both(load(above + word), shifted(above, 1)), both(both(shifted(above, 2), shifted(above, 3)), shifted(above, 4)));
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(start + word), _mm_or_si128(run, up));
+        }
+#else
         for (size_t word = 0; word <= end; word++) {
             const auto shifted = [word](const uint64_t* bits, unsigned by) { return bits[word] >> by | bits[word + 1] << (64 - by); };
             const uint64_t run = left[word] & shifted(left, 1) & shifted(left, 2);
             const uint64_t up = above[word] & shifted(above, 1) & shifted(above, 2) & shifted(above, 3) & shifted(above, 4);
             start[word] = run | up;
         }
+#endif
         start[end] |= uint64_t(1) << (last & 63);
     }
 
     // The tokens of a row that is not blank; `reach` is the distance of the one above, 0 where that is out of the window.
-    // Which kind of token comes next is as good as random, so nothing branches on it that need not: a look-up,
-    // a store of 16 literals and the longer of two runs are made each time, whatever comes of them.
-    void Row(const uint8_t* row, const RowFacts& facts, size_t reach) {
+    // Which kind of token comes next is as good as random, and each branch on it is mispredicted as often. There is one:
+    // whether letters met before go on for long enough. A look-up, a store of 16 literals and the longer of two runs
+    // are made whatever comes of them, and arithmetic takes what counts.
+    // The letters are looked for by their first four pixels, or with `kKnown` where `distances` has them.
+    template <bool kKnown>
+    void Row(const uint8_t* row, const RowFacts& facts, size_t reach, const uint16_t* distances) {
+        if (kKnown && distances == nullptr) distances = work_.none.get();
         if (reach == 0) std::fill(work_.bits.above.begin(), work_.bits.above.end(), uint64_t(0));
         FindStarts(facts.last);
         const uint64_t* const left = work_.bits.left.data();
         const uint64_t* const above = work_.bits.above.data();
         const uint64_t* const start = work_.bits.start.data();
         uint32_t* const places = work_.places.get();
-        const uint32_t upToken = reach == 0 ? 0 : Flate::DistanceToken(static_cast<uint32_t>(reach));
         const uint32_t runToken = Flate::DistanceToken(1);
+        const uint32_t orUp = runToken ^ (reach == 0 ? runToken : Flate::DistanceToken(static_cast<uint32_t>(reach)));
         const size_t last = facts.last;
         // Places are offsets in the rows and a window more: 0, no place yet, is then out of reach.
         const size_t base = next_ * rowBytes_ + kWindow + 1;
@@ -364,28 +389,43 @@ private:
         uint32_t* token = token_;
         size_t at = facts.first;
         while (at < last) {
-            const size_t next = NextBit(start, at);
             const uint8_t* const here = row + at;
-            uint32_t four;
-            std::memcpy(&four, here, 4);
-            uint32_t& place = places[(four * 0x9E3779B1u) >> (32 - kHashBits)];
-            const size_t distance = base + at - place;
-            place = static_cast<uint32_t>(base + at);
-            const bool reached = distance <= kWindow;
-            const size_t shared = std::min(SharedStart(here - (reached ? distance : 0), here), last - at);
-            if (reached & (shared >= kMinFound) & (next - at >= kMinLiterals)) {
-                const size_t length = shared < 16 ? shared : SharedBytes(here - distance, here, std::min<size_t>(last - at, Flate::kMaxMatch));
+            const size_t next = NextBit(start, at), literals = next - at;
+            size_t distance, reached;   // that all ones or none
+            if (kKnown) {
+                distance = distances[at];
+                reached = size_t(0) - static_cast<size_t>(distance != 0);
+            } else {
+                uint32_t four;
+                std::memcpy(&four, here, 4);
+                uint32_t& place = places[(four * 0x9E3779B1u) >> (32 - kHashBits)];
+                distance = base + at - place;
+                place = static_cast<uint32_t>(base + at);
+                reached = size_t(0) - static_cast<size_t>(distance <= kWindow);
+            }
+            const uint8_t* const earlier = here - (distance & reached);
+            const size_t shared = std::min(SharedStart(earlier, here), last - at) & reached;
+            if (std::min(shared, literals * (kMinFound / kMinLiterals)) >= kMinFound) {
+                const size_t length = shared < 16 ? shared : SharedBytes(earlier, here, std::min<size_t>(last - at, Flate::kMaxMatch));
                 *token++ = Flate::MatchToken(static_cast<uint32_t>(length), Flate::DistanceToken(static_cast<uint32_t>(distance)));
                 at += length;
                 continue;
             }
-            token = Flate::PutLiterals(token, row, at, next, rowBytes_ + kIndexedMargin);
+            if (literals <= 16) {
+                // Two a token, the last alone where their number is odd: after an even one its place is the next token's.
+                Flate::StoreLiterals(token, here);
+                token[literals / 2] = Flate::LiteralToken(here[static_cast<std::ptrdiff_t>(literals) - 1]);
+                token += (literals + 1) / 2;
+            } else {
+                token = Flate::PutLiterals(token, row, at, next, rowBytes_ + kIndexedMargin);
+            }
             at = next;
             if (at == last) break;
+            // One of the two is long enough, so that a run is where it is little shorter than the other.
             const size_t run = RunLength(left, at), up = RunLength(above, at);
-            const bool isRun = (run >= kMinRun) & (run + 2 >= up);
-            const size_t length = isRun ? run : up;
-            const uint32_t distanceToken = isRun ? runToken : upToken;
+            const size_t isUp = size_t(0) - static_cast<size_t>(run + 2 < up);
+            const size_t length = run ^ ((run ^ up) & isUp);
+            const uint32_t distanceToken = runToken ^ (orUp & static_cast<uint32_t>(isUp));
             at += length;
             if (length <= Flate::kMaxMatch) {
                 *token++ = Flate::MatchToken(static_cast<uint32_t>(length), distanceToken);
@@ -460,8 +500,8 @@ size_t IndexedPngEncoder::History() const {
     return kWindow / (impl_->width + 1) + 1;
 }
 
-void IndexedPngEncoder::Encode(uint8_t* rows, size_t count) {
-    impl_->deflater.Rows(rows, count);
+void IndexedPngEncoder::Encode(uint8_t* rows, size_t count, const RayoMd::Raster::LetterRepeats* repeats) {
+    impl_->deflater.Rows(rows, count, repeats);
 }
 
 void IndexedPngEncoder::Finish(const RayoMd::Raster::Palette& palette, int dpi, std::string& png) {

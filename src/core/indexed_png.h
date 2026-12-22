@@ -7,6 +7,7 @@
 // and what it shares with the row above are read off as bits, 64 pixels a word, and what is left is
 // searched for the letters drawn before. Built at -O2.
 
+#include "../raster/display_list.h"
 #include "../raster/palette.h"
 
 #include <cstddef>
@@ -32,8 +33,9 @@ public:
 
     // The rows before a band that must still stand before it, as the encoder left them.
     size_t History() const;
-    // Encodes the next `count` rows. The bytes of a row that repeats the one above are overwritten.
-    void Encode(uint8_t* rows, size_t count);
+    // Encodes the next `count` rows. The bytes of a row that repeats the one above are overwritten. `repeats`, which
+    // has read those rows, tells where their letters were drawn before; without it that is searched for.
+    void Encode(uint8_t* rows, size_t count, const RayoMd::Raster::LetterRepeats* repeats = nullptr);
     // The file: an RGB palette, with the alpha of its entries where one is not opaque. States `dpi` pixels an
     // inch unless it is 0.
     void Finish(const RayoMd::Raster::Palette& palette, int dpi, std::string& png);

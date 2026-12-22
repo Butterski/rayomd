@@ -337,7 +337,7 @@ bool CheckDisplayList() {
                     const size_t rowBytes = (across + 15u) & ~15u;
                     std::vector<uint8_t>& mask = masks.emplace_back(rowBytes * down);
                     for (size_t at = 0; at < mask.size(); at++) mask[at] = at % rowBytes < across && random(2) ? static_cast<uint8_t>(random()) : uint8_t(0);
-                    line.push_back({ mask.data(), static_cast<int16_t>(x + static_cast<int>(letter) * 9), static_cast<int16_t>(y + static_cast<int>(random(9))), across, down });
+                    line.push_back({ mask.data(), masks.size(), static_cast<int16_t>(x + static_cast<int>(letter) * 9), static_cast<int16_t>(y + static_cast<int>(random(9))), across, down });
                 }
                 calls.push_back([line, color](R::Canvas& canvas) { canvas.DrawMasks(line.data(), line.size(), color); });
             } else if (kind < 5) {
@@ -389,8 +389,127 @@ bool CheckDisplayList() {
     return list.Whole() && !list.Touches(0, 10) ? true : Fail("a list begun anew");
 }
 
+// Lines of letters, some of them on a tile or close to each other, encoded with what the kept drawing knows of where they
+// stood before: the PNG decodes to what was drawn, and is no larger for it.
+bool CheckRepeats() {
+    Random random;
+    constexpr size_t kMargin = TinyPdf::Internal::kIndexedMargin;
+    size_t known = 0, searched = 0;
+    for (int round = 0; round < 60; round++) {
+        const int width = 200 + static_cast<int>(random(900)), height = 100 + static_cast<int>(random(300));
+        const size_t stride = static_cast<size_t>(width) + 1;
+        std::vector<std::vector<uint8_t>> letters(12);
+        std::vector<R::MaskPlace> shapes;
+        for (std::vector<uint8_t>& mask : letters) {
+            const uint16_t across = static_cast<uint16_t>(3 + random(14)), down = static_cast<uint16_t>(4 + random(16));
+            const size_t rowBytes = (across + 15u) & ~15u;
+            mask.assign(rowBytes * down, 0);
+            for (size_t at = 0; at < mask.size(); at++) {
+                if (at % rowBytes < across) mask[at] = random(3) == 0 ? static_cast<uint8_t>(random()) : random(2) ? 255 : 0;
+            }
+            shapes.push_back({ mask.data(), shapes.size(), 0, 0, across, down });
+        }
+        R::Canvas canvas;
+        R::DisplayList list;
+        canvas.Record(list, width, height);
+        if (round % 3 == 0) {
+            R::Path tile;
+            tile.AddRect(20, 30, static_cast<float>(width - 60), 50);
+            canvas.FillPath(tile, R::Matrix(), R::FillRule::NonZero, R::Paint::Solid(0xFFF6F8FAu));
+        }
+        const int pitch = 14 + static_cast<int>(random(20));
+        for (int y = 5; y < height; y += pitch) {
+            std::vector<R::MaskPlace> line;
+            uint32_t color = 0xFF1F2328u;
+            for (int x = static_cast<int>(random(30)) - 5; x < width + 10; x += 8 + static_cast<int>(random(12))) {
+                R::MaskPlace place = shapes[random(static_cast<uint32_t>(shapes.size()))];
+                place.x = static_cast<int16_t>(x);
+                place.y = static_cast<int16_t>(y + 20 - place.height);
+                line.push_back(place);
+                if (random(9) == 0) {   // a piece in another colour, as code has them
+                    canvas.DrawMasks(line.data(), line.size(), color);
+                    line.clear();
+                    color = random(2) ? 0xFF1F2328u : 0xFFCF222Eu;
+                }
+            }
+            canvas.DrawMasks(line.data(), line.size(), color);
+        }
+        std::string png[2];
+        std::vector<uint8_t> drawn;
+        R::Palette palette;
+        for (const bool repeats : { true, false }) {
+            TinyPdf::Internal::IndexedPngEncoder encoder(static_cast<size_t>(width), static_cast<size_t>(height));
+            const size_t history = encoder.History();
+            const int most = std::max(static_cast<int>(history), 40);
+            std::vector<uint8_t> room((history + static_cast<size_t>(most)) * stride + 2 * kMargin, 0);
+            uint8_t* const band = room.data() + kMargin + history * stride;
+            R::LetterRepeats letterRepeats;
+            letterRepeats.Reset(stride);
+            palette.Reset(0xFFFFFFFFu);
+            drawn.clear();
+            for (int top = 0; top < height; top += most) {
+                const int count = std::min(height - top, most);
+                std::memset(band, 0, static_cast<size_t>(count) * stride + kMargin);
+                canvas.SetTarget(R::IndexedSurface{ band + 1, width, count, static_cast<int>(stride) }, palette, top);
+                canvas.Draw(list);
+                drawn.insert(drawn.end(), band, band + static_cast<size_t>(count) * stride);
+                letterRepeats.Read(list, top, top + count);
+                encoder.Encode(band, static_cast<size_t>(count), repeats ? &letterRepeats : nullptr);
+                std::memmove(band - history * stride, band - history * stride + static_cast<size_t>(count) * stride, history * stride);
+            }
+            encoder.Finish(palette, 0, png[repeats]);
+            R::Image image;
+            uint64_t budget = uint64_t(1) << 28;
+            if (palette.Failed() || !TinyPdf::Internal::DecodePng(png[repeats], image, budget, 0, true) || image.width != width || image.height != height) {
+                return Fail("lines of letters do not decode");
+            }
+            for (size_t y = 0; y < static_cast<size_t>(height); y++) {
+                for (size_t x = 0; x < static_cast<size_t>(width); x++) {
+                    if (image.pixels[y * static_cast<size_t>(width) + x] != palette.Color(drawn[y * stride + 1 + x])) return Fail("lines of letters hold other pixels");
+                }
+            }
+        }
+        known += png[true].size();
+        searched += png[false].size();
+    }
+    if (known > searched + searched / 50) return Fail("letters known to repeat take more than those searched for");
+
+    // The distances: to the last such letter in that colour on the line, or on one before within the window; and with more
+    // letters than the table begins with.
+    constexpr int kWidth = 1000;
+    const std::vector<uint8_t> mask(16 * 10, 255);
+    std::vector<R::MaskPlace> places;
+    const auto letter = [&](uint64_t id, int x, int y) { places.push_back({ mask.data(), id, static_cast<int16_t>(x), static_cast<int16_t>(y), 8, 10 }); };
+    R::Canvas canvas;
+    R::DisplayList list;
+    canvas.Record(list, kWidth, 200);
+    const auto draw = [&](uint32_t color) {
+        canvas.DrawMasks(places.data(), places.size(), color);
+        places.clear();
+    };
+    letter(7, 10, 20), letter(8, 20, 20), letter(7, 30, 21), draw(0xFF000000u);
+    letter(7, 40, 20), draw(0xFFFF0000u);
+    letter(7, 50, 20), draw(0xFF000000u);
+    letter(8, 5, 40), letter(7, 992, 40), draw(0xFF000000u);
+    for (int k = 0; k < 2000; k++) letter(static_cast<uint64_t>(100 + k), k % 100 * 9, 60 + k / 100 % 2);
+    letter(100, 905, 60), draw(0xFF000000u);
+    letter(7, 10, 90), draw(0xFF000000u);
+    R::LetterRepeats repeats;
+    repeats.Reset(kWidth + 1);
+    repeats.Read(list, 10, 100);
+    const struct {
+        int x, y, distance;
+    } wanted[] = { { 10, 20, 0 }, { 17, 25, 0 }, { 20, 22, 0 }, { 30, 25, 1021 }, { 37, 25, 1021 }, { 38, 25, 0 }, { 40, 25, 0 }, { 50, 25, 20 - 1001 },
+                   { 5, 45, 20 * 1001 - 15 }, { 991, 45, 0 }, { 992, 45, 20 * 1001 + 942 }, { 905, 62, 905 }, { 10, 95, 0 } };
+    for (const auto& want : wanted) {
+        const uint16_t* const row = repeats.Row(want.y);
+        if (row == nullptr || row[want.x + 1] != std::max(want.distance, 0)) return Fail("the distance to a letter at " + std::to_string(want.x) + ", " + std::to_string(want.y));
+    }
+    return repeats.Row(35) == nullptr ? true : Fail("a row without letters has some");
+}
+
 bool Check() {
-    return CheckEntries() && CheckKernels() && CheckSmallShapes() && CheckCanvas() && CheckDisplayList() && CheckWriter();
+    return CheckEntries() && CheckKernels() && CheckSmallShapes() && CheckCanvas() && CheckDisplayList() && CheckWriter() && CheckRepeats();
 }
 
 } // namespace palette_tests
