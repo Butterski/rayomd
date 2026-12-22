@@ -403,6 +403,14 @@ bool CheckDisplayList() {
         recorder.FillPath(rule, R::Matrix(), R::FillRule::NonZero, R::Paint::Solid(0xFF333334u));
         if (list.Grey()) return Fail("a rule's colour is not seen");
     }
+    // More than a list keeps.
+    const std::vector<uint8_t> dot(16, 255);
+    const std::vector<R::MaskPlace> dots(4096, R::MaskPlace{ dot.data(), 1, 3, 3, 1, 1 });
+    recorder.Record(list, 10, 10);
+    for (size_t kept = 0; kept < R::DisplayList::kMaxKept; kept += dots.size()) recorder.DrawMasks(dots.data(), dots.size(), 0xFF000000u);
+    if (!list.Whole()) return Fail("as many letters as a list keeps");
+    recorder.DrawMasks(dots.data(), 1, 0xFF000000u);
+    if (list.Whole()) return Fail("more letters than a list keeps");
     // What is not kept, the caller draws otherwise.
     R::Image image;
     image.width = image.height = 1;

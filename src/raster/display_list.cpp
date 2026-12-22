@@ -12,6 +12,8 @@ bool DisplayList::Touches(int y0, int y1) const {
 }
 
 void DisplayList::Add(const Call& call) {
+    if (calls_.size() == kMaxKept) whole_ = false;
+    if (!whole_) return;
     if (calls_.size() % kGroup == 0) groups_.emplace_back();
     grey_ = grey_ && ((call.color ^ call.color << 8) & 0x00FFFF00u) == 0;
     calls_.push_back(call);
@@ -31,6 +33,8 @@ void DisplayList::Note(const Call& call) {
 
 // The masks of a line of text, which come in pieces, are one call.
 void DisplayList::AddMasks(const MaskPlace* places, size_t count, uint32_t color, const RectI& clip) {
+    if (masks_.size() + count > kMaxKept) whole_ = false;
+    if (!whole_) return;
     int y0 = clip.y1, y1 = clip.y0;
     const size_t first = masks_.size();
     for (const MaskPlace* place = places; place != places + count; place++) {
@@ -56,6 +60,7 @@ void DisplayList::AddMasks(const MaskPlace* places, size_t count, uint32_t color
 }
 
 void DisplayList::AddPath(Kind kind, const Path& path, const Matrix& m, FillRule rule, uint32_t color, int y0, int y1) {
+    if (!whole_) return;
     if (shapeCount_ == shapes_.size()) shapes_.emplace_back();
     Shape& shape = shapes_[shapeCount_];
     shape.path = path;

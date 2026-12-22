@@ -42,7 +42,9 @@ public:
         calls_.reserve(256);
         masks_.reserve(8192);
     }
-    // Whether all that was drawn is here: solid fills, strokes, masks, clips and images it can share are kept, a gradient is not.
+    // Whether all that was drawn is here: solid fills, strokes, masks, clips and images it can share are kept, a gradient is
+    // not, nor more than kMaxKept of masks or of calls: what a list takes stays small beside a page's pixels.
+    static constexpr size_t kMaxKept = size_t(1) << 20;
     bool Whole() const { return whole_; }
     // Whether nothing here has a colour (Image::grey tells of images).
     bool Grey() const { return grey_; }

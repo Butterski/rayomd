@@ -817,7 +817,7 @@ void Canvas::DrawImage(const std::shared_ptr<const Image>& image, const Matrix& 
     const RectI rows = PathRows(c.unitSquare, unitSquareToDevice).Intersect(c.Clip().rect);
     if (rows.Empty() || c.Stopped()) return;
     c.list->Add({DisplayList::Kind::Picture, FillRule::NonZero, 0, rows.y0, rows.y1, c.list->pictures_.size(), 0});
-    c.list->pictures_.push_back({image, unitSquareToDevice, opacity, smooth});
+    if (c.list->Whole()) c.list->pictures_.push_back({image, unitSquareToDevice, opacity, smooth});
     c.list->grey_ = c.list->grey_ && image->grey;
 }
 
@@ -960,7 +960,7 @@ void Canvas::PushClipRect(RectI rect) {
     c.clips.push_back({rect.Intersect(top.rect), top.mask});
     if (c.list) {
         c.list->Add({DisplayList::Kind::ClipRect, FillRule::NonZero, 0, 0, 0, c.list->rects_.size(), 0});
-        c.list->rects_.push_back(rect);
+        if (c.list->Whole()) c.list->rects_.push_back(rect);
     }
 }
 
