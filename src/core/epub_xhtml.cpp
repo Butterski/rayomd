@@ -636,11 +636,7 @@ public:
             if (tinted) out->append(first == kCodeInserted ? "<span class=\"li\">" : "<span class=\"ld\">", kSpanBytes);
             for (size_t at = line; at < lineEnd;) {
                 const uint8_t color = kCodeColorOfClass[codeClasses[at] & 15];
-                size_t end = at + 1;
-                while (end < lineEnd && ((static_cast<unsigned char>(text[end]) & 0xC0) == 0x80 ||
-                                         kCodeColorOfClass[codeClasses[end] & 15] == color)) {
-                    end++;
-                }
+                const size_t end = CodeRunEnd(text, codeClasses.data(), at, lineEnd);
                 if (color != 0) {
                     char open[] = "<span class=\"t0\">";
                     open[14] = static_cast<char>('0' + color);
@@ -732,12 +728,21 @@ public:
         const std::vector<std::string>& cells = block.rows[row];
         for (size_t column = 0; column < cells.size(); column++) {
             const int align = column < block.aligns.size() ? block.aligns[column] : -1;
-            *out += header ? "<th" : "<td";
-            *out += align == 0 ? " class=\"c\"" : align == 1 ? " class=\"r\"" : "";
-            *out += '>';
+            const char kind = header ? 'h' : 'd';
+            {
+                XmlTail tail(*out);
+                tail.Lit("<t");
+                tail.Byte(kind);
+                if (align == 0) tail.Lit(" class=\"c\"");
+                else if (align == 1) tail.Lit(" class=\"r\"");
+                tail.Byte('>');
+            }
             if (block.hasMath) WriteMathText(cells[column], colors.text, header);
             else WriteInlineText(cells[column]);
-            *out += header ? "</th>" : "</td>";
+            XmlTail tail(*out);
+            tail.Lit("</t");
+            tail.Byte(kind);
+            tail.Byte('>');
         }
     }
 

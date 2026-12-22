@@ -964,11 +964,7 @@ public:
                 for (size_t at = line; at < lineEnd;) {
                     RunProps props;
                     props.token = kCodeColorOfClass[codeClasses[at] & 15];
-                    size_t end = at + 1;
-                    while (end < lineEnd && ((static_cast<unsigned char>(text[end]) & 0xC0) == 0x80 ||
-                                             kCodeColorOfClass[codeClasses[end] & 15] == props.token)) {
-                        end++;
-                    }
+                    const size_t end = CodeRunEnd(text, codeClasses.data(), at, lineEnd);
                     WriteTextRun(text.substr(at, end - at), props);
                     at = end;
                 }

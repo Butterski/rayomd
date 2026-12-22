@@ -1196,8 +1196,7 @@ void SlideWriter::Impl::CodeLines(const Block& block, const Para& line) {
             uint8_t color = 0;
             if (highlight) {
                 color = kCodeColorOfClass[codeClasses[at] & 15];
-                stop = at + 1;
-                while (stop < end && ((static_cast<unsigned char>(text[stop]) & 0xC0) == 0x80 || kCodeColorOfClass[codeClasses[stop] & 15] == color)) stop++;
+                stop = CodeRunEnd(text, codeClasses.data(), at, end);
             }
             props.color = Named(color == 0 ? colors.roles.plainCode : colors.roles.tokens[color]);
             WriteTextRun(text.substr(at, stop - at), props);

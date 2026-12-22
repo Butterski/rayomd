@@ -82,6 +82,7 @@
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <random>
 #include <set>
 #include <string>
 #include <string_view>
@@ -4256,8 +4257,55 @@ bool CheckColorRunsOf(const char* name) {
     return true;
 }
 
+// CodeRunEnd (highlight.h) against its definition: from every byte of random code to where another colour begins, characters
+// of several bytes whole.
+bool CheckCodeRunEnd() {
+    using namespace TinyPdf::Internal;
+    std::mt19937 random(20261222u);
+    for (int round = 0; round < 400; round++) {
+        const size_t size = 1 + random() % 90;
+        std::string text(size, 'a');
+        std::vector<uint8_t> classes(size);
+        for (size_t at = 0; at < size; at++) {
+            text[at] = static_cast<char>(random() % 6 == 0 ? 0x80 + random() % 128 : ' ' + random() % 90);
+            classes[at] = at > 0 && random() % 8 != 0 ? classes[at - 1] : static_cast<uint8_t>(random() % kCodeClassCount);
+        }
+        for (size_t at = 0; at < size; at++) {
+            const size_t end = at + 1 + random() % (size - at);
+            size_t want = at + 1;
+            while (want < end && ((static_cast<unsigned char>(text[want]) & 0xC0) == 0x80 ||
+                                  kCodeColorOfClass[classes[want]] == kCodeColorOfClass[classes[at]])) {
+                want++;
+            }
+            if (CodeRunEnd(text, classes.data(), at, end) != want) {
+                std::cerr << "CodeRunEnd wrong at " << at << " of " << size << std::endl;
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool CheckColorRuns() {
-    return CheckColorRunsOf<char>("char") && CheckColorRunsOf<wchar_t>("wchar_t");
+    return CheckColorRunsOf<char>("char") && CheckColorRunsOf<wchar_t>("wchar_t") && CheckCodeRunEnd();
+}
+
+// Text::FindAny against std::string_view's search: texts of 0 to 70 bytes in a buffer of their own size, from every byte.
+bool CheckFindAny() {
+    std::mt19937 random(20261222u);
+    for (int round = 0; round < 3000; round++) {
+        const size_t size = random() % 71;
+        const std::unique_ptr<char[]> bytes(new char[size]);
+        for (size_t at = 0; at < size; at++) bytes[at] = random() % (round % 3 == 0 ? 5 : 40) == 0 ? "\t\n\r<"[random() % 4] : static_cast<char>(random());
+        const std::string_view text(bytes.get(), size);
+        for (size_t at = 0; at <= size; at++) {
+            if (RayoMd::Text::FindAny(text, at, '\t', '\n', '\r') != text.find_first_of("\t\n\r", at) || RayoMd::Text::FindAny(text, at, '<') != text.find('<', at)) {
+                std::cerr << "FindAny wrong from " << at << " of " << size << " bytes" << std::endl;
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 // The PNG row filters against the textbook definitions (PNG specification, section 9): the
@@ -4585,6 +4633,7 @@ int main() {
     if (!odt_tests::CheckOdt()) return 149;
     if (!palette_tests::Check()) return 150;
     if (!packed_parts_tests::Check()) return 151;
+    if (!CheckFindAny()) return 152;
 #ifdef _WIN32
     if (!CheckDirectImageLinks()) return 123;
 #endif

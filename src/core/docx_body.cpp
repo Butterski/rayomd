@@ -10,13 +10,10 @@
 #include "omml.h"
 #include "../common/exact_math.h"
 #include "../common/path.h"
+#include "../common/text_utils.h"
 
 #include <algorithm>
 #include <cstring>
-
-#if defined(__SSE2__)
-#include <emmintrin.h>
-#endif
 
 // What only a build for a viewer that edits does (docx.h's BuildDocxEntriesWithSource): it writes
 // where the text comes from in the Markdown. The command lines have none of it.
@@ -57,22 +54,9 @@ void AppendInt(std::string& out, long long value) {
     w.Int(value);
 }
 
-// The first tab, LF or CR of `text` from `from` on, else its size: 16 bytes a step with SSE2, where
-// the byte loop took 5 instructions a byte of a run's text.
+// The first tab, LF or CR of `text` from `from` on, else its size.
 size_t RunBreak(std::string_view text, size_t from) {
-    const char* const p = text.data();
-    const size_t size = text.size();
-#if defined(__SSE2__)
-    const __m128i tab = _mm_set1_epi8('\t'), lf = _mm_set1_epi8('\n'), cr = _mm_set1_epi8('\r');
-    for (; from + 16 <= size; from += 16) {
-        const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + from));
-        const __m128i hits = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, tab), _mm_cmpeq_epi8(v, lf)), _mm_cmpeq_epi8(v, cr));
-        const unsigned mask = static_cast<unsigned>(_mm_movemask_epi8(hits));
-        if (mask != 0) return from + static_cast<size_t>(__builtin_ctz(mask));
-    }
-#endif
-    while (from < size && p[from] != '\t' && p[from] != '\n' && p[from] != '\r') from++;
-    return from;
+    return std::min(RayoMd::Text::FindAny(text, from, '\t', '\n', '\r'), text.size());
 }
 
 // The style of a note's text and its number, by where the notes are.
@@ -1062,11 +1046,7 @@ public:
             } else {
                 for (size_t at = line; at < lineEnd;) {
                     const uint8_t color = kCodeColorOfClass[codeClasses[at] & 15];
-                    size_t end = at + 1;
-                    while (end < lineEnd && ((static_cast<unsigned char>(text[end]) & 0xC0) == 0x80 ||
-                                             kCodeColorOfClass[codeClasses[end] & 15] == color)) {
-                        end++;
-                    }
+                    const size_t end = CodeRunEnd(text, codeClasses.data(), at, lineEnd);
                     static constexpr const char kTokens[][11] = { "", "CodeToken1", "CodeToken2", "CodeToken3", "CodeToken4",
                                                                   "CodeToken5", "CodeToken6", "CodeToken7", "CodeToken8",
                                                                   "CodeToken9" };

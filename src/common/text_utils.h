@@ -238,8 +238,8 @@ inline size_t FindByteClass(std::string_view text, size_t from) {
 }
 
 // The first byte of `text` from `at` on that is one of `bytes`, npos without one: sixteen a step in
-// SSE2, the last sixteen once more for what is left, where find_first_of calls memchr for each byte
-// of the text.
+// SSE2, the last sixteen once more for what is left (the first and the last eight of a text of 8 to 15
+// at once), where find_first_of calls memchr for each byte of the text.
 template <typename... Bytes>
 inline size_t FindAny(std::string_view text, size_t at, Bytes... bytes) {
     const size_t size = text.size();
@@ -255,6 +255,15 @@ inline size_t FindAny(std::string_view text, size_t at, Bytes... bytes) {
             at = from + 16;
         }
         return std::string_view::npos;
+    }
+    if (size >= 8 && at < size) {
+        const __m128i chunk = _mm_unpacklo_epi64(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(text.data())),
+                                                 _mm_loadl_epi64(reinterpret_cast<const __m128i*>(text.data() + size - 8)));
+        __m128i hit = _mm_setzero_si128();
+        ((hit = _mm_or_si128(hit, _mm_cmpeq_epi8(chunk, _mm_set1_epi8(bytes)))), ...);
+        const unsigned both = static_cast<unsigned>(_mm_movemask_epi8(hit));
+        const unsigned bits = ((both & 0xFF) | both >> 8 << (size - 8)) >> at;
+        return bits != 0 ? at + Detail::LowestBit(bits) : std::string_view::npos;
     }
 #endif
     for (; at < size; at++) {
