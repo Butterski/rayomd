@@ -5,8 +5,8 @@
 // The process's helper threads: at most kMaxHelpers, started as jobs first ask for them, never
 // stopped, and leaked so that no static destructor runs while they wait. A job is queued once for
 // each helper it wants; a helper takes it from the queue, runs its Work, which returns once the
-// job has nothing left for it, and takes the next. Image planes (image_encoder.cpp) and an EPUB's
-// entries (epub.cpp) share them.
+// job has nothing left for it, and takes the next. Image planes (image_encoder.cpp), packages' parts
+// (export_shared.cpp), their pictures (form_raster.cpp) and PNG pages (page_raster.cpp) share them.
 
 #include <atomic>
 #include <condition_variable>

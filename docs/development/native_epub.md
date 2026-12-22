@@ -41,8 +41,9 @@ OEBPS/c0001.xhtml ...         chapters (four digits)
 OEBPS/img/  OEBPS/math/  OEBPS/fonts/
 ```
 
-XHTML, CSS, OPF, NCX and SVG are deflated by RayoMD's own encoder (`Flate::ZlibCompress`, its
-zlib header and Adler-32 trailer dropped), each stored instead when that is not smaller; PNG,
+XHTML, CSS, OPF, NCX and SVG are deflated by RayoMD's own encoder for packages (`Flate::DeflatePart`;
+`container.xml` and the default style sheet are in the binary deflated already, `packed_parts.inc`),
+each stored instead when that is not smaller; PNG,
 JPEG, GIF, WebP and fonts are stored. CRC-32 is `src/common/crc32.cpp`. Where the process may use
 more than one CPU, the entries are deflated on the helper threads (`helper_pool.h`), each on its
 own, and written in order: the EPUB has the same bytes on any number of CPUs.
@@ -114,7 +115,7 @@ embeds, `--hide-tags` and `--backlinks` work as for the PDF: they act in or befo
 ## Math
 
 A formula is laid out by `MathFormula::Layout` as in the PDF and written as an SVG of paths:
-glyphs from the embedded TeX Gyre Termes outlines (their Type 2 charstrings decoded to path
+glyphs from the embedded TeX Gyre Termes outlines (their Type 2 charstrings decoded to relative path
 commands), rules and the layout's shapes. It is shown by `<img class="mi" alt="TEX">` with its
 height and baseline shift in `em`, so it scales with the reader's text. The same TeX and display
 mode share one file (keyed by TeX, display mode, bold and colour). A formula past a math limit,

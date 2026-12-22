@@ -55,12 +55,13 @@ word/media/imageN.png|jpg|gif the pictures; an SVG as imageN.svg with the PNG of
 
 Only the parts a document uses are written; relationship ids of the fixed parts are names
 (`rIdStyles`, `rIdNumbering`, ...), those of links and pictures `rId1`, `rId2`, ... in order. The
-XML and relationship parts are deflated by `Flate::ZlibCompress` (stored when that is not
-smaller), on the helper threads as the EPUB's entries (`ZipPackage`); pictures are stored. From
-128 KiB of body, where the process has a CPU to spare, `document.xml` is deflated on a helper while
-it is written (`EntryStream`): the writer hands its buffer over at paragraph ends, and each DEFLATE
-block is compressed once its bytes and the 266 after them have come, the blocks `ZlibCompress`
-makes of the whole part. The bytes are the same either way. On four CPUs (Ryzen 5 PRO 4650GE,
+XML and relationship parts are deflated by `Flate::DeflatePart` (stored when that is not
+smaller), on the helper threads as the EPUB's entries (`ZipPackage`); pictures are stored. The parts
+that the default options always give are in the binary deflated already, by zopfli
+(`packed_parts.inc`). From 128 KiB of body, where the process has a CPU to spare, `document.xml` is
+deflated on a helper while it is written (`EntryStream`): the writer hands its buffer over at paragraph
+ends, and each DEFLATE block is compressed once its bytes and a few after them have come
+(`Flate::PartStream`), the blocks `DeflatePart` makes of the whole part. The bytes are the same either way. On four CPUs (Ryzen 5 PRO 4650GE,
 2026-12-21) fresh exports of bodies from 470 KB to 2.3 MB took 7 to 26 % less time; bodies of
 about 220 KB that compress 20 to 37 times took up to 10 % more.
 
@@ -211,16 +212,19 @@ metrics, as in the EPUB, and its SVG names `font-family="Helvetica, Arial, sans-
 Word's drawing of the SVG and the PNG show one layout. `data:` JPEG images and OpenType fonts
 with PostScript outlines are left out of the PNG.
 
-The PNG's pixels are unpremultiplied (four a step with SSE2 where they are clear or opaque, an
+The PNG is a byte a pixel in a palette of at most 256 colours, with their opacity (`Raster::Palette`,
+`IndexedPngEncoder`): a diagram has a few, and its edges mix them in 32 steps of coverage. A form with
+an image, a gradient or more colours is drawn in pixels instead and its PNG is RGBA, or RGB when all
+are opaque: they are unpremultiplied (four a step with SSE2 where they are clear or opaque, an
 edge pixel by a reciprocal, not a division), each row under the image encoder's filter heuristic
 (a clear row, and one that repeats the row above, takes its filter without the heuristic's sums;
 an RGBA row is scored and filtered over its span of pixels that are not clear: the same bytes),
 and deflated in the encoder's fast mode through `ImagePlanesEncoder`: from 2^18 pixels the helper
 threads deflate its segments while the building thread filters. The canvas, the pixels and the
 rows are kept for the thread from picture to picture (`Kept`; what passes 8 MiB is let go after
-the picture), the encoder's buffers too (`KeptMemory`), on 2 MB pages from 1 MiB on Linux: with
-buffers of its own, a fresh export of README.md faulted 2,480 pages in, 1,900 for its diagram of
-0.6 megapixels.
+the picture), the encoder's buffers too (`KeptMemory`), on 2 MB pages from 512 KB on Linux
+(`common/large_room.h`). Letters are masks kept for the drawer (`Raster::GlyphCache`), stretched as
+their text is.
 
 A picture drawn is kept for the process (32 MiB in all, 8 MiB a picture) by the faces' files, the
 scale and the SVG, with what its drawing took of the build's pixels and decode budget: a later
@@ -381,7 +385,7 @@ need every format. CI builds the default and each format alone.
   `tester.md`); themes (`CheckDocxTheme`: the family from a name table, the faces embedded and
   their obfuscation undone independently, header and footer fields and their limit, the cover's
   section, a logo that cannot be read, a book's cover); SVG pictures (`CheckPngCodec`: the PNG
-  writer and decoder, palettes, 16-bit samples, what the decoder refuses, clear, repeated and
+  writer and decoder of pixels, palettes, 16-bit samples, what the decoder refuses, clear, repeated and
   sparse rows against the full filter heuristic; `CheckRasterKernels`: the SSE2 and AVX2 kernels
   against the C++ references; `CheckFormRaster`: fills, a clip, opacity, a gradient, a picture
   drawn smaller, the operator limit; `CheckDocxSvg`: diagrams, a document of diagrams built again

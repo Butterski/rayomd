@@ -70,7 +70,7 @@ reads as without it.
 - **Formulas** are `<svg class="mi" role="img" aria-label="TEX">` in `currentColor`, sized and set on
   the baseline in `em` as the EPUB's images. A glyph is a `<use>` of an outline the page defines once
   (`MathFormula::EmitSvgUses`, `AppendMathGlyphDefs`): the 20 formulas of `tester.md` and their 68
-  outlines take 41 KB, the EPUB's SVG files of them 70 KB. A site's pages define their own glyphs each.
+  outlines take 37 KB, the EPUB's SVG files of them 59 KB. A site's pages define their own glyphs each.
 - **Images** of one page are `data:` URIs, once for each time they are shown: an `<img>` cannot name
   another's data. A book that shows a large image often is better a site, which stores it once. An
   image with both sizes given keeps their ratio when the page is narrower than it.

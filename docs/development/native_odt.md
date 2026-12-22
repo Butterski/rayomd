@@ -46,7 +46,7 @@ META-INF/manifest.xml
 ```
 
 `styles.xml` and `settings.xml` are shared entries (`PackageEntry::shared`): deflated once a thread
-while their bytes stay the same. Pictures are stored, the rest deflated on the helper threads
+while their bytes stay the same, those of the default options ahead (`packed_parts.inc`). Pictures are stored, the rest deflated on the helper threads
 (`ZipPackage`). The automatic styles stand before the text that names them and are known only after
 it, so `content.xml` is put together once the text is written and is not streamed as a DOCX's body
 is.

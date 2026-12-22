@@ -32,8 +32,8 @@ public:
     // rasterizer, the PNGs among data: images decoded and charged to the build's decode budget.
     SvgHost& Host();
     // Draws `form`, made with Host(), at `scale` pixels a point (less where the picture would pass
-    // 4,096 x 4,096 pixels) onto a transparent background, as a PNG into `png`: RGB when every
-    // pixel is opaque, else RGBA. Text is set in the first of the theme's font (TrueType outlines),
+    // 4,096 x 4,096 pixels) onto a transparent background, as a PNG into `png`: in a palette (indexed_png.h),
+    // or, with an image, a gradient or more colours, RGB when every pixel is opaque, else RGBA. Text is set in the first of the theme's font (TrueType outlines),
     // RAYOMD_FONT and the sans fonts the common systems install that opens, stretched to the width
     // the layout gave it; without one the text is left out. False when the build's pixels (2^28)
     // are spent or the build was cancelled. The data: images the form drew are let go after it.

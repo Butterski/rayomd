@@ -32,8 +32,11 @@ build change.
    Helvetica's widths, which Arial has; so are letters the standard fonts lack but have without their marks
    (Polish, Czech), and a picture whose path has such letters goes by a name in the copy (`NameImages`). Other
    scripts are measured in the system's font.
+   Nothing is drawn that no place depends on, and a block's operators are let go once it is laid out.
 2. `SlideWriter` writes each slide's shapes from the parse; `pptx.cpp` the other parts, then the ZIP
-   (`ZipPackage`).
+   (`ZipPackage`). A slide's part goes to `PackAhead` as soon as it is whole: a helper deflates it while the
+   next is written, or this thread at once where the process has one CPU, and its buffer takes a later slide.
+   The package is the same either way (core check 146).
 
 ## Text
 
@@ -90,7 +93,9 @@ ppt/media/imageN.png|jpg|gif|svg
 ```
 
 A master stands for a look (normal, inverted, gaia's `gaia`), so that a slide added in PowerPoint has it.
-Masters, layouts, themes, `presProps.xml` and `app.xml` are deflated once a thread (`PackageEntry::shared`).
+Masters, layouts, themes, `presProps.xml` and `app.xml` are deflated once a thread (`PackageEntry::shared`);
+those of a deck in Marp's default theme with the default options are in the binary deflated already
+(`packed_parts.inc`).
 
 ## Limits
 
