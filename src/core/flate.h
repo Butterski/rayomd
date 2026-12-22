@@ -57,11 +57,11 @@ private:
 // Working memory for ZlibCompress, kept from call to call: up to about 600 KB. One per thread.
 struct Scratch {
     HashTables tables;
-    // A block's tokens: literal byte, or distance symbol << 25 | length << 16 | (distance - 1).
-    // Room for the most a block makes, never cleared: a block writes only the tokens it makes, so
-    // a fresh process faults in their pages alone (a vector zeroed all 255 KB).
+    // A block's tokens (flate_block.h). Room for the most a block makes, never cleared: a block writes
+    // only the tokens it makes, so a fresh process faults in their pages alone (a vector zeroed them all).
     std::unique_ptr<uint32_t[]> tokens;
     size_t tokenRoom = 0;
+    uint32_t* Tokens() const { return tokens.get() + 1; }   // the first of a block (kTokenLead)
     uint32_t base = 0;                  // table position of the next input's first byte
     std::unique_ptr<uint8_t[]> window;  // SparseDeflater's
 };
@@ -73,49 +73,6 @@ constexpr size_t kMaxInput = (size_t(1) << 31) - 1;
 // ZlibBound(input.size()) bytes; returns the number of bytes written (at most
 // ZlibBound(input.size()) - 8).
 size_t ZlibCompress(std::string_view input, uint8_t* out, Scratch& scratch);
-
-// The raw DEFLATE data ZlibCompress makes of an input (its bytes between the zlib header and the
-// Adler-32), made while another thread still writes the input: Take compresses each block once
-// its bytes and the 266 after them (a match's reach and a hash's eight bytes) have come, which is
-// all a block reads, so it comes out as in the call on the whole input; Finish compresses the
-// rest. The first block waits for 64 KiB and more, past the 2^14 bytes that set the table size.
-// All calls on one thread, whose Scratch it is.
-class DeflateStream {
-public:
-    explicit DeflateStream(Scratch& scratch) : scratch_(scratch) {}
-    DeflateStream(const DeflateStream&) = delete;
-    DeflateStream& operator=(const DeflateStream&) = delete;
-
-    // The next block, if in[0, available) holds all it reads; `in` may move between calls, its
-    // first `available` bytes the same. Returns how many bytes the block after needs.
-    size_t Take(const uint8_t* in, size_t available);
-    // The rest: `in` is whole, `size` bytes (at most kMaxInput, at least the last Take's).
-    void Finish(const uint8_t* in, size_t size);
-    // The raw DEFLATE data, whole once Finish returned.
-    std::string_view Bytes() const { return std::string_view(out_.data(), outSize_); }
-    // Moves it into `bytes`, without a copy; Bytes() is empty after.
-    void Release(std::string& bytes) {
-        out_.resize(outSize_);
-        bytes.swap(out_);
-        out_.clear();
-        outSize_ = 0;
-    }
-
-private:
-    void Block(const uint8_t* in, size_t size);
-    void Extend(size_t size);
-
-    Scratch& scratch_;
-    std::string out_;          // the blocks so far, then room
-    size_t outSize_ = 0;       // bytes of out_ written; a partial byte's bits wait in bitBuffer_
-    uint64_t bitBuffer_ = 0;
-    unsigned bitCount_ = 0;
-    size_t at_ = 0;            // where the next block starts
-    size_t prepared_ = 0;      // the bytes the scratch's base is past
-    bool started_ = false;
-    uint32_t base_ = 0;
-    unsigned bits_ = 0;
-};
 
 // The rows of a PNG-predicted image (/Predictor 15) are compressed in segments, each on its own
 // and in any order or thread, the stream being the zlib header, the segments in order, and the
@@ -223,8 +180,6 @@ private:
     bool zero_ = false;          // the last byte is one
     uint32_t adler_ = 1;
     size_t count_ = 0;           // of the block's tokens
-    uint32_t litFreq_[286] = {};
-    uint32_t distanceFreq_[30] = {};
     uint64_t bits_ = 0;          // of the byte being written
     unsigned bitCount_ = 0;
 };

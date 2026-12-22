@@ -322,7 +322,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     # 11 % faster for 17 KB (the stroker, flattener and glyph readers at -O2: 1 % for 11 KB more).
     # An HTML page has its images as base64: every byte of them. PNG pages paint their operators, blend
     # their letters' masks and decode their JPEGs a pixel at a time.
-    set_source_files_properties(src/core/flate.cpp src/core/inflate.cpp src/core/highlight.cpp src/core/html.cpp
+    set_source_files_properties(src/core/flate.cpp src/core/flate_block.cpp src/core/part_deflate.cpp src/core/inflate.cpp src/core/highlight.cpp
+        src/core/html.cpp
         src/core/dialect_rewrite.cpp src/core/print_colors.cpp src/core/png_filter.cpp src/common/crc32.cpp
         src/core/xml_check.cpp src/raster/kernels.cpp src/core/form_raster.cpp src/core/png_codec.cpp src/raster/raster.cpp
         src/raster/canvas.cpp src/common/base64.cpp src/core/content_painter.cpp src/core/page_text.cpp
@@ -355,6 +356,7 @@ set(RAYOMD_CORE_SOURCES
     src/core/pdfa.cpp
     src/core/png_filter.cpp
     src/core/flate.cpp
+    src/core/flate_block.cpp
     src/core/image_cache.cpp
     src/core/image_encoder.cpp
     src/core/inflate.cpp
@@ -427,6 +429,7 @@ set(RAYOMD_PDF_ONLY_SOURCES
 set(RAYOMD_PACKAGE_SOURCES
     src/common/crc32.cpp
     src/core/zip_writer.cpp
+    src/core/part_deflate.cpp
     src/core/xml_check.cpp
     src/core/xml_text.cpp
     src/core/export_shared.cpp

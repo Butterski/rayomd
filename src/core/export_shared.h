@@ -188,7 +188,7 @@ struct ZipPacked;
 // An entry deflated on a helper thread while its builder still writes it (a DOCX's document.xml,
 // its largest): the builder hands over what it has written as it goes, the helper puts the pieces
 // together and compresses each DEFLATE block once its bytes have come (RayoMd::Flate::
-// DeflateStream), and the package takes the entry packed as ZipWriter::Pack packs it, the same
+// PartStream), and the package takes the entry packed as ZipWriter::Pack packs it, the same
 // bytes on any number of CPUs. Writing and deflating then overlap instead of following each other.
 class EntryStream {
 public:

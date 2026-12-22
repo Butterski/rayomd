@@ -2,7 +2,7 @@
 
 #include "export_shared.h"
 
-#include "flate.h"
+#include "part_deflate.h"
 #include "helper_pool.h"
 #include "rayomd_pdf_source.h"
 #include "xml_check.h"
@@ -542,9 +542,9 @@ private:
 std::atomic<unsigned> EntryStreamJob::live{ 0 };
 
 void EntryStreamJob::PackPieces() {
-    RAYOMD_THREAD_OBJECT(RayoMd::Flate::Scratch, scratch);
+    RAYOMD_THREAD_OBJECT(RayoMd::Flate::PartScratch, scratch);
     input_.reserve(expected_);   // untouched room costs nothing; each growth would copy it all
-    RayoMd::Flate::DeflateStream deflate(scratch);
+    RayoMd::Flate::PartStream deflate(scratch);
     std::vector<std::string> taken;
     size_t needed = 0;    // the bytes the next block needs
     uint32_t crc = 0;

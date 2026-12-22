@@ -2,7 +2,7 @@
 
 #include "zip_writer.h"
 
-#include "flate.h"
+#include "part_deflate.h"
 #include "../common/crc32.h"
 #include "../common/string_growth.h"
 #include "../common/thread_object.h"
@@ -63,11 +63,11 @@ bool PackBody(std::string& target, size_t body, std::string_view data, bool defl
     uint16_t& method, size_t& packed) {
     method = 0;
     packed = data.size();
-    RAYOMD_THREAD_OBJECT(RayoMd::Flate::Scratch, scratch);
+    RAYOMD_THREAD_OBJECT(RayoMd::Flate::PartScratch, scratch);
     if (deflate && cancel != nullptr && data.size() >= kPolledBytes) {
-        // The blocks ZlibCompress makes (flate.h), one by one.
+        // The blocks DeflatePart makes, one by one.
         const auto* const in = reinterpret_cast<const uint8_t*>(data.data());
-        RayoMd::Flate::DeflateStream stream(scratch);
+        RayoMd::Flate::PartStream stream(scratch);
         for (size_t needed = 0; needed <= data.size(); needed = stream.Take(in, data.size())) {
             if (cancel->load(std::memory_order_relaxed)) return false;
         }
@@ -80,13 +80,10 @@ bool PackBody(std::string& target, size_t body, std::string_view data, bool defl
             return true;
         }
     } else if (deflate && !data.empty()) {
-        ResizeForOverwrite(target, body + RayoMd::Flate::ZlibBound(data.size()));   // ZlibCompress writes it
-        const size_t written =
-            RayoMd::Flate::ZlibCompress(data, reinterpret_cast<uint8_t*>(&target[body]), scratch);
-        // The raw DEFLATE data between zlib's 2-byte header and its Adler-32 trailer.
-        if (written >= 6 && written - 6 < data.size()) {
-            packed = written - 6;
-            std::memmove(&target[body], &target[body + 2], packed);
+        ResizeForOverwrite(target, body + RayoMd::Flate::PartBound(data.size()));   // DeflatePart writes it
+        const size_t written = RayoMd::Flate::DeflatePart(data, reinterpret_cast<uint8_t*>(&target[body]), scratch);
+        if (written < data.size()) {
+            packed = written;
             method = 8;
         }
     }
@@ -110,7 +107,7 @@ bool ZipWriter::AddStored(std::string_view name, std::string_view data) {
 }
 
 bool ZipWriter::AddDeflated(std::string_view name, std::string_view data) {
-    return Add(name, data, data.size() <= RayoMd::Flate::kMaxInput);
+    return Add(name, data, data.size() <= RayoMd::Flate::kMaxPart);
 }
 
 bool ZipWriter::AddPacked(std::string_view name, const ZipPacked& packed) {
@@ -125,7 +122,7 @@ bool ZipWriter::AddPacked(std::string_view name, const ZipPacked& packed) {
 }
 
 size_t ZipWriter::Bound(size_t nameBytes, size_t dataBytes, bool deflate) {
-    const size_t body = deflate && dataBytes <= RayoMd::Flate::kMaxInput ? RayoMd::Flate::ZlibBound(dataBytes) : dataBytes;
+    const size_t body = deflate && dataBytes <= RayoMd::Flate::kMaxPart ? RayoMd::Flate::PartBound(dataBytes) : dataBytes;
     return kLocalHeaderBytes + kDirectoryHeaderBytes + 2 * nameBytes + body;
 }
 
@@ -134,7 +131,7 @@ bool ZipWriter::Pack(std::string_view data, ZipPacked& packed, const std::atomic
     packed.crc = CrcOf(data);
     packed.size = (uint32_t)data.size();
     size_t length = 0;
-    return PackBody(packed.bytes, 0, data, data.size() <= RayoMd::Flate::kMaxInput, cancel, packed.method, length);
+    return PackBody(packed.bytes, 0, data, data.size() <= RayoMd::Flate::kMaxPart, cancel, packed.method, length);
 }
 
 bool ZipWriter::Add(std::string_view name, std::string_view data, bool deflate) {

@@ -8,6 +8,7 @@
 #include "../src/core/flate.h"
 #include "../src/core/image_encoder.h"
 #include "../src/core/inflate.h"
+#include "../src/core/part_deflate.h"
 #include "../src/common/text_utils.h"
 #include "../src/core/export_options.h"
 #include "../src/core/long_page.h"
@@ -2197,24 +2198,37 @@ bool CheckCompression() {
             }
         }
     }
-    // DeflateStream: the input handed over in pieces of any size (each a copy that moves), with
-    // a scratch another input used before, is the raw DEFLATE data between ZlibCompress's header
-    // and Adler-32 of the whole input.
-    RayoMd::Flate::Scratch streamScratch;
+    // A package's parts: whole, within the size promised, and handed over in pieces of any size (each a copy that
+    // moves), with a scratch another part used before, to the same data.
+    std::string markup;   // as a part's: what repeats lies far back too, past 65,536 bytes
+    while (markup.size() < 200000) {
+        markup += "<w:p><w:r><w:t xml:space=\"preserve\">";
+        for (uint64_t letters = next() % 60; letters > 0; letters--) markup += "etaoin shrdlu"[next() % 13];
+        markup += "</w:t></w:r></w:p>";
+    }
+    inputs.push_back(markup);
+    RayoMd::Flate::PartScratch partScratch, streamScratch;
     for (const std::string& input : inputs) {
-        std::string whole(RayoMd::Flate::ZlibBound(input.size()), '\0');
-        whole.resize(RayoMd::Flate::ZlibCompress(input, reinterpret_cast<uint8_t*>(&whole[0]), scratch));
-        const std::string_view raw = std::string_view(whole).substr(2, whole.size() - 6);
+        const size_t bound = RayoMd::Flate::PartBound(input.size());
+        std::string raw(bound, '\0');
+        raw.resize(RayoMd::Flate::DeflatePart(input, reinterpret_cast<uint8_t*>(&raw[0]), partScratch));
+        std::string framed = "\x78\x01" + raw;
+        const uint32_t sum = RayoMd::Flate::Adler32(reinterpret_cast<const uint8_t*>(input.data()), input.size());
+        for (int shift = 24; shift >= 0; shift -= 8) framed.push_back((char)(sum >> shift));
+        if (raw.size() > bound - 8 || !Inflates(framed, input)) {
+            std::cerr << "a part of " << input.size() << " bytes does not inflate" << std::endl;
+            return false;
+        }
         for (int trial = 0; trial < 3; trial++) {
-            // One left before its end (a cancelled build's) first: what it put into the tables must be out
-            // of the next stream's reach.
+            // One left before its end (a cancelled build's) first: what it put into the table must not be
+            // found by the next.
             {
-                RayoMd::Flate::DeflateStream left(streamScratch);
+                RayoMd::Flate::PartStream left(streamScratch);
                 for (size_t came = 70000; came < input.size(); came += 20000) {
                     left.Take(reinterpret_cast<const uint8_t*>(input.data()), came);
                 }
             }
-            RayoMd::Flate::DeflateStream stream(streamScratch);
+            RayoMd::Flate::PartStream stream(streamScratch);
             std::string came;
             while (came.size() < input.size()) {
                 const size_t step = trial == 0 ? 70000 : 1 + next() % (trial == 1 ? 9000 : 140000);
@@ -2225,7 +2239,7 @@ bool CheckCompression() {
             }
             stream.Finish(reinterpret_cast<const uint8_t*>(came.data()), came.size());
             if (stream.Bytes() != raw) {
-                std::cerr << "DeflateStream differs from ZlibCompress for " << input.size() << " bytes" << std::endl;
+                std::cerr << "PartStream differs from DeflatePart for " << input.size() << " bytes" << std::endl;
                 return false;
             }
         }
@@ -2234,7 +2248,7 @@ bool CheckCompression() {
     // segment buffers or copied, and compressed by helper threads meanwhile, are the bytes of each
     // plane compressed whole, however many helpers; an abandoned plane gets no stream, and an
     // encoder left half written stops.
-    const std::string& alphaRows = inputs.back();
+    const std::string& alphaRows = inputs[inputs.size() - 2];
     std::string wholeAlpha(RayoMd::Flate::ZlibImageBound(alphaRows.size()), '\0');
     wholeAlpha.resize(RayoMd::Flate::ZlibCompressImage(alphaRows, reinterpret_cast<uint8_t*>(&wholeAlpha[0]), scratch));
     for (const std::string& input : inputs) {
