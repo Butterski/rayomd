@@ -41,7 +41,7 @@ option(RAYOMD_FUZZ "Build the libFuzzer targets of tests/fuzz (clang, ASan and U
 # The output formats compiled in (docs/development/native_*.md), any of rayomd_known_formats. A
 # format left out leaves its sources out, as MinGW's linker keeps functions nothing calls.
 set(rayomd_known_formats pdf epub docx pptx odt html png)
-set(RAYOMD_FORMATS "pdf;epub;docx;pptx;png" CACHE STRING "Output formats compiled in: ${rayomd_known_formats}")
+set(RAYOMD_FORMATS "pdf;epub;docx;pptx;html;png" CACHE STRING "Output formats compiled in: ${rayomd_known_formats}")
 foreach(format IN LISTS rayomd_known_formats)
     string(TOUPPER "${format}" name)
     set(RAYOMD_FORMAT_${name} 0)
@@ -655,7 +655,7 @@ if(RAYOMD_BUILD_CLI)
 endif()
 
 # The tests and the fuzz targets cover every format: a build without one has neither.
-if(RAYOMD_TOP_LEVEL AND RAYOMD_FORMAT_PDF AND RAYOMD_FORMAT_EPUB AND RAYOMD_FORMAT_DOCX AND RAYOMD_FORMAT_PPTX AND RAYOMD_FORMAT_PNG)
+if(RAYOMD_TOP_LEVEL AND RAYOMD_FORMAT_PDF AND RAYOMD_FORMAT_EPUB AND RAYOMD_FORMAT_DOCX AND RAYOMD_FORMAT_PPTX AND RAYOMD_FORMAT_HTML AND RAYOMD_FORMAT_PNG)
     include(CTest)
     if(BUILD_TESTING)
         find_package(Python3 COMPONENTS Interpreter QUIET)
