@@ -283,8 +283,10 @@ jobs:
       - name: Push the image
         run: |
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "${IMAGE}:${RAYOMD_VERSION}"
-          docker push "${IMAGE}:latest"
+          # The registry now and then loses a layer on its way in ("unknown blob"): a push takes up what is there.
+          push() { docker push "$1" || { sleep 30; docker push "$1"; } || { sleep 60; docker push "$1"; }; }
+          push "${IMAGE}:${RAYOMD_VERSION}"
+          push "${IMAGE}:latest"
 
       # The size as pulled (the registry's compressed layers, of the linux/amd64 manifest when the
       # tag is an index) and as unpacked (the exported file system), in a section at the end of the
