@@ -38,6 +38,7 @@
 #include "../src/core/epub_xhtml.h"
 #include "../src/core/docx.h"
 #include "../src/core/html_export.h"
+#include "../src/core/odt.h"
 #include "../src/core/form_raster.h"
 #include "../src/core/image_source.h"
 #include "../src/core/inline_trace.h"
@@ -55,6 +56,7 @@
 #include "pptx_checks.h"
 #include "html_checks.h"
 #include "../src/common/base64.h"
+#include "odt_checks.h"
 #include "../src/common/crc32.h"
 #include "../src/common/thread_object.h"
 #include "../src/core/helper_pool.h"
@@ -1057,6 +1059,7 @@ size_t PeakRssBytes() {
 #include "epub_tests.inc"
 #include "docx_tests.inc"
 #include "html_export_tests.inc"
+#include "odt_tests.inc"
 #include "viewer_tests.inc"
 #include "dialect_tests.inc"
 #include "embeds_tests.inc"
@@ -4558,6 +4561,7 @@ int main() {
     if (!pptx_tests::CheckPptx()) return 146;
     if (!png_tests::CheckPng()) return 147;
     if (!html_export_tests::CheckHtmlExport()) return 148;
+    if (!odt_tests::CheckOdt()) return 149;
 #ifdef _WIN32
     if (!CheckDirectImageLinks()) return 123;
 #endif
