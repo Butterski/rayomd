@@ -6,6 +6,9 @@
 
 #include "fuzz_targets.h"
 #include "../docx_checks.h"
+#include "../pptx_checks.h"
+#include "../html_checks.h"
+#include "../odt_checks.h"
 
 #include "rayomd/tiny_pdf.h"
 #include "core/cff.h"
@@ -14,11 +17,16 @@
 #include "core/xml_check.h"
 #include "core/export_options.h"
 #include "core/mermaid.h"
+#include "core/png_codec.h"
+#include "core/pptx.h"
+#include "core/odt.h"
 #include "core/rayomd_pdf_source.h"
 #include "core/svg.h"
+#include "raster/jpeg.h"
 
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -134,6 +142,44 @@ void CheckDocxEntries(const std::vector<TinyPdf::Internal::PackageEntry>& entrie
     }
 }
 
+// A build's PNG pages: each given once and a picture.
+class CheckedPages final : public TinyPdf::PngPages {
+public:
+    bool Page(size_t index, size_t pages, const std::string& png) override {
+        RayoMd::Raster::Image image;
+        uint64_t budget = uint64_t(1) << 27;
+        if (!TinyPdf::Internal::DecodePng(png, image, budget)) Fail("a page's PNG does not decode");
+        std::lock_guard<std::mutex> lock(mutex);
+        if (given.empty()) given.resize(pages);
+        if (index >= given.size() || given.size() != pages || given[index]) Fail("a page given twice, or past the last");
+        given[index] = true;
+        count++;
+        return true;
+    }
+
+    std::mutex mutex;
+    std::vector<bool> given;
+    size_t count = 0;
+};
+
+// What every HTML page is (html_checks.h): each element closed, each id once, each "#..." link at one.
+void CheckHtml(const std::string& problem) {
+    if (!problem.empty()) {
+        std::fprintf(stderr, "rayomd-fuzz: HTML: %s\n", problem.c_str());
+        std::abort();
+    }
+}
+
+// What every ODT is (odt_checks.h): the package and its manifest, every part well formed, styles,
+// links, lists and formulas as ODF has them.
+void CheckOdtEntries(const std::vector<TinyPdf::Internal::PackageEntry>& entries) {
+    const std::string problems = OdtChecks::Problems(entries);
+    if (!problems.empty()) {
+        std::fprintf(stderr, "rayomd-fuzz: ODT: %s\n", problems.c_str());
+        std::abort();
+    }
+}
+
 } // namespace
 
 // Byte 0 and 1 choose the options of OptionsFrom; the options added since are chosen by the
@@ -210,6 +256,91 @@ int BuildDocx(const uint8_t* data, size_t size) {
     return 0;
 }
 
+int BuildDeck(const uint8_t* data, size_t size) {
+    if (size < 2) return 0;
+    const std::string markdown(reinterpret_cast<const char*>(data) + 2, size - 2);
+    TinyPdf::PdfOptions options = DocumentOptions(data, size);
+    options.pdfua = false;   // no slides there
+    static constexpr TinyPdf::SlideSyntax kSyntaxes[4] = { TinyPdf::SlideSyntax::On, TinyPdf::SlideSyntax::Marp, TinyPdf::SlideSyntax::Slidev,
+        TinyPdf::SlideSyntax::On };
+    options.slides = kSyntaxes[data[0] >> 4 & 3];
+    Build(markdown, options);
+    std::vector<TinyPdf::Internal::PackageEntry> entries;
+    const TinyPdf::BuildResult result = TinyPdf::Internal::BuildPptxEntries(markdown, options, entries);
+    if (!result.Ok()) {
+        std::fprintf(stderr, "rayomd-fuzz: BuildPptxEntries error %d\n", static_cast<int>(result.error));
+        std::abort();
+    }
+    const std::string problems = PptxChecks::Problems(entries);
+    if (!problems.empty()) {
+        std::fprintf(stderr, "rayomd-fuzz: PPTX: %s\n", problems.c_str());
+        std::abort();
+    }
+    return 0;
+}
+
+// BuildPdf's input and options as an HTML page (the PDF-only options do nothing there).
+int BuildHtml(const uint8_t* data, size_t size) {
+    if (size < 2) return 0;
+    const std::string markdown(reinterpret_cast<const char*>(data) + 2, size - 2);
+    std::string html;
+    const TinyPdf::BuildResult result = TinyPdf::BuildHtml(markdown, DocumentOptions(data, size), html);
+    if (!result.Ok()) {
+        std::fprintf(stderr, "rayomd-fuzz: BuildHtml error %d\n", static_cast<int>(result.error));
+        std::abort();
+    }
+    CheckHtml(HtmlChecks::Problems(html));
+    return 0;
+}
+
+int BuildPng(const uint8_t* data, size_t size) {
+    if (size < 2) return 0;
+    const std::string markdown(reinterpret_cast<const char*>(data) + 2, size - 2);
+    TinyPdf::PdfOptions options = DocumentOptions(data, size);
+    options.dpi = 36;
+    if (data[1] & 64) options.slides = TinyPdf::SlideSyntax::On;
+    CheckedPages pages;
+    const TinyPdf::BuildResult result = TinyPdf::BuildPng(markdown, options, pages);
+    // A system without fonts draws no text; a theme's may not load.
+    if (!result.Ok() && result.error != TinyPdf::BuildError::FontUnavailable && !AllowedError(options, result.error)) {
+        std::fprintf(stderr, "rayomd-fuzz: BuildPng error %d\n", static_cast<int>(result.error));
+        std::abort();
+    }
+    if (result.Ok() && (pages.count == 0 || pages.count != result.pages)) Fail("BuildPng gave fewer pages than it says");
+    return 0;
+}
+
+int Jpeg(const uint8_t* data, size_t size) {
+    for (const int shift : { 0, static_cast<int>(size & 3) }) {
+        RayoMd::Raster::Image image;
+        if (!RayoMd::Raster::DecodeJpeg(data, size, image, shift)) continue;
+        if (image.width <= 0 || image.height <= 0 || image.pixels.size() != static_cast<size_t>(image.width) * static_cast<size_t>(image.height)) {
+            Fail("a decoded JPEG of no size or the wrong number of pixels");
+        }
+    }
+    return 0;
+}
+
+// BuildPdf's input and options as an ODT (the PDF-only options do nothing there).
+int BuildOdt(const uint8_t* data, size_t size) {
+    if (size < 2) return 0;
+    const std::string markdown(reinterpret_cast<const char*>(data) + 2, size - 2);
+    const TinyPdf::PdfOptions options = DocumentOptions(data, size);
+    std::vector<TinyPdf::Internal::PackageEntry> entries;
+    const TinyPdf::BuildResult result = TinyPdf::Internal::BuildOdtEntries(markdown, options, entries);
+    if (!result.Ok()) {
+        std::fprintf(stderr, "rayomd-fuzz: BuildOdtEntries error %d\n", static_cast<int>(result.error));
+        std::abort();
+    }
+    CheckOdtEntries(entries);
+    std::string odt;
+    if (!TinyPdf::BuildOdt(markdown, options, odt).Ok()) Fail("BuildOdt failed where BuildOdtEntries succeeded");
+    if (odt.compare(0, 4, "PK\x03\x04") != 0 || odt.size() < 22 || odt.compare(odt.size() - 22, 4, "PK\x05\x06") != 0) {
+        Fail("the ODT's ZIP does not end in its end record");
+    }
+    return 0;
+}
+
 int BuildBook(const uint8_t* data, size_t size) {
     if (size < 2) return 0;
     TinyPdf::PdfOptions options = DocumentOptions(data, size);
@@ -255,6 +386,18 @@ int BuildBook(const uint8_t* data, size_t size) {
         std::abort();
     }
     CheckDocxEntries(entries);
+    std::string html;
+    if (!TinyPdf::BuildBookHtml(book, options, html).Ok()) Fail("BuildBookHtml failed");
+    CheckHtml(HtmlChecks::Problems(html));
+    std::vector<TinyPdf::OutputFile> site;
+    if (!TinyPdf::BuildBookSite(book, options, site).Ok()) Fail("BuildBookSite failed");
+    CheckHtml(HtmlChecks::SiteProblems(site, false));
+    const TinyPdf::BuildResult odt = TinyPdf::Internal::BuildBookOdtEntries(book, options, entries);
+    if (!odt.Ok()) {
+        std::fprintf(stderr, "rayomd-fuzz: BuildBookOdtEntries error %d\n", static_cast<int>(odt.error));
+        std::abort();
+    }
+    CheckOdtEntries(entries);
     return 0;
 }
 
@@ -305,11 +448,13 @@ int Theme(const uint8_t* data, size_t size) {
         "Text with **bold**, *italic* and ***both***, a [link](https://example.com).\n\n> A quote\n\n"
         "\\newpage\n\nSecond page with `code`.\n";
     Build(kDocument, options);
-    // The same as a DOCX: the theme's header, footer, cover, logo and fonts (embedded or not).
+    // The same as a DOCX and as an ODT: the theme's header, footer, cover, logo and fonts (embedded or not).
     options.embedFonts = (size & 2) != 0;
     std::vector<TinyPdf::Internal::PackageEntry> entries;
     if (!TinyPdf::Internal::BuildDocxEntries(kDocument, options, entries).Ok()) Fail("BuildDocxEntries failed on a theme");
     CheckDocxEntries(entries);
+    if (!TinyPdf::Internal::BuildOdtEntries(kDocument, options, entries).Ok()) Fail("BuildOdtEntries failed on a theme");
+    CheckOdtEntries(entries);
     return 0;
 }
 

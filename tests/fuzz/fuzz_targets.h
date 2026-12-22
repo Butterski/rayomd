@@ -25,16 +25,30 @@ int BuildEpub(const uint8_t* data, size_t size);
 // as tests/docx_checks.h holds it (parts, relationships, bookmarks, ids, Office Math), the ZIP
 // ending in its end record.
 int BuildDocx(const uint8_t* data, size_t size);
-// Several Markdown files as a book through TinyPdf::BuildBookPdf and
-// TinyPdf::Internal::BuildBookEpubEntries and BuildBookDocxEntries: the files are separated by NUL
-// bytes (at most eight), named f0.md to f7.md, every third in sub/; a file whose text begins with
-// "\x01" is a part, its title the rest. The options are BuildPdf's. A PDF that ends in %%EOF,
-// well-formed EPUB entries, a DOCX as BuildDocx checks it.
+// The same input as a deck of slides through TinyPdf::BuildPdf and TinyPdf::Internal::BuildPptxEntries,
+// whose package tests/pptx_checks.h holds: bits 4 and 5 of the first byte choose the syntax (the deck's
+// own, Marp's, Slidev's), `src` slides are read from the scratch folder.
+int BuildDeck(const uint8_t* data, size_t size);
+// The same input through TinyPdf::BuildHtml: the page as tests/html_checks.h holds it (every element
+// closed, ids once, every "#..." link at one, nothing taken from outside).
+int BuildHtml(const uint8_t* data, size_t size);
+// The same input through TinyPdf::BuildPng at 36 pixels an inch, bit 6 of the second byte reading it as
+// slides: every page given once, a PNG that decodes.
+int BuildPng(const uint8_t* data, size_t size);
+// The same input through TinyPdf::Internal::BuildOdtEntries and TinyPdf::BuildOdt: the package as
+// tests/odt_checks.h holds it (manifest, styles, bookmarks, lists, formulas), the ZIP ending in its
+// end record.
+int BuildOdt(const uint8_t* data, size_t size);
+// Several Markdown files as a book through TinyPdf::BuildBookPdf, TinyPdf::Internal::BuildBookEpubEntries,
+// BuildBookDocxEntries and BuildBookOdtEntries, TinyPdf::BuildBookHtml and BuildBookSite: the files are
+// separated by NUL bytes (at most eight), named f0.md to f7.md, every third in sub/; a file whose text begins
+// with "\x01" is a part, its title the rest. The options are BuildPdf's. A PDF that ends in %%EOF, well-formed
+// EPUB entries, a DOCX, an ODT and HTML pages as BuildDocx, BuildOdt and BuildHtml check them.
 int BuildBook(const uint8_t* data, size_t size);
 // A PDF through RayoMd::PdfSource::Inspect, with and without recovering the source.
 int PdfSource(const uint8_t* data, size_t size);
 // A theme file through TinyPdf::Internal::ParseTheme, then a build with the theme it gives, as a
-// PDF and as a DOCX.
+// PDF, as a DOCX and as an ODT.
 int Theme(const uint8_t* data, size_t size);
 // A TrueType or OpenType font: loaded as the engine loads a theme's font and subset by two builds.
 int Font(const uint8_t* data, size_t size);
@@ -44,6 +58,8 @@ int Cff(const uint8_t* data, size_t size);
 // Image bytes through the engine's PNG and JPEG decoding (DecodeImageBytes), and through DOCX's PNG
 // decoder and writer (DecodePngPixels, EncodePngPixels), whose round trip must give the pixels back.
 int Image(const uint8_t* data, size_t size);
+// A JPEG file through RayoMd::Raster::DecodeJpeg, whole and reduced.
+int Jpeg(const uint8_t* data, size_t size);
 // SVG markup through ConvertSvg with both of the engine's hosts (standard and TrueType fonts) and
 // DOCX's (FormRasterizer), which then draws the form as a PNG that must decode.
 int Svg(const uint8_t* data, size_t size);
