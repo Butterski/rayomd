@@ -150,8 +150,9 @@ inline std::string ResolveTarget(std::string_view source, std::string_view targe
     return path;
 }
 
-// Empty when `entries` is a DOCX as RayoMD writes them, else why not.
-inline std::string Problems(const std::vector<PackageEntry>& entries) {
+// Empty when `entries` is a package as the Open Packaging Conventions have it, else why not: every part
+// once, well formed, of a content type, every relationship to one (also a PPTX's, pptx_checks.h).
+inline std::string PackageProblems(const std::vector<PackageEntry>& entries) {
     if (entries.empty() || entries[0].name != "[Content_Types].xml") return "[Content_Types].xml is not first";
     std::set<std::string> names;
     for (const PackageEntry& entry : entries) {
@@ -191,6 +192,20 @@ inline std::string Problems(const std::vector<PackageEntry>& entries) {
         });
         if (!problem.empty()) return problem;
     }
+    return std::string();
+}
+
+// The ids of the relationships of `part`.
+inline std::vector<std::string> RelationshipIds(const std::vector<PackageEntry>& entries, const std::string& part) {
+    const size_t slash = part.rfind('/');
+    const std::string* rels = Part(entries, part.substr(0, slash + 1) + "_rels/" + part.substr(slash + 1) + ".rels");
+    return rels != nullptr ? ElementValues(*rels, "Relationship", "Id") : std::vector<std::string>();
+}
+
+// Empty when `entries` is a DOCX as RayoMD writes them, else why not.
+inline std::string Problems(const std::vector<PackageEntry>& entries) {
+    const std::string package = PackageProblems(entries);
+    if (!package.empty()) return package;
     const std::string* document = Part(entries, "word/document.xml");
     if (document == nullptr) return "no document";
     const std::string* footnotes = Part(entries, "word/footnotes.xml");
@@ -198,11 +213,7 @@ inline std::string Problems(const std::vector<PackageEntry>& entries) {
     if (footnotes != nullptr && endnotes != nullptr) return "both footnotes and endnotes";
     const std::string* notes = footnotes != nullptr ? footnotes : endnotes;
     const std::string notesName = footnotes != nullptr ? "word/footnotes.xml" : "word/endnotes.xml";
-    const auto relationshipsOf = [&](const std::string& part) {
-        const size_t slash = part.rfind('/');
-        const std::string* rels = Part(entries, part.substr(0, slash + 1) + "_rels/" + part.substr(slash + 1) + ".rels");
-        return rels != nullptr ? ElementValues(*rels, "Relationship", "Id") : std::vector<std::string>();
-    };
+    const auto relationshipsOf = [&](const std::string& part) { return RelationshipIds(entries, part); };
     const std::string* numbering = Part(entries, "word/numbering.xml");
     const std::vector<std::string> nums = numbering != nullptr ? ElementValues(*numbering, "w:num", "w:numId") : std::vector<std::string>();
     std::set<std::string> noteIds;

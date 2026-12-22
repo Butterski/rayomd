@@ -16,6 +16,7 @@
 #define RAYOMD_HELP_IMAGE_CACHE "$XDG_CACHE_HOME/rayomd/images, else ~/.cache/rayomd/images"
 #include "help.h"
 #include "messages.h"
+#include "output_files.h"
 #include "output_format.h"
 
 #include <algorithm>
@@ -27,7 +28,6 @@
 #include <cstring>
 #include <cstdlib>
 #include <initializer_list>
-#include <set>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -47,8 +47,9 @@ using RayoMd::File::PathToUtf8;
 using RayoMd::Cli::Reason;
 using RayoMd::Cli::OutputFormat;
 using RayoMd::Cli::BuildDocument;
-using RayoMd::Cli::BuildBook;
-using RayoMd::Cli::OutputFileWord;
+using RayoMd::Cli::Exported;
+using RayoMd::Cli::IsStandardOutput;
+using RayoMd::Cli::SettleFormat;
 
 #ifndef RAYOMD_VERSION
 #define RAYOMD_VERSION "0.0.0"
@@ -271,6 +272,8 @@ struct CliExportOptions {
     int followLinks = 0;         // --follow-links[=N]: 0 for none
     bool blackText = false;
     bool hideTags = false;
+    TinyPdf::SlideSyntax slides = TinyPdf::SlideSyntax::Auto;   // --slides[=marp|slidev], --no-slides
+    int dpi = 144;               // --dpi=N
     TinyPdf::PdfTheme theme;
     unsigned workers = 0;
     // Batch modes: subfolders too, mirrored under the output folder; documents whose PDF is
@@ -334,12 +337,26 @@ bool ParseExportOptions(int argc, char** argv, int start, CliExportOptions& opti
             }
             options.numberHeadings = value[18] - '0';
         }
-        else if (value == "--format=pdf") options.format = OutputFormat::Pdf;
-        else if (value == "--format=epub") options.format = OutputFormat::Epub;
-        else if (value == "--format=docx") options.format = OutputFormat::Docx;
         else if (value.rfind("--format=", 0) == 0) {
-            error = "--format must be pdf, epub or docx";
+            options.format = RayoMd::Cli::FormatOfWord(std::string_view(value).substr(9));
+            if (options.format == OutputFormat::Unset) {
+                error = RayoMd::Cli::FormatWordError();
+                return false;
+            }
+        }
+        else if (value == "--slides") options.slides = TinyPdf::SlideSyntax::On;
+        else if (value == "--slides=marp") options.slides = TinyPdf::SlideSyntax::Marp;
+        else if (value == "--slides=slidev") options.slides = TinyPdf::SlideSyntax::Slidev;
+        else if (value.rfind("--slides=", 0) == 0) {
+            error = "--slides must be marp or slidev, or stand alone";
             return false;
+        }
+        else if (value == "--no-slides") options.slides = TinyPdf::SlideSyntax::Off;
+        else if (value.rfind("--dpi=", 0) == 0) {
+            if (!RayoMd::Cli::ParseDpi(std::string_view(value).substr(6), options.dpi)) {
+                error = RayoMd::Cli::kDpiError;
+                return false;
+            }
         }
         else if (value == "--embed-fonts") options.embedFonts = true;
         else if (value == "--dialect=github") options.dialect = TinyPdf::MarkdownDialect::GitHub;
@@ -454,9 +471,9 @@ void ReportExportError(std::string* deferredError, const std::string& message) {
         PrintError(message);
     }
 }
-// A warning, not an error: the PDF is written. One write, so batch workers do not mix lines.
-void WarnMissingCharacters(const std::string& inputLabel, uint32_t count) {
-    Print(stderr, RayoMd::Cli::MissingCharactersWarning(inputLabel, count));
+// A warning, not an error: the output is written. One write, so batch workers do not mix lines.
+void Warn(const std::string& text) {
+    Print(stderr, text);
 }
 
 // The file name of `path` with `format`'s extension in place of its own.
@@ -469,11 +486,6 @@ Path OutputNameForMarkdown(const Path& path, OutputFormat format) {
 // Whether `path` names a file of `format`: its extension, in any letter case.
 bool NamesFormat(const Path& path, OutputFormat format) {
     return RayoMd::Cli::FormatOfPath(path) == format;
-}
-
-// "-": --export and --stdin write the PDF, EPUB or DOCX to standard output.
-bool IsStandardOutput(const Path& path) {
-    return path.size() == 1 && path[0] == '-';
 }
 
 // Whether `path` names a folder for an output file to go in: it ends in a separator, or a folder is there.
@@ -515,7 +527,7 @@ Path ExportOutputPath(const Path& input, const char* named, OutputFormat format,
     return output;
 }
 
-// The PDF, EPUB or DOCX to `path`, or to standard output for "-"; false, errno set, when it cannot be
+// An output's bytes to `path`, or to standard output for "-"; false, errno set, when they cannot be
 // written.
 bool WriteOutput(const Path& path, const std::string& bytes) {
     if (!IsStandardOutput(path)) return WriteBinaryFilePortable(path, bytes);
@@ -575,38 +587,28 @@ TinyPdf::PdfOptions PdfOptionsFor(const CliExportOptions& options, const std::st
     pdfOptions.blackText = options.blackText;
     pdfOptions.hideTags = options.hideTags;
     pdfOptions.embedFonts = options.embedFonts;
+    pdfOptions.slides = options.slides;
+    pdfOptions.dpi = options.dpi;
     pdfOptions.theme = options.theme;
     return pdfOptions;
 }
 
-// `details`, when given, receives the result of a build that succeeded: pages, characters
-// without a glyph, failed images. options.format is resolved.
+// `markdown` exported to `outputPath` (options.format resolved): 0, `exported`, when given, telling
+// what was made, or the exit code with its error (ReportExportError).
 int BuildNativeMarkdown(const std::string& markdown, const std::string& sourcePath,
     const Path& outputPath, const CliExportOptions& options, std::string& outputBuffer,
-    const std::string& inputLabel, std::string* deferredError = nullptr, TinyPdf::BuildResult* details = nullptr) {
-    outputBuffer.clear();
-    TinyPdf::BuildResult buildResult = BuildDocument(markdown, PdfOptionsFor(options, sourcePath), options.format, outputBuffer);
-    if (!buildResult) {
-        ReportExportError(deferredError,
-            RayoMd::Cli::ExportFailure(buildResult, inputLabel, options.theme, RayoMd::Cli::FormatName(options.format)));
-        return 10 + static_cast<int>(buildResult.error);
-    }
-    if (buildResult.missingCharacters != 0) WarnMissingCharacters(inputLabel, buildResult.missingCharacters);
-    if (buildResult.failedImages != 0) {
-        Print(stderr, RayoMd::Cli::FailedImagesWarning(inputLabel, buildResult.failedImages, options.enableUrlImages,
-            options.allowUnsafeLocalImages));
-    }
-    if (details) *details = buildResult;
-    if (!WriteOutput(outputPath, outputBuffer)) {
-        const int error = RayoMd::Cli::LastSystemError();
-        ReportExportError(deferredError, RayoMd::Cli::WriteError(OutputFileWord(options.format).c_str(), outputPath, error));
-        return 12;
-    }
-    return 0;
+    const std::string& inputLabel, std::string* deferredError = nullptr, Exported* exported = nullptr, size_t takenPage = 0) {
+    const RayoMd::Cli::ExportJob job{ &markdown, nullptr, options.format, outputPath, false, inputLabel, takenPage };
+    Exported made;
+    std::string error;
+    const int code = RayoMd::Cli::RunExport(job, PdfOptionsFor(options, sourcePath), WriteOutput, Warn, outputBuffer, made, error);
+    if (code != 0) ReportExportError(deferredError, error);
+    else if (exported) *exported = std::move(made);
+    return code;
 }
 
 int BuildNativeFile(const Path& inputPath, const Path& outputPath, const CliExportOptions& options,
-    std::string& outputBuffer, std::string* deferredError = nullptr, TinyPdf::BuildResult* details = nullptr) {
+    std::string& outputBuffer, std::string* deferredError = nullptr, Exported* exported = nullptr, size_t takenPage = 0) {
     const auto profileBefore = RayoMd::Profiling::Capture();
     std::string markdown;
     int result = 3;
@@ -618,46 +620,42 @@ int BuildNativeFile(const Path& inputPath, const Path& outputPath, const CliExpo
         ReportExportError(deferredError, RayoMd::Cli::PdfGivenAsMarkdown(PathToUtf8(inputPath)));
     } else {
         result = BuildNativeMarkdown(markdown, PathToUtf8(inputPath), outputPath, options,
-            outputBuffer, PathToUtf8(inputPath), deferredError, details);
+            outputBuffer, PathToUtf8(inputPath), deferredError, exported, takenPage);
     }
     RayoMd::Profiling::EmitDelta("export", profileBefore, RayoMd::Profiling::Capture());
     return result;
 }
 
-// A book (--book, --follow-links) as one PDF, EPUB or DOCX.
-int WriteBook(const TinyPdf::Book& book, const Path& outputPath, const CliExportOptions& options) {
-    std::string pdf;
-    const TinyPdf::BuildResult result = BuildBook(book, PdfOptionsFor(options, std::string()), options.format, pdf);
-    if (!result) {
-        PrintError(RayoMd::Cli::ExportFailure(result, "the book", options.theme, RayoMd::Cli::FormatName(options.format)));
-        return 10 + static_cast<int>(result.error);
-    }
-    if (result.missingCharacters != 0) WarnMissingCharacters("the book", result.missingCharacters);
-    if (result.failedImages != 0) {
-        Print(stderr, RayoMd::Cli::FailedImagesWarning("the book", result.failedImages, options.enableUrlImages,
-            options.allowUnsafeLocalImages));
-    }
-    if (!WriteOutput(outputPath, pdf)) {
-        const int error = RayoMd::Cli::LastSystemError();
-        PrintError(RayoMd::Cli::WriteError(OutputFileWord(options.format).c_str(), outputPath, error));
-        return 12;
-    }
-    return 0;
+// A book (--book, --follow-links) as one file, or with `site` as a folder of pages.
+int WriteBook(const TinyPdf::Book& book, const Path& outputPath, const CliExportOptions& options, bool site) {
+    const RayoMd::Cli::ExportJob job{ nullptr, &book, options.format, outputPath, site, "the book", 0 };
+    Exported made;
+    std::string buffer;
+    std::string error;
+    const int code = RayoMd::Cli::RunExport(job, PdfOptionsFor(options, std::string()), WriteOutput, Warn, buffer, made, error);
+    if (code != 0) PrintError(error);
+    return code;
 }
 
-// --book: the files of a SUMMARY.md, a folder or the command line (RayoMd::Book::ReadBook) as one PDF.
-int RunBookExport(const std::vector<Path>& inputs, const Path& outputPath, const CliExportOptions& options) {
+// --book: the files of a SUMMARY.md, a folder or the command line (RayoMd::Book::ReadBook) as one
+// file, or with `site` as a folder of pages.
+int RunBookExport(const std::vector<Path>& inputs, const Path& outputPath, const CliExportOptions& options, bool site) {
     TinyPdf::Book book;
     std::string error;
     if (!RayoMd::Book::ReadBook(inputs, book, error)) {
         PrintError("Error: " + error);
         return 3;
     }
-    return WriteBook(book, outputPath, options);
+    for (const TinyPdf::BookChapter& chapter : book.chapters) {
+        if (!RayoMd::Cli::IsPdf(chapter.markdown)) continue;
+        PrintError(RayoMd::Cli::PdfGivenAsMarkdown(chapter.path));
+        return 3;
+    }
+    return WriteBook(book, outputPath, options, site);
 }
 
 // --export with --follow-links: the note and the notes it links to (RayoMd::Book::ReadLinkedBook)
-// as one PDF; past the book's limits a warning says how many notes it left out.
+// as one file; past the book's limits a warning says how many notes it left out.
 int RunLinkedExport(const Path& inputPath, const Path& outputPath, const CliExportOptions& options) {
     TinyPdf::Book book;
     std::string error;
@@ -670,7 +668,7 @@ int RunLinkedExport(const Path& inputPath, const Path& outputPath, const CliExpo
         Print(stderr, "Warning: " + std::to_string(leftOut) + " linked note(s) left out: a book of linked notes holds at most " +
             std::to_string(RayoMd::Book::kMaxLinkedNotes) + " notes of 128 MiB in all.\n");
     }
-    return WriteBook(book, outputPath, options);
+    return WriteBook(book, outputPath, options, false);
 }
 
 int RunStdinExport(const Path& outputPath, const CliExportOptions& options) {
@@ -705,6 +703,7 @@ struct BatchJob {
 
     Path inputPath;
     Path outputPath;
+    RayoMd::Cli::PageNames pageNames;
     int result = 0;
     std::string error;
     bool skipped = false;
@@ -735,6 +734,28 @@ RayoMd::Batch::Record RecordFor(const BatchJob& job) {
     return record;
 }
 
+// Exports a job's file, timed: its result, error and, when it was made, what was (Exported).
+void RunBatchJob(BatchJob& job, const CliExportOptions& options, std::string& outputBuffer) {
+    Exported exported;
+    const auto start = std::chrono::steady_clock::now();
+    job.result = BuildNativeFile(job.inputPath, job.outputPath, options, outputBuffer, &job.error, &exported, job.pageNames.taken);
+    job.milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+    if (job.result != 0) return;
+    job.details = exported.result;
+    job.outputPath = std::move(exported.output);
+    job.bytes = exported.bytes;
+}
+
+// Whether a job's output is up to date (--skip-unchanged), which then is the file looked at.
+bool SkipJob(BatchJob& job, const CliExportOptions& options) {
+    Path output = RayoMd::Cli::CheckedOutput(job.outputPath, options.format, job.pageNames);
+    if (output.empty() || !RayoMd::Batch::OutputUpToDate(job.inputPath, output, RayoMd::Cli::SpecOf(options.format).end)) return false;
+    job.bytes = RayoMd::Cli::CheckedBytes(job.inputPath, job.outputPath, output);
+    job.outputPath = std::move(output);
+    job.skipped = true;
+    return true;
+}
+
 // Opens --report, or says why it cannot; true without a report.
 bool OpenReport(RayoMd::Batch::Report& report, const CliExportOptions& options) {
     if (options.report.empty() || report.Open(options.report)) return true;
@@ -749,16 +770,7 @@ int ExecuteBatchJobs(std::vector<BatchJob>& jobs, const CliExportOptions& option
     RayoMd::Batch::RunJobs(jobs.size(), options.workers, [&](size_t index) { return FileSize(jobs[index].inputPath); },
         [&](size_t index, std::string& outputBuffer) {
             BatchJob& job = jobs[index];
-            if (job.result == 0 && options.skipUnchanged &&
-                RayoMd::Batch::OutputUpToDate(job.inputPath, job.outputPath, options.format != OutputFormat::Pdf)) {
-                job.skipped = true;
-                job.bytes = FileSize(job.outputPath);
-            } else if (job.result == 0) {
-                const auto start = std::chrono::steady_clock::now();
-                job.result = BuildNativeFile(job.inputPath, job.outputPath, options, outputBuffer, &job.error, &job.details);
-                job.milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
-                if (job.result == 0) job.bytes = outputBuffer.size();
-            }
+            if (job.result == 0 && !(options.skipUnchanged && SkipJob(job, options))) RunBatchJob(job, options, outputBuffer);
             if (report.IsOpen()) report.Write(RecordFor(job));
         });
     const bool reported = report.Close();
@@ -800,18 +812,17 @@ int RunBatchExport(const Path& inputDir, const Path& outputDir, const CliExportO
     if (files.empty()) Print(stderr, RayoMd::Cli::NoMarkdownWarning(PathToUtf8(inputDir), options.recursive));
     std::vector<BatchJob> jobs;
     jobs.reserve(files.size());
-    // a.md and a.markdown would write one PDF (EPUB, DOCX): the second is an error.
-    std::set<std::string> outputs;
+    // a.md and a.markdown would write one output: the second is an error.
+    RayoMd::Cli::BatchOutputs outputs;
     // A subfolder's PDFs go to a subfolder of the output folder, made before the workers start, once
     // for each run of its files in the sorted list, not for every file (two stats each).
     Path madeFolder;
     for (RayoMd::Batch::File& file : files) {
         BatchJob job{ std::move(file.input), std::move(file.output) };
         const RayoMd::File::PathView folder = RayoMd::File::ParentOf(RayoMd::File::PathView(job.outputPath));
-        if (!outputs.insert(PathToUtf8(job.outputPath)).second) {
+        if (!outputs.Take(job.outputPath, jobs.size())) {
             job.result = 12;
-            job.error = std::string("Error: multiple inputs map to the same output ") + RayoMd::Cli::FormatName(options.format) +
-                ": " + PathToUtf8(job.outputPath);
+            job.error = RayoMd::Cli::SameOutputError(options.format, job.outputPath);
         } else if (options.recursive && folder != outputDir && folder != madeFolder) {
             const Path made(folder);
             if (RayoMd::Cli::MakeFolder(made).empty()) {
@@ -823,6 +834,7 @@ int RunBatchExport(const Path& inputDir, const Path& outputDir, const CliExportO
         }
         jobs.push_back(std::move(job));
     }
+    if (options.format == OutputFormat::Png) outputs.NotePageNames(jobs);
     return ExecuteBatchJobs(jobs, options, "batch export");
 }
 
@@ -835,7 +847,7 @@ int RunStdinBatchExport(const Path& outputDir, const CliExportOptions& options) 
 
     if (::isatty(STDIN_FILENO)) Print(stderr, RayoMd::Cli::TerminalInputNote("Markdown paths, one a line,"));
     std::vector<BatchJob> jobs;
-    std::set<std::string> outputs;
+    RayoMd::Cli::BatchOutputs outputs;
     std::string line;
     while (ReadLine(line)) {
         line = RayoMd::Text::Trim(line);
@@ -846,13 +858,13 @@ int RunStdinBatchExport(const Path& outputDir, const CliExportOptions& options) 
         BatchJob job{inputPath, outputPath};
         Path normal = outputPath;
         RayoMd::File::Normalize(normal);
-        if (!outputs.insert(PathToUtf8(normal)).second) {
+        if (!outputs.Take(std::move(normal), jobs.size())) {
             job.result = 12;
-            job.error = std::string("Error: multiple inputs map to the same output ") + RayoMd::Cli::FormatName(options.format) +
-                ": " + PathToUtf8(outputPath);
+            job.error = RayoMd::Cli::SameOutputError(options.format, outputPath);
         }
         jobs.push_back(std::move(job));
     }
+    if (options.format == OutputFormat::Png) outputs.NotePageNames(jobs);
     return ExecuteBatchJobs(jobs, options, "stdin batch export");
 }
 
@@ -878,16 +890,11 @@ int RunServeExport(const Path& outputDir, const CliExportOptions& options) {
 
         BatchJob job{ RayoMd::File::PathFromUtf8(line), outputDir };
         RayoMd::File::AppendPath(job.outputPath, OutputNameForMarkdown(job.inputPath, options.format));
-        auto start = std::chrono::steady_clock::now();
-        job.result = BuildNativeFile(job.inputPath, job.outputPath, options, outputBuffer, &job.error, &job.details);
-        auto end = std::chrono::steady_clock::now();
-        job.milliseconds = std::chrono::duration<double, std::milli>(end - start).count();
+        RunBatchJob(job, options, outputBuffer);
         if (job.result != 0) {
             failures++;
             lastResult = job.result;
             PrintError(job.error);
-        } else {
-            job.bytes = outputBuffer.size();
         }
         if (report.IsOpen()) report.Write(RecordFor(job));
         Print(stdout, std::string(job.result == 0 ? "OK\t" : "ERR\t") + RayoMd::Text::FormatDouble(job.milliseconds) +
@@ -917,7 +924,7 @@ size_t ReadStandardInput(void*, char* buffer, size_t size) {
 }
 
 // One request of --serve --json into `record`: its options are the session's with the request's
-// `args`, and its PDF (EPUB, DOCX) the bytes --export writes with them.
+// `args`, and its output the bytes --export writes with them.
 void ServeJsonRequest(const RayoMd::Serve::Request& request, const CliExportOptions& sessionOptions,
     std::string& outputBuffer, RayoMd::Batch::Record& record) {
     Path outputPath = RayoMd::File::PathFromUtf8(request.output);
@@ -942,23 +949,23 @@ void ServeJsonRequest(const RayoMd::Serve::Request& request, const CliExportOpti
     }
     std::string error;
     if (!ParseExportOptions(static_cast<int>(argv.size()), argv.data(), 0, options, error)) return fail(2, error);
-    options.format = RayoMd::Cli::ResolveFormat(options.format, outputPath, error);
-    if (options.format == OutputFormat::Unset) return fail(2, error);
+    if (!SettleFormat(options, outputPath, false, error)) return fail(2, error);
     if (!NamesFormat(outputPath, options.format)) outputPath += RayoMd::File::PathOfAscii(RayoMd::Cli::FormatExtension(options.format));
     record.output = PathToUtf8(outputPath);
 
-    TinyPdf::BuildResult details;
+    Exported exported;
     const auto start = std::chrono::steady_clock::now();
     const int code = request.hasInput
-        ? BuildNativeFile(RayoMd::File::PathFromUtf8(request.input), outputPath, options, outputBuffer, &error, &details)
+        ? BuildNativeFile(RayoMd::File::PathFromUtf8(request.input), outputPath, options, outputBuffer, &error, &exported)
         : BuildNativeMarkdown(request.markdown, request.sourcePath, outputPath, options, outputBuffer, request.sourcePath,
-              &error, &details);
+              &error, &exported);
     record.milliseconds = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
     if (code != 0) return fail(code, error);
-    record.pages = details.pages;
-    record.bytes = outputBuffer.size();
-    record.missingCharacters = details.missingCharacters;
-    record.failedImages = details.failedImages;
+    record.output = PathToUtf8(exported.output);
+    record.pages = exported.result.pages;
+    record.bytes = exported.bytes;
+    record.missingCharacters = exported.result.missingCharacters;
+    record.failedImages = exported.result.failedImages;
 }
 
 // --serve --json: protocol 1, one JSON request a line and one report record a request, in order
@@ -1044,12 +1051,13 @@ int RunNativeBench(const Path& inputPath, const Path& outputDir, int iterations,
     }
 
     auto start = std::chrono::steady_clock::now();
-    size_t totalBytes = 0;
+    uint64_t totalBytes = 0;
     for (int i = 0; i < iterations; i++) {
         outputBytes.clear();
-        buildResult = BuildDocument(markdown, options, format, outputBytes);
+        uint64_t written = 0;
+        buildResult = BuildDocument(markdown, options, format, outputBytes, &written);
         if (!buildResult) return failed(buildResult);
-        totalBytes += outputBytes.size();
+        totalBytes += written;
     }
     auto end = std::chrono::steady_clock::now();
     double totalMs = std::chrono::duration<double, std::milli>(end - start).count();
@@ -1103,12 +1111,12 @@ int RunDoctor() {
     TinyPdf::PdfOptions options;
     std::string outputBytes;
     // Polish letters are in every Unicode text font but not in WinAnsiEncoding, so they take
-    // the TrueType path; without a font they are counted as missing. An EPUB or DOCX names no font.
+    // the TrueType path; without a font they are counted as missing. Only PDF and PNG need a font.
     const OutputFormat format = RayoMd::Cli::DefaultFormat();
     TinyPdf::BuildResult result = BuildDocument(
         "# RayoMD Doctor\n\nUnicode: Za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87.\n", options, format, outputBytes);
     bool fontOk = result.Ok() && result.missingCharacters == 0;
-    if (format != OutputFormat::Pdf) Print(stdout, "unicode_font=not-needed\n");
+    if (format != OutputFormat::Pdf && format != OutputFormat::Png) Print(stdout, "unicode_font=not-needed\n");
     else Print(stdout, fontOk ? "unicode_font=ok\n" : "unicode_font=unavailable\n");
 
     const Path tempDir = RayoMd::File::TempDirectory();
@@ -1215,14 +1223,13 @@ int main(int argc, char** argv) {
 
     if (command == "--stdin") {
         if (argc < 3 || argv[2][0] == '\0' || IsOptionWord(argv[2])) {
-            return PrintArgumentError("--stdin requires <output.pdf|.epub|.docx>, or - for standard output.");
+            return PrintArgumentError("--stdin requires " + RayoMd::Cli::OutputForms() + ", or - for standard output.");
         }
         std::string error;
         if (!ParseExportOptions(argc, argv, 3, options, error)) return PrintArgumentError(error);
         if (options.followLinks != 0) return PrintArgumentError(kFollowLinksExportOnly);
         Path outputPath(argv[2]);
-        options.format = RayoMd::Cli::ResolveFormat(options.format, outputPath, error);
-        if (options.format == OutputFormat::Unset) return PrintArgumentError(error);
+        if (!SettleFormat(options, outputPath, false, error)) return PrintArgumentError(error);
         const char* name = RayoMd::Cli::FormatName(options.format);
         if (IsStandardOutput(outputPath)) {
             if (::isatty(STDOUT_FILENO)) {
@@ -1241,8 +1248,7 @@ int main(int argc, char** argv) {
         std::string error;
         if (!ParseExportOptions(argc, argv, 3, options, error)) return PrintArgumentError(error);
         if (options.followLinks != 0) return PrintArgumentError(kFollowLinksExportOnly);
-        options.format = RayoMd::Cli::ResolveFormat(options.format, Path(), error);
-        if (options.format == OutputFormat::Unset) return PrintArgumentError(error);
+        if (!SettleFormat(options, Path(), false, error)) return PrintArgumentError(error);
         return RunStdinBatchExport(argv[2], options);
     }
 
@@ -1266,8 +1272,7 @@ int main(int argc, char** argv) {
         std::string error;
         if (!ParseExportOptions(argc, argv, 3, options, error)) return PrintArgumentError(error);
         if (options.followLinks != 0) return PrintArgumentError(kFollowLinksExportOnly);
-        options.format = RayoMd::Cli::ResolveFormat(options.format, Path(), error);
-        if (options.format == OutputFormat::Unset) return PrintArgumentError(error);
+        if (!SettleFormat(options, Path(), false, error)) return PrintArgumentError(error);
         return RunServeExport(argv[2], options);
     }
 
@@ -1281,8 +1286,7 @@ int main(int argc, char** argv) {
         std::string error;
         if (!ParseExportOptions(argc, argv, 5, options, error)) return PrintArgumentError(error);
         if (options.followLinks != 0) return PrintArgumentError(kFollowLinksExportOnly);
-        options.format = RayoMd::Cli::ResolveFormat(options.format, Path(), error);
-        if (options.format == OutputFormat::Unset) return PrintArgumentError(error);
+        if (!SettleFormat(options, Path(), false, error)) return PrintArgumentError(error);
         return RunNativeBench(argv[2], argv[3], static_cast<int>(iterations), options);
     }
 
@@ -1291,19 +1295,17 @@ int main(int argc, char** argv) {
         std::string error;
         if (!ParseExportOptions(argc, argv, 4, options, error)) return PrintArgumentError(error);
         if (options.followLinks != 0) return PrintArgumentError(kFollowLinksExportOnly);
-        options.format = RayoMd::Cli::ResolveFormat(options.format, Path(), error);
-        if (options.format == OutputFormat::Unset) return PrintArgumentError(error);
+        if (!SettleFormat(options, Path(), false, error)) return PrintArgumentError(error);
         return RunBatchExport(argv[2], argv[3], options);
     }
 
     if (command == "--export") {
-        if (argc < 3) return PrintArgumentError("--export requires <input.md> [output.pdf|.epub|.docx].");
+        if (argc < 3) return PrintArgumentError("--export requires <input.md> [" + RayoMd::Cli::OutputForms() + "].");
         // The output may be left out, nothing or an option in its place: it goes beside the input.
         const bool named = argc > 3 && !IsOptionWord(argv[3]);
         std::string error;
         if (!ParseExportOptions(argc, argv, named ? 4 : 3, options, error)) return PrintArgumentError(error);
-        options.format = RayoMd::Cli::ResolveFormat(options.format, named ? Path(argv[3]) : Path(), error);
-        if (options.format == OutputFormat::Unset) return PrintArgumentError(error);
+        if (!SettleFormat(options, named ? Path(argv[3]) : Path(), options.followLinks != 0, error)) return PrintArgumentError(error);
         const Path outputPath = ExportOutputPath(argv[2], named ? argv[3] : nullptr, options.format, error);
         if (outputPath.empty()) return PrintArgumentError(error);
         if (options.followLinks != 0) {
@@ -1317,20 +1319,21 @@ int main(int argc, char** argv) {
     }
 
     if (command == "--book") {
-        // The inputs end at the output, the first argument that names a PDF, an EPUB or a DOCX; the
-        // options follow it.
-        int output = 2;
-        while (output < argc && RayoMd::Cli::FormatOfPath(Path(argv[output])) == OutputFormat::Unset) output++;
-        if (output == 2 || output == argc) {
-            return PrintArgumentError("--book requires <SUMMARY.md | folder | files.md...> <output.pdf|.epub|.docx>.");
-        }
+        const int output = RayoMd::Cli::BookOutput(argc, argv, IsOptionWord);
+        // An output that names no format is the folder of a site, with --format=html.
+        const bool site = output > 2 && RayoMd::Cli::FormatOfPath(Path(argv[output])) == OutputFormat::Unset;
+        const bool named = output > 2 && (!site || RayoMd::Cli::NamesSite(Path(argv[output])));
         std::string error;
-        if (!ParseExportOptions(argc, argv, output + 1, options, error)) return PrintArgumentError(error);
-        options.format = RayoMd::Cli::ResolveFormat(options.format, Path(argv[output]), error);
-        if (options.format == OutputFormat::Unset) return PrintArgumentError(error);
+        const bool parsed = named && ParseExportOptions(argc, argv, output + 1, options, error);
+        if (!named || (site && parsed && options.format != OutputFormat::Html)) {
+            return PrintArgumentError("--book requires <SUMMARY.md | folder | files.md...> " + RayoMd::Cli::OutputForms() +
+                ", or with --format=html a folder.");
+        }
+        if (!parsed) return PrintArgumentError(error);
         if (options.followLinks != 0) return PrintArgumentError(kFollowLinksExportOnly);
+        if (!SettleFormat(options, site ? Path() : Path(argv[output]), true, error)) return PrintArgumentError(error);
         if (options.embedSource) return PrintArgumentError("--embed-source does not apply to --book: a book is not reversible.");
-        return RunBookExport(std::vector<Path>(argv + 2, argv + output), argv[output], options);
+        return RunBookExport(std::vector<Path>(argv + 2, argv + output), argv[output], options, site);
     }
 
     return PrintArgumentError("unknown command '" + std::string(argv[1]) + "'." + RayoMd::Cli::UnknownCommandHint(argv[1]));

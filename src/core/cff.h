@@ -82,6 +82,23 @@ bool ParseCff(const uint8_t* data, size_t size, uint16_t glyphCount, CffFont& fo
 // seac, runs past a limit or reads out of range.
 bool Desubroutinize(const CffFont& font, uint16_t glyph, std::string& out);
 
+// Receives a glyph's outline in its font's units, y up: every contour as a Move, its lines and curves
+// and a Close.
+class OutlineSink {
+public:
+    virtual void Move(double x, double y) = 0;
+    virtual void Line(double x, double y) = 0;
+    virtual void Curve(double x1, double y1, double x2, double y2, double x3, double y3) = 0;
+    virtual void Close() = 0;
+
+protected:
+    ~OutlineSink() = default;
+};
+
+// The outline of a Type 2 charstring without subroutine calls (Desubroutinize's, or a formula
+// glyph's). False when it is malformed or past a limit; the sink then has what came before.
+bool ReadOutline(std::string_view charstring, OutlineSink& sink);
+
 // A glyph of a CID-keyed subset: the CID it is shown as and its glyph in the font.
 struct CidGlyph {
     uint16_t cid;

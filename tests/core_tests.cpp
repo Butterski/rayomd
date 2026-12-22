@@ -37,10 +37,26 @@
 #include "../src/core/epub.h"
 #include "../src/core/epub_xhtml.h"
 #include "../src/core/docx.h"
+#include "../src/core/html_export.h"
+#include "../src/core/odt.h"
 #include "../src/core/form_raster.h"
+#include "../src/core/image_source.h"
 #include "../src/core/inline_trace.h"
+#include "../src/core/deck.h"
+#include "../src/core/deck_looks.h"
+#include "../src/core/slides.h"
+#include "../src/core/pptx.h"
+#include "../src/core/page_png.h"
+#include "../src/core/png_codec.h"
+#include "../src/raster/glyph_masks.h"
+#include "../src/raster/jpeg.h"
+#include "../src/raster/jpeg_kernels.h"
 #include "../src/raster/kernels.h"
 #include "docx_checks.h"
+#include "pptx_checks.h"
+#include "html_checks.h"
+#include "../src/common/base64.h"
+#include "odt_checks.h"
 #include "../src/common/crc32.h"
 #include "../src/common/thread_object.h"
 #include "../src/core/helper_pool.h"
@@ -1042,9 +1058,12 @@ size_t PeakRssBytes() {
 #include "hardening_tests.inc"
 #include "epub_tests.inc"
 #include "docx_tests.inc"
+#include "html_export_tests.inc"
+#include "odt_tests.inc"
 #include "viewer_tests.inc"
 #include "dialect_tests.inc"
 #include "embeds_tests.inc"
+#include "deck_tests.inc"
 #include "path_tests.inc"
 #include "mermaid_tests.inc"
 #include "long_page_tests.inc"
@@ -4445,6 +4464,9 @@ bool CheckSourceMap() {
 }
 
 #include "page_notes_tests.inc"
+#include "slides_tests.inc"
+#include "pptx_tests.inc"
+#include "png_tests.inc"
 
 } // namespace
 
@@ -4534,6 +4556,12 @@ int main() {
     if (!docx_tests::CheckDocxPackage()) return 141;
     if (!docx_tests::CheckDocx()) return 142;
     if (!viewer_tests::CheckViewer()) return 143;
+    if (!deck_tests::CheckDecks()) return 144;
+    if (!slides_tests::CheckSlides()) return 145;
+    if (!pptx_tests::CheckPptx()) return 146;
+    if (!png_tests::CheckPng()) return 147;
+    if (!html_export_tests::CheckHtmlExport()) return 148;
+    if (!odt_tests::CheckOdt()) return 149;
 #ifdef _WIN32
     if (!CheckDirectImageLinks()) return 123;
 #endif

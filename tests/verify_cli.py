@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+from html.parser import HTMLParser
 import json
 import os
 import posixpath
@@ -17,6 +18,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from urllib.parse import unquote
 import xml.etree.ElementTree as ElementTree
 import zipfile
 import zlib
@@ -228,7 +230,8 @@ def verify_contents(binary: Path, root: Path) -> None:
 
 def verify_book(binary: Path, root: Path) -> None:
     """--book: the files a SUMMARY.md lists as one PDF, each from a new page, a link between them
-    internal; a file it lists that is missing, and --embed-source, fail."""
+    internal; the output is the last path before the options, whatever the files before it are named;
+    a file it lists that is missing, a PDF among its files, and --embed-source, fail."""
     book = root / "book"
     (book / "part").mkdir(parents=True)
     (book / "SUMMARY.md").write_text(
@@ -241,6 +244,13 @@ def verify_book(binary: Path, root: Path) -> None:
     # The table, one and two (titled from SUMMARY.md) on pages of their own; no link left as a URI.
     if data.count(b"/Type /Page ") != 3 or b"(Two) Tj" not in data or b"/URI" in data:
         raise AssertionError("--book: unexpected pages or links")
+    (book / "page.html").write_bytes(b"# Page\n")
+    run(binary, "--book", str(book / "one.md"), str(book / "page.html"), str(book / "part" / "two b.md"), str(root / "named.pdf"),
+        "modern", "--toc")
+    if require_pdf(root / "named.pdf", b"(Page) Tj").count(b"/Type /Page ") != 4 or (book / "page.html").read_bytes() != b"# Page\n":
+        raise AssertionError("--book took a file named .html among its files for the output")
+    if b"is a PDF, not Markdown" not in run(binary, "--book", str(book / "one.md"), str(pdf), str(root / "of-pdf.pdf"), expect=3).stdout:
+        raise AssertionError("--book took a PDF for Markdown")
     (book / "SUMMARY.md").write_text("- [Gone](gone.md)\n", encoding="utf-8")
     run(binary, "--book", str(book), str(root / "book-missing.pdf"), expect=3)
     run(binary, "--book", str(book / "one.md"), str(root / "book-embed.pdf"), "--embed-source", expect=2)
@@ -889,6 +899,86 @@ def verify_errors(binary: Path, root: Path) -> None:
         raise AssertionError(f"--serve did not reply ERR and OK, the error on standard error, and exit 3: {served!r}")
 
 
+# Every output format: its --format word and its name in messages.
+FORMATS = {"pdf": "PDF", "epub": "EPUB", "docx": "DOCX", "pptx": "PPTX", "odt": "ODT", "html": "HTML", "png": "PNG"}
+
+
+def verify_format_options(binary: Path, root: Path, formats: set[str]) -> None:
+    """A format the build lacks is refused by its extension (.htm is .html), a --format word that is
+    none with the list of all; --slides stands for pages only: no book, no format that lays out
+    none, no PDF/UA; --dpi is 36 to 600. Each is exit 2 and writes nothing."""
+    folder = root / "format options"
+    folder.mkdir()
+    note = folder / "note.md"
+    note.write_text("# Note\n", encoding="utf-8")
+    first = next(word for word in FORMATS if word in formats)
+    out = str(folder / f"out.{first}")
+    cases = [
+        (["--export", str(note), str(folder / f"no.{word}")], f"this build has no {name} output")
+        for word, name in FORMATS.items() if word not in formats
+    ]
+    if "html" not in formats:
+        cases.append((["--export", str(note), str(folder / "no.HTM")], "this build has no HTML output"))
+    cases += [
+        (["--export", str(note), "--format=rtf"], "--format must be pdf, epub, docx, pptx, odt, html or png"),
+        (["--export", str(note), out, "--dpi=35"], "--dpi must be 36 to 600"),
+        (["--export", str(note), out, "--dpi", "601"], "--dpi must be 36 to 600"),
+        (["--export", str(note), out, "--dpi=1x"], "--dpi must be 36 to 600"),
+        (["--export", str(note), out, "--slides=keynote"], "--slides must be marp or slidev"),
+        (["--book", str(note), str(note), out, "--slides"], "--slides takes one file, not a book."),
+        (["--export", str(note), out, "--slides", "--follow-links"], "--slides takes one file, not a book."),
+        (["--book", str(note), "--format=html"], "--book requires <SUMMARY.md"),
+        (["--book", str(note), str(folder / "site")], "--book requires <SUMMARY.md"),
+        (["--book", str(note), "", "--format=html"], "--book requires <SUMMARY.md"),
+        (["--book", str(note), "-", "--format=html"], "--book requires <SUMMARY.md"),
+    ]
+    for word in {"epub", "docx", "odt", "html"} & formats:
+        cases.append((["--export", str(note), str(folder / f"deck.{word}"), "--slides"], "--slides is for PDF, PPTX and PNG output."))
+    if "pdf" in formats:
+        cases.append((["--export", str(note), str(folder / "deck.pdf"), "--slides=slidev", "--pdfua"], "--pdfua cannot tag slides."))
+    for args, needle in cases:
+        refused = run(binary, *args, expect=2)
+        if needle.encode() not in refused.stdout:
+            raise AssertionError(f"{args}: expected {needle!r}, got {refused.stdout!r}")
+    if [path.name for path in folder.iterdir()] != ["note.md"]:
+        raise AssertionError(f"a refused export wrote a file: {sorted(path.name for path in folder.iterdir())}")
+
+
+def verify_slides(binary: Path, root: Path) -> None:
+    """A deck as a PDF: `marp: true` is enough, --slides reads Slidev's, --no-slides gives pages, in an
+    export, a batch and from standard input."""
+    folder = root / "slides"
+    folder.mkdir()
+    marp = "---\nmarp: true\npaginate: true\n---\n\n# One\n\n---\n\n<!-- _class: invert -->\n\n# Two\n\n<!-- a note -->\n"
+    (folder / "marp.md").write_text(marp, encoding="utf-8")
+    (folder / "slidev.md").write_text("---\nlayout: center\n---\n\n# One\n\n---\nlayout: two-cols\n---\n\nleft\n\n::right::\n\nright\n\n---\n\nthree\n", encoding="utf-8")
+    slide = b"/MediaBox [0 0 960 540]"
+
+    def pages(path: Path) -> tuple[int, int]:
+        data = require_pdf(path)
+        return data.count(b"/Type /Page /"), data.count(slide)
+
+    def expect(path: Path, count: int, slides: int) -> None:
+        if pages(path) != (count, slides):
+            raise AssertionError(f"{path}: (pages, slides) {pages(path)}, not {(count, slides)}")
+
+    run(binary, "--export", str(folder / "marp.md"), str(folder / "marp.pdf"))
+    expect(folder / "marp.pdf", 2, 2)
+    run(binary, "--export", str(folder / "marp.md"), str(folder / "pages.pdf"), "--no-slides")
+    expect(folder / "pages.pdf", 1, 0)
+    run(binary, "--export", str(folder / "slidev.md"), str(folder / "slidev.pdf"), "--slides")
+    expect(folder / "slidev.pdf", 3, 3)
+    run(binary, "--export", str(folder / "slidev.md"), str(folder / "forced.pdf"), "--slides=marp")
+    expect(folder / "forced.pdf", 3, 3)
+    run(binary, "--stdin", str(folder / "stdin.pdf"), stdin=marp)
+    expect(folder / "stdin.pdf", 2, 2)
+    run(binary, "--batch", str(folder), str(folder / "batch"))
+    expect(folder / "batch" / "marp.pdf", 2, 2)
+    expect(folder / "batch" / "slidev.pdf", 1, 0)
+    if b"/BaseFont" not in require_pdf(folder / "marp.pdf") or b"a note" in require_pdf(folder / "marp.pdf"):
+        raise AssertionError("a presenter's note is shown on a slide")
+
+
 def check_epub(path: Path) -> dict[str, bytes]:
     """An EPUB as readers take it: mimetype first, stored and without an extra field; every XML
     entry well formed; every manifest item there. Its entries by name."""
@@ -993,9 +1083,10 @@ def verify_epub(binary: Path, root: Path) -> None:
     check_epub(bench / "sample.epub")
 
 
-def check_docx(path: Path) -> dict[str, bytes]:
-    """A DOCX as Word takes it: [Content_Types].xml first, every XML part well formed, every part
-    of a content type, every internal relationship's target there. Its parts by name."""
+def check_docx(path: Path, main: str = "word/document.xml") -> dict[str, bytes]:
+    """A DOCX as Word takes it (a PPTX as PowerPoint does, `main` its presentation):
+    [Content_Types].xml first, every XML part well formed, every part of a content type, every
+    internal relationship's target there. Its parts by name."""
     with zipfile.ZipFile(path) as archive:
         infos = archive.infolist()
         if infos[0].filename != "[Content_Types].xml":
@@ -1025,14 +1116,15 @@ def check_docx(path: Path) -> dict[str, bytes]:
             part = target[1:] if target.startswith("/") else posixpath.normpath(folder + target)
             if part not in entries:
                 raise AssertionError(f"{path}: {name} names {target}, which the package lacks")
-    if "word/document.xml" not in entries:
-        raise AssertionError(f"{path}: no word/document.xml")
+    if main not in entries:
+        raise AssertionError(f"{path}: no {main}")
     return entries
 
 
-def check_docx_tools(path: Path) -> None:
-    """The DOCX through the Open XML SDK's validator (DOCX_VALIDATOR, a command line that takes
-    the files: tests/docx_validator) and LibreOffice (SOFFICE, which must make a PDF of it)."""
+def check_docx_tools(path: Path) -> bytes:
+    """The DOCX or PPTX through the Open XML SDK's validator (DOCX_VALIDATOR, a command line that
+    takes the files: tests/docx_validator) and LibreOffice (SOFFICE, which must make a PDF of it:
+    that PDF's text, from pdftotext where there is one, else nothing)."""
     validator = os.environ.get("DOCX_VALIDATOR")
     if validator:
         checked = subprocess.run(shlex.split(validator) + [str(path)], capture_output=True, check=False, timeout=600)
@@ -1047,6 +1139,262 @@ def check_docx_tools(path: Path) -> None:
         made = out / (path.stem + ".pdf")
         if converted.returncode != 0 or not made.is_file() or not made.read_bytes().startswith(b"%PDF-"):
             raise AssertionError(f"LibreOffice made no PDF of {path}: {converted.stdout!r} {converted.stderr!r}")
+        if shutil.which("pdftotext"):
+            return subprocess.run(["pdftotext", str(made), "-"], capture_output=True, check=True, timeout=60).stdout
+    return b""
+
+
+def verify_pptx(binary: Path, root: Path) -> None:
+    """PPTX output: both sample decks and tester.md as presentations the Open XML SDK and LibreOffice
+    take, a slide a slide with its title; a deck without --slides, the same bytes twice, standard
+    input, batches that skip PPTXs that are up to date; --serve --json and --bench take --format=pptx."""
+    folder = root / "pptx"
+    folder.mkdir()
+    source = Path(__file__).resolve().parents[1]
+    main = "ppt/presentation.xml"
+
+    def slides(entries: dict[str, bytes]) -> int:
+        return sum(1 for name in entries if name.startswith("ppt/slides/slide"))
+
+    for name, options, count, titles in (
+            ("docs/slides_marp.md", [], 10, [b"What a slide holds", b"More than fits", b"Thank you"]),
+            ("docs/slides_slidev.md", ["--slides"], 16, [b"Introduction", b"Over both columns", b"An embedded page"]),
+            ("tester.md", [], None, [])):
+        out = folder / (Path(name).stem + ".pptx")
+        run(binary, "--export", str(source / name), str(out), "--no-image-cache", *options)
+        entries = check_docx(out, main)
+        if count is not None and slides(entries) != count:
+            raise AssertionError(f"{name}: {slides(entries)} slides, not {count}")
+        text = check_docx_tools(out)
+        if text and (text.count(b"\f") != slides(entries) or not all(title in text for title in titles)):
+            raise AssertionError(f"LibreOffice's PDF of {out} lacks slides or titles: {text[:400]!r}")
+    again = folder / "again.pptx"
+    run(binary, "--export", str(source / "docs/slides_marp.md"), str(again), "--no-image-cache")
+    if again.read_bytes() != (folder / "slides_marp.pptx").read_bytes():
+        raise AssertionError("two exports of one deck gave different PPTXs")
+
+    deck = folder / "deck.md"
+    deck.write_text("# One\n\n---\n\n## Two\n\n$$x^2$$\n\n<!-- a note -->\n", encoding="utf-8")
+    run(binary, "--export", str(deck), "--format=pptx")
+    entries = check_docx(folder / "deck.pptx", main)
+    if slides(entries) != 2 or b"a note" not in entries["ppt/notesSlides/notesSlide2.xml"]:
+        raise AssertionError("a deck without a front matter: its slides or notes")
+    run(binary, "--stdin", str(folder / "stdin.pptx"), stdin="# In\n\nText.\n")
+    check_docx(folder / "stdin.pptx", main)
+    refused = run(binary, "--book", str(deck), str(deck), str(folder / "book.pptx"), expect=2)
+    if b"PPTX is written from one file, not a book." not in refused.stdout or (folder / "book.pptx").exists():
+        raise AssertionError(f"a book as a PPTX was not refused: {refused.stdout!r}")
+    batch = folder / "batch"
+    batch.mkdir()
+    (batch / "a.md").write_text("# A\n", encoding="utf-8")
+    run(binary, "--batch", str(batch), str(folder / "out"), "--format=pptx")
+    check_docx(folder / "out" / "a.pptx", main)
+    records = report_records(run(binary, "--batch", str(batch), str(folder / "out"), "--format=pptx", "--skip-unchanged", "--report=-").stdout.decode())
+    if [record["status"] for record in records.values()] != ["skipped"]:
+        raise AssertionError(f"--skip-unchanged built a PPTX that was up to date: {records}")
+    run(binary, "--bench", str(deck), str(folder), "3", "--format=pptx")
+
+
+def read_png(path: Path) -> tuple[int, int, int, dict[bytes, bytes], list[bytes]]:
+    """An 8-bit PNG: its width and height, the bytes a pixel takes, its chunks but the data, each checked
+    against its CRC, and its rows."""
+    data = path.read_bytes()
+    if data[:8] != b"\x89PNG\r\n\x1a\n" or data[-12:] != png_chunk(b"IEND", b""):
+        raise AssertionError(f"{path}: not a whole PNG")
+    chunks: dict[bytes, bytes] = {}
+    packed = b""
+    at = 8
+    while at < len(data):
+        length, kind = struct.unpack_from(">I4s", data, at)
+        body = data[at + 8:at + 8 + length]
+        if data[at:at + 12 + length] != png_chunk(kind, body):
+            raise AssertionError(f"{path}: a damaged {kind!r} chunk")
+        if kind == b"IDAT":
+            packed += body
+        else:
+            chunks[kind] = body
+        at += 12 + length
+    width, height, depth, color, _, _, interlace = struct.unpack(">IIBBBBB", chunks[b"IHDR"])
+    if depth != 8 or interlace != 0:
+        raise AssertionError(f"{path}: depth {depth}, interlacing {interlace}")
+    bpp = {0: 1, 2: 3, 6: 4}[color]
+    stride = width * bpp
+    raw = zlib.decompress(packed)
+    if len(raw) != (stride + 1) * height:
+        raise AssertionError(f"{path}: {len(raw)} bytes of rows")
+    low = int.from_bytes(b"\x7f" * stride, "little")
+    high = low + int.from_bytes(b"\x01" * stride, "little")
+    rows = []
+    above = bytes(stride)
+    for y in range(height):
+        kind, line = raw[y * (stride + 1)], raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)]
+        if kind == 2:   # bytes added side by side in one number
+            a, b = int.from_bytes(line, "little"), int.from_bytes(above, "little")
+            above = (((a & low) + (b & low)) ^ ((a ^ b) & high)).to_bytes(stride, "little")
+        elif kind == 0:
+            above = line
+        else:
+            row = bytearray(line)
+            for x in range(stride):
+                left = row[x - bpp] if x >= bpp else 0
+                up = above[x]
+                if kind == 1:
+                    guess = left
+                elif kind == 3:
+                    guess = left + up >> 1
+                else:
+                    corner = above[x - bpp] if x >= bpp else 0
+                    to_left, to_up = up - corner, left - corner
+                    to_corner = to_left + to_up
+                    to_left, to_up, to_corner = abs(to_left), abs(to_up), abs(to_corner)
+                    guess = left if to_left <= to_up and to_left <= to_corner else up if to_up <= to_corner else corner
+                row[x] = row[x] + guess & 255
+            above = bytes(row)
+        rows.append(above)
+    return width, height, bpp, chunks, rows
+
+
+def compare_pages(page: Path, reference: Path) -> tuple[float, float]:
+    """How two pictures of one page differ in the means of their 4 x 4 pixel squares: on average, of 255, and
+    the share of the squares that differ by more than 48, in percent."""
+    means = []
+    for path in (page, reference):
+        width, height, bpp, _, rows = read_png(path)
+        scale = 1 / (16 * bpp)
+        means.append((width, height, [
+            sum(sum(rows[y + k][x:x + 4 * bpp]) for k in range(4)) * scale
+            for y in range(0, height // 4 * 4, 4) for x in range(0, width // 4 * 4 * bpp, 4 * bpp)]))
+    if means[0][:2] != means[1][:2]:
+        raise AssertionError(f"{page}: {means[0][:2]} pixels, {reference}: {means[1][:2]}")
+    differences = [abs(a - b) for a, b in zip(means[0][2], means[1][2])]
+    return sum(differences) / len(differences), 100 * sum(difference > 48 for difference in differences) / len(differences)
+
+
+def compare_with_poppler(binary: Path, folder: Path, source: Path, *options: str) -> None:
+    """Every page of `source` as a PNG against pdftocairo's picture of the PDF of the same options."""
+    name = source.stem
+    run(binary, "--export", str(source), str(folder / f"{name}.pdf"), "--no-image-cache", *options)
+    run(binary, "--export", str(source), str(folder / f"{name}.png"), "--no-image-cache", "--dpi=72", *options)
+    pages = sorted(folder.glob(f"{name}-*.png"))
+    if len(pages) < 2:
+        raise AssertionError(f"{source}: {len(pages)} pages")
+    for number, page in enumerate(pages, 1):
+        width, height = struct.unpack_from(">II", page.read_bytes(), 16)
+        reference = folder / f"poppler-{page.stem}"
+        subprocess.run(["pdftocairo", "-png", "-singlefile", "-f", str(number), "-l", str(number), "-scale-to-x", str(width),
+                        "-scale-to-y", str(height), str(folder / f"{name}.pdf"), str(reference)], check=True, capture_output=True, timeout=60)
+        average, far = compare_pages(page, reference.with_name(reference.name + ".png"))
+        if average > 3.0 or far > 0.5:
+            raise AssertionError(f"{page} differs from poppler's page by {average:.2f} of 255 on average, {far:.2f} % of it by more than 48")
+
+
+def verify_png(binary: Path, root: Path, formats: set[str]) -> None:
+    """PNG output: a page a file with their names, sizes and resolution; every page of tester.md and of a deck
+    against poppler's of their PDFs, where pdftocairo is installed; the same files on one CPU as on all;
+    standard output takes one page; books, batches that skip pages that are up to date; --serve --json and
+    --bench take --format=png."""
+    folder = root / "png"
+    folder.mkdir()
+    source = Path(__file__).resolve().parents[1]
+    deck = source / "docs" / "slides_marp.md"
+    run(binary, "--export", str(deck), str(folder / "deck.png"), "--no-image-cache")
+    slides = sorted(folder.glob("deck*.png"))
+    if [path.name for path in slides] != [f"deck-{number:03}.png" for number in range(1, 11)]:
+        raise AssertionError(f"a deck of ten slides: {[path.name for path in slides]}")
+    width, height, _, chunks, _ = read_png(slides[0])
+    if (width, height) != (1920, 1080) or chunks[b"pHYs"] != struct.pack(">IIB", 5669, 5669, 1):
+        raise AssertionError(f"a slide of {width} x {height} pixels, {chunks}")
+    if hasattr(os, "sched_setaffinity"):
+        cpu = min(os.sched_getaffinity(0))
+        alone = folder / "alone"
+        alone.mkdir()
+        subprocess.run([str(binary), "--export", str(deck), str(alone / "deck.png"), "--no-image-cache"], check=True, timeout=60,
+                       capture_output=True, preexec_fn=lambda: os.sched_setaffinity(0, {cpu}))
+        for path in slides:
+            if (alone / path.name).read_bytes() != path.read_bytes():
+                raise AssertionError(f"{path.name} differs when one CPU draws it")
+
+    note = folder / "note.md"
+    note.write_text("# Note\n\nText $x^2$.\n", encoding="utf-8")
+    run(binary, "--export", str(note), "--format=png", "--dpi=96", "--page-size=a5")
+    if read_png(folder / "note.png")[:2] != (560, 793) or list(folder.glob("note-*")):
+        raise AssertionError("a document of one page: its name or size")
+    for wrong in ("--dpi=35", "--dpi=601", "--dpi=x", "--dpi="):
+        if b"--dpi must be 36 to 600" not in run(binary, "--export", str(note), str(folder / "x.png"), wrong, expect=2).stdout:
+            raise AssertionError(f"{wrong} was not refused")
+    piped = subprocess.run([str(binary), "--stdin", "-", "--format=png"], input=b"# In\n", capture_output=True, check=False, timeout=60)
+    (folder / "piped.png").write_bytes(piped.stdout)
+    if piped.returncode != 0 or read_png(folder / "piped.png")[0] != 1190:
+        raise AssertionError(f"--stdin - --format=png did not write the page to standard output: {piped.stderr!r}")
+    many = subprocess.run([str(binary), "--stdin", "-", "--format=png"], input=b"---\nmarp: true\n---\n# 1\n\n---\n\n# 2\n",
+                          capture_output=True, check=False, timeout=60)
+    if many.returncode != 2 or many.stdout or b"2 pages do not fit standard output: name an output file." not in many.stderr:
+        raise AssertionError(f"two pages to standard output: {many.returncode}, {many.stderr!r}")
+    run(binary, "--book", str(note), str(note), str(folder / "book.png"))
+    if [path.name for path in sorted(folder.glob("book*.png"))] != ["book-001.png", "book-002.png"]:
+        raise AssertionError("a book of two files as PNG pages")
+
+    batch = folder / "batch"
+    batch.mkdir()
+    shutil.copyfile(note, batch / "a.md")
+    (batch / "b.md").write_text("---\nmarp: true\n---\n# 1\n\n---\n\n# 2\n", encoding="utf-8")
+    command = ["--batch", str(batch), str(folder / "out"), "--format=png", "--report=-"]
+    records = report_records(run(binary, *command).stdout.decode())
+    if records["b.md"]["pages"] != 2 or not records["b.md"]["output"].endswith("b-001.png") or not records["a.md"]["output"].endswith("a.png"):
+        raise AssertionError(f"a batch's report of PNG pages: {records}")
+    if records["b.md"]["bytes"] != sum(path.stat().st_size for path in (folder / "out").glob("b-*.png")):
+        raise AssertionError(f"a batch's report counts other bytes than its pages have: {records}")
+    records = report_records(run(binary, *command, "--skip-unchanged").stdout.decode())
+    if {record["status"] for record in records.values()} != {"skipped"}:
+        raise AssertionError(f"--skip-unchanged drew pages that were up to date: {records}")
+    if records["b.md"]["bytes"] != sum(path.stat().st_size for path in (folder / "out").glob("b-*.png")):
+        raise AssertionError(f"a skipped document's bytes are not those of its pages: {records}")
+
+    # Documents named as pages of another: its one page is no page of theirs, and a batch in which its
+    # pages would be their files refuses it. "-1" and "-0002" name no page.
+    one = "# One\n"
+    two = "---\nmarp: true\n---\n# 1\n\n---\n\n# 2\n"
+    named = folder / "named"
+    named.mkdir()
+    for name, text in {"deck.md": one, "deck-001.md": one + "\nText.\n", "deck-1.md": two, "deck-0002.md": two}.items():
+        (named / name).write_text(text, encoding="utf-8")
+    command = ["--batch", str(named), str(folder / "pages"), "--format=png", "--report=-", "--skip-unchanged"]
+    for workers in ("--workers=1", "--workers=4"):
+        records = report_records(run(binary, *command, workers).stdout.decode())
+        made = {name: Path(record["output"].replace("\\", "/")).name for name, record in records.items() if record["code"] == 0}
+        if made != {"deck.md": "deck.png", "deck-001.md": "deck-001.png", "deck-1.md": "deck-1-001.png", "deck-0002.md": "deck-0002-001.png"}:
+            raise AssertionError(f"documents named as pages: {records}")
+    if not (folder / "pages" / "deck.png").is_file() or records["deck-001.md"]["status"] != "ok" or records["deck.md"]["status"] != "skipped":
+        raise AssertionError(f"--skip-unchanged with documents named as pages: {records}")
+    (named / "deck.md").write_text(two, encoding="utf-8")
+    shutil.rmtree(folder / "pages")
+    alone = folder / "alone.png"
+    run(binary, "--export", str(named / "deck-001.md"), str(alone))
+    listed = "".join(f"{named / name}\n" for name in ("deck.md", "deck-001.md"))
+    for arguments, given in ((command, None), (["--stdin-batch", *command[2:]], listed)):
+        refused = run(binary, *arguments, stdin=given, expect=12)
+        records = report_records(refused.stdout.decode())
+        if (records["deck.md"]["code"] != 12 or records["deck-001.md"]["code"] != 0
+                or b"multiple inputs map to the same output PNG: " not in refused.stdout
+                or (folder / "pages" / "deck-001.png").read_bytes() != alone.read_bytes()
+                or (folder / "pages" / "deck-002.png").exists()):
+            raise AssertionError(f"two documents of one page file: {records}")
+    run(binary, "--bench", str(note), str(folder), "3", "--format=png")
+
+    if "pdf" not in formats or shutil.which("pdftocairo") is None:
+        return
+    # A theme's font is embedded in the PDF, so poppler draws the same letters anywhere.
+    fonts = Path("/usr/share/fonts/truetype/dejavu")
+    if (fonts / "DejaVuSans.ttf").is_file():
+        theme = folder / "font.theme"
+        theme.write_text(f"font = {fonts / 'DejaVuSans.ttf'}\nfont-bold = {fonts / 'DejaVuSans-Bold.ttf'}\n", encoding="utf-8")
+        for document in (source / "tester.md", deck):
+            compare_with_poppler(binary, folder, document, f"--theme={theme}", "--page-numbers")
+    # The standard fonts where poppler takes the face for them that RayoMD takes.
+    helvetica = subprocess.run(["fc-match", "-f", "%{file}", "Helvetica"], capture_output=True, check=False).stdout if shutil.which("fc-match") else b""
+    if helvetica.endswith(b"/LiberationSans-Regular.ttf"):
+        (folder / "standard").mkdir()
+        compare_with_poppler(binary, folder / "standard", deck)
 
 
 def verify_docx(binary: Path, root: Path) -> None:
@@ -1173,6 +1521,379 @@ def verify_docx(binary: Path, root: Path) -> None:
     check_docx(bench / "sample.docx")
 
 
+class HtmlPage(HTMLParser):
+    """A page as Python's HTML parser reads it: every element closed, the ids, the links and what
+    the page takes from elsewhere (images, style sheets, glyphs)."""
+
+    VOID = {"meta", "link", "br", "hr", "img"}
+
+    def __init__(self, name: str, text: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.name = name
+        self.open: list[str] = []
+        self.ids: set[str] = set()
+        self.links: list[str] = []
+        self.resources: list[str] = []
+        self.text: list[str] = []
+        self.feed(text)
+        self.close()
+        if self.open:
+            raise AssertionError(f"{name}: <{self.open[-1]}> is not closed")
+        for link in self.links + self.resources:
+            if link.startswith("#") and link != "#" and unquote(link[1:]) not in self.ids:
+                raise AssertionError(f"{name}: nothing has the id {link} names")
+
+    def attributes(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        for key, value in attrs:
+            if value is None or key.startswith("on"):
+                raise AssertionError(f"{self.name}: <{tag}> has the attribute {key}={value!r}")
+            if key == "id":
+                if value in self.ids:
+                    raise AssertionError(f"{self.name}: the id {value!r} twice")
+                self.ids.add(value)
+            if key in ("href", "src"):
+                (self.links if tag == "a" else self.resources).append(value)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.attributes(tag, attrs)
+        if tag not in self.VOID:
+            self.open.append(tag)
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.attributes(tag, attrs)
+
+    def handle_endtag(self, tag: str) -> None:
+        if not self.open or self.open.pop() != tag:
+            raise AssertionError(f"{self.name}: </{tag}> closes another element")
+
+    def handle_data(self, data: str) -> None:
+        self.text.append(data)
+
+
+def check_html(path: Path, source: str) -> HtmlPage:
+    """A page complete in one file: what it shows is in it, and its links go where `source` says."""
+    data = path.read_bytes()
+    if not data.startswith(b"<!DOCTYPE html>\n") or not data.endswith(b"</html>\n"):
+        raise AssertionError(f"{path}: not a whole HTML page")
+    page = HtmlPage(path.name, data.decode("utf-8"))
+    for resource in page.resources:
+        if not resource.startswith(("data:", "#")):
+            raise AssertionError(f"{path}: takes {resource[:80]!r} from outside")
+    if re.search(rb"url\((?!\"data:)|@import|<script", data):
+        raise AssertionError(f"{path}: a style sheet or script takes something from outside")
+    for link in page.links:
+        if re.match(r"https?:", link) and link not in source and unquote(link) not in source:
+            raise AssertionError(f"{path}: links to {link!r}, which the source does not")
+    return page
+
+
+def check_site(folder: Path) -> dict[str, HtmlPage]:
+    """A book's folder of pages: every file a page names is there, and every page in the index."""
+    pages = {path.name: HtmlPage(path.name, path.read_text(encoding="utf-8")) for path in folder.glob("*.html")}
+    reached = set()
+    for name, page in pages.items():
+        for resource in page.resources:
+            if not resource.startswith("#") and not (folder / unquote(resource)).is_file():
+                raise AssertionError(f"{folder}: {name} takes {resource}, which is not there")
+        for link in page.links:
+            target, _, fragment = link.partition("#")
+            if unquote(target) in pages:
+                if name == "index.html":
+                    reached.add(unquote(target))
+                if fragment and unquote(fragment) not in pages[unquote(target)].ids:
+                    raise AssertionError(f"{folder}: {name} links to {link}, an id that is not there")
+    if "index.html" not in pages or reached != set(pages) - {"index.html"}:
+        raise AssertionError(f"{folder}: the index lists {sorted(reached)} of {sorted(pages)}")
+    return pages
+
+
+def verify_html(binary: Path, root: Path) -> None:
+    """HTML output: tester.md as one page that takes nothing from outside (check_html), the same
+    bytes twice; the format by name (.html, .htm) and by --format; a book as one page and as a folder
+    of pages whose links and images are there (check_site); standard input and output, batches that
+    skip pages that are up to date; --serve --json and --bench take --format=html."""
+    folder = root / "html"
+    folder.mkdir()
+    repository = Path(__file__).resolve().parents[1]
+    tester = repository / "tester.md"
+    source = tester.read_text(encoding="utf-8")
+    out = folder / "tester.html"
+    run(binary, "--export", str(tester), str(out), "--no-image-cache")
+    page = check_html(out, source)
+    text = " ".join(page.text)
+    headings = [line.lstrip("# ") for line in source.splitlines() if re.match(r"#{1,6} [\w .]+$", line)]
+    if not headings or any(heading not in text for heading in headings) or b"<table>" not in out.read_bytes():
+        raise AssertionError("tester.md's page lacks its headings or tables")
+    again = folder / "again.htm"
+    run(binary, "--export", str(tester), str(again), "--no-image-cache")
+    if again.read_bytes() != out.read_bytes():
+        raise AssertionError("two exports of one document gave different pages")
+
+    note = folder / "note.md"
+    note_text = "# Note\n\nText[^1] $x^2$ and [the other](sub/other.md#second).\n\n[^1]: A note.\n"
+    note.write_text(note_text, encoding="utf-8")
+    run(binary, "--export", str(note), "--format=html")
+    check_html(folder / "note.html", note_text)
+    refused = run(binary, "--export", str(note), str(folder / "x.epub"), "--format=html", expect=2)
+    if b"but the output is named .epub" not in refused.stdout or (folder / "x.epub").exists():
+        raise AssertionError(f"--format=html with an .epub output was not refused: {refused.stdout!r}")
+    run(binary, "--stdin", str(folder / "stdin.html"), stdin="# In\n\nText.\n")
+    check_html(folder / "stdin.html", "")
+    piped = subprocess.run([str(binary), "--stdin", "-", "--format=html"], input=b"# In\n\nText.\n", capture_output=True,
+                           check=False, timeout=60)
+    if piped.returncode != 0 or piped.stdout != (folder / "stdin.html").read_bytes():
+        raise AssertionError(f"--stdin - --format=html did not write the page to standard output: {piped.stderr!r}")
+
+    # A book: files in two folders, one without a heading, an image, a link between them.
+    (folder / "sub").mkdir()
+    shutil.copy(repository / "docs" / "assets" / "branding" / "rayomd.png", folder / "sub" / "logo.png")
+    (folder / "sub" / "other.md").write_text("# Other\n\n## Second\n\n$\\beta$ [back](../note.md)\n\n![logo](logo.png)\n", encoding="utf-8")
+    (folder / "sub" / "plain.md").write_text("Only text, \u017c\u00f3\u0142w.\n\n![logo](logo.png)\n\n[files](config.yaml) [up](../LICENSE)\n",
+                                             encoding="utf-8")
+    inputs = [str(note), str(folder / "sub" / "other.md"), str(folder / "sub" / "plain.md")]
+    run(binary, "--book", *inputs, str(folder / "book.html"), "--no-image-cache")
+    book = check_html(folder / "book.html", note_text)
+    if (not {"file.1", "note", "file.2", "2.second", "file.3"} <= book.ids or "#2.second" not in book.links
+            or not {"sub/config.yaml", "LICENSE"} <= set(book.links)):
+        raise AssertionError(f"--book with an .html output: ids {sorted(book.ids)}, links {book.links}")
+    run(binary, "--book", *inputs, str(folder / "made" / "site"), "--format=html", "--no-image-cache")
+    site = check_site(folder / "made" / "site")
+    if (set(site) != {"index.html", "note.html", "sub-other.html", "sub-plain.html"} or "sub-other.html#second" not in site["note.html"].links
+            or not {"sub/config.yaml", "LICENSE"} <= set(site["sub-plain.html"].links)):
+        raise AssertionError(f"--book with a folder: {sorted(site)}, {site['note.html'].links}")
+    images = [path.read_bytes() for path in (folder / "made" / "site" / "img").iterdir()]
+    if images != [(folder / "sub" / "logo.png").read_bytes()]:
+        raise AssertionError("a site does not hold its image once, as it is")
+    run(binary, "--book", str(repository / "docs" / "development"), str(folder / "docs"), "--format=html", "--no-image-cache")
+    documents = {path.stem + ".html" for path in (repository / "docs" / "development").glob("*.md")}
+    if set(check_site(folder / "docs")) != documents | {"index.html"}:
+        raise AssertionError("a site of docs/development lacks a page")
+
+    batch_in = folder / "in"
+    batch_in.mkdir()
+    (batch_in / "a.md").write_text("# A\n", encoding="utf-8")
+    (batch_in / "b.markdown").write_text("# B\n", encoding="utf-8")
+    batch_out = folder / "out"
+    batch = ["--batch", str(batch_in), str(batch_out), "--format=html"]
+    run(binary, *batch)
+    check_html(batch_out / "a.html", "")
+    skipped = run(binary, *batch, "--skip-unchanged", "--report=-")
+    records = report_records(skipped.stdout.decode("utf-8"))
+    if {record["status"] for record in records.values()} != {"skipped"} or len(records) != 2:
+        raise AssertionError(f"up-to-date pages were not skipped: {records}")
+    # A page cut short is not up to date.
+    (batch_out / "a.html").write_bytes((batch_out / "a.html").read_bytes()[:-10])
+    rebuilt = run(binary, *batch, "--skip-unchanged", "--report=-")
+    statuses = {name: record["status"] for name, record in report_records(rebuilt.stdout.decode("utf-8")).items()}
+    if statuses != {"a.md": "ok", "b.markdown": "skipped"}:
+        raise AssertionError(f"a page cut short was taken as up to date: {statuses}")
+    check_html(batch_out / "a.html", "")
+
+    if b"serve_json=enabled" in run(binary, "--doctor").stdout:
+        request = json.dumps({"id": "h", "input": str(note), "output": str(folder / "served" / "b"), "args": ["--format=html"]})
+        (folder / "served").mkdir()
+        served = run(binary, "--serve", "--json", stdin=request + "\n")
+        answer = json.loads(served.stdout.decode("utf-8").splitlines()[1])
+        if answer["code"] != 0 or not answer["output"].endswith("b.html"):
+            raise AssertionError(f"--serve --json did not write a page: {answer!r}")
+        check_html(folder / "served" / "b.html", note_text)
+
+    bench = folder / "bench"
+    run(binary, "--bench", str(note), str(bench), "3", "--format=html")
+    results = (bench / "bench-results.txt").read_text(encoding="utf-8")
+    if "avg_html_bytes=" not in results or "path=html" not in results:
+        raise AssertionError(f"--bench --format=html: {results!r}")
+    check_html(bench / "sample.html", note_text)
+
+
+def check_odt(path: Path) -> dict[str, bytes]:
+    """An ODT as readers take it: mimetype first, stored and without an extra field; every XML file
+    well formed; the manifest naming the files of the package. Its files by name."""
+    data = path.read_bytes()
+    with zipfile.ZipFile(path) as archive:
+        infos = archive.infolist()
+        first = infos[0]
+        if (first.filename != "mimetype" or first.compress_type != zipfile.ZIP_STORED or first.extra
+                or data[30:77] != b"mimetypeapplication/vnd.oasis.opendocument.text"):
+            raise AssertionError(f"{path}: mimetype is not first, stored, without an extra field")
+        entries = {info.filename: archive.read(info.filename) for info in infos}
+    for name, content in entries.items():
+        if name.endswith(".xml"):
+            try:
+                ElementTree.fromstring(content)
+            except ElementTree.ParseError as error:
+                raise AssertionError(f"{path}: {name} is not well formed: {error}") from error
+    namespace = "{urn:oasis:names:tc:opendocument:xmlns:manifest:1.0}"
+    listed = {item.get(namespace + "full-path") for item in ElementTree.fromstring(entries["META-INF/manifest.xml"])}
+    files = {name for name in listed if name and not name.endswith("/")}
+    if "/" not in listed or files != set(entries) - {"mimetype", "META-INF/manifest.xml"}:
+        raise AssertionError(f"{path}: the manifest and the package differ: {files ^ set(entries)}")
+    return entries
+
+
+def check_odt_tools(path: Path) -> None:
+    """The ODT through the ODF Validator (ODF_VALIDATOR, a command line that takes the file), which
+    fails itself on a package with a formula, and through LibreOffice (SOFFICE), whose PDF, where
+    pdftotext can read it, holds every heading, every word of the notes and no inverted question mark,
+    its sign of a formula it cannot read."""
+    with zipfile.ZipFile(path) as archive:
+        formulas = any(name.startswith("Formula") for name in archive.namelist())
+        content = ElementTree.fromstring(archive.read("content.xml"))
+    validator = os.environ.get("ODF_VALIDATOR")
+    if validator and not formulas:
+        checked = subprocess.run(shlex.split(validator) + [str(path)], capture_output=True, check=False, timeout=600)
+        if checked.returncode != 0 or checked.stdout.strip() or checked.stderr.strip():
+            raise AssertionError(f"the ODF Validator refused {path}: {checked.stdout!r} {checked.stderr!r}")
+    soffice = os.environ.get("SOFFICE")
+    if not soffice:
+        return
+    out = path.parent / "soffice"
+    out.mkdir(exist_ok=True)
+    converted = subprocess.run([soffice, "--headless", "--convert-to", "pdf", "--outdir", str(out), str(path)],
+                               capture_output=True, check=False, timeout=600)
+    made = out / (path.stem + ".pdf")
+    if converted.returncode != 0 or not made.is_file() or not made.read_bytes().startswith(b"%PDF-"):
+        raise AssertionError(f"LibreOffice made no PDF of {path}: {converted.stdout!r} {converted.stderr!r}")
+    if shutil.which("pdftotext") is None:
+        return
+    shown = subprocess.run(["pdftotext", str(made), "-"], capture_output=True, check=True, timeout=60).stdout.decode("utf-8")
+    if "\u00bf" in shown:
+        raise AssertionError(f"LibreOffice cannot read a formula of {path}")
+    letters = re.sub(r"\W+", "", shown)
+    for note in content.iter("{urn:oasis:names:tc:opendocument:xmlns:text:1.0}note-body"):
+        for word in re.findall(r"[^\W\d_]{4,}", " ".join(note.itertext())):
+            if word not in letters:
+                raise AssertionError(f"LibreOffice's PDF of {path} lacks {word!r}, which a note has")
+    for heading in content.iter("{urn:oasis:names:tc:opendocument:xmlns:text:1.0}h"):
+        if any(child.tag.endswith(("}frame", "}note")) for child in heading.iter()):
+            continue
+        text = re.sub(r"\W+", "", "".join(heading.itertext()))
+        if text not in letters:
+            raise AssertionError(f"LibreOffice's PDF of {path} lacks the heading {text!r}")
+
+
+def verify_odt(binary: Path, root: Path) -> None:
+    """ODT output: tester.md as an ODT the ODF Validator and LibreOffice take (check_odt_tools), the
+    same bytes twice; --format and the output's name choose the format, a contradiction is refused;
+    books, standard input and output, a theme, a diagram and an SVG image as an SVG and its PNG,
+    batches that skip ODTs that are up to date; --serve --json and --bench take --format=odt."""
+    folder = root / "odt"
+    folder.mkdir()
+    tester = Path(__file__).resolve().parents[1] / "tester.md"
+    out = folder / "tester.odt"
+    run(binary, "--export", str(tester), str(out), "--no-image-cache")
+    entries = check_odt(out)
+    if (b"<table:table " not in entries["content.xml"] or not any(name.startswith("Pictures/") for name in entries)
+            or b"<math " not in entries.get("Formula1/content.xml", b"")):
+        raise AssertionError("tester.md's ODT lacks its tables, pictures or formulas")
+    again = folder / "again.odt"
+    run(binary, "--export", str(tester), str(again), "--no-image-cache")
+    if again.read_bytes() != out.read_bytes():
+        raise AssertionError("two exports of one document gave different ODTs")
+    check_odt_tools(out)
+
+    # What LibreOffice and the validator must take without a formula: lists around tables, notes,
+    # quotes, code, a table of contents.
+    plain = folder / "plain.md"
+    plain.write_text(
+        "# Lists\n\n1. one\n2. two\n\n   | a | b |\n   |---|--:|\n   | c | d |\n\n   after[^1]\n3. three\n   - x\n\n     > - boxed\n\n"
+        "- [ ] open\n\n## Notes\n\n> [!NOTE]\n> Said[^2].\n\n```diff\n+ in\n- out\n```\n\n---\n\n**b** ~~s~~ <mark>m</mark> `c  d` "
+        "[l](#notes)\n\n[^1]: First[^2].\n\n    1. item\n\n    | headcell | b |\n    |---|---|\n    | bodycell | d |\n\n"
+        "    > quoted\n    >\n    > - quoteditem\n\n[^2]: Second.\n", encoding="utf-8")
+    listed = folder / "plain.odt"
+    for flags in ([], ["--toc", "--footnotes=page", "--page-numbers", "--number-headings", "--black-text"]):
+        run(binary, "--export", str(plain), str(listed), *flags)
+        check_odt(listed)
+        check_odt_tools(listed)
+
+    note = folder / "note.md"
+    note.write_text("# Note\n\nText[^1] $x^2$.\n\n[^1]: A note.\n", encoding="utf-8")
+    run(binary, "--export", str(note), "--format=odt")
+    check_odt(folder / "note.odt")
+    if built_formats(binary) == {"odt"}:
+        (folder / "note.odt").unlink()
+        run(binary, "--export", str(note))
+        check_odt(folder / "note.odt")
+    refused = run(binary, "--export", str(note), str(folder / "x.docx"), "--format=odt", expect=2)
+    if b"but the output is named .docx" not in refused.stdout or (folder / "x.docx").exists():
+        raise AssertionError(f"--format=odt with a .docx output was not refused: {refused.stdout!r}")
+    run(binary, "--stdin", str(folder / "stdin.odt"), stdin="# In\n\nText.\n")
+    piped = subprocess.run([str(binary), "--stdin", "-", "--format=odt"], input=b"# In\n\nText.\n", capture_output=True,
+                           check=False, timeout=60)
+    (folder / "piped.odt").write_bytes(piped.stdout)
+    if piped.returncode != 0 or check_odt(folder / "piped.odt") != check_odt(folder / "stdin.odt"):
+        raise AssertionError(f"--stdin - --format=odt did not write the ODT to standard output: {piped.stderr!r}")
+    book = folder / "book.odt"
+    run(binary, "--book", str(note), str(tester), str(book), "--no-image-cache", "--toc")
+    if b"<text:table-of-content " not in check_odt(book)["content.xml"]:
+        raise AssertionError("--book with an .odt output lacks its table of contents")
+    check_odt_tools(book)
+
+    # A theme: the logo and title in the header, page numbers in the footer, a cover before the
+    # text; its TrueType font, where the system has one, embedded.
+    logo = Path(__file__).resolve().parents[1] / "docs" / "assets" / "branding" / "rayomd.png"
+    theme_lines = [f"logo = {logo.as_posix()}", "header-left = {logo}", "header-right = {title}",
+                   "footer-center = {page} / {pages}", "cover = yes", "heading-color = #0B3D91"]
+    fonts = [Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+             Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts" / "arial.ttf"]
+    font = next((path for path in fonts if path.is_file()), None)
+    if font is not None:
+        theme_lines.append(f"font = {font.as_posix()}")
+    theme = folder / "odt.theme"
+    theme.write_text("\n".join(theme_lines) + "\n", encoding="utf-8")
+    themed = folder / "themed.odt"
+    run(binary, "--export", str(plain), str(themed), f"--theme={theme}", "--embed-fonts")
+    entries = check_odt(themed)
+    if (b"<style:header>" not in entries["styles.xml"] or b"Lists</text:p></style:header>" not in entries["styles.xml"]
+            or b'style:master-page-name="Cover"' not in entries["content.xml"]
+            or (font is not None and entries.get("Fonts/1.ttf") != font.read_bytes())):
+        raise AssertionError("a theme's header, cover or font is missing from the ODT")
+    check_odt_tools(themed)
+
+    (folder / "chart.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="60">'
+        '<rect width="120" height="60" fill="#36c"/><text x="10" y="40">Chart</text></svg>', encoding="utf-8")
+    pictures = folder / "pictures.md"
+    pictures.write_text("# Pictures\n\n```mermaid\nflowchart LR\n  A[Start] --> B[End]\n```\n\n[![chart](chart.svg)](https://example.org)\n",
+                        encoding="utf-8")
+    drawn = folder / "pictures.odt"
+    run(binary, "--export", str(pictures), str(drawn), "--no-image-cache")
+    media = sorted(name for name in check_odt(drawn) if name.startswith("Pictures/"))
+    if media != ["Pictures/1.svg", "Pictures/2.png", "Pictures/3.svg", "Pictures/4.png"]:
+        raise AssertionError(f"a diagram and an SVG image are not an SVG and its PNG each: {media}")
+    check_odt_tools(drawn)
+
+    batch_in = folder / "in"
+    batch_in.mkdir()
+    (batch_in / "a.md").write_text("# A\n", encoding="utf-8")
+    (batch_in / "b.markdown").write_text("# B\n", encoding="utf-8")
+    batch_out = folder / "out"
+    run(binary, "--batch", str(batch_in), str(batch_out), "--format=odt")
+    check_odt(batch_out / "a.odt")
+    # Up to date but for one cut short (no ZIP end record).
+    (batch_out / "b.odt").write_bytes((batch_out / "b.odt").read_bytes()[:-30])
+    rebuilt = run(binary, "--batch", str(batch_in), str(batch_out), "--format=odt", "--skip-unchanged", "--report=-")
+    statuses = {name: record["status"] for name, record in report_records(rebuilt.stdout.decode("utf-8")).items()}
+    if statuses != {"a.md": "skipped", "b.markdown": "ok"}:
+        raise AssertionError(f"--skip-unchanged on ODTs: {statuses}")
+    check_odt(batch_out / "b.odt")
+
+    if b"serve_json=enabled" in run(binary, "--doctor").stdout:
+        (folder / "served").mkdir()
+        request = json.dumps({"id": "o", "input": str(note), "output": str(folder / "served" / "b"), "args": ["--format=odt"]})
+        answer = json.loads(run(binary, "--serve", "--json", stdin=request + "\n").stdout.decode("utf-8").splitlines()[1])
+        if answer["code"] != 0 or not answer["output"].endswith("b.odt"):
+            raise AssertionError(f"--serve --json did not write an ODT: {answer!r}")
+        check_odt(folder / "served" / "b.odt")
+
+    bench = folder / "bench"
+    run(binary, "--bench", str(note), str(bench), "3", "--format=odt")
+    results = (bench / "bench-results.txt").read_text(encoding="utf-8")
+    if "avg_odt_bytes=" not in results or "path=odt" not in results:
+        raise AssertionError(f"--bench --format=odt: {results!r}")
+    check_odt(bench / "sample.odt")
+
+
 SVG_BASES = [
     '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10" fill="red"/></svg>',
     '<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"'
@@ -1252,17 +1973,19 @@ def verify(binary: Path, keep: Path | None) -> None:
         if "docx" in formats:
             verify_docx(binary, root)
             verify_picture_cache(binary, root)
-        for word, name in (("epub", "EPUB"), ("docx", "DOCX")):
-            if word in formats:
-                continue
-            note = root / f"no-{word}.md"
-            note.write_text("# Note\n", encoding="utf-8")
-            refused = run(binary, "--export", str(note), str(root / f"no-{word}.{word}"), expect=2)
-            if f"this build has no {name} output".encode() not in refused.stdout:
-                raise AssertionError(f"a build without {name} did not refuse an .{word} output: {refused.stdout!r}")
+        if "pptx" in formats:
+            verify_pptx(binary, root)
+        if "html" in formats:
+            verify_html(binary, root)
+        if "png" in formats:
+            verify_png(binary, root, formats)
+        if "odt" in formats:
+            verify_odt(binary, root)
+        verify_format_options(binary, root, formats)
         if "pdf" not in formats:
             print(f"RayoMD CLI verification passed: {binary}")
             return
+        verify_slides(binary, root)
         verify_errors(binary, root)
         verify_output_paths(binary, root)
         verify_arguments(binary, root)

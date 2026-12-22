@@ -19,16 +19,6 @@
 namespace TinyPdf::Internal {
 
 // ---- colours ----------------------------------------------------------------------------------
-uint32_t Grey(uint32_t rgb) {
-    const double r = ((rgb >> 16) & 255) / 255.0;
-    const double g = ((rgb >> 8) & 255) / 255.0;
-    const double b = (rgb & 255) / 255.0;
-    const long long luminance = RayoMd::ExactMath::LlRound((0.299 * r + 0.587 * g + 0.114 * b) * 1000.0);
-    if (luminance < 500) return 0;
-    const uint32_t level = static_cast<uint32_t>(RayoMd::ExactMath::LlRound(static_cast<double>(luminance) / 1000.0 * 255.0));
-    return std::min<uint32_t>(level, 255) * 0x010101u;
-}
-
 void AppendColor(std::string& out, uint32_t rgb) {
     static constexpr char kHex[] = "0123456789abcdef";
     out += '#';
@@ -38,49 +28,6 @@ void AppendColor(std::string& out, uint32_t rgb) {
 void AppendHexColor(std::string& out, uint32_t rgb) {
     static constexpr char kHex[] = "0123456789ABCDEF";
     for (int shift = 20; shift >= 0; shift -= 4) out += kHex[(rgb >> shift) & 15];
-}
-
-Colors MakeColors(const PdfOptions& options) {
-    const PdfTheme& theme = options.theme;
-    const auto pick = [](int32_t themed, uint32_t style) { return themed >= 0 ? static_cast<uint32_t>(themed) : style; };
-    Colors c{};
-    c.text = pick(theme.palette.fg, 0x141414);
-    c.heading = pick(theme.headingColor, 0x050505);
-    c.link = pick(theme.linkColor, 0x0D4DAD);
-    c.rule = pick(theme.accentColor, 0xADADAD);
-    c.quoteBar = pick(theme.accentColor, 0x739EB8);
-    c.codeText = pick(theme.palette.fg, 0x2E2E2B);
-    c.codeFill = pick(theme.palette.surface, 0xF0F0EB);
-    c.codeTile = pick(theme.palette.surface, 0xF2F2ED);
-    c.tableFill = pick(theme.palette.surface, 0xE8EDF2);
-    c.border = pick(theme.palette.border, 0xB8B8B8);
-    c.quoteFill = 0xF0F2F5;
-    c.quoteText = 0x2E383F;
-    c.mark = 0xFFF8C5;
-    c.mathTile = pick(theme.palette.surface, 0xF7F7F2);
-    c.plainCode = 0x1F1F1F;
-    c.inserted = 0xDAFBE1;
-    c.deleted = 0xFFEBE9;
-    c.muted = pick(theme.palette.muted, 0x737373);   // the PDF's bands: 0.45 grey
-    const uint32_t alerts[8] = { 0x739EB8, 0x0A69D9, 0x1A8038, 0x824FDE, 0x996600, 0xD1242E, 0x00949E, 0x808080 };
-    // The titles: the bars' colours, darkened where they had less than WCAG's 4.5:1 on quoteFill.
-    const uint32_t titles[8] = { 0x739EB8, 0x0A69D9, 0x197D37, 0x824FDE, 0x946300, 0xD1242E, 0x007982, 0x6D6D6D };
-    const uint32_t tokens[10] = { 0x1F1F1F, 0x59636E, 0x0A3069, 0x0550AE, 0xCF222E, 0x6639BA, 0x953800, 0x116329,
-                                  0x82071E, 0x8250DF };
-    std::memcpy(c.alerts, alerts, sizeof(alerts));
-    std::memcpy(c.alertTitles, titles, sizeof(titles));
-    std::memcpy(c.tokens, tokens, sizeof(tokens));
-    if (options.blackText) {
-        for (uint32_t* color : { &c.text, &c.heading, &c.link, &c.rule, &c.quoteBar, &c.codeText, &c.codeFill, &c.codeTile,
-                                 &c.tableFill, &c.border, &c.quoteFill, &c.quoteText, &c.mark, &c.mathTile, &c.plainCode,
-                                 &c.inserted, &c.deleted, &c.muted }) {
-            *color = Grey(*color);
-        }
-        for (uint32_t& color : c.alerts) color = Grey(color);
-        for (uint32_t& color : c.alertTitles) color = Grey(color);
-        for (uint32_t& color : c.tokens) color = Grey(color);
-    }
-    return c;
 }
 
 namespace {
@@ -170,6 +117,40 @@ size_t NoteMarkNumber(std::string_view segment) {
         number = number * 10 + static_cast<size_t>(segment[at] - '0');
     }
     return number;
+}
+
+std::string_view CodeText(const Block& block, std::string& scratch) {
+    std::string_view text(block.text);
+    if (text.size() >= 3 && std::memcmp(text.data(), "\xEF\xBB\xBF", 3) == 0) text.remove_prefix(3);
+    size_t crlf = text.find("\r\n");
+    if (crlf != std::string_view::npos) {
+        scratch.clear();
+        size_t from = 0;
+        do {
+            scratch.append(text.data() + from, crlf - from);
+            from = crlf + 1;
+            crlf = text.find("\r\n", from);
+        } while (crlf != std::string_view::npos);
+        scratch.append(text.data() + from, text.size() - from);
+        text = scratch;
+    }
+    if (!text.empty() && text.back() == '\n') text.remove_suffix(1);
+    return text;
+}
+
+std::string_view NoteBody(const Block& note, size_t number) {
+    char buffer[20];
+    const std::string_view digits = Decimal(buffer, number);
+    const size_t prefix = digits.size() * 2 + 8;   // "[" N ".](#^r" N ")"
+    std::string_view text = note.text;
+    if (text.size() < prefix || text[0] != '[' || text.compare(1, digits.size(), digits) != 0 ||
+        text.compare(1 + digits.size(), 6, ".](#^r") != 0 || text.compare(7 + digits.size(), digits.size(), digits) != 0 ||
+        text[prefix - 1] != ')') {
+        return text;
+    }
+    text.remove_prefix(prefix);
+    if (!text.empty() && text[0] == ' ') text.remove_prefix(1);
+    return text;
 }
 
 // ---- links ------------------------------------------------------------------------------------
@@ -668,7 +649,7 @@ public:
     void Work() override {
         for (size_t at; !CancelSet(cancel_) && (at = next_.fetch_add(1, std::memory_order_relaxed)) < order_.size();) {
             const size_t index = order_[at];
-            valid_[index] = ZipWriter::Pack(entries_[index].Bytes(), packed_[index]);
+            valid_[index] = ZipWriter::Pack(entries_[index].Bytes(), packed_[index], cancel_);
         }
     }
     // Entry `index` packed (once Work returned on the building thread and the helpers left).
@@ -742,7 +723,7 @@ BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, s
         if (helpers != 0) LeaveHelpers(*job);
     }
     bytes.reserve(room);
-    ZipWriter zip(bytes);
+    ZipWriter zip(bytes, cancel);
     const auto stopped = [&]() {
         if (!CancelSet(cancel)) return false;
         bytes.clear();
@@ -765,8 +746,9 @@ BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, s
                            : entry.deflate ? zip.AddDeflated(entry.name, entry.Bytes())
                                            : zip.AddStored(entry.name, entry.Bytes());
         if (!added) {
+            const bool cancelled = CancelSet(cancel);
             bytes.clear();
-            return { BuildError::OutputTooLarge };
+            return { cancelled ? BuildError::Cancelled : BuildError::OutputTooLarge };
         }
         if (packed && !entry.stream) job->Release(index);
         std::string().swap(entry.data);

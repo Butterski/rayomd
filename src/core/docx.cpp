@@ -3,29 +3,15 @@
 #include "docx.h"
 #include "docx_body.h"
 
-#include "access_policy.h"
-#include "book.h"
-#include "contents.h"
-#include "dialect.h"
-#include "embeds.h"
-#include "front_matter.h"
-#include "inline_markdown.h"
+#include "font_names.h"
 #include "../common/exact_math.h"
-#include "../common/file_io.h"
-#include "../common/path.h"
 #ifdef RAYOMD_VIEWER
 #include "build_session.h"
 #include "docx_source.h"
 #endif
 
 #include <algorithm>
-#include <atomic>
-#include <cstdio>
 #include <memory>
-
-#ifndef RAYOMD_VERSION
-#define RAYOMD_VERSION "0.0.0"
-#endif
 
 // A DOCX's build: the parse, the body and notes (docx_body.cpp), the package's other parts
 // (content types, relationships, styles, settings, numbering, footer, properties) and the ZIP.
@@ -37,7 +23,6 @@ using namespace Docx;
 
 namespace {
 
-constexpr char kXmlHead[] = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
 // The namespaces of the document and its notes: WordprocessingML, relationships, DrawingML's
 // inline pictures and Office Math.
 constexpr char kNamespaces[] =
@@ -48,21 +33,10 @@ constexpr char kNamespaces[] =
     " xmlns:pic=\"http://schemas.openxmlformats.org/drawingml/2006/picture\""
     " xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\"";
 constexpr char kWordNamespace[] = " xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
-constexpr char kRelationshipTypes[] = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/";
 // Courier New and Arial: Courier's and Helvetica's metrics, which the PDF's standard fonts have,
 // on every system Word runs on (LibreOffice takes Liberation Mono and Sans for them).
 constexpr char kTextFont[] = "Arial";
 constexpr char kCodeFont[] = "Courier New";
-
-bool Cancelled(const PdfOptions& options) {
-    return CancelSet(options.cancel);
-}
-
-struct Package {
-    DocumentMetadata front;
-    std::string title;
-    std::string date;         // YYYY-MM-DDThh:mm:ssZ
-};
 
 // ---- styles ---------------------------------------------------------------------------------------
 void AppendInt(std::string& out, long long value) {
@@ -176,142 +150,6 @@ struct Theme {
     uint32_t logo = kNone;               // its media index
 };
 
-uint32_t Be16(std::string_view s, size_t at) {
-    return static_cast<uint32_t>(static_cast<uint8_t>(s[at]) << 8 | static_cast<uint8_t>(s[at + 1]));
-}
-
-uint32_t Be32(std::string_view s, size_t at) {
-    return Be16(s, at) << 16 | Be16(s, at + 2);
-}
-
-void AppendUtf8(std::string& out, uint32_t cp) {
-    if (cp < 0x80) {
-        out += static_cast<char>(cp);
-        return;
-    }
-    if (cp < 0x800) {
-        out += static_cast<char>(0xC0 | cp >> 6);
-    } else {
-        if (cp < 0x10000) {
-            out += static_cast<char>(0xE0 | cp >> 12);
-        } else {
-            out += static_cast<char>(0xF0 | cp >> 18);
-            out += static_cast<char>(0x80 | (cp >> 12 & 0x3F));
-        }
-        out += static_cast<char>(0x80 | (cp >> 6 & 0x3F));
-    }
-    out += static_cast<char>(0x80 | (cp & 0x3F));
-}
-
-// The 'name' table of a TrueType or OpenType font (a collection's first face), at most 256 KiB of
-// it, through `read(offset, count, out)`, which fails past the font's end; false for no font.
-template <typename Read>
-bool NameTable(const Read& read, std::string& table) {
-    std::string head;
-    uint64_t start = 0;
-    if (!read(0, 12, head)) return false;
-    if (head.compare(0, 4, "ttcf") == 0) {
-        if (!read(12, 4, head)) return false;
-        start = Be32(head, 0);
-        if (!read(start, 12, head)) return false;
-    }
-    if (head.compare(0, 4, std::string_view("\0\1\0\0", 4)) != 0 && head.compare(0, 4, "true") != 0 &&
-        head.compare(0, 4, "OTTO") != 0) {
-        return false;
-    }
-    std::string directory;
-    if (!read(start + 12, Be16(head, 4) * size_t(16), directory)) return false;
-    for (size_t at = 0; at + 16 <= directory.size(); at += 16) {
-        if (directory.compare(at, 4, "name") == 0) {
-            return read(Be32(directory, at + 8), std::min<size_t>(Be32(directory, at + 12), size_t(256) << 10), table);
-        }
-    }
-    return false;
-}
-
-// The family (name ID 1) of a font's name table, by which Word and LibreOffice find the font: the
-// Windows Unicode record in US English, else another Windows Unicode one, else the Macintosh Roman
-// one's ASCII; without control characters and the spaces around it, at most 31 characters, as
-// Word's font names. Empty when there is none.
-std::string FamilyName(std::string_view table) {
-    std::string family;
-    if (table.size() < 6) return family;
-    const size_t count = Be16(table, 2);
-    const size_t storage = Be16(table, 4);
-    size_t record = 0;
-    int rank = 0;   // 3: Windows, US English; 2: Windows; 1: Macintosh Roman
-    for (size_t index = 0; index < count && 6 + index * 12 + 12 <= table.size(); index++) {
-        const size_t at = 6 + index * 12;
-        if (Be16(table, at + 6) != 1) continue;
-        const uint32_t platform = Be16(table, at);
-        const uint32_t encoding = Be16(table, at + 2);
-        const int recordRank = platform == 3 && (encoding == 1 || encoding == 10) ? (Be16(table, at + 4) == 0x409 ? 3 : 2)
-                             : platform == 1 && encoding == 0                     ? 1
-                                                                                  : 0;
-        if (recordRank > rank) {
-            rank = recordRank;
-            record = at;
-        }
-    }
-    if (rank == 0) return family;
-    const size_t length = Be16(table, record + 8);
-    const size_t start = storage + Be16(table, record + 10);
-    if (start > table.size() || length > table.size() - start) return family;
-    const std::string_view text = table.substr(start, length);
-    size_t characters = 0;
-    for (size_t at = 0; at < text.size() && characters < 31;) {
-        uint32_t cp = 0;
-        if (rank == 1) {
-            cp = static_cast<uint8_t>(text[at++]);
-            if (cp >= 0x80) continue;
-        } else {
-            if (at + 1 >= text.size()) break;
-            cp = Be16(text, at);
-            at += 2;
-            if (cp >= 0xD800 && cp < 0xDC00 && at + 1 < text.size() && Be16(text, at) >= 0xDC00 && Be16(text, at) < 0xE000) {
-                cp = 0x10000 + ((cp - 0xD800) << 10) + (Be16(text, at) - 0xDC00);
-                at += 2;
-            }
-            if (cp >= 0xD800 && cp < 0xE000) continue;
-        }
-        if (cp < 0x20 || (cp >= 0x7F && cp < 0xA0) || cp == 0xFFFE || cp == 0xFFFF) continue;
-        if (cp == ' ' && family.empty()) continue;
-        AppendUtf8(family, cp);
-        characters++;
-    }
-    while (!family.empty() && family.back() == ' ') family.pop_back();
-    return family;
-}
-
-// The family of the font file at `path`, reading its table directory and name table only; empty
-// when it cannot be read or is no font.
-std::string FileFontFamily(const std::string& path) {
-    std::string family;
-#ifdef _WIN32
-    if (!IsLocalThemeFile(path)) return family;
-#endif
-    std::FILE* file = RayoMd::File::Open(RayoMd::File::PathFromUtf8(path), "rb");
-    if (file == nullptr) return family;
-    const auto read = [file](uint64_t offset, size_t count, std::string& out) {
-        out.resize(count);
-        return RayoMd::File::SeekTo(file, static_cast<long long>(offset)) && std::fread(&out[0], 1, count, file) == count;
-    };
-    std::string table;
-    if (NameTable(read, table)) family = FamilyName(table);
-    std::fclose(file);
-    return family;
-}
-
-std::string BytesFontFamily(std::string_view bytes) {
-    const auto read = [bytes](uint64_t offset, size_t count, std::string& out) {
-        if (offset > bytes.size() || count > bytes.size() - offset) return false;
-        out.assign(bytes.data() + offset, count);
-        return true;
-    };
-    std::string table;
-    return NameTable(read, table) ? FamilyName(table) : std::string();
-}
-
 // ECMA-376's obfuscation of an embedded font (part 1, 17.8.1), as Word and LibreOffice undo it: its
 // first 32 bytes XOR the 16 bytes of its GUID `key` ("{...}"), taken pair by pair from the last.
 void Obfuscate(std::string& font, std::string_view key) {
@@ -324,39 +162,17 @@ void Obfuscate(std::string& font, std::string_view key) {
     }
 }
 
-// --embed-fonts: the theme's TrueType faces of its family, whole (Word embeds no other outlines, and
-// takes a face as a style of the family by its name), at most kMaxFontBytes in all, each keyed by a
-// GUID of its bytes; none when the regular face cannot be, as the family would then show another.
+// --embed-fonts: the theme's faces (ReadThemeFaces), each keyed by a GUID of its bytes.
 void EmbedFonts(const PdfOptions& options, Theme& theme) {
-    struct Face {
-        const std::string* path;
-        const char* element;
-    };
-    const Face faces[] = { { &options.theme.fontPath, "embedRegular" }, { &options.theme.fontBoldPath, "embedBold" },
-                           { &options.theme.fontItalicPath, "embedItalic" },
-                           { &options.theme.fontBoldItalicPath, "embedBoldItalic" } };
-    size_t total = 0;
-    for (const Face& face : faces) {
-        if (face.path->empty()) continue;
-        std::string bytes;
-        bool local = true;
-#ifdef _WIN32
-        local = IsLocalThemeFile(*face.path);
-#endif
-        if (!local || !RayoMd::File::ReadAll(RayoMd::File::PathFromUtf8(*face.path), kMaxFontBytes - total, bytes) ||
-            bytes.size() < 32 || (bytes.compare(0, 4, std::string_view("\0\1\0\0", 4)) != 0 && bytes.compare(0, 4, "true") != 0) ||
-            BytesFontFamily(bytes) != theme.family) {
-            if (face.path == faces[0].path) return;
-            continue;
-        }
-        std::string key = NameBasedUuid(bytes);
+    static constexpr const char* kElements[] = { "embedRegular", "embedBold", "embedItalic", "embedBoldItalic" };
+    for (ThemeFace& face : ReadThemeFaces(options.theme, theme.family)) {
+        std::string key = NameBasedUuid(face.bytes);
         for (char& ch : key) {
             if (ch >= 'a' && ch <= 'f') ch = static_cast<char>(ch - 'a' + 'A');
         }
         key = '{' + key + '}';
-        total += bytes.size();
-        Obfuscate(bytes, key);
-        theme.fonts.push_back({ face.element, std::move(key), std::move(bytes) });
+        Obfuscate(face.bytes, key);
+        theme.fonts.push_back({ kElements[face.face], std::move(key), std::move(face.bytes) });
     }
 }
 
@@ -375,7 +191,7 @@ Theme MakeTheme(const PdfOptions& options, Builder& builder) {
                                       &t.footerRight }) {
         logoField = logoField || *field == "{logo}";
     }
-    if (theme.cover || logoField) theme.logo = builder.Logo();
+    if (theme.cover || logoField) theme.logo = builder.pictures.Logo();
     return theme;
 }
 
@@ -394,7 +210,7 @@ int Twips(double points) {
 
 // styles.xml: every style the body names, after the document's defaults (Arial at the style's
 // body size, the PDF's 1.35 line height), with the PDF's sizes, colours and spacing.
-std::string Styles(const Colors& c, const Layout& layout, const Package& package, const Builder& builder, const Theme& theme) {
+std::string Styles(const Colors& c, const Layout& layout, const std::string& lang, const Builder& builder, const Theme& theme) {
     std::string s = kXmlHead;
     s.reserve(12000);
     Lit(s, "<w:styles");
@@ -403,7 +219,7 @@ std::string Styles(const Colors& c, const Layout& layout, const Package& package
     if (theme.family.empty()) Fonts(s, kTextFont);
     else FamilyFonts(s, theme.family);
     Size(s, layout.bodySize);
-    Language(s, package.front.lang);
+    Language(s, lang);
     // 1.35 times the size, as the PDF's lines: Arial's single line is 1.15 of it.
     Lit(s, "</w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after=\"0\" w:line=\"282\" w:lineRule=\"auto\"/>"
            "</w:pPr></w:pPrDefault></w:docDefaults>");
@@ -699,64 +515,27 @@ std::string Footer() {
     return s;
 }
 
-// A theme's field of a header or footer, at most `limit` bytes of text (the PDF's FieldBytes of a
-// line, a field one): {title}, {author}, {subject} and {date} the document's, {page} Word's PAGE
-// field, {pages} NUMPAGES, or SECTIONPAGES after a cover, which the PDF's count leaves out (a field
-// LibreOffice does not compute); other text as it is.
-void AppendBandField(std::string& s, std::string_view field, const Package& package, bool cover, size_t limit) {
-    size_t shown = 0;
-    std::string text;
-    const auto flush = [&]() {
-        if (text.empty()) return;
-        Lit(s, "<w:r><w:t xml:space=\"preserve\">");
-        AppendXmlText(s, text);
-        Lit(s, "</w:t></w:r>");
-        text.clear();
-    };
-    // Appends what fits of `piece`, cut before a character; false when it was cut.
-    const auto append = [&](std::string_view piece) {
-        size_t take = std::min(piece.size(), limit - std::min(shown, limit));
-        if (take < piece.size()) {
-            while (take > 0 && (static_cast<unsigned char>(piece[take]) & 0xC0) == 0x80) take--;
-        }
-        text.append(piece.data(), take);
-        shown += take;
-        return take == piece.size();
-    };
-    for (size_t at = 0; at < field.size();) {
-        const size_t open = field.find('{', at);
-        const size_t close = open == std::string_view::npos ? open : field.find('}', open);
-        if (close == std::string_view::npos) {
-            append(field.substr(at));
-            break;
-        }
-        if (!append(field.substr(at, open - at))) break;
-        const std::string_view name = field.substr(open + 1, close - open - 1);
-        bool whole = true;
-        if (name == "title") whole = append(package.title);
-        else if (name == "author") whole = append(package.front.author);
-        else if (name == "subject") whole = append(package.front.subject);
-        else if (name == "date") whole = append(package.front.date);
-        else if (name == "page" || name == "pages") {
-            flush();
-            Lit(s, "<w:fldSimple w:instr=\" ");
-            s += name == "page" ? "PAGE" : cover ? "SECTIONPAGES" : "NUMPAGES";
-            Lit(s, " \"><w:r><w:t>1</w:t></w:r></w:fldSimple>");
-            shown++;
+// A theme's field of a header or footer (BandPieces): {page} Word's PAGE field, {pages} NUMPAGES, or
+// SECTIONPAGES after a cover, which the PDF's count leaves out (a field LibreOffice does not compute).
+void AppendBandField(std::string& s, std::string_view field, const ExportParse& parse, bool cover, size_t limit) {
+    for (const BandPiece& piece : BandPieces(field, parse, limit)) {
+        if (piece.kind == BandPiece::Text) {
+            Lit(s, "<w:r><w:t xml:space=\"preserve\">");
+            AppendXmlText(s, piece.text);
+            Lit(s, "</w:t></w:r>");
         } else {
-            whole = append(field.substr(open, close + 1 - open));
+            Lit(s, "<w:fldSimple w:instr=\" ");
+            s += piece.kind == BandPiece::Page ? "PAGE" : cover ? "SECTIONPAGES" : "NUMPAGES";
+            Lit(s, " \"><w:r><w:t>1</w:t></w:r></w:fldSimple>");
         }
-        if (!whole || shown >= limit) break;
-        at = close + 1;
     }
-    flush();
 }
 
 // A theme's header or footer (`element` "hdr" or "ftr" in style `style`): its left, centre and
 // right fields at the style's tab stops, a field that is just {logo} the logo, as high as the PDF
 // draws it (half the margin, at most 24 points) and no wider than its third of the line.
 std::string Band(const char* element, const char* style, const std::string_view (&fields)[3], const Theme& theme,
-    const Package& package, const Layout& layout, Builder& builder, Relationships& rels) {
+    const ExportParse& parse, const Layout& layout, Builder& builder, Relationships& rels) {
     std::string s = kXmlHead;
     Lit(s, "<w:");
     s += element;
@@ -774,11 +553,11 @@ std::string Band(const char* element, const char* style, const std::string_view 
     for (size_t index = 0; index <= last; index++) {
         if (index > 0) Lit(s, "<w:r><w:tab/></w:r>");
         if (fields[index] != "{logo}") {
-            AppendBandField(s, fields[index], package, theme.cover, limit);
+            AppendBandField(s, fields[index], parse, theme.cover, limit);
             continue;
         }
         if (theme.logo == kNone) continue;
-        const MediaFile& logo = builder.media[theme.logo];
+        const Picture& logo = builder.pictures.all[theme.logo];
         const double slot = used > 1 ? content / 3.0 : content;
         double height = std::min(layout.margin / 40.0, 24.0);
         double width = height * logo.width / logo.height;
@@ -833,9 +612,9 @@ void AppendSection(std::string& s, const Layout& layout, const Builder& builder,
 // the logo from a fifth of the page down, the title from 38 % down over a short rule in the accent
 // colour, the subject, and the author and the date at the foot of the page, a frame at the bottom
 // of the text area. What the document does not give is left out.
-void WriteCover(Builder& builder, const Theme& theme, const Package& package, const Layout& layout, const Colors& c,
-    const PdfOptions& options) {
+void WriteCover(Builder& builder, const Theme& theme, const ExportParse& parse, const Layout& layout, const Colors& c) {
     std::string& s = builder.body;
+    const PdfOptions& options = parse.Options();
     const PdfTheme::Palette& palette = options.theme.palette;
     const auto colorOf = [&options](int32_t themed, uint32_t grey) {
         const uint32_t rgb = themed >= 0 ? static_cast<uint32_t>(themed) : grey;
@@ -845,7 +624,7 @@ void WriteCover(Builder& builder, const Theme& theme, const Package& package, co
     const double content = layout.textWidth / 20.0;
     double y = layout.margin / 20.0;   // points from the page's top where the next paragraph starts
     if (theme.logo != kNone) {
-        const MediaFile& logo = builder.media[theme.logo];
+        const Picture& logo = builder.pictures.all[theme.logo];
         double height = std::min(72.0, pageH * 0.12);
         double width = height * logo.width / logo.height;
         if (width > content * 0.6) {
@@ -873,12 +652,12 @@ void WriteCover(Builder& builder, const Theme& theme, const Package& package, co
     };
     // The first text line's top: its baseline 38 % down, as the PDF's.
     const int top = Twips(std::max(0.0, pageH * 0.38 - 25.0 - y));
-    if (HasText(package.title)) {
+    if (HasText(parse.title)) {
         Lit(s, "<w:p><w:pPr><w:pStyle w:val=\"Title\"/><w:spacing w:before=\"");
         AppendInt(s, top);
         Lit(s, "\" w:after=\"0\"/></w:pPr><w:r><w:rPr><w:sz w:val=\"56\"/><w:szCs w:val=\"56\"/></w:rPr>"
                "<w:t xml:space=\"preserve\">");
-        AppendXmlText(s, package.title);
+        AppendXmlText(s, parse.title);
         Lit(s, "</w:t></w:r></w:p>");
         // The rule: 120 points (at most 30 % of the line) wide, 1.5 thick.
         const int indent = (layout.textWidth - std::min(2400, layout.textWidth * 3 / 10)) / 2;
@@ -890,12 +669,12 @@ void WriteCover(Builder& builder, const Theme& theme, const Package& package, co
         AppendInt(s, indent);
         Lit(s, "\"/><w:rPr><w:sz w:val=\"2\"/><w:szCs w:val=\"2\"/></w:rPr></w:pPr></w:p>");
     }
-    if (HasText(package.front.subject)) {
-        line(package.front.subject, 30, colorOf(palette.muted, 0x4D4D4D), HasText(package.title) ? 360 : top);
+    if (HasText(parse.front.subject)) {
+        line(parse.front.subject, 30, colorOf(palette.muted, 0x4D4D4D), HasText(parse.title) ? 360 : top);
     }
     // The author over the date, at the foot: their frame ends 36 points over the text area's bottom.
-    const bool author = HasText(package.front.author);
-    const bool date = HasText(package.front.date);
+    const bool author = HasText(parse.front.author);
+    const bool date = HasText(parse.front.date);
     const auto foot = [&](const std::string& text, int size, uint32_t rgb, bool last) {
         Lit(s, "<w:p><w:pPr><w:framePr w:w=\"");
         AppendInt(s, layout.textWidth);
@@ -908,51 +687,28 @@ void WriteCover(Builder& builder, const Theme& theme, const Package& package, co
         AppendXmlText(s, text);
         Lit(s, "</w:t></w:r></w:p>");
     };
-    if (author) foot(package.front.author, 24, colorOf(palette.fg, 0x262626), !date);
-    if (date) foot(package.front.date, 22, colorOf(palette.muted, 0x666666), true);
+    if (author) foot(parse.front.author, 24, colorOf(palette.fg, 0x262626), !date);
+    if (date) foot(parse.front.date, 22, colorOf(palette.muted, 0x666666), true);
     // The cover's section: the text's page, no header or footer.
     Lit(s, "<w:p><w:pPr><w:sectPr>");
     AppendPage(s, layout);
     Lit(s, "</w:sectPr></w:pPr></w:p>");
 }
 
-void Relationship(std::string& s, const char* id, const char* type, const char* target) {
-    Lit(s, "<Relationship Id=\"");
-    s += id;
-    Lit(s, "\" Type=\"");
-    s += kRelationshipTypes;
-    s += type;
-    Lit(s, "\" Target=\"");
-    s += target;
-    Lit(s, "\"/>");
-}
-
-constexpr char kRelationshipsStart[] =
-    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
-    "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">";
-
 std::string DocumentRelationships(const Builder& builder, bool numbering, const Theme& theme) {
     std::string s = kRelationshipsStart;
     s.reserve(s.size() + builder.bodyRelationships.xml.size() + 800);
-    Relationship(s, "rIdStyles", "styles", "styles.xml");
-    Relationship(s, "rIdSettings", "settings", "settings.xml");
-    if (numbering) Relationship(s, "rIdNumbering", "numbering", "numbering.xml");
+    AppendRelationship(s, "rIdStyles", "styles", "styles.xml");
+    AppendRelationship(s, "rIdSettings", "settings", "settings.xml");
+    if (numbering) AppendRelationship(s, "rIdNumbering", "numbering", "numbering.xml");
     if (builder.noteCount != 0) {
-        if (builder.footnotes) Relationship(s, "rIdNotes", "footnotes", "footnotes.xml");
-        else Relationship(s, "rIdNotes", "endnotes", "endnotes.xml");
+        if (builder.footnotes) AppendRelationship(s, "rIdNotes", "footnotes", "footnotes.xml");
+        else AppendRelationship(s, "rIdNotes", "endnotes", "endnotes.xml");
     }
-    if (theme.header) Relationship(s, "rIdHeader", "header", "header1.xml");
-    if (theme.footer) Relationship(s, "rIdFooter", "footer", "footer1.xml");
-    if (!theme.fonts.empty()) Relationship(s, "rIdFontTable", "fontTable", "fontTable.xml");
+    if (theme.header) AppendRelationship(s, "rIdHeader", "header", "header1.xml");
+    if (theme.footer) AppendRelationship(s, "rIdFooter", "footer", "footer1.xml");
+    if (!theme.fonts.empty()) AppendRelationship(s, "rIdFontTable", "fontTable", "fontTable.xml");
     s += builder.bodyRelationships.xml;
-    Lit(s, "</Relationships>");
-    return s;
-}
-
-// A part's relationships file of its <Relationship/> elements.
-std::string PartRelationships(const std::string& xml) {
-    std::string s = kRelationshipsStart;
-    s += xml;
     Lit(s, "</Relationships>");
     return s;
 }
@@ -1001,7 +757,7 @@ std::string ContentTypes(const Builder& builder, bool numbering, const Theme& th
            "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
            "<Default Extension=\"xml\" ContentType=\"application/xml\"/>");
     for (const char* extension : { "png", "jpg", "gif", "svg" }) {
-        for (const MediaFile& file : builder.media) {
+        for (const Picture& file : builder.pictures.all) {
             if (std::string_view(file.extension) != extension) continue;
             Lit(s, "<Default Extension=\"");
             s += extension;
@@ -1043,43 +799,6 @@ std::string ContentTypes(const Builder& builder, bool numbering, const Theme& th
     return s;
 }
 
-// docProps/core.xml: what the front matter says, as the PDF's /Info has it; its dates the
-// package's (PackageDate).
-std::string CoreProperties(const Package& package) {
-    std::string s = kXmlHead;
-    Lit(s, "<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" "
-           "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:dcterms=\"http://purl.org/dc/terms/\" "
-           "xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">");
-    const auto element = [&s](const char* open, const std::string& text, const char* close) {
-        if (!HasText(text)) return;
-        s += open;
-        AppendXmlText(s, text);
-        s += close;
-    };
-    element("<dc:title>", package.title, "</dc:title>");
-    element("<dc:subject>", package.front.subject, "</dc:subject>");
-    element("<dc:creator>", package.front.author, "</dc:creator>");
-    element("<cp:keywords>", package.front.keywords, "</cp:keywords>");
-    element("<dc:language>", package.front.lang, "</dc:language>");
-    Lit(s, "<dcterms:created xsi:type=\"dcterms:W3CDTF\">");
-    s += package.date;
-    Lit(s, "</dcterms:created><dcterms:modified xsi:type=\"dcterms:W3CDTF\">");
-    s += package.date;
-    Lit(s, "</dcterms:modified></cp:coreProperties>");
-    return s;
-}
-
-std::string PackageRelationships() {
-    std::string s = kRelationshipsStart;
-    Lit(s, "<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/"
-           "officeDocument\" Target=\"word/document.xml\"/><Relationship Id=\"rId2\" "
-           "Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties\" "
-           "Target=\"docProps/core.xml\"/><Relationship Id=\"rId3\" "
-           "Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/extended-properties\" "
-           "Target=\"docProps/app.xml\"/></Relationships>");
-    return s;
-}
-
 // The document's head, which the body follows in the same string.
 void DocumentStart(std::string& body) {
     body = kXmlHead;
@@ -1089,9 +808,10 @@ void DocumentStart(std::string& body) {
 }
 
 // The parts of the DOCX once its body and notes are written.
-BuildResult Assemble(const PdfOptions& options, const Colors& colors, const Layout& layout, Package& package,
-    Builder& builder, Theme& theme, std::vector<PackageEntry>& entries) {
-    if (builder.cancelled || Cancelled(options)) return { BuildError::Cancelled };
+BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Layout& layout, Builder& builder, Theme& theme,
+    std::vector<PackageEntry>& entries) {
+    const PdfOptions& options = parse.Options();
+    if (builder.cancelled || CancelSet(options.cancel)) return { BuildError::Cancelled };
     if (builder.tooLarge) return { BuildError::OutputTooLarge };
     // The body ends with a paragraph, as Word requires (an empty body, a table last).
     const std::string& body = builder.body;
@@ -1102,27 +822,27 @@ BuildResult Assemble(const PdfOptions& options, const Colors& colors, const Layo
     AppendSection(builder.body, layout, builder, theme);
     Lit(builder.body, "</w:body></w:document>");
     if (builder.stream) builder.stream->Complete(builder.body);   // its helper packs the rest meanwhile
-    package.date = PackageDate(package.front);
-    // The header and footer, before the media files move into the package.
+    // The header and footer, before the pictures move into the package.
     const PdfTheme& t = options.theme;
     Relationships headerRelationships, footerRelationships;
     std::string header, footer;
     if (theme.header) {
         const std::string_view fields[3] = { t.headerLeft, t.headerCenter, t.headerRight };
-        header = Band("hdr", "Header", fields, theme, package, layout, builder, headerRelationships);
+        header = Band("hdr", "Header", fields, theme, parse, layout, builder, headerRelationships);
     }
     if (theme.footer && theme.bands) {
         const std::string_view fields[3] = { t.footerLeft,
             t.footerCenter.empty() && options.pageNumbers ? std::string_view("{page}") : std::string_view(t.footerCenter),
             t.footerRight };
-        footer = Band("ftr", "Footer", fields, theme, package, layout, builder, footerRelationships);
+        footer = Band("ftr", "Footer", fields, theme, parse, layout, builder, footerRelationships);
     } else if (theme.footer) {
         footer = Footer();
     }
+    std::vector<Picture>& pictures = builder.pictures.all;
     entries.clear();
-    entries.reserve(16 + builder.media.size() + theme.fonts.size());
+    entries.reserve(16 + pictures.size() + theme.fonts.size());
     entries.push_back({ "[Content_Types].xml", ContentTypes(builder, numbering, theme), true });
-    entries.push_back({ "_rels/.rels", PackageRelationships(), true, true });
+    entries.push_back({ "_rels/.rels", PackageRelationships("word/document.xml"), true, true });
     if (builder.stream) {
         entries.push_back({ "word/document.xml", std::string(), true });   // the stream holds its bytes
         entries.back().stream = std::move(builder.stream);
@@ -1130,26 +850,26 @@ BuildResult Assemble(const PdfOptions& options, const Colors& colors, const Layo
         entries.push_back({ "word/document.xml", std::move(builder.body), true });
     }
     entries.push_back({ "word/_rels/document.xml.rels", DocumentRelationships(builder, numbering, theme), true });
-    entries.push_back({ "word/styles.xml", Styles(colors, layout, package, builder, theme), true, true });
+    entries.push_back({ "word/styles.xml", Styles(colors, layout, parse.front.lang, builder, theme), true, true });
     entries.push_back({ "word/settings.xml", Settings(builder, theme), true, true });
     if (numbering) entries.push_back({ "word/numbering.xml", Numbering(builder), true });
     if (builder.noteCount != 0) {
         const std::string name = builder.footnotes ? "footnotes.xml" : "endnotes.xml";
         entries.push_back({ "word/" + name, Notes(builder), true });
-        if (!builder.noteRelationships.xml.empty()) {
-            entries.push_back({ "word/_rels/" + name + ".rels", PartRelationships(builder.noteRelationships.xml), true });
+        if (builder.noteRelationships.count != 0) {
+            entries.push_back({ "word/_rels/" + name + ".rels", RelationshipsPart(builder.noteRelationships.xml), true });
         }
     }
     if (theme.header) {
         entries.push_back({ "word/header1.xml", std::move(header), true });
         if (headerRelationships.count != 0) {
-            entries.push_back({ "word/_rels/header1.xml.rels", PartRelationships(headerRelationships.xml), true });
+            entries.push_back({ "word/_rels/header1.xml.rels", RelationshipsPart(headerRelationships.xml), true });
         }
     }
     if (theme.footer) {
         entries.push_back({ "word/footer1.xml", std::move(footer), true, !theme.bands });
         if (footerRelationships.count != 0) {
-            entries.push_back({ "word/_rels/footer1.xml.rels", PartRelationships(footerRelationships.xml), true });
+            entries.push_back({ "word/_rels/footer1.xml.rels", RelationshipsPart(footerRelationships.xml), true });
         }
     }
     if (!theme.fonts.empty()) {
@@ -1159,23 +879,17 @@ BuildResult Assemble(const PdfOptions& options, const Colors& colors, const Layo
             entries.push_back({ "word/fonts/font" + std::to_string(index + 1) + ".odttf", std::move(theme.fonts[index].data), true });
         }
     }
-    entries.push_back({ "docProps/core.xml", CoreProperties(package), true });
-    std::string app = kXmlHead;
-    Lit(app, "<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\">"
-             "<Application>RayoMD " RAYOMD_VERSION "</Application></Properties>");
-    entries.push_back({ "docProps/app.xml", std::move(app), true, true });
-    for (MediaFile& file : builder.media) {
-        entries.push_back({ "word/" + file.name, std::move(file.data), false });
-        entries.back().held = std::move(file.held);
+    entries.push_back({ "docProps/core.xml", CoreProperties(parse.front, parse.title, PackageDate(parse.front)), true });
+    entries.push_back({ "docProps/app.xml", AppProperties(), true, true });
+    for (size_t index = 0; index < pictures.size(); index++) {
+        std::string name = "word/media/";
+        AppendMediaName(name, static_cast<uint32_t>(index), pictures[index].extension);
+        entries.push_back({ std::move(name), std::move(pictures[index].data), false });
+        entries.back().held = std::move(pictures[index].held);
     }
     BuildResult result;
-    result.failedImages = builder.failedImages;
+    result.failedImages = builder.pictures.failed;
     return result;
-}
-
-// The title of the package: the front matter's, else the first heading's, else the file's name.
-void Describe(Package& package, const std::string& fallbackTitle) {
-    package.title = HasText(package.front.title) ? package.front.title : fallbackTitle;
 }
 
 #ifdef RAYOMD_VIEWER
@@ -1198,89 +912,90 @@ void TakeSource(Builder& builder, const std::vector<PackageEntry>& entries, Docx
         }
     }
 }
-#endif
 
-} // namespace
+// What a viewer's build of a document (BuildDocxEntriesWithSource) has beside any other: where the
+// body's writer finds its text in the Markdown, and in a session the last build and what this one
+// leaves the next. Does nothing in every other build.
+class ViewerBuild {
+public:
+    ViewerBuild(Builder& builder, ExportParse& parse) : builder_(builder), parse_(parse) {
+        if (tDocxSource == nullptr || parse.documentText == nullptr) return;
+        source_.reset(new SourceText(*parse.documentText, *parse.files[0].notes));
+        builder.source = source_.get();
+        // Embedded notes are no lines of the document.
+        if (tDocxSession == nullptr || parse.EmbedsNotes()) return;
+        next_.reset(new DocxSession::Kept);
+        builder.next = next_.get();
+        builder.markdown = *parse.documentText;
+        const std::unique_ptr<DocxSession::Kept>& last = tDocxSession->kept;
+        if (last != nullptr && SameOptions(last->options, parse.Options())) builder.last = last.get();
+    }
 
-BuildResult BuildDocxEntries(const std::string& markdown, const PdfOptions& options, std::vector<PackageEntry>& entries) {
-    entries.clear();
-    if (markdown.size() > kMaxPackageSourceBytes) return { BuildError::SourceTooLarge };
-    if (Cancelled(options)) return { BuildError::Cancelled };
-    const DialectScope dialect(options.dialect, options.hideTags);
-    const KeepSymbolsScope symbols(true);   // Word's fonts show U+2705, U+26A0 and U+274C
-    // Obsidian's note embeds, which the parse splices in and whose images resolve from their notes'
-    // folders while the body is written.
-    EmbedSet embeds;
-    std::unique_ptr<EmbedScope> embedScope;
-    if (options.dialect == MarkdownDialect::Obsidian && MayEmbedNotes(markdown, options) &&
-        ResolveEmbeds(markdown, options, embeds)) {
-        embedScope.reset(new EmbedScope(embeds));
-    }
-    Footnotes notes;
-    std::vector<Block> blocks = ParseMarkdown(markdown, &notes);
-    if (options.pageBreakBeforeLevel > 0) BreakBeforeHeadings(blocks, options.pageBreakBeforeLevel);
-    std::vector<ContentsEntry> contents = PlaceContents(blocks, options.toc, options.tocDepth);
-    const Colors colors = MakeColors(options);
-    const Layout layout = MakeLayout(options);
-    Builder builder(options, colors, layout);
-    if (options.numberHeadings > 0) {
-        const std::vector<HeadingNumber> numbers = NumberHeadings(blocks, options.numberHeadings);
-        NumberContents(contents, numbers);
-        for (const HeadingNumber& number : numbers) builder.numbers.emplace(number.heading, number.number);
-    }
-    if (Cancelled(options)) return { BuildError::Cancelled };
-    builder.contents = &contents;
-    builder.footnotes = options.footnotes == FootnotePlacement::Page;
-    SourceFile file;
-    file.blocks = &blocks;
-    file.notes = &notes;
-    file.sourceBytes = markdown.size();
-    const size_t index = builder.AddFile(std::move(file));
-    Package package;
-    package.front = FrontMatterMetadata(markdown);
-    std::string fallbackTitle;
-    if (!FirstHeading(blocks, fallbackTitle)) fallbackTitle = std::string(RayoMd::File::StemOf(options.sourcePath));
-    Describe(package, fallbackTitle);
-    Theme theme = MakeTheme(options, builder);
-    DocumentStart(builder.body);
-    if (theme.cover) WriteCover(builder, theme, package, layout, colors, options);
-#ifdef RAYOMD_VIEWER
-    std::unique_ptr<SourceText> source;
-    if (tDocxSource != nullptr) source.reset(new SourceText(markdown, notes));
-    builder.source = source.get();
-    // Embedded notes are no lines of the document.
-    DocxSession* const session = tDocxSource != nullptr && !embedScope ? tDocxSession : nullptr;
-    std::unique_ptr<DocxSession::Kept> next;
-    if (session != nullptr) {
-        next.reset(new DocxSession::Kept);
-        builder.next = next.get();
-        builder.markdown = markdown;
-        if (session->kept && SameOptions(session->kept->options, options)) builder.last = session->kept.get();
-    }
-    builder.Write(index);
-    const BuildResult result = Assemble(options, colors, layout, package, builder, theme, entries);
-    if (tDocxSource != nullptr && result.Ok()) TakeSource(builder, entries, *tDocxSource);
-    if (session != nullptr && result.Ok()) {
-        next->options = options;
-        next->options.cancel = nullptr;
-        next->options.sourceMap = nullptr;
-        next->markdown = markdown;
-        next->blocks = std::move(blocks);
-        next->sources = tDocxSource->body;
-        next->lists = std::move(builder.lists);
+    // Once the package is made: to the caller where its text comes from, to the session the build.
+    void Keep(std::vector<PackageEntry>& entries) {
+        if (source_ == nullptr) return;
+        TakeSource(builder_, entries, *tDocxSource);
+        if (next_ == nullptr) return;
+        next_->options = parse_.Options();
+        next_->options.cancel = nullptr;
+        next_->options.sourceMap = nullptr;
+        next_->markdown = *parse_.documentText;
+        next_->blocks = parse_.TakeBlocks();
+        next_->sources = tDocxSource->body;
+        next_->lists = std::move(builder_.lists);
         for (PackageEntry& entry : entries) {
             if (entry.name != "word/document.xml") continue;
             entry.held = std::make_shared<const std::string>(std::move(entry.data));
             entry.data = std::string();
-            next->body = entry.held;
+            next_->body = entry.held;
         }
-        session->kept = std::move(next);
+        tDocxSession->kept = std::move(next_);
     }
-    return result;
-#else
-    builder.Write(index);
-    return Assemble(options, colors, layout, package, builder, theme, entries);
+
+private:
+    Builder& builder_;
+    ExportParse& parse_;
+    std::unique_ptr<SourceText> source_;
+    std::unique_ptr<DocxSession::Kept> next_;
+};
 #endif
+
+// The DOCX of what `parse` read.
+BuildResult Write(ExportParse& parse, std::vector<PackageEntry>& entries) {
+    const PdfOptions& options = parse.Options();
+    const Colors colors = MakeColors(options);
+    const Layout layout = MakeLayout(options);
+    Builder builder(options, colors, layout, parse);
+    Theme theme = MakeTheme(options, builder);
+    DocumentStart(builder.body);
+    // A book's title on a page of its own (a cover holds it instead), then its table of contents
+    // with --toc, as the PDF has them.
+    if (theme.cover) WriteCover(builder, theme, parse, layout, colors);
+    else if (parse.book != nullptr && !parse.book->title.empty()) builder.WriteTitlePage(parse.book->title);
+    if (parse.contentsPage) builder.WriteContentsPage();
+#ifdef RAYOMD_VIEWER
+    ViewerBuild viewer(builder, parse);
+#endif
+    for (size_t index = 0; index < builder.files.size() && !builder.cancelled && !builder.tooLarge; index++) builder.Write(index);
+    const BuildResult result = Assemble(parse, colors, layout, builder, theme, entries);
+#ifdef RAYOMD_VIEWER
+    if (result.Ok()) viewer.Keep(entries);
+#endif
+    return result;
+}
+
+template <typename Source>
+BuildResult ReadAndWrite(const Source& source, const PdfOptions& options, std::vector<PackageEntry>& entries) {
+    entries.clear();
+    ExportParse parse(options);
+    const BuildError error = parse.Read(source);
+    return error == BuildError::None ? Write(parse, entries) : BuildResult{ error };
+}
+
+} // namespace
+
+BuildResult BuildDocxEntries(const std::string& markdown, const PdfOptions& options, std::vector<PackageEntry>& entries) {
+    return ReadAndWrite(markdown, options, entries);
 }
 
 #ifdef RAYOMD_VIEWER
@@ -1302,85 +1017,7 @@ DocxSession::~DocxSession() = default;
 #endif
 
 BuildResult BuildBookDocxEntries(const Book& book, const PdfOptions& options, std::vector<PackageEntry>& entries) {
-    entries.clear();
-    size_t total = 0;
-    for (const BookChapter& chapter : book.chapters) total += chapter.markdown.size();
-    if (total > kMaxPackageSourceBytes) return { BuildError::SourceTooLarge };
-    if (Cancelled(options)) return { BuildError::Cancelled };
-    const DialectScope dialect(options.dialect, options.hideTags);
-    const KeepSymbolsScope symbols(true);
-    PdfOptions bookOptions = options;
-    bookOptions.sourceMap = nullptr;
-    bookOptions.embedSource = false;
-    bookOptions.sourcePath = book.directory.empty() ? std::string() : book.directory + '/';
-    bookOptions.vaultRoot.clear();
-    std::vector<std::string> texts;
-    std::vector<std::string> titles;
-    texts.reserve(book.chapters.size());
-    titles.reserve(book.chapters.size());
-    for (const BookChapter& chapter : book.chapters) {
-        texts.push_back(chapter.markdown);
-        titles.push_back(chapter.title);
-    }
-    if (options.backlinks) AddBacklinks(book, texts);
-    BookFiles files;
-    ParseBookFiles(book.chapters, texts, titles, bookOptions, files);
-    if (Cancelled(options)) return { BuildError::Cancelled };
-    std::vector<BookContentsFile> listed(book.chapters.size());
-    for (size_t index = 0; index < book.chapters.size(); index++) {
-        listed[index] = { book.chapters[index].part ? nullptr : &files.blocks[index], &titles[index],
-                          std::max(0, book.chapters[index].depth) };
-    }
-    std::vector<ContentsEntry> contents = files.contents;
-    const Colors colors = MakeColors(bookOptions);
-    const Layout layout = MakeLayout(bookOptions);
-    Builder builder(bookOptions, colors, layout);
-    if (options.numberHeadings > 0) {
-        const std::vector<HeadingNumber> numbers = NumberBookHeadings(listed, options.numberHeadings);
-        NumberContents(contents, numbers);
-        for (const HeadingNumber& number : numbers) builder.numbers.emplace(number.heading, number.number);
-    }
-    builder.contents = &contents;
-    builder.contentsPage = options.toc && !contents.empty();
-    builder.footnotes = options.footnotes == FootnotePlacement::Page;
-    builder.book = &book;
-    builder.bookPaths.resize(book.chapters.size());
-    builder.sourceOfBookFile.assign(book.chapters.size(), kNone);
-    for (size_t index = 0; index < book.chapters.size(); index++) {
-        const BookChapter& chapter = book.chapters[index];
-        if (chapter.part) continue;
-        std::string normal = chapter.path;
-        RayoMd::File::Normalize(normal);
-        builder.bookPaths[index] = std::move(normal);
-        SourceFile file;
-        file.blocks = &files.blocks[index];
-        file.notes = &files.footnotes[index];
-        file.path = chapter.path;
-        file.bookIndex = index;
-        file.sourceBytes = chapter.markdown.size();
-        builder.sourceOfBookFile[index] = static_cast<uint32_t>(builder.AddFile(std::move(file)));
-    }
-    Package package;
-    for (const BookChapter& chapter : book.chapters) {
-        if (chapter.part) continue;
-        package.front = FrontMatterMetadata(chapter.markdown);
-        break;
-    }
-    if (!book.title.empty()) package.front.title = book.title;
-    std::string fallbackTitle;
-    for (const std::vector<Block>& blocks : files.blocks) {
-        if (FirstHeading(blocks, fallbackTitle)) break;
-    }
-    Describe(package, fallbackTitle);
-    Theme theme = MakeTheme(bookOptions, builder);
-    DocumentStart(builder.body);
-    // A book's title on a page of its own (a cover holds it instead), then its table of contents
-    // with --toc, as the PDF has them.
-    if (theme.cover) WriteCover(builder, theme, package, layout, colors, bookOptions);
-    else if (!book.title.empty()) builder.WriteTitlePage(book.title);
-    if (builder.contentsPage) builder.WriteContentsPage();
-    for (size_t index = 0; index < builder.files.size() && !builder.cancelled && !builder.tooLarge; index++) builder.Write(index);
-    return Assemble(bookOptions, colors, layout, package, builder, theme, entries);
+    return ReadAndWrite(book, options, entries);
 }
 
 } // namespace TinyPdf::Internal

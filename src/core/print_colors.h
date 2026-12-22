@@ -12,7 +12,9 @@
 // Built on its own, out of tiny_pdf.cpp's inlining budget: only this mode runs it.
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace TinyPdf::Internal {
@@ -36,5 +38,22 @@ inline void PrintColors(std::string& stream) {
 // laid over them (a theme's bands, its cover, the table of contents' numbers).
 void PrintColors(std::string& pdf, const std::vector<size_t>& starts, std::vector<std::string>& bands,
     std::string& cover, std::vector<std::string>& overlays);
+
+// Slides (slides.h) draw with the renderers, in the style's colours, and are then given their own.
+// One of the style's: its operands as the renderers write them, and what they become where they fill
+// (rg) and where they stroke (RG), as 0xRRGGBB.
+struct OperandColor {
+    std::string_view from;
+    uint32_t fill;
+    uint32_t stroke;
+};
+// The "r g b rg" and "r g b RG" of the content in [begin, end) whose operands are an entry's as that
+// entry has them, over the same bytes: with three decimals where they go there, else fewer.
+void RecolorContent(char* begin, char* end, const OperandColor* colors, size_t count);
+
+// `rgb` as the operands of a colour operator, "1 .5 .25", with at most `decimals` (0 to 3) decimals each,
+// at `out`, which has kColorOperandBytes; the bytes written.
+constexpr size_t kColorOperandBytes = 14;
+size_t WriteColorOperands(char* out, uint32_t rgb, unsigned decimals = 3);
 
 } // namespace TinyPdf::Internal

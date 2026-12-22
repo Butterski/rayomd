@@ -16,6 +16,7 @@ struct WorkBudget {
         Cancelled,  // the cancel flag was set
         Geometry,   // flattened segments and outline points
         Pixels,     // covered pixels
+        Rows,       // rows that segments cross
         Dashes,     // dashes of dashed strokes
     };
 
@@ -27,6 +28,7 @@ struct WorkBudget {
     uint64_t geometry = kUnlimited;  // line segments handed to a rasterizer, polygon points a stroker emits
     uint64_t pixels = kUnlimited;    // pixels a rasterizer sweeps or a fill, mask or image copy writes
     uint64_t dashes = kUnlimited;    // dashes strokes make
+    uint64_t rows = kUnlimited;      // rows of the clip the segments handed to a rasterizer cross, a cell or more each
     Stop stop = Stop::None;
 
     bool Stopped() const { return stop != Stop::None; }

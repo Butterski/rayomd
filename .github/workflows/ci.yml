@@ -23,7 +23,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake g++ fonts-dejavu-core libcurl4-openssl-dev
+          sudo apt-get install -y cmake g++ fonts-dejavu-core fonts-liberation libcurl4-openssl-dev poppler-utils
       - name: Configure
         run: cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Release -DRAYOMD_USE_CURL=OFF
       - name: Build
@@ -37,10 +37,15 @@ jobs:
           dotnet-version: 8.0.x
       - name: Open XML SDK validator and LibreOffice
         run: |
-          sudo apt-get install -y --no-install-recommends libreoffice-writer-nogui libreoffice-math-nogui
+          sudo apt-get install -y --no-install-recommends libreoffice-writer-nogui libreoffice-math-nogui libreoffice-impress-nogui
           dotnet build tests/docx_validator -c Release -o /tmp/docx-validator
           echo "DOCX_VALIDATOR=dotnet /tmp/docx-validator/Validator.dll" >> "$GITHUB_ENV"
           echo "SOFFICE=$(command -v soffice)" >> "$GITHUB_ENV"
+      - name: ODF Validator
+        run: |
+          curl -sSL -o /tmp/odftoolkit.zip https://github.com/tdf/odftoolkit/releases/download/v0.13.0/odftoolkit-0.13.0-bin.zip
+          unzip -qj /tmp/odftoolkit.zip '*odfvalidator-0.13.0-jar-with-dependencies.jar' -d /tmp
+          echo "ODF_VALIDATOR=java -jar /tmp/odfvalidator-0.13.0-jar-with-dependencies.jar" >> "$GITHUB_ENV"
       - name: Verify CLI
         run: python3 -B tests/verify_cli.py --binary build/linux/rayomd
       - name: Core tests
@@ -66,21 +71,13 @@ jobs:
           cmake -S . -B build/linux-noserve -DCMAKE_BUILD_TYPE=Release -DRAYOMD_SERVE_JSON=OFF
           cmake --build build/linux-noserve --config Release --target rayomd
           python3 -B tests/verify_cli.py --binary build/linux-noserve/rayomd
-      - name: Build and verify the PDF-only edition
+      - name: Build and verify the editions of one format
         run: |
-          cmake -S . -B build/linux-pdf -DCMAKE_BUILD_TYPE=Release -DRAYOMD_FORMATS=pdf
-          cmake --build build/linux-pdf --config Release --target rayomd
-          python3 -B tests/verify_cli.py --binary build/linux-pdf/rayomd
-      - name: Build and verify the EPUB-only edition
-        run: |
-          cmake -S . -B build/linux-epub -DCMAKE_BUILD_TYPE=Release -DRAYOMD_FORMATS=epub
-          cmake --build build/linux-epub --config Release --target rayomd
-          python3 -B tests/verify_cli.py --binary build/linux-epub/rayomd
-      - name: Build and verify the DOCX-only edition
-        run: |
-          cmake -S . -B build/linux-docx -DCMAKE_BUILD_TYPE=Release -DRAYOMD_FORMATS=docx
-          cmake --build build/linux-docx --config Release --target rayomd
-          python3 -B tests/verify_cli.py --binary build/linux-docx/rayomd
+          for format in pdf epub docx pptx odt html png; do
+            cmake -S . -B "build/linux-$format" -DCMAKE_BUILD_TYPE=Release "-DRAYOMD_FORMATS=$format"
+            cmake --build "build/linux-$format" --config Release --target rayomd
+            python3 -B tests/verify_cli.py --binary "build/linux-$format/rayomd"
+          done
       - name: Build and verify fully static edition
         run: |
           cmake -S . -B build/linux-static -DCMAKE_BUILD_TYPE=Release -DRAYOMD_STATIC=ON

@@ -2,15 +2,18 @@
 
 #include "epub_xhtml.h"
 
-#include "anchors.h"
+#include "access_policy.h"
 #include "book.h"
 #include "embeds.h"
 #include "highlight.h"
+#include "image_source.h"
+#include "inline_markdown.h"
 #include "math_layout.h"
 #include "mermaid.h"
 #include "svg.h"
 #include "xml_check.h"
 #include "../common/exact_math.h"
+#include "../common/file_io.h"
 #include "../common/path.h"
 #include "../common/text_utils.h"
 
@@ -21,8 +24,9 @@
 #include <cstring>
 #include <unordered_set>
 
-// The chapters of an EPUB: the blocks of the parse as XHTML, their links as target tokens, and
-// the media they show (images, diagrams, formulas). Contract: docs/development/native_epub.md.
+// The chapters of an EPUB and the pages of HTML output: the blocks of the parse as XHTML, their
+// links as target tokens, and the media they show (images, diagrams, formulas). Contracts:
+// docs/development/native_epub.md, docs/development/native_html.md.
 
 // Statements that only a viewer's build has (BuildEpubEntriesWithSource).
 #ifdef RAYOMD_VIEWER
@@ -60,7 +64,7 @@ double MeasureFallback(void*, std::string_view utf8, double size) {
 const MathFallbackFont kSourceOnlyFallback{ nullptr, &MeasureFallback, nullptr, 0.75, 0.25 };
 
 // Mermaid's labels measured as the standard renderer's Helvetica measures them; the SVG names
-// Helvetica, which the reading system substitutes.
+// Helvetica, which the reading system or browser substitutes.
 class DiagramHost : public SvgHost {
 public:
     explicit DiagramHost(const std::atomic<bool>* cancelFlag) : cancel(cancelFlag) {}
@@ -107,17 +111,123 @@ void AppendDecimal3(std::string& out, double value) {
     out.append(digits, length);
 }
 
+// Whether `id` can stand in an id attribute as it is: characters AppendXmlText keeps, none of them
+// one an HTML parser changes or an id may not hold (tab, line feed, carriage return).
+bool WritableId(std::string_view id) {
+    for (size_t at = 0; at < id.size();) {
+        const unsigned char c = static_cast<unsigned char>(id[at]);
+        if (c < 0x80) {
+            if (c < 0x20 || c == 0x7F) return false;
+            at++;
+            continue;
+        }
+        uint32_t codePoint = 0;
+        size_t length = 1;
+        if (!RayoMd::Text::DecodeUtf8(id, at, codePoint, length) || codePoint < 0xA0 || codePoint == 0xFFFE || codePoint == 0xFFFF) {
+            return false;
+        }
+        at += length;
+    }
+    return true;
+}
+
+// Whether `id` begins as the ids an HTML page makes for itself do: "g.0-65" a glyph's, "file.2" a
+// book file's, "id.3" one standing for an id it cannot write and, in a book as one page
+// (`numbered`), "2." every id of its second file. No heading's anchor has a '.'.
+bool ReservedId(std::string_view id, bool numbered) {
+    size_t at = 0;
+    for (const std::string_view own : { "g.", "file.", "id." }) {
+        if (id.compare(0, own.size(), own) == 0) at = own.size();
+    }
+    const size_t digits = at;
+    while (at < id.size() && id[at] >= '0' && id[at] <= '9') at++;
+    if (at == digits) return false;
+    return digits != 0 || (numbered && at < id.size() && id[at] == '.');
+}
+
+// `text`, a fragment or a file name, as part of an href: what an attribute or a URL may not hold
+// there percent-encoded, as a browser decodes it to find the id.
+void AppendUrlPart(std::string& out, std::string_view text) {
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    for (const char ch : text) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (c > 0x20 && c < 0x7F && c != '%' && c != '#' && c != '&' && c != '"' && c != '<' && c != '>') {
+            out += ch;
+            continue;
+        }
+        const char escaped[3] = { '%', kHex[c >> 4], kHex[c & 15] };
+        out.append(escaped, 3);
+    }
+}
+
+// The dots of a URL's path segment that is no name: 1 for ".", 2 for "..", each also as "%2e"; 0 for
+// any other.
+int DotSegment(std::string_view segment) {
+    int dots = 0;
+    for (size_t at = 0; at < segment.size(); dots++) {
+        if (segment[at] == '.') at++;
+        else if (segment.size() - at >= 3 && segment[at] == '%' && segment[at + 1] == '2' && (segment[at + 2] | 0x20) == 'e') at += 3;
+        else return 0;
+    }
+    return dots <= 2 ? dots : 0;
+}
+
+// `url`, a relative one of a file in `folder`, a URL's path without dots but in front, as it is from
+// where that path begins. What would then read as more than a path ("x:y", "//x") begins with "./".
+std::string UrlAboveFolder(std::string_view folder, std::string_view url) {
+    const std::string_view path = url.substr(0, url.find_first_of("?#"));
+    std::vector<std::string_view> segments;
+    for (size_t at = 0; at <= folder.size();) {
+        const size_t end = std::min(folder.find('/', at), folder.size());
+        segments.push_back(folder.substr(at, end - at));
+        at = end + 1;
+    }
+    for (size_t at = 0; at <= path.size();) {
+        const size_t end = std::min(path.find('/', at), path.size());
+        const std::string_view segment = path.substr(at, end - at);
+        const int dots = DotSegment(segment);
+        if (dots == 2 && !segments.empty() && DotSegment(segments.back()) != 2) segments.pop_back();
+        else if (dots != 1) segments.push_back(segment);
+        if (dots != 0 && end == path.size()) segments.push_back({});   // a folder: "x/.." is "./"
+        at = end + 1;
+    }
+    std::string joined;
+    joined.reserve(folder.size() + url.size() + 3);
+    if (segments[0].empty() || segments[0].find(':') != std::string_view::npos) joined = "./";
+    for (size_t k = 0; k < segments.size(); k++) {
+        if (k > 0) joined += '/';
+        joined += segments[k];
+    }
+    joined += url.substr(path.size());
+    return joined;
+}
+
 } // namespace
+
+std::string PathInBook(const std::string& path, const std::string& directory) {
+    std::string root = directory.empty() ? "." : directory;
+    RayoMd::File::Normalize(root);
+    RayoMd::File::Path absolute;
+    if (!RayoMd::File::IsAbsolute(std::string_view(root)) || RayoMd::File::IsAbsolute(std::string_view(path)) ||
+        !RayoMd::File::Absolute(RayoMd::File::PathFromUtf8(path), absolute)) {
+        return RayoMd::File::RelativePath(path, root);
+    }
+    std::string whole = RayoMd::File::PathToUtf8(absolute);
+    RayoMd::File::Normalize(whole);
+    return RayoMd::File::RelativePath(whole, root);
+}
 
 class Builder::Impl {
 public:
-    Impl(Builder& owner, const PdfOptions& buildOptions, const Colors& buildColors)
-        : b(owner), options(buildOptions), colors(buildColors), policy(buildOptions) {}
+    Impl(Builder& owner, const PdfOptions& buildOptions, const Colors& buildColors, const ExportParse& buildParse)
+        : b(owner), options(buildOptions), colors(buildColors), parse(buildParse), policy(buildOptions) {}
 
     Builder& b;
     const PdfOptions& options;
     const Colors& colors;
+    const ExportParse& parse;
     LocalImagePolicy policy;
+    std::string folder;   // LinkFolder of the file being written
     UrlFetchBudget urlBudget;
     InlineRuns runs;
 
@@ -126,6 +236,7 @@ public:
     uint32_t headings = 0;
     uint32_t anchors = 0;
     uint32_t notes = 0;
+    uint32_t madeIds = 0;   // IndexPage's "id.N"
 
     // The file and chapter being written, and the notes the chapter refers to first, which it ends
     // with.
@@ -138,21 +249,24 @@ public:
     bool contentsWritten = false;
 
     // Media: images by what they were read as (the resolved path or URL; failedKeys those that
-    // cannot be shown), and by source as a document names them (a failed one by an empty name);
-    // formulas by TeX, style and colour.
+    // cannot be shown), and by source as a document names them (a failed one by an empty name), as
+    // MediaReference names them; formulas by TeX, style and colour.
     std::unordered_map<std::string, std::string> imageNames;
     std::unordered_set<std::string> failedKeys;
     std::unordered_map<std::string, std::string> sourceNames;
     size_t imageBytes = 0;
     uint32_t imageCount = 0;
     uint32_t diagramCount = 0;
-    std::unordered_map<std::string, std::string> diagramNames;   // by source; empty: shown as code
+    // By source; empty: shown as code. In an HTML page the diagram's SVG itself.
+    std::unordered_map<std::string, std::string> diagramNames;
     size_t diagramBytes = 0;
     struct Formula {
-        std::string name;   // empty: shown as its source
+        std::string name;   // empty: shown as its source; in an HTML page its <svg> element itself
         double width = 0.0, height = 0.0, drop = 0.0, overhang = 0.0;   // em
+        uint32_t glyphs = 0;   // an HTML page's: in formulaGlyphs
     };
     std::unordered_map<std::string, Formula> formulas;
+    std::vector<MathGlyphUse> formulaGlyphs;
     size_t formulaBytes = 0;
     uint32_t formulaCount = 0;
     std::vector<uint8_t> codeClasses;
@@ -172,61 +286,79 @@ public:
         return static_cast<uint32_t>(b.targets.size() - 1);
     }
 
+    bool Html() const { return b.flavour != Flavour::Epub; }
+
     // Writes `target`'s id attribute, the element being written in the current chapter.
     void Place(uint32_t target) {
         Target& placed = b.targets[target];
         placed.chapter = chapter;
         Lit(*out, " id=\"");
-        *out += placed.id;
+        if (Html()) AppendXmlText(*out, placed.id, true);   // an HTML id is the document's text
+        else *out += placed.id;
         *out += '"';
     }
 
     // ---- index ----------------------------------------------------------------------------------
-    // Every heading's anchor by GitHub's rules, a repeated one numbered "-1", "-2", ... skipping one
-    // another heading has (tiny_pdf.cpp's HeadingTargets::Index); then every HTML id no heading has;
-    // then the notes and their first references.
+    // The targets links to file `index` may name (IndexAnchors).
     void Index(size_t index) {
         SourceFile& f = b.files[index];
-        f.top = NewTarget({}, index);
-        std::unordered_map<std::string, int> repeats;
-        const auto heading = [&](const Block& block) {
-            if (block.type != BlockType::Heading) return;
-            const uint32_t target = NewTarget("h" + std::to_string(headings++), index);
-            headingTargets.emplace(block.text.data(), target);
-            std::string anchor = HeadingSlug(HeadingText(block));
-            if (f.anchors.count(anchor) != 0) {
-                const std::string base = std::move(anchor);
-                int& repeat = repeats[base];
-                do {
-                    anchor = base + '-' + std::to_string(++repeat);
-                } while (f.anchors.count(anchor) != 0);
-            }
-            f.anchors.emplace(std::move(anchor), target);
-        };
-        const auto anchor = [&](const Block& block) {
-            if (block.type != BlockType::Anchor || block.text.empty() || f.anchors.count(block.text) != 0) return;
-            const uint32_t target = NewTarget("a" + std::to_string(anchors++), index);
-            anchorTargets.emplace(&block, target);
-            f.anchors.emplace(block.text, target);
-        };
-        const std::vector<Block>* noteBlocks = f.notes != nullptr ? &f.notes->notes : nullptr;
-        WalkBlocks(*f.blocks, heading);
-        if (noteBlocks != nullptr) WalkBlocks(*noteBlocks, heading);
-        WalkBlocks(*f.blocks, anchor);
-        if (noteBlocks != nullptr) WalkBlocks(*noteBlocks, anchor);
-        const size_t count = noteBlocks != nullptr ? noteBlocks->size() : 0;
-        for (size_t number = 1; number <= count; number++) {
-            f.noteTargets.push_back(NewTarget("n" + std::to_string(notes + number), index));
-            f.referenceTargets.push_back(NewTarget("r" + std::to_string(notes + number), index));
+        if (Html()) {
+            IndexPage(index);
+            return;
         }
-        notes += static_cast<uint32_t>(count);
+        f.top = NewTarget({}, index);
+        IndexAnchors(f, [&](char kind, const Block& block, const std::string&) {
+            if (kind == 'h') {
+                const uint32_t target = NewTarget("h" + std::to_string(headings++), index);
+                headingTargets.emplace(block.text.data(), target);
+                return target;
+            }
+            if (kind == 'a') {
+                const uint32_t target = NewTarget("a" + std::to_string(anchors++), index);
+                anchorTargets.emplace(&block, target);
+                return target;
+            }
+            if (kind == 'n') notes++;
+            return NewTarget(kind + std::to_string(notes), index);
+        });
+    }
+
+    // The same for an HTML page, whose ids are the anchors other pages link to: a heading's as GitHub
+    // gives it, an HTML id as written, "fn-N" and "fnref-N". In a book as one page the ids of its
+    // file N > 1 begin with "N.". Every id is the page's only one.
+    void IndexPage(size_t index) {
+        SourceFile& f = b.files[index];
+        const bool numbered = b.flavour == Flavour::Html && parse.book != nullptr;
+        const std::string prefix = numbered && index > 0 ? std::to_string(index + 1) + '.' : std::string();
+        const auto target = [&](std::string_view anchor, bool usable) {
+            std::string id = prefix;
+            if (usable) id += anchor;
+            else id += "id." + std::to_string(madeIds++);
+            return NewTarget(std::move(id), index);
+        };
+        f.top = NewTarget(numbered ? "file." + std::to_string(index + 1) : std::string(), index);
+        // A site's index lists a file without headings by the address of its blocks.
+        headingTargets.emplace(PageKey(f), f.top);
+        size_t number = 0;
+        IndexAnchors(f, [&](char kind, const Block& block, const std::string& anchor) {
+            if (kind == 'h' || kind == 'a') {
+                const uint32_t made = target(anchor, WritableId(anchor) && !ReservedId(anchor, numbered));
+                if (kind == 'h') headingTargets.emplace(block.text.data(), made);
+                else anchorTargets.emplace(&block, made);
+                return made;
+            }
+            if (kind == 'n') number++;
+            const std::string note = (kind == 'n' ? "fn-" : "fnref-") + std::to_string(number);
+            return target(note, f.anchors.count(note) == 0);   // a heading "fn 1" keeps its anchor
+        }, "\x02");   // a heading of no letters or digits: an anchor no link names and no id holds ("id.N")
     }
 
     // ---- chapters -------------------------------------------------------------------------------
     void NewChapter() {
-        if (!b.chapters.empty() && b.chapters.size() >= kMaxChapters) return;
+        if (!Html() && b.chapters.size() >= kMaxChapters) return;
         if (out != nullptr) b.writtenBytes += out->size();
         b.chapters.emplace_back();
+        if (Html()) b.glyphs.emplace_back();
         chapter = static_cast<uint32_t>(b.chapters.size() - 1);
         out = &b.chapters.back();
     }
@@ -239,7 +371,8 @@ public:
         for (size_t at = 0; at < queue.size() && !Stopped(); at++) {
             const size_t number = queue[at];
             const Block& note = f.notes->notes[number - 1];
-            Lit(*out, "<aside epub:type=\"footnote\" role=\"doc-footnote\"");
+            if (Html()) Lit(*out, "<aside role=\"doc-footnote\"");
+            else Lit(*out, "<aside epub:type=\"footnote\" role=\"doc-footnote\"");
             Place(f.noteTargets[number - 1]);
             Lit(*out, ">\n");
             WriteParagraph(note.text, 0);
@@ -259,7 +392,8 @@ public:
     void Write(size_t index) {
         file = index;
         SourceFile& f = b.files[index];
-        if (b.book != nullptr) policy.SetChapter(f.path);   // as the PDF does, for every file
+        if (parse.book != nullptr) policy.SetChapter(f.path);   // as the PDF does, for every file
+        if (parse.book != nullptr && Html()) folder = LinkFolder(f);
         const size_t noteCount = f.notes != nullptr ? f.notes->notes.size() : 0;
         queued.assign(noteCount, false);
         referenced.assign(noteCount, false);
@@ -276,7 +410,7 @@ public:
         const std::vector<Block>& blocks = *f.blocks;
         if (blocks.empty()) *out += kEmptyDocument;
         // A page break begins a chapter where something follows it, after something: blocks that
-        // write nothing (Writes) count as neither.
+        // write nothing (Writes) count as neither. An HTML page breaks there when it is printed.
         bool content = false;
         bool pendingBreak = false;
         for (size_t at = 0; at < blocks.size();) {
@@ -290,7 +424,9 @@ public:
                 at++;
                 continue;
             }
-            if (pendingBreak && b.chapters.size() < kMaxChapters) {
+            if (pendingBreak && Html()) {
+                Lit(*out, "<div class=\"page-break\"></div>\n");
+            } else if (pendingBreak && b.chapters.size() < kMaxChapters) {
                 FinishChapter();
                 NewChapter();
             }
@@ -336,7 +472,7 @@ public:
     // with its target.
     bool Writes(const Block& block) const {
         if (block.type == BlockType::Contents) {
-            return !contentsWritten && !b.contentsPage && b.contents != nullptr && !b.contents->empty();
+            return !contentsWritten && !parse.contentsPage && !parse.contents.empty();
         }
         if (block.type == BlockType::Anchor) return anchorTargets.count(&block) != 0;
         return true;
@@ -384,8 +520,8 @@ public:
         if (target != headingTargets.end()) Place(target->second);
         *out += AlignClass(block.align);
         *out += '>';
-        const auto number = b.numbers.find(block.text.data());
-        if (number != b.numbers.end()) {
+        const auto number = parse.numbers.find(block.text.data());
+        if (number != parse.numbers.end()) {
             Lit(*out, "<span class=\"num\">");
             AppendXmlText(*out, number->second);
             Lit(*out, "</span> ");
@@ -472,23 +608,7 @@ public:
     }
 
     void WriteCode(const Block& block) {
-        std::string_view text(block.text);
-        if (text.size() >= 3 && std::memcmp(text.data(), "\xEF\xBB\xBF", 3) == 0) text.remove_prefix(3);
-        // A CR before a LF goes: a copy, a line at a time, only of code that has one.
-        size_t crlf = text.find("\r\n");
-        if (crlf != std::string_view::npos) {
-            codeText.clear();
-            size_t from = 0;
-            do {
-                codeText.append(text.data() + from, crlf - from);
-                from = crlf + 1;
-                crlf = text.find("\r\n", from);
-            } while (crlf != std::string_view::npos);
-            codeText.append(text.data() + from, text.size() - from);
-            text = codeText;
-        }
-        // The line end of the last line: in <pre> it would only end the block.
-        if (!text.empty() && text.back() == '\n') text.remove_suffix(1);
+        const std::string_view text = CodeText(block, codeText);
         if (block.codeLanguage == kMermaidCode && options.diagrams && WriteDiagram(text)) return;
         Lit(*out, "<pre class=\"code\"><code>");
         const uint8_t language = block.codeLanguage;
@@ -536,7 +656,7 @@ public:
     }
 
     // A diagram file a source, drawn once; past kMaxDiagramBytes of them, or of media files, the
-    // block is code, without drawing it.
+    // block is code, without drawing it. An HTML page has the SVG in the text.
     bool WriteDiagram(std::string_view source) {
         if (Stopped()) return false;
         auto found = diagramNames.find(std::string(source));
@@ -550,18 +670,30 @@ public:
                 if (options.blackText) svg = GreySvgColors(svg);
                 if (XmlWellFormed(svg) && diagramBytes + svg.size() <= kMaxDiagramBytes) {
                     diagramBytes += svg.size();
-                    name = "img/d" + std::to_string(diagramCount++) + ".svg";
-                    if (!b.AddMedia({ name, std::move(svg), "image/svg+xml", false })) name.clear();
+                    if (Html()) {
+                        name = std::move(svg);
+                    } else {
+                        name = "img/d" + std::to_string(diagramCount++) + ".svg";
+                        if (!b.AddMedia({ name, std::move(svg), "image/svg+xml", false })) name.clear();
+                    }
                 }
             }
             found = diagramNames.emplace(std::string(source), std::move(name)).first;
         }
         if (found->second.empty()) return false;
-        Lit(*out, "<figure class=\"diagram\"><img src=\"");
-        *out += found->second;
-        Lit(*out, "\" alt=\"");
-        AppendXmlText(*out, source, true);
-        Lit(*out, "\"/></figure>\n");
+        if (Html()) {
+            Lit(*out, "<figure class=\"diagram\" role=\"img\" aria-label=\"");
+            AppendXmlText(*out, source, true);
+            Lit(*out, "\">\n");
+            *out += found->second;
+            Lit(*out, "</figure>\n");
+        } else {
+            Lit(*out, "<figure class=\"diagram\"><img src=\"");
+            *out += found->second;
+            Lit(*out, "\" alt=\"");
+            AppendXmlText(*out, source, true);
+            Lit(*out, "\"/></figure>\n");
+        }
         b.visual = true;
         return true;
     }
@@ -610,10 +742,10 @@ public:
     }
 
     void WriteContents() {
-        if (contentsWritten || b.contentsPage || b.contents == nullptr || b.contents->empty()) return;
+        if (contentsWritten || parse.contentsPage || parse.contents.empty()) return;
         contentsWritten = true;
         Lit(*out, "<section class=\"toc\" role=\"doc-toc\"><h2>Contents</h2>\n");
-        b.AppendContentsList(*out, *b.contents, false);
+        b.AppendContentsList(*out, parse.contents, false);
         Lit(*out, "</section>\n");
     }
 
@@ -700,7 +832,8 @@ public:
     }
 
     // An <img>'s width and height attributes as the PDF reads them (points, pixels times 0.75), in
-    // CSS pixels; a width in percent of the text's.
+    // CSS pixels; a width in percent of the text's. In an HTML page an image narrowed to the page
+    // keeps the shape it was given.
     void AppendSizeStyle(const ImageSource& source) {
         if (source.widthHint <= 0.0f && source.heightHint <= 0.0f) return;
         Lit(*out, " style=\"");
@@ -716,9 +849,19 @@ public:
             *out += ';';
         }
         if (source.heightHint > 0.0f && !source.widthPercent) {
-            Lit(*out, "height:");
-            AppendDecimal3(*out, static_cast<double>(source.heightHint) / 0.75);
-            Lit(*out, "px;");
+            const double height = static_cast<double>(source.heightHint) / 0.75;
+            if (Html() && source.widthHint > 0.0f) {
+                Lit(*out, "aspect-ratio:");
+                AppendDecimal3(*out, static_cast<double>(source.widthHint) / 0.75);
+                *out += '/';
+                AppendDecimal3(*out, height);
+                *out += ';';
+            } else {
+                Lit(*out, "height:");
+                AppendDecimal3(*out, height);
+                Lit(*out, "px;");
+                if (Html()) Lit(*out, "object-fit:contain;");
+            }
         }
         *out += '"';
     }
@@ -882,7 +1025,8 @@ public:
     void WriteNoteReference(size_t number) {
         const SourceFile& f = b.files[file];
         if (number == 0 || number > f.noteTargets.size()) return;
-        Lit(*out, "<sup><a epub:type=\"noteref\" role=\"doc-noteref\" class=\"fn\" href=\"");
+        if (Html()) Lit(*out, "<sup><a role=\"doc-noteref\" href=\"");
+        else Lit(*out, "<sup><a epub:type=\"noteref\" role=\"doc-noteref\" class=\"fn\" href=\"");
         b.AppendTarget(*out, f.noteTargets[number - 1]);
         *out += '"';
         if (!referenced[number - 1]) {
@@ -896,7 +1040,7 @@ public:
     }
 
     // ---- links ----------------------------------------------------------------------------------
-    // Writes "<a href=...>" and returns true, or nothing when `url` leads nowhere an EPUB has.
+    // Writes "<a href=...>" and returns true, or nothing when `url` leads nowhere the output has.
     bool OpenLink(std::string_view url) {
         const size_t mark = out->size();
         Lit(*out, "<a href=\"");
@@ -908,19 +1052,39 @@ public:
         return true;
     }
 
+    // The folder of a book's file `f` in the book's, as a URL's path; empty for one right in it.
+    std::string LinkFolder(const SourceFile& f) const {
+        const std::string path = PathInBook(parse.bookPaths[f.bookIndex], parse.book->directory);
+        std::string url;
+        for (const char c : RayoMd::File::ParentOf(std::string_view(path))) {
+            if (c == '%') Lit(url, "%25");
+            else if (c == '?') Lit(url, "%3F");
+            else if (c == '#') Lit(url, "%23");
+#ifdef _WIN32
+            else if (c == '\\') url += '/';
+#endif
+            else url += c;
+        }
+        return url;
+    }
+
     bool AppendHref(std::string_view url) {
         if (url.empty()) return false;
         if (url[0] == '#') return AppendFragment(file, url.substr(1), false);
-        if (b.book != nullptr) {
+        if (parse.book != nullptr) {
             const size_t hash = url.find('#');
-            const size_t target = BookFileOfLink(b.book->chapters, b.bookPaths, b.files[file].bookIndex, url.substr(0, hash));
-            if (target != std::string::npos && target < b.sourceOfBookFile.size() && b.sourceOfBookFile[target] != kNone) {
+            const size_t target = BookFileOfLink(parse.book->chapters, parse.bookPaths, b.files[file].bookIndex, url.substr(0, hash));
+            if (target != std::string::npos && target < parse.sourceOfBookFile.size() && parse.sourceOfBookFile[target] != kNone) {
                 const std::string_view fragment = hash == std::string_view::npos ? std::string_view() : url.substr(hash + 1);
-                return AppendFragment(b.sourceOfBookFile[target], fragment, true);
+                return AppendFragment(parse.sourceOfBookFile[target], fragment, true);
             }
         }
-        if (!HasScheme(url) || !UsableAuthority(url)) return false;
-        AppendExternalUrl(*out, url);
+        // A relative target the book has no file for: an EPUB holds no other files, an HTML page
+        // lies among them, a book's in its folder.
+        const bool relative = !HasScheme(url);
+        if (relative ? !Html() : !UsableAuthority(url)) return false;
+        if (relative && !folder.empty() && url[0] != '/' && url[0] != '?') AppendExternalUrl(*out, UrlAboveFolder(folder, url));
+        else AppendExternalUrl(*out, url);
         return true;
     }
 
@@ -928,7 +1092,7 @@ public:
     // `fileTop`, one it does not have goes to the file's top.
     bool AppendFragment(size_t index, std::string_view written, bool fileTop) {
         const uint32_t target =
-            FragmentTarget(b.files[index], b.contents, written, [this](const char* text) { return b.HeadingTarget(text); }, kNone);
+            FragmentTarget(b.files[index], &parse.contents, written, [this](const char* text) { return b.HeadingTarget(text); }, kNone);
         if (target != kNone) {
             b.AppendTarget(*out, target);
             return true;
@@ -940,31 +1104,40 @@ public:
 
     // ---- formulas -------------------------------------------------------------------------------
     // The <img> of a formula's SVG, its file shared by every formula of the same TeX, style and
-    // colour; false when it shows its source instead (a math limit, characters the formula fonts
-    // lack, the build's 64 MiB of formulas spent).
+    // colour, or in an HTML page the <svg> element, in the text's colour; false when it shows its
+    // source instead (a math limit, characters the formula fonts lack, the build's 64 MiB of
+    // formulas spent).
     bool FormulaImage(std::string_view tex, bool display, bool bold, uint32_t rgb, std::string& image) {
         if (Stopped()) return false;
         std::string key(tex);
         key += '\0';
         key += display ? 'd' : 't';
         key += bold ? 'b' : 'r';
-        AppendColor(key, rgb);
+        AppendColor(key, Html() ? 0 : rgb);
         auto found = formulas.find(key);
         if (found == formulas.end()) {
             Formula entry;
             std::string svg;
             if (formulaBytes < kMaxFormulaBytes && b.media.size() < kMaxMediaFiles) {
                 const MathFormula formula = MathFormula::Layout(tex, kMathSize, display, &kSourceOnlyFallback, 0.0, bold, 0.0);
-                if (!formula.Empty() && !formula.SourceFallback() && formula.EmitSvg(svg, rgb) &&
+                MathGlyphUse glyphs;
+                if (!formula.Empty() && !formula.SourceFallback() &&
+                    (Html() ? formula.EmitSvgUses(svg, glyphs) : formula.EmitSvg(svg, rgb)) &&
                     formulaBytes + svg.size() <= kMaxFormulaBytes) {
                     formulaBytes += svg.size();
                     const double pad = formula.SvgPad(), overhang = formula.SvgOverhang();
-                    entry.name = "math/m" + std::to_string(formulaCount++) + ".svg";
                     entry.width = (formula.Width() + 2.0 * overhang) / kBodySize;
                     entry.height = (formula.Ascent() + formula.Descent() + 2.0 * pad) / kBodySize;
                     entry.drop = (formula.Descent() + pad) / kBodySize;
                     entry.overhang = overhang / kBodySize;
-                    if (!b.AddMedia({ entry.name, std::move(svg), "image/svg+xml", false })) entry.name.clear();
+                    if (Html()) {
+                        AppendInlineFormula(entry, tex, svg);
+                        entry.glyphs = static_cast<uint32_t>(formulaGlyphs.size());
+                        formulaGlyphs.push_back(glyphs);
+                    } else {
+                        entry.name = "math/m" + std::to_string(formulaCount++) + ".svg";
+                        if (!b.AddMedia({ entry.name, std::move(svg), "image/svg+xml", false })) entry.name.clear();
+                    }
                 }
             }
             found = formulas.emplace(std::move(key), std::move(entry)).first;
@@ -972,32 +1145,62 @@ public:
         const Formula& formula = found->second;
         if (formula.name.empty()) return false;
         b.visual = true;
+        if (Html()) {
+            image += formula.name;
+            MathGlyphUse& page = b.glyphs[chapter];
+            const MathGlyphUse& own = formulaGlyphs[formula.glyphs];
+            for (int face = 0; face < kMathFontCount; face++) {
+                for (int word = 0; word < 4; word++) page.bits[face][word] |= own.bits[face][word];
+            }
+            return true;
+        }
         Lit(image, "<img class=\"mi\" src=\"");
         image += formula.name;
         Lit(image, "\" alt=\"");
         AppendXmlText(image, tex, true);
-        Lit(image, "\" style=\"width:");
-        AppendDecimal3(image, formula.width);
-        Lit(image, "em;height:");
-        AppendDecimal3(image, formula.height);
-        Lit(image, "em;vertical-align:");
-        AppendDecimal3(image, -formula.drop);
-        Lit(image, "em;margin:0 ");
-        AppendDecimal3(image, -formula.overhang);
-        Lit(image, "em\"/>");
+        AppendFormulaStyle(image, formula);
+        Lit(image, "/>");
         return true;
+    }
+
+    // Ends the attribute before it: a formula's size and place on the line, in em of the text.
+    static void AppendFormulaStyle(std::string& out, const Formula& formula) {
+        Lit(out, "\" style=\"width:");
+        AppendDecimal3(out, formula.width);
+        Lit(out, "em;height:");
+        AppendDecimal3(out, formula.height);
+        Lit(out, "em;vertical-align:");
+        AppendDecimal3(out, -formula.drop);
+        Lit(out, "em;margin:0 ");
+        AppendDecimal3(out, -formula.overhang);
+        Lit(out, "em\"");
+    }
+
+    // `entry`'s element: `svg` ("<svg viewBox=...", EmitSvgUses) with its label and style.
+    static void AppendInlineFormula(Formula& entry, std::string_view tex, std::string_view svg) {
+        constexpr size_t kElement = 4;   // "<svg"
+        entry.name.reserve(svg.size() + 2 * tex.size() + 120);
+        Lit(entry.name, "<svg class=\"mi\" role=\"img\" aria-label=\"");
+        AppendXmlText(entry.name, tex, true);
+        AppendFormulaStyle(entry.name, entry);
+        entry.name += svg.substr(kElement);
     }
 };
 
-Builder::Builder(const PdfOptions& options, const Colors& colors) : impl(new Impl(*this, options, colors)) {}
+const char* PageKey(const SourceFile& file) {
+    return reinterpret_cast<const char*>(file.blocks);
+}
+
+Builder::Builder(const PdfOptions& options, const Colors& colors, const ExportParse& parse, Flavour outputFlavour)
+    : flavour(outputFlavour), impl(new Impl(*this, options, colors, parse)) {
+    files.reserve(parse.files.size());
+    for (const ParsedFile& file : parse.files) {
+        files.emplace_back(file);
+        impl->Index(files.size() - 1);
+    }
+}
 
 Builder::~Builder() = default;
-
-size_t Builder::AddFile(SourceFile file) {
-    files.push_back(std::move(file));
-    impl->Index(files.size() - 1);
-    return files.size() - 1;
-}
 
 void Builder::Write(size_t file) {
     if (!cancelled && !tooLarge) impl->Write(file);
@@ -1008,16 +1211,13 @@ uint32_t Builder::HeadingTarget(const char* text) const {
     return found == impl->headingTargets.end() ? kNone : found->second;
 }
 
-void Builder::AppendTarget(std::string& out, uint32_t target) const {
-    out += kTargetToken;
-    for (int shift = 0; shift < 32; shift += 8) out += static_cast<char>((target >> shift) & 0xFF);
+static void AppendToken(std::string& out, char kind, uint32_t index) {
+    out += kind;
+    for (int shift = 0; shift < 32; shift += 8) out += static_cast<char>((index >> shift) & 0xFF);
 }
 
-// The target index of the token at `token` (AppendTarget's four bytes after kTargetToken).
-static uint32_t TokenTarget(std::string_view text, size_t token) {
-    uint32_t index = 0;
-    for (int k = 0; k < 4; k++) index |= static_cast<uint32_t>(static_cast<unsigned char>(text[token + 1 + k])) << (8 * k);
-    return index;
+void Builder::AppendTarget(std::string& out, uint32_t target) const {
+    AppendToken(out, kTargetToken, target);
 }
 
 void Builder::AppendTargetHref(std::string& out, uint32_t index, bool fragment) const {
@@ -1042,13 +1242,28 @@ void Builder::AppendTargetHref(std::string& out, uint32_t index, bool fragment) 
     }
 }
 
+void Builder::AppendPageHref(std::string& out, uint32_t index, uint32_t page) const {
+    assert(index < targets.size());
+    if (index >= targets.size()) {   // as AppendTargetHref
+        out += '#';
+        return;
+    }
+    const Target* target = &targets[index];
+    if (target->chapter == kNone) target = &targets[files[target->file].top];
+    const bool other = flavour == Flavour::Site && target->chapter != page && target->chapter < pageNames.size();
+    if (other) AppendUrlPart(out, pageNames[target->chapter]);
+    if (other && target->id.empty()) return;
+    out += '#';   // alone: the top of the page
+    AppendUrlPart(out, target->id);
+}
+
 void Builder::AppendResolved(std::string& out, std::string_view text) const {
     size_t at = 0;
     for (;;) {
         const size_t token = text.find(kTargetToken, at);
         if (token == std::string_view::npos || token + 5 > text.size()) break;
         out.append(text.data() + at, token - at);
-        AppendTargetHref(out, TokenTarget(text, token));
+        AppendTargetHref(out, TokenIndex(text, token));
         at = token + 5;
     }
     out.append(text.data() + at, text.size() - at);
@@ -1060,7 +1275,7 @@ void Builder::Resolve(std::string& text, std::string_view start, std::string_vie
     std::string hrefs;
     for (size_t at = text.find(kTargetToken); at != std::string::npos && at + 5 <= text.size();
          at = text.find(kTargetToken, at + 5)) {
-        AppendTargetHref(hrefs, TokenTarget(text, at));
+        AppendTargetHref(hrefs, TokenIndex(text, at));
         assert(hrefs.size() - (hrefEnds.empty() ? 0 : hrefEnds.back()) >= 5);
         tokens.push_back(at);
         hrefEnds.push_back(hrefs.size());
@@ -1096,7 +1311,7 @@ size_t Builder::PlaceSource(size_t first, size_t index, std::string_view body, s
     const auto place = [&](size_t& at) {
         for (; token < at; token = body.find(kTargetToken, token + 5)) {
             href.clear();
-            AppendTargetHref(href, TokenTarget(body, token));
+            AppendTargetHref(href, TokenIndex(body, token));
             grown += href.size() - 5;
         }
         at += grown;
@@ -1173,9 +1388,9 @@ bool Builder::AddImage(const std::string& key, std::string&& bytes, std::string&
     if (type == nullptr || impl->imageBytes + bytes.size() > kMaxAllImageBytes || media.size() >= kMaxMediaFiles)
         return false;
     impl->imageBytes += bytes.size();
-    name = "img/i" + std::to_string(impl->imageCount++) + '.' + extension;
+    AddMedia({ "img/i" + std::to_string(impl->imageCount++) + '.' + extension, std::move(bytes), type, stored });
+    name = MediaReference(media.size() - 1);
     impl->imageNames.emplace(key, name);
-    AddMedia({ name, std::move(bytes), type, stored });
     return true;
 }
 
@@ -1184,6 +1399,167 @@ bool Builder::AddMedia(MediaFile file) {
     writtenBytes += file.data.size();
     media.push_back(std::move(file));
     return true;
+}
+
+std::string Builder::MediaReference(size_t index) const {
+    if (flavour != Flavour::Html) return media[index].name;
+    std::string token;
+    AppendToken(token, kMediaToken, static_cast<uint32_t>(index));
+    return token;
+}
+
+void AppendStyleSheet(std::string& css, const Colors& c, const std::string& fontFaces) {
+    css += fontFaces;
+    const auto color = [&css](const char* before, uint32_t rgb, const char* after) {
+        css += before;
+        AppendColor(css, rgb);
+        css += after;
+    };
+    // A word wider than the line is cut, as the PDF cuts it; in table cells anywhere, so a table
+    // of many columns fits the screen instead of running off it.
+    Lit(css, "body { font-family: ");
+    if (!fontFaces.empty()) Lit(css, "\"RayoTheme\", ");
+    color("sans-serif; color: ", c.text, "; line-height: 1.35; overflow-wrap: break-word; }\n");
+    color("h1, h2, h3, h4, h5, h6 { color: ", c.heading,
+          "; font-weight: bold; line-height: 1.2; margin: 1em 0 0.45em; page-break-after: avoid; break-after: avoid; }\n");
+    css += "h1 { font-size: 2.26em; } h2 { font-size: 1.91em; } h3 { font-size: 1.57em; } h4 { font-size: 1.3em; } "
+           "h5 { font-size: 1.13em; } h6 { font-size: 1.04em; }\n"
+           "p { margin: 0 0 0.45em; }\n"
+           ".c { text-align: center; } .r { text-align: right; }\n";
+    // Links are underlined in text, where colour alone would not tell them (WCAG 1.4.1); the
+    // navigation and tables of contents are lists of links only.
+    color("a { color: ", c.link, "; }\nsection.toc a, nav a { text-decoration: none; }\n");
+    // "monospace, monospace": a lone "monospace" makes web engines size code from 13 px, not the
+    // text's 16 (code a fifth smaller than the PDF draws it).
+    color("code { font-family: monospace, monospace; color: ", c.codeText, "; ");
+    color("background: ", c.codeFill, "; padding: 0 0.15em; }\n");
+    color("pre.code, pre.math-source { font-family: monospace, monospace; background: ", c.codeTile,
+          "; padding: 0.5em 0.7em; white-space: pre-wrap; overflow-wrap: break-word; tab-size: 4; font-size: 0.83em; "
+          "line-height: 1.35; }\n");
+    color("pre.math-source { background: ", c.mathTile, "; }\n");
+    color("pre code { background: none; padding: 0; color: ", c.plainCode, "; }\n");
+    for (int index = 1; index <= 9; index++) {
+        Lit(css, ".t");
+        css += static_cast<char>('0' + index);
+        color(" { color: ", c.tokens[index], "; }\n");
+    }
+    Lit(css, ".li, .ld { display: block; }");
+    color(" .li { background: ", c.inserted, "; }");
+    color(" .ld { background: ", c.deleted, "; }\n");
+    color("blockquote, .alert { margin: 0.5em 0; padding: 0.3em 0.8em; border-left: 0.26em solid ", c.quoteBar, "; ");
+    color("background: ", c.quoteFill, "; ");
+    color("color: ", c.quoteText, "; }\n");
+    Lit(css, ".alert-title { font-weight: bold; margin: 0 0 0.3em; }\n");
+    for (int index = 1; index <= 7; index++) {
+        const char digit = static_cast<char>('0' + index);
+        Lit(css, ".a");
+        css += digit;
+        color(" { border-left-color: ", c.alerts[index], "; }");
+        Lit(css, " .a");
+        css += digit;
+        color(" .alert-title { color: ", c.alertTitles[index], "; }\n");
+    }
+    Lit(css, "table { border-collapse: collapse; margin: 0.5em 0; font-size: 0.83em; }\n");
+    color("th, td { border: 0.04em solid ", c.border,
+          "; padding: 0.25em 0.45em; vertical-align: top; overflow-wrap: anywhere; }\n");
+    color("th { background: ", c.tableFill, "; font-weight: bold; }\n");
+    color("hr { border: none; border-top: 0.07em solid ", c.rule, "; margin: 0.45em 0 1.1em; }\n");
+    Lit(css, "ul.task { list-style: none; padding-left: 1.2em; }\n");
+    color("mark { background: ", c.mark, "; color: inherit; }\n");
+    css += "img { max-width: 100%; }\n"
+           ".img { text-align: center; margin: 0.9em 0; } .img.l { text-align: left; } .img.r { text-align: right; }\n"
+           ".img img { margin: 0 0.25em; vertical-align: bottom; }\n"
+           "figure.diagram { margin: 0.9em 0; text-align: center; }\n"
+           "p.math { text-align: center; margin: 0.45em 0 0.8em; }\n"
+           "span.md { display: block; text-align: center; margin: 0.3em 0; }\n"
+           ".num { font-weight: bold; }\n";
+    color("section.footnotes { font-size: 0.85em; border-top: 0.04em solid ", c.rule,
+          "; margin-top: 1.5em; padding-top: 0.5em; }\n");
+    css += "section.toc ol, nav ol { list-style: none; padding-left: 0; } "
+           "section.toc ol ol, nav ol ol { padding-left: 1.5em; }\n"
+           ".cover, h1.title { text-align: center; } .cover { margin-top: 30%; }\n";
+}
+
+// --embed-fonts: the theme's font files whole, at most 32 MiB in all, as @font-face rules; none
+// when the regular face cannot be embedded, as the family would then set all text in another.
+std::string EmbedFonts(const PdfOptions& options, Builder& builder) {
+    std::string faces;
+    if (!options.embedFonts || options.theme.fontPath.empty()) return faces;
+    struct Face {
+        const std::string* path;
+        const char* weight;
+        const char* style;
+    };
+    const Face list[] = { { &options.theme.fontPath, "normal", "normal" },
+                          { &options.theme.fontBoldPath, "bold", "normal" },
+                          { &options.theme.fontItalicPath, "normal", "italic" },
+                          { &options.theme.fontBoldItalicPath, "bold", "italic" } };
+    size_t total = 0;
+    int count = 0;
+    for (const Face& face : list) {
+        if (face.path->empty()) continue;
+        std::string bytes;
+        const char* extension = nullptr;
+        const char* type = nullptr;
+        bool local = true;
+#ifdef _WIN32
+        local = IsLocalThemeFile(*face.path);
+#endif
+        if (local && RayoMd::File::ReadAll(RayoMd::File::PathFromUtf8(*face.path), kMaxFontBytes - total, bytes) &&
+            bytes.size() >= 4) {
+            if (std::memcmp(bytes.data(), "\0\1\0\0", 4) == 0 || std::memcmp(bytes.data(), "true", 4) == 0) {
+                extension = ".ttf";
+                type = "font/ttf";
+            } else if (std::memcmp(bytes.data(), "OTTO", 4) == 0) {
+                extension = ".otf";
+                type = "font/otf";
+            }
+        }
+        if (type == nullptr) {
+            if (face.path == list[0].path) return faces;
+            continue;
+        }
+        const size_t size = bytes.size();
+        if (!builder.AddMedia({ "fonts/f" + std::to_string(count) + extension, std::move(bytes), type, true })) break;
+        total += size;
+        count++;
+        Lit(faces, "@font-face { font-family: \"RayoTheme\"; font-weight: ");
+        faces += face.weight;
+        Lit(faces, "; font-style: ");
+        faces += face.style;
+        Lit(faces, "; src: url(\"");
+        faces += builder.MediaReference(builder.media.size() - 1);
+        Lit(faces, "\"); }\n");
+    }
+    return faces;
+}
+
+void AppendCover(std::string& body, const std::string& logo, const std::string& title, const DocumentMetadata& front,
+    Builder& builder) {
+    std::string bytes;
+    std::string name;
+    bool local = !logo.empty();
+#ifdef _WIN32
+    local = local && IsLocalThemeFile(logo);
+#endif
+    if (local && RayoMd::File::ReadAll(RayoMd::File::PathFromUtf8(logo), kMaxImageBytes, bytes) &&
+        builder.AddImage("logo:" + logo, std::move(bytes), name)) {
+        Lit(body, "<p><img src=\"");
+        body += name;
+        Lit(body, "\" alt=\"\"/></p>\n");
+        builder.visual = true;
+    } else if (!logo.empty()) {
+        builder.failedImages++;   // as the PDF counts a logo it cannot show
+    }
+    Lit(body, "<h1>");
+    AppendXmlText(body, title);
+    Lit(body, "</h1>\n");
+    for (const std::string* line : { &front.subject, &front.author, &front.date }) {
+        if (line->empty()) continue;
+        Lit(body, "<p>");
+        AppendXmlText(body, *line);
+        Lit(body, "</p>\n");
+    }
 }
 
 } // namespace TinyPdf::Internal::Epub

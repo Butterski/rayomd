@@ -932,6 +932,209 @@ size_t ZlibCompressImage(std::string_view input, uint8_t* out, Scratch& scratch,
     return (size_t)(at + 4 - out);
 }
 
+// ---- SparseDeflater -----------------------------------------------------------------------------
+namespace {
+
+constexpr size_t kSparseTokens = kBlockStart;   // of a block
+constexpr size_t kSparseWindow = kWindow + SparseDeflater::kMaxPiece + kWindow;
+
+// How many zeros `bytes` starts with, at most `size`.
+inline size_t LeadingZeros(const uint8_t* bytes, size_t size) {
+    size_t at = 0;
+#if RAYOMD_FLATE_SSE2 && (defined(__GNUC__) || defined(__clang__))
+    for (; at + 16 <= size; at += 16) {
+        const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(bytes + at));
+        const unsigned other = (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_setzero_si128())) ^ 0xFFFFu;
+        if (other != 0) return at + (unsigned)__builtin_ctz(other);
+    }
+#endif
+    while (at < size && bytes[at] == 0) at++;
+    return at;
+}
+
+} // namespace
+
+SparseDeflater::SparseDeflater(Scratch& scratch, std::string& out, unsigned step) : scratch_(scratch), out_(out), step_(step) {
+    unsigned bits = 0;
+    // Positions start again only here, where nothing is in reach yet: within a stream that would lose
+    // matches, and which stream it is depends on what the thread wrote before.
+    if (scratch.base > kBaseLimit - kMaxBytes) scratch.base = kBaseLimit + 1;
+    PrepareTables(kBlockStart, scratch, bits);
+    if (!scratch.window) scratch.window.reset(new uint8_t[kSparseWindow]);
+    window_ = scratch.window.get();
+    base_ = scratch.base;
+    out_ += '\x78';
+    out_ += '\x5E';
+}
+
+inline void SparseDeflater::Literal(uint8_t value) {
+    scratch_.tokens[count_++] = value;
+    litFreq_[value]++;
+}
+
+inline void SparseDeflater::Match(uint32_t length, uint32_t distance) {
+    const unsigned symbol = DistanceSymbol(distance - 1);
+    scratch_.tokens[count_++] = symbol << 25 | length << 16 | (distance - 1);
+    litFreq_[257 + kLengthSymbol[length]]++;
+    distanceFreq_[symbol]++;
+}
+
+// The tokens of `count` zeros: matches of the zero before them.
+void SparseDeflater::ZeroTokens(size_t count) {
+    if (count == 0) return;
+    if (count_ + 8 > kSparseTokens) EndBlock(false);
+    if (!zero_) {
+        Literal(0);
+        count--;
+        zero_ = true;
+    }
+    for (; count >= kMaxMatch + 3 || count == kMaxMatch; count -= kMaxMatch) {
+        if (count_ + 8 > kSparseTokens) EndBlock(false);
+        Match(kMaxMatch, 1);
+    }
+    if (count > kMaxMatch) {   // two whose second is no shorter than a match may be
+        Match(static_cast<uint32_t>(count - 3), 1);
+        count = 3;
+    }
+    if (count >= 3) Match(static_cast<uint32_t>(count), 1);
+    else while (count-- > 0) Literal(0);
+}
+
+void SparseDeflater::Byte(uint8_t value) {
+    if (count_ + 4 > kSparseTokens) EndBlock(false);
+    Literal(value);
+    *Room(1) = value;
+    at_++;
+    zero_ = value == 0;
+    adler_ = Adler32(&value, 1, adler_);
+}
+
+void SparseDeflater::Zeros(size_t count) {
+    ZeroTokens(count);
+    const uint64_t a = adler_ & 0xFFFF;
+    adler_ = (uint32_t)(((adler_ >> 16) + count % 65521 * a) % 65521) << 16 | (uint32_t)a;
+    if (count < kWindow) {
+        std::memset(Room(count), 0, count);
+        at_ += count;
+    } else {   // nothing before them is in reach any more
+        base_ += (uint32_t)(at_ + count);
+        at_ = 0;
+    }
+}
+
+void SparseDeflater::Rows(size_t rows, uint8_t first, size_t zeros) {
+    const size_t total = rows * (zeros + 1);
+    if (total < kWindow || total > kBaseLimit / 2) {
+        for (; rows > 0; rows--) {
+            Byte(first);
+            Zeros(zeros);
+        }
+        return;
+    }
+    uint64_t a = adler_ & 0xFFFF, b = adler_ >> 16;
+    for (; rows > 0; rows--) {
+        if (count_ + 4 > kSparseTokens) EndBlock(false);
+        Literal(first);
+        zero_ = first == 0;
+        ZeroTokens(zeros);
+        a = (a + first) % 65521;
+        b = (b + (zeros % 65521 + 1) * a) % 65521;
+    }
+    adler_ = (uint32_t)(b << 16 | a);
+    base_ += (uint32_t)(at_ + total);
+    at_ = 0;
+}
+
+uint8_t* SparseDeflater::Room(size_t count) {
+    if (at_ + count > kSparseWindow) {
+        const size_t moved = at_ - kWindow;
+        std::memmove(window_, window_ + moved, kWindow);
+        at_ = kWindow;
+        base_ += (uint32_t)moved;
+    }
+    return window_ + at_;
+}
+
+void SparseDeflater::Take(size_t count) {
+    if (count == 0) return;
+    adler_ = Adler32(window_ + at_, count, adler_);
+    Search(at_ + count);
+    zero_ = window_[at_ - 1] == 0;
+}
+
+// The tokens of the window's bytes from at_ to `end`.
+void SparseDeflater::Search(size_t end) {
+    uint32_t* const table = scratch_.tables.Long();
+    const uint8_t* const in = window_;
+    const size_t step = step_;
+    const auto bucketOf = [table](uint64_t sequence) { return table + 2 * (size_t)((sequence * kLongMultiplier) >> (64 - 15)); };
+    size_t at = at_;
+    size_t misses = 0;   // since the last match
+    while (at + 8 <= end) {
+        if (count_ + 2 * kMaxMatch > kSparseTokens) EndBlock(false);
+        const uint64_t sequence = Load64(in + at);
+        if (sequence == 0) {
+            if (at > at_) zero_ = in[at - 1] == 0;
+            size_t zeros = LeadingZeros(in + at, end - at);
+            if (at + zeros < end) zeros -= zeros % step;
+            ZeroTokens(zeros);
+            at += zeros;
+            misses = 0;
+            continue;
+        }
+        uint32_t* const bucket = bucketOf(sequence);
+        const uint32_t first = *bucket;
+        const uint32_t here = base_ + (uint32_t)at;
+        *bucket = here;
+        uint32_t length = 0;
+        if (here - first - 1 < kWindow && first >= base_) {
+            length = RowMatchLength(in + (first - base_), in + at, (uint32_t)std::min<size_t>(kMaxMatch, end - at));
+            if (at + length < end) length -= (uint32_t)(length % step);
+        }
+        if (length >= kMinMatch) {
+            Match(length, here - first);
+            const size_t next = at + length;
+            for (size_t inside = at + step, hashed = std::min(next, end - 7); inside < hashed; inside += step) {
+                *bucketOf(Load64(in + inside)) = base_ + (uint32_t)inside;
+            }
+            at = next;
+            misses = 0;
+        } else {
+            // One literal of `step` bytes, and more the longer nothing matched.
+            const size_t next = std::min({ end, at + step * (1 + (++misses >> kFastSkipShift)), at + kMaxMatch });
+            while (at < next) Literal(in[at++]);
+        }
+    }
+    if (count_ + 8 > kSparseTokens) EndBlock(false);
+    while (at < end) Literal(in[at++]);
+    at_ = end;
+}
+
+void SparseDeflater::EndBlock(bool last) {
+    // A token takes at most 48 bits, a block's codes under 600 bytes; the writer's slack is 8.
+    const size_t used = out_.size();
+    ResizeForOverwrite(out_, used + count_ * 6 + 1024);
+    BitWriter writer{ reinterpret_cast<uint8_t*>(&out_[used]), bits_, bitCount_ };
+    litFreq_[256] = 1;   // end of block
+    // No stored block: its bytes are not at hand, and what a page's rows hold is smaller coded.
+    EmitBlock(writer, nullptr, size_t(1) << 31, scratch_.tokens.get(), count_, litFreq_, distanceFreq_, last);
+    bits_ = writer.buffer;
+    bitCount_ = writer.count;
+    ResizeForOverwrite(out_, (size_t)(reinterpret_cast<char*>(writer.out) - out_.data()));
+    count_ = 0;
+    std::fill(std::begin(litFreq_), std::end(litFreq_), 0u);
+    std::fill(std::begin(distanceFreq_), std::end(distanceFreq_), 0u);
+}
+
+void SparseDeflater::Finish() {
+    EndBlock(true);
+    if (bitCount_ > 0) out_ += static_cast<char>(bits_ & 0xFF);
+    uint8_t tail[4];
+    PutAdler(tail, adler_);
+    out_.append(reinterpret_cast<const char*>(tail), 4);
+    scratch_.base = base_ + (uint32_t)at_ + kWindow;   // past every position the tables hold
+}
+
 uint32_t Adler32Combine(uint32_t first, uint32_t second, size_t secondSize) {
     constexpr uint32_t kBase = 65521;
     const uint32_t remainder = (uint32_t)(secondSize % kBase);

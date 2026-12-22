@@ -6,7 +6,8 @@ between sessions.
 
 ## Product Goal
 
-RayoMD is a tiny native converter of Markdown to PDF, EPUB 3 and DOCX. The default value is:
+RayoMD is a tiny native converter of Markdown to PDF, EPUB 3, DOCX, PPTX, ODT, HTML and PNG. The default
+value is:
 
 - very small packaged binaries
 - fast startup and conversion
@@ -350,17 +351,18 @@ ASCII 16 bytes a step), and every EPUB passes `XmlWellFormed` in the tests and t
 target, and epubcheck in CI. Deflating is most of a build: `container.xml` and `style.css`
 (`PackageEntry::shared`, which only an entry that depends on the options alone may set) are deflated
 once a thread and added again while their bytes stay the same (`ZipWriter::Pack`, `AddPacked`,
-through `ZipPackage` in `export_shared.cpp`, which EPUB and DOCX share).
-An EPUB's parse keeps the status symbols U+2705, U+26A0 and U+274C (`KeepSymbolsScope`, read by
+through `ZipPackage` in `export_shared.cpp`, which the package formats share).
+Every output but PDF and PNG keeps the status symbols U+2705, U+26A0 and U+274C (`KeepSymbolsScope`, read by
 `ParseInlineRuns` only for text with a 0xE2), which the PDF turns into `[OK]`, `[!]` and `[X]`.
 A book's PDF and EPUB key a file's image sources by its folder (`ImageRegistry::SetChapter`).
 DOCX output (`BuildDocx`, `BuildBookDocx`; `--format=docx` or an output named `.docx`; contract and
 limits: `docs/development/native_docx.md`) writes the same parse as WordprocessingML in one pass,
 its own units (`docx.cpp`: the package's parts and the build; `docx_body.cpp`: blocks, runs, lists,
-tables, pictures, notes, the TOC field), no PDF layout and nothing of `tiny_pdf.cpp`. What it shares
-with EPUB lives in `xml_text.cpp` (`AppendXmlText`) and `export_shared.cpp` (colours, external
-URLs, `WalkBlocks`, `FragmentTarget`, image types and fallbacks, dates, `ZipPackage`); moving code
-there must keep the EPUB bytes. Every DOCX passes `DocxChecks::Problems` (`tests/docx_checks.h`:
+tables, pictures, notes, the TOC field), no PDF layout and nothing of `tiny_pdf.cpp`. What the outputs
+share lives in units of its own: the parse (`export_parse.cpp`), XML text (`xml_text.cpp`), links, dates
+and the ZIP (`export_shared.cpp`), colours (`style_colors.cpp`), and for the Office formats pictures
+(`picture_store.cpp`), Office Math (`omml.cpp`), relationships (`opc.cpp`) and font names; moving code
+there must keep the bytes of every format. Every DOCX passes `DocxChecks::Problems` (`tests/docx_checks.h`:
 parts, relationships, bookmarks, ids, Office Math placement) in the tests and the `builddocx` fuzz
 target, and the Open XML SDK's validator (`tests/docx_validator`) and LibreOffice in CI. Bookmarks
 nest (a heading's holds a note reference's): each takes its id from `BookmarkStart`. Formulas are
@@ -372,8 +374,8 @@ font's name table) and, with `--embed-fonts`, its TrueType faces as obfuscated `
 footer and cover follow the PDF's (`Band`, `WriteCover`: a section of its own, the text's pages
 numbered after it). Diagrams and SVG images are pictures: the SVG (a diagram's is the EPUB's) named
 by an `asvg:svgBlip` beside a PNG that `FormRasterizer` (`form_raster.cpp`) draws of the form
-`ConvertSvg` makes, interpreting exactly the operators `svg.cpp` writes on `src/raster/`'s
-rasterizer: a new operator or form resource in `svg.cpp` goes there too, or the PNG lacks it.
+`ConvertSvg` makes with `ContentPainter`, which reads exactly the operators the engine writes: a new
+operator or form resource in `svg.cpp` goes there too, or the PNG lacks it.
 Text is set in a TrueType face stretched to Helvetica's AFM widths, so the PNG keeps the SVG's
 layout. A picture is drawn whole or not at all (its limits and the build's 2^28 pixels give the
 alt text or a diagram's code). Its canvas, pixels and rows are kept for the thread (`Kept`) on 2 MB
@@ -412,6 +414,77 @@ instructions. On four CPUs fresh exports of bodies from 470 KB to 2.3 MB took 7 
 bodies of about 220 KB that compress 20 to 37 times took up to 10 % more, the helper's start costing
 what their few blocks save.
 WebP images are their alt text.
+Slides (`--slides[=marp|slidev]`, `--no-slides`, `PdfOptions::slides`; contract:
+`docs/development/native_slides.md`): a document with `marp: true` in its front matter, or read so by the
+option, is a page a slide in a PDF and as PNGs; a PPTX is always slides. `ReadDeck` (`deck.cpp`) passes over
+the source once: what Marp and Slidev mean beyond Markdown (separators, directives, front matters, slots,
+pictures behind a slide, components) leaves the text or is rewritten in place, and is kept by line; one parse
+serves the deck, and `DivideDeck` divides its top-level blocks by `Block::sourceLine`. `RenderDeck`
+(`slides.cpp`) has the unchanged renderers lay each column out in their own units (11.5 pt text) under one
+`cm` patched afterwards, through `DeckLayout<R>::Call` in `tiny_pdf.cpp`, as `NoteHost` is the page notes' way;
+a slide too high is laid out again smaller. `RecolorContent` then turns the renderers' colour operands into the
+slide's over the same bytes: a new colour operand in a renderer goes into `kStyleOperands`, or core check 145
+fails. Whatever a build has beside its text and options comes through one pointer, `BuildExtras` (a deck; its
+`geometry`, for a PPTX's layout; `pages`, for PNG), tested once: every other document keeps its code path and
+bytes. `BuildsDeck` looks at the first byte of every document; keep it so.
+PPTX output (`BuildPptx`; `--format=pptx` or an output named `.pptx`; contract and limits:
+`docs/development/native_pptx.md`) lays the deck out as the PDF's slides (`LayOutDeck`, whose `DeckGeometry` has
+the one parse and says where each block of it stands; no PDF is made and images are read for their size alone,
+`ImageBytes::Sized`) and writes each slide's blocks as PowerPoint's own shapes at those places (`pptx_shapes.cpp`):
+text boxes, lists, tables, pictures from the shared `PictureStore`, notes, a master and theme a look of the deck. The
+layout draws a copy of that parse in its fonts' encoding: a new field of `Block` or `ImageSource` goes into `DeckCopy`
+(`slides.cpp`). A formula is Office Math
+(`AppendOmml` with an `OmmlText`) in `mc:AlternateContent` with a picture, or in text its TeX, for readers without
+it. Every PPTX passes `PptxChecks::Problems` (`tests/pptx_checks.h`) in the tests and the `builddeck` fuzz target,
+and the Open XML SDK's validator and LibreOffice in CI. No book is a PPTX.
+PNG pages (`BuildPng`, `BuildBookPng` into a `PngPages`; `--format=png` or an output named `.png`; contract:
+`docs/development/native_png.md`): the pages of a PDF of the same options, drawn from the renderers' operators in
+memory. `DrawPages` in `tiny_pdf.cpp` lays the document out and `FinishWithoutPdf` hands a `PageScene` over (the
+core names nothing of the PNG units); `page_raster.cpp` draws its pages on the building thread and the helpers with
+`ContentPainter`. An operator the renderers, the theme, the formulas or `svg.cpp` begin to write goes into
+`ContentPainter::Operator`, or pages and DOCX pictures lack it. The files depend on the input, options and fonts
+alone, not on threads or on what the process kept; `tests/verify_cli.py` holds every page to poppler's picture of
+the PDF. Most of a page's file is rows that repeat: `EncodePagePng` works on the spans the canvas was drawn on
+(`Canvas::TrackRows`), so whatever writes pixels in `canvas.cpp` marks its rows (`Impl::Mark`).
+HTML output (`BuildHtml`, `BuildBookHtml`, `BuildBookSite`; `--format=html` or an output named `.html`
+or `.htm`; contract and limits: `docs/development/native_html.md`) is the EPUB's body writer with
+another `Flavour` (`epub_xhtml.h`): one page with everything in it, or a book's folder of pages. What
+differs is behind `Builder::Impl::Html()`: ids are GitHub's anchors and the document's own
+(`IndexPage`; every id a page makes for itself has a '.', which no slug has, and an HTML id that begins
+so gives way, `ReservedId`), relative links stay, diagrams and formulas are `<svg>` in the text, a page
+break is a `<div>`. A new construct of the body writer must hold for all three flavours: text and
+ids through `AppendXmlText`, hrefs through tokens. Formulas take their glyphs by `<use>` from one
+`<defs>` a page (`MathFormula::EmitSvgUses`, `AppendMathGlyphDefs`, the glyphs of each chapter in
+`Builder::glyphs`), so a site's page defines what it shows. The text is written with five-byte tokens
+(`\x01` a target, `\x02` a media file); `PageText` finds them once and sums the size, `Join` takes the
+room once or refuses it past 1 GiB and encodes each image in place. Mermaid's SVG stands in the page
+itself, not in an `<img>`: whatever `mermaid.cpp` lets through from a diagram's source must stay unable
+to name a URL or leave its attribute (`IsPaintValue`). SVG files stay `<img>`, so their scripts never
+run. Every page passes `HtmlChecks` (`tests/html_checks.h`) in the tests and the `buildhtml` and
+`buildbook` fuzz targets.
+ODT output (`BuildOdt`, `BuildBookOdt`; `--format=odt` or an output named `.odt`; contract and
+limits: `docs/development/native_odt.md`) writes the same parse as OpenDocument 1.3 text in one
+pass, its own units (`odt.cpp`: styles, page layouts, cover, metadata, manifest and the build;
+`odt_body.cpp`: blocks, runs, lists, tables, notes, pictures, frames; `mathml.cpp`: formulas), with
+the DOCX's look, options and limits and what both need in the shared units (`NoteBody`, `BandPieces`,
+`FitPicture`, `ReadThemeFaces`). Everything has a named style; what one cannot say is an automatic
+style, noted once by its facts (`Builder::Impl::Automatic`) and put before the text at the end, so
+`content.xml` is not streamed. No ODF list may hold a table: `StartTable` closes the lists of the
+container (`CloseLists`) and `OpenItem` opens them again under `text:continue-list` and
+`text:list-header`; whatever writes into a list item goes through `StartParagraph` or `WriteList`,
+which call it. A note's text stands where it is referred to, so writing one runs inside of a
+paragraph (`Container` sets the lists aside; `runs[1]` its inline runs). LibreOffice's rules the
+markup depends on, each found by looking at its pages: a formula's `svg:y` counts only in an automatic
+style of `content.xml`; a border in an automatic style drops the named style's padding; a filled
+paragraph in a list needs its own `fo:margin-left`; paragraphs with the same border and fill join,
+their space too (`KeepApart`); two pages with odd numbers in a row get an empty one between (the
+cover is page 0). Formulas are written twice in one walk, MathML and the StarMath annotation, from
+which LibreOffice lays them out: its reading of MathML alone loses accents and shows ¿ for a missing
+operand, so in StarMath everything but a letter in italics is quoted or braced. The frame is
+LibreOffice's own box, estimated in `mathml.cpp` (measured constants: a change there is compared over
+UNO with the sizes LibreOffice gives, see the contract); a new node kind of the parser goes there and
+into `omml.cpp`. Every ODT passes `OdtChecks::Problems` (`tests/odt_checks.h`) in the tests and the
+`buildodt` fuzz target.
 Native exports can opt into the `rayomd-source/1` reversible PDF profile.
 Embedding is disabled by default because it exposes the complete source,
 including content not visible on rendered pages. Recovery is byte-exact and
@@ -549,7 +622,8 @@ Important image/link details:
 - `src/core/front_matter.cpp`, `src/core/anchors.cpp` and `src/core/image_source.cpp`
   What every output format reads the same way, kept out of `tiny_pdf.cpp`: the front matter's
   metadata (`FrontMatterMetadata`; `IsLanguageTag`, RFC 5646's well-formed tags, for `/Lang` and
-  `dc:language`), GitHub's heading anchors (`HeadingSlug`, `PercentDecoded`),
+  `dc:language`) and, for decks, a front matter's entries (`YamlEntries`: the YAML subset with lists, block
+  scalars and maps one level down, at most 4,096), GitHub's heading anchors (`HeadingSlug`, `PercentDecoded`),
   and where images come from (`LocalImagePolicy`, `ReadLocalImageFile`, `FetchUrlBytes`, which
   reads `PdfOptions::cancel` itself, and the Windows direct open). EPUB
   (`docs/development/native_epub.md`) uses them without the PDF engine. Built at `-Os`; on MinGW
@@ -665,6 +739,8 @@ Important image/link details:
   heap from the first use, as an outcome depends only on those bytes); only a new one is parsed
   (`Operator`, cold). `PrintColorsScalar`, byte by byte without the memo, is the reference the
   tests hold the vector scans to (`CheckRewriteScans`) and the scan of streams under 64 bytes.
+  `RecolorContent` is the same scan for slides: an `rg` or `RG` whose operands are a table's entry byte for byte
+  gets the entry's colour over them, with as many decimals as fit (`OperandColor`, `slides.cpp`'s `Operands`).
   Built at `-O2`. README.md: 3.9 % more instructions with the flag (18.8 % in 5.2.1).
 
 - `src/core/svg.h` and `src/core/svg.cpp`
@@ -702,7 +778,8 @@ Important image/link details:
   charstring with its subroutines inlined (`Desubroutinize`, bounded in depth, bytes and
   work), and the font programs written of it: a CID-keyed subset whose CIDs are the code
   points (FontFile3 /CIDFontType0C, no CIDToGIDMap) and simple fonts with a built-in
-  encoding. Built at `-Os`; every read is bounds-checked, as font files are untrusted.
+  encoding. `ReadOutline` is the one reader of a Type 2 charstring's outline (letters of PNG pages, and the formula
+  glyphs' paths of `math_layout.cpp`). Built at `-Os`; every read is bounds-checked, as font files are untrusted.
 
 - `src/core/tagged.h` and `src/core/tagged.cpp`
   PDF/UA's structure tree: elements opened and closed as the renderer paints, marked
@@ -768,8 +845,10 @@ Important image/link details:
   compiled with `-Os`. Also exports `kStandardWordAdvances`, the exact AFM widths the
   standard-font renderer wraps and paints with. `EmitSvg` writes a formula as an SVG of paths
   for EPUB (glyphs from their Type 2 charstrings, read once a thread, `GlyphPathData`; shapes
-  through `EmitShapeTo`'s SVG sink; the PDF sink keeps `PathOut` and its bytes). `Paint` (viewer builds)
-  hands the same pieces to a `MathPainter`.
+  through `EmitShapeTo`'s SVG sink; the PDF sink keeps `PathOut` and its bytes), `EmitSvgUses` one for
+  HTML that names each glyph's outline (`AppendMathGlyphDefs` defines a page's once), and
+  `MathGlyphOutline` gives a glyph's outline to PNG pages. `Paint` (viewer builds) hands a formula's
+  pieces to a `MathPainter`.
 
 - `scripts/generate_math_tables.py`
   Regenerates the math tables from the Adobe Core 14 AFM files and, with `--glyph-dir`,
@@ -860,10 +939,12 @@ Important image/link details:
 
 - `src/hot.ld` and `scripts/hot_sections.py`
   The order in which GNU ld places the code fresh exports run (Release, Linux, dynamic and
-  static), of all three formats (`--format`): a function goes with the first format that runs it,
-  PDF's first, so the PDF's path stays together. Generated, never edited by hand; regenerate with
-  the script (its docstring has the commands) after larger changes to the code every export runs.
-  Stale names are harmless.
+  static), of every format (`--format`): a function goes with the first format that runs it,
+  PDF's first, and of a format what two short notes run before the rest, so a short PDF's path
+  stands together at the front: what every format shares, as diagrams, must not part it. Generated,
+  never edited by hand; regenerate with the script (its docstring has the commands) after larger
+  changes to the code every export runs, and compare fresh exports with the binaries on one file
+  system (`freshstat.py --recache`; a tmpfs maps pages differently). Stale names are harmless.
 
 - `src/core/inflate.h` and `src/core/inflate.cpp`
   RayoMD's zlib/DEFLATE decoder (`ZlibReader`): resumable output a piece at a time
@@ -889,8 +970,9 @@ Important image/link details:
   with those come it is the block of the whole input; a new test against the input's size in a
   block must keep that. An image segment's matches are extended 16 bytes a step
   (`RowMatchLength`, SSE2); the other streams keep the byte loop: the SSE2 form in all of them cost
-  EPUB builds up to 1.6 % more instructions (their matches are short). Built at `-O2`: within 1 %
-  of `-O3` at half the code.
+  EPUB builds up to 1.6 % more instructions (their matches are short). `SparseDeflater` writes the stream of a
+  PNG page: its writer names the runs of zeros (rows that repeat), which cost their tokens and are never looked
+  at, and only the bytes between are matched. Built at `-O2`: within 1 % of `-O3` at half the code.
 
 - `src/core/image_encoder.h` and `src/core/image_encoder.cpp`
   `ImagePlanesEncoder`: the colour and alpha planes of a re-encoded PNG compressed in
@@ -902,7 +984,7 @@ Important image/link details:
 
 - `src/core/helper_pool.h` and `src/core/helper_pool.cpp`
   The process's helper threads (at most three, started on first use, never stopped) that image
-  planes, the entries of an EPUB or a DOCX and DOCX's pictures drawn ahead share: a `HelperJob` is
+  planes, a package's entries, its pictures drawn ahead and PNG pages share: a `HelperJob` is
   queued once for each helper it wants, a helper runs its `Work` until nothing is left, and
   `LeaveHelpers` waits for them. A job's output never depends on how many helpers came.
 
@@ -1003,29 +1085,77 @@ Important image/link details:
   (`TerminalInputNote`). A new message both say goes here.
 
 - `src/cli/output_format.h`
-  The formats a build has (`RAYOMD_FORMAT_PDF`, `RAYOMD_FORMAT_EPUB`), their extensions, the
-  choice of an export's format (`ResolveFormat`: `--format`, else the output's name, else the
-  build's first; a contradiction or a format the build lacks is exit 2) and the build dispatch
-  (`BuildDocument`, `BuildBook`) for both command lines.
+  The formats in one table (`kFormats`: extension, name, `--format` word, how a complete file ends,
+  `Batch::FileEnd`, and whether the build has it, `RAYOMD_FORMAT_*`), for both command lines: a new format is a
+  row there, in `BuildDocument`/`BuildBook` below it and in CMake's `rayomd_known_formats`. The choice of an
+  export's format (`ResolveFormat`: `--format`, else the output's name, else the build's first; a contradiction or
+  a format the build lacks is exit 2), the options a format or a book refuses (`OptionConflict`) and `--dpi`.
+
+- `src/cli/output_files.h`
+  One export as both command lines run it (`RunExport`): the build, its messages and its files. A PNG's pages are
+  written as they come, from several threads (`PngFiles`; `deck-001.png`, one page under the name given), a book's
+  site is a folder of files (`WriteFiles`), everything else one file. `--skip-unchanged` looks at the first page,
+  which is written last (`CheckedOutput`). In a batch `deck-002.png` can be a page of deck.md and all of deck-002.md:
+  `BatchOutputs` notes such names (`PageNames`), and a document that has such a page is refused.
+
+- `src/core/deck.h`, `src/core/deck.cpp`, `src/core/deck_looks.h` and `src/core/deck_looks.cpp`
+  Slide decks in Marp's and Slidev's Markdown: `ReadDeck` reads one (the pass over the source, the syntax it is
+  in, directives and front matters through `YamlEntries` of `front_matter.cpp`, imported files through a `Vault`)
+  into text for the parser and what a slide has besides, `DivideDeck` divides the parse into slides and columns;
+  every search ahead is bounded or its failure remembered (core check 144 times hostile decks). `deck_looks.cpp`
+  has the tools' built-in themes as tables: type and distances (`FrameOf`), colours of both looks (`ColorsOf`),
+  pictures in their part of a slide (`PlacePicture`). Built at `-Os`.
+
+- `src/core/slides.h` and `src/core/slides.cpp`
+  Slides laid out and drawn (`RenderDeck`), one copy for both renderers behind `SlideHost`: columns in the
+  renderers' units, headings, pictures and diagrams placed here in the theme's sizes, code smaller before it breaks
+  (`LayCode`), footnotes at a slide's foot, another layout when it is too high, `cm` and colours written at the end,
+  links, marks and source map entries moved with it; for a PPTX where each block stands (`DeckGeometry`). Built at
+  `-Os`; core check 145.
+
+- `src/core/export_parse.h`, `src/core/export_parse.cpp`, `src/core/style_colors.h`,
+  `src/core/style_colors.cpp`, `src/core/picture_store.h`, `src/core/picture_store.cpp`, `src/core/opc.h`,
+  `src/core/opc.cpp`, `src/core/font_names.h`, `src/core/font_names.cpp`, `src/core/math_text.h` and
+  `src/core/math_text.cpp`
+  What outputs share besides `export_shared.cpp`: the parse of a document or a book with its contents, numbers and
+  metadata (`ExportParse`: EPUB, DOCX, ODT, HTML; `BandPieces`, a theme's header fields); the style's or theme's
+  colours as RGB, greyed by `--black-text` (`Colors`, `MakeColors`: all of them and the slides); a package's pictures,
+  an SVG or diagram with its PNG, within the build's limits (`PictureStore`, `FitPicture`: DOCX, PPTX, ODT); Office
+  packages' relationships and properties (`Relationships`: DOCX, PPTX); a font file's family name and a theme's
+  faces to embed (`FileFontFamily`, `ReadThemeFaces`: DOCX, PPTX, ODT); a formula's characters in Unicode
+  (Office Math, MathML). Built at `-Os`.
 
 - `src/core/epub.h`, `src/core/epub.cpp`, `src/core/epub_xhtml.h` and `src/core/epub_xhtml.cpp`
-  EPUB output: `epub.cpp` the build, package documents, navigation, style sheet and fonts;
-  `epub_xhtml.cpp` the chapters (blocks, inline runs, links as target tokens, notes, images,
-  diagrams, formulas). `epub.h` gives the entries (`BuildEpubEntries`) for the tests and the fuzz
-  target. Built at `-Os`; checked by `tests/epub_tests.inc` (core checks 139 and 140).
+  EPUB output: `epub.cpp` the build, package documents and navigation; `epub_xhtml.cpp` the
+  chapters (blocks, inline runs, links as target tokens, notes, images, diagrams, formulas), the
+  style sheet, the embedded fonts and a cover's body, for HTML's pages too (`Flavour`). `epub.h`
+  gives the entries (`BuildEpubEntries`) for the tests and the fuzz target. Built at `-Os`; checked
+  by `tests/epub_tests.inc` (core checks 139 and 140).
+
+- `src/core/html_export.h` and `src/core/html_export.cpp`
+  HTML output around the text `epub_xhtml.cpp` writes: the document's head and page rules
+  (`kPageRules`: the column, what scrolls on its own, print), a book as one page, a site's index, pages,
+  links between them and names (`SitePageNames`: no two the same in any letter case), and tokens
+  replaced in one pass (`PageText`, `Join`). Built at `-Os`; checked by `tests/html_export_tests.inc`
+  (core check 148) through `tests/html_checks.h`.
+
+- `src/common/base64.h` and `src/common/base64.cpp`
+  Base64 for the images and fonts in an HTML page: 24 bytes a step with AVX2 where the CPU has it
+  (asked once), else three by a table (`EncodeBase64Portable`, which the tests hold the vector code
+  to, both to a byte-at-a-time encoder). Built at `-O2`.
 
 - `src/core/xml_text.h`, `src/core/xml_text.cpp`, `src/core/export_shared.h` and
   `src/core/export_shared.cpp`
-  What EPUB and DOCX share: `AppendXmlText` (plain ASCII 16 bytes a step; a run of valid
+  What the package formats and HTML share: `AppendXmlText` (plain ASCII 16 bytes a step; a run of valid
   multi-byte UTF-8 copied in one loop, `KeptUtf8Run`, under the rule `DecodeUtf8` and the C1 and
   U+FFFE/U+FFFF exclusions give, which `CheckXmlTextUtf8` holds it to: CJK text 46 % fewer
   instructions), `AppendUnsigned` (through `XmlTail::Unsigned`, not `std::to_chars`), and
-  `XmlTail`, through which DOCX writes its paragraphs, runs, cells and bookmarks (a raw pointer
+  `XmlTail`, through which DOCX, PPTX and ODT write their paragraphs, runs, cells and bookmarks (a raw pointer
   into the string's end, a test of the room left a write: a DOCX of code 14.7 % fewer
   instructions, one of tables 12.0 %, than with `std::string::append`, a call into libstdc++
   each); the escaping is one template over its sink, and EPUB keeps the string's append (through
-  `XmlTail` its builds took up to 0.9 % more instructions). `MakeColors` (the PDF's colours, a
-  theme's, `--black-text`'s greys), external URLs (`UsableAuthority`, `AppendExternalUrl`: a
+  `XmlTail` its builds took up to 0.9 % more instructions). The anchors and notes of a file (`IndexAnchors`),
+  external URLs (`UsableAuthority`, `AppendExternalUrl`: a
   byte's rule from a table, kept bytes copied in runs; `CheckExternalUrls` holds them to the
   byte-at-a-time originals), `WalkBlocks`, `FragmentTarget`, image types and fallback text,
   `PackageDate`, `NameBasedUuid`, and `ZipPackage`: the deflated entries packed on the helper
@@ -1048,37 +1178,74 @@ Important image/link details:
   the fuzz target. Built at `-Os` (`omml.cpp` with the math units' `small_step_options`); checked
   by `tests/docx_tests.inc` (core checks 141 and 142) through `tests/docx_checks.h`.
 
+- `src/core/pptx.h`, `src/core/pptx.cpp`, `src/core/pptx_shapes.h` and `src/core/pptx_shapes.cpp`
+  PPTX output: `pptx.cpp` the build and the package (masters, layouts and themes a look of the deck,
+  properties, notes slides); `pptx_shapes.cpp` a slide's shapes at the places the layout gives them (text
+  boxes, lists, code, quotes, tables, pictures, formulas in two forms, links, edges, notes). `pptx.h` gives the
+  entries (`BuildPptxEntries`) for the tests and the fuzz target. Built at `-Os`; checked by
+  `tests/pptx_tests.inc` (core check 146) through `tests/pptx_checks.h`.
+
+- `src/core/odt.h`, `src/core/odt.cpp`, `src/core/odt_body.h`, `src/core/odt_body.cpp`,
+  `src/core/mathml.h` and `src/core/mathml.cpp`
+  ODT output: `odt.cpp` the build and the package (fonts, named and list styles, page layouts and
+  master pages, header, footer, cover, metadata, LibreOffice's settings, the manifest);
+  `odt_body.cpp` the text and its automatic styles (bookmarks, links, lists around tables, quotes as
+  paragraphs or boxes, code a paragraph a line, notes in place, the index, frames for pictures and
+  formulas); `mathml.cpp` a formula as MathML with its StarMath annotation and the box LibreOffice
+  gives it (`MathMlBox`). `odt.h` gives the entries (`BuildOdtEntries`) for the tests and the fuzz
+  target. Built at `-Os` (`mathml.cpp` with the math units' `small_step_options`); checked by
+  `tests/odt_tests.inc` (core check 149) through `tests/odt_checks.h`.
+
+- `src/core/content_painter.h` and `src/core/content_painter.cpp`
+  Draws content streams of the engine's own operators on `src/raster/`'s canvas (`ContentPainter`): the forms of
+  DOCX's, PPTX's and ODT's pictures and the pages of PNG output, whose hosts (`ContentHost`) draw text and images.
+  Built at `-O2`.
+
 - `src/core/form_raster.h` and `src/core/form_raster.cpp`
-  The PNGs of DOCX's SVG pictures: `FormRasterizer` draws a `ConvertSvg` form at two pixels a point
-  (an interpreter of the operators and resources `svg.cpp` writes, text stretched to Helvetica's
-  AFM widths, the fonts it finds: the theme's TrueType face, `RAYOMD_FONT`, the system's Arial or
-  Liberation Sans ...; mapped read-only as the PDF's), its `SvgHost` (Helvetica's metrics, `data:`
-  PNGs decoded within 2^30 pixels a build), `EncodePng` and `DecodePng` (also `EncodePngPixels`,
-  `DecodePngPixels` for the tests and the `image` fuzz target), the thread's kept buffers (`Kept`,
-  `Region`: 2 MB pages from 1 MiB on Linux, what passes 8 MiB let go), the kept pictures of the
-  process and of the image cache directory (`DrawSvg`, `FindKeptPicture`, `KeepDrawnPicture`) and
-  the pictures drawn ahead (`FormRasterizer::Ahead`, a `HelperJob`). `EncodePng`
-  gives a clear or repeated row its filter without the heuristic's sums and scores and filters an
-  RGBA row over its span of unclear pixels only (`UnclearSpan`), the bytes the full heuristic
-  gives. Its limits fail closed: a picture is drawn whole or not at all. Built at `-O2`, its
-  once-a-picture functions `RAYOMD_COLD`.
+  The PNGs of SVG pictures (DOCX, PPTX, ODT): `FormRasterizer` draws a `ConvertSvg` form at two pixels a point
+  (text stretched to Helvetica's AFM widths, in the fonts it finds: the theme's TrueType face, `RAYOMD_FONT`, the
+  system's Arial or Liberation Sans ..., `face_files.cpp`), its `SvgHost` (Helvetica's metrics, `data:` PNGs decoded
+  within 2^30 pixels a build), the thread's kept buffers (`Kept`: what passes 8 MiB let go), the kept
+  pictures of the process and of the image cache directory (`DrawSvg`, `FindKeptPicture`,
+  `KeepDrawnPicture`) and the pictures drawn ahead (`FormRasterizer::Ahead`, a `HelperJob`). Its limits fail
+  closed: a picture is drawn whole or not at all. Built at `-O2`, its once-a-picture functions `RAYOMD_COLD`.
+
+- `src/core/png_codec.h` and `src/core/png_codec.cpp`
+  The rasterizer's pixels as PNG files and back: `EncodePng` for those pictures (a clear or repeated
+  row gets its filter without the heuristic's sums and scores, an RGBA row is filtered over its span of
+  unclear pixels only, `UnclearSpan`: the bytes the full heuristic gives), `DecodePng`, which reduces a
+  picture while it reads it, and `Region`, a buffer kept for its thread on 2 MB pages. `EncodePngPixels` and
+  `DecodePngPixels` (`form_raster.cpp`) are the tests' way in. Built at `-O2`.
+
+- `src/core/face_files.h` and `src/core/face_files.cpp`
+  Font files whose outlines the rasterizer draws, mapped read-only, and where the common systems keep faces like
+  the standard fonts (`OpenSystemSans`, `OpenSystemMono`): one table for the pictures and the pages; its order decides
+  what DOCX pictures look like. Built at `-Os`.
+
+- `src/core/page_scene.h`, `src/core/page_raster.cpp`, `src/core/page_text.h`, `src/core/page_text.cpp`,
+  `src/core/page_png.h` and `src/core/page_png.cpp`
+  PNG pages: `page_scene.h` what `tiny_pdf.cpp` hands over (`PageScene`, `PageSink`; the only one of them it knows),
+  `page_raster.cpp` the pages drawn in parallel (`PageJob`), pictures at the level they are drawn (`PageImages`), what
+  all SVG forms of a build may take together (`FormLimits`, the same for every page whatever their order) and `BuildPng`; `page_text.cpp` the faces of a page's fonts and strings of kept letters; `page_png.cpp` the files, from
+  the spans drawn on. Built at `-O2`; checked by `tests/png_tests.inc` (core check 147) and against poppler.
 
 - `src/raster/`
-  The rasterizer under `form_raster.cpp` (namespace `RayoMd::Raster`): rayomd-gui's `src/gfx` and
+  The rasterizer under `content_painter.cpp` (namespace `RayoMd::Raster`): rayomd-gui's `src/gfx` and
   `src/text` core (Apache-2.0, the same authors), anti-aliased scanline rasterizing in bands of
-  cells, strokes and dashes, a canvas with clips, masks, opacity and linear gradients, TrueType
-  outlines (`sfnt.cpp`, `glyf.cpp`; no CFF), every step bounded by a `WorkBudget` (segments,
-  pixels painted, dash pieces, the cancel flag). Its kernels (`kernels.cpp`: a row's coverage,
-  solid, span and mask blends, bilinear rows) are SSE2 on x86-64 and AVX2 where the CPU has it
-  (`ActiveKernels`, chosen once), defined exactly in `kernels.h` and held byte for byte to the C++
-  references (`ScalarKernels`) by `CheckRasterKernels`; other targets take the references. DOCX's
-  alone: 117 KB of object code with `form_raster.cpp`. `kernels.cpp`, `raster.cpp` and
-  `canvas.cpp` are built at `-O2` with `form_raster.cpp` (diagrams.md 11 % faster for 17 KB), the
-  stroker, flattener and glyph readers at `-Os` (at `-O2`: 1 % for 11 KB more). Keep it in step
-  with rayomd-gui's copy where a fix applies to both.
+  cells, strokes and dashes, a canvas with clips, masks, opacity and linear gradients that notes the span of
+  each row it draws on (`TrackRows`), TrueType outlines (`sfnt.cpp`, `glyf.cpp`; PostScript ones are read in
+  `cff.cpp`), every step bounded by a `WorkBudget` (segments and the rows they cross,
+  pixels painted, dash pieces, the cancel flag). For PNG pages also letters as kept masks (`glyph_masks.cpp`) and a
+  JPEG decoder (`jpeg.cpp`, its SSE2 arithmetic in `jpeg_kernels.cpp` held to C++ forms by core check 147). Its
+  kernels (`kernels.cpp`: a row's coverage, solid, span and mask blends, bilinear rows) are SSE2 on x86-64
+  and AVX2 where the CPU has it (`ActiveKernels`, chosen once), defined exactly in `kernels.h` and held byte
+  for byte to the C++ references (`ScalarKernels`) by `CheckRasterKernels`; other targets take the references.
+  `kernels.cpp`, `raster.cpp` and `canvas.cpp` are built at `-O2` with `form_raster.cpp` (diagrams.md 11 %
+  faster for 17 KB), the stroker, flattener and glyph readers at `-Os` (at `-O2`: 1 % for 11 KB more). Keep
+  it in step with rayomd-gui's copy where a fix applies to both.
 
 - `src/core/zip_writer.cpp`, `src/core/xml_check.cpp` and `src/common/crc32.cpp`
-  The EPUB's container (`ZipWriter`: stored or deflated entries, fixed dates, no ZIP64), the
+  The package formats' container (`ZipWriter`: stored or deflated entries, fixed dates, no ZIP64), the
   check of XML an EPUB may hold (`XmlWellFormed`: well-formed with namespaces, XML 1.0 in UTF-8,
   SVG 1.1's DOCTYPE only, ASCII names; printable ASCII and the stops of text and attribute values
   found 16 bytes a step; bounded, linear but for at most 64 bindings a lookup; SVG images and
@@ -1188,31 +1355,41 @@ Important image/link details:
   on its reference's page, by the links' destinations; tables, books, PDF/UA, the source map),
   and `tests/print_tests.inc` print output (`--black-text` against the default PDF in both
   renderers, `--hide-tags`); `tests/epub_tests.inc` and `tests/docx_tests.inc` the EPUB and DOCX
-  writers, the latter through `tests/docx_checks.h`, which the fuzz targets share.
+  writers, `tests/deck_tests.inc` how a deck is read (syntaxes, directives, limits), `tests/slides_tests.inc`
+  slides as PDF (places, sizes, colours, PDF/UA), `tests/pptx_tests.inc`, `tests/odt_tests.inc`,
+  `tests/html_export_tests.inc` and `tests/png_tests.inc` the writers of those formats. DOCX, PPTX, ODT and HTML
+  are held to `tests/<format>_checks.h`, which the fuzz targets share.
 
 - `tests/fuzz/`
   libFuzzer targets of the engine's untrusted-input entry points (`fuzz_targets.h`): Markdown
   through `BuildPdf` (the first two bytes choose the options, the third, the text's first, more)
-  and as an EPUB (`buildepub`) and a DOCX (`builddocx`), books of up to eight files through all
-  three formats (`buildbook`:
-  files split at NUL bytes, every third in a subfolder, parts), `PdfSource::Inspect`, `ParseTheme`
-  and a build with its theme, TrueType and OpenType fonts loaded and subset as a theme's font,
-  bare CFF, image decoding, SVG through both hosts, Mermaid diagrams through `Mermaid::ToSvg`
+  and as an EPUB (`buildepub`), a DOCX (`builddocx`), an ODT (`buildodt`), an HTML page (`buildhtml`),
+  PNG pages (`buildpng`) and slides, PDF and PPTX (`builddeck`), books of up to eight files through every
+  format that takes them (`buildbook`: files split at NUL bytes, every third in a subfolder, parts),
+  `PdfSource::Inspect`, `ParseTheme`
+  and builds with its theme, TrueType and OpenType fonts loaded and subset as a theme's font,
+  bare CFF, image decoding, JPEG files through PNG pages' decoder (`jpeg`), SVG through both hosts, Mermaid
+  diagrams through `Mermaid::ToSvg`
   and `ConvertSvg`, and `--serve --json`'s request lines (`serve_request`, `fuzz_serve.cpp`).
   `fuzz_internal.cpp` compiles `tiny_pdf.cpp` inside itself to reach its internal names (and reads fonts into memory instead of
   mapping them, so ASan sees overreads); each target runs on a 2 MiB stack. `-DRAYOMD_FUZZ=ON` with
   clang builds `rayomd-fuzz-<target>` (ASan, UBSan); `tests/fuzz/run.sh BUILD SECONDS` runs them on
   the corpus `seeds.py collect` makes (-timeout=10, -rss_limit_mb=2048). Every test build on Linux
   builds `rayomd-fuzz-replay`, the ctest entry that runs `tests/fuzz/regressions/<target>/` and
-  `tests/fuzz/seeds/<target>/` through the same targets without libFuzzer (`buildepub` and
-  `builddocx` also those of `buildpdf`, whose input they take); a `.rep` regression
+  `tests/fuzz/seeds/<target>/` through the same targets without libFuzzer (`buildepub`,
+  `builddocx`, `buildodt`, `buildhtml` and `buildpng` also those of `buildpdf`, whose input they take, `jpeg`
+  those of `image`); a `.rep` regression
   describes a large input in a few lines (`replay_main.cpp`). Add each input a fuzzer finds there,
   minimized, with the fix. The seeds are synthetic (`seeds.py generate`: no third-party font data).
 
 - tools/benchmark.py
   Maintained entry point for run, A/B (warm engine and fresh process),
-  competitor, and reversible-profile performance workflows. Focused
-  implementations remain under scripts/.
+  competitor (`competitors-slides`: Marp CLI, Slidev and Pandoc's PPTX), and reversible-profile performance
+  workflows. Focused implementations remain under scripts/.
+
+- docs/slides_marp.md and docs/slides_slidev.md
+  Sample decks of both syntaxes, ten and sixteen slides, that the tests, the comparison and `src/hot.ld` read.
+
 - `.github/workflows/`
   GitHub Actions for Linux/Windows CI, repository hygiene, fuzzing, and CodeQL. Keep
   README badges aligned with workflow filenames when adding or renaming checks.
@@ -1221,8 +1398,8 @@ Important image/link details:
   Project branding sources and demo media, kept separate.
 
 - `docs/development/`
-  Source-coupled performance workflow, format profiles, the native math and Mermaid contracts,
-  and architecture decisions.
+  Source-coupled performance workflow, format profiles, the contracts of native math, Mermaid diagrams, slides
+  and every output format besides PDF, and architecture decisions.
 
 - [GitHub wiki](https://github.com/Butterski/rayomd/wiki)
   User guides, dated benchmark reports, and optimization research. Wiki history
@@ -1260,12 +1437,14 @@ session loop, behind `#if RAYOMD_SERVE_JSON` in both command lines): 12,360 byte
 exactly the binary without the protocol, every PDF the same. Such a build answers
 `--serve --json` with exit 2 and `--doctor` prints `serve_json=disabled`, which
 `tests/verify_cli.py` reads; CI builds and verifies it. Releases keep the default, ON.
-`-DRAYOMD_FORMATS=pdf`, `=epub` or `=docx` (default `pdf;epub;docx`) compiles some output formats:
-the others' sources are left out (`RAYOMD_PDF_ONLY_SOURCES`, `RAYOMD_EPUB_SOURCES`,
-`RAYOMD_DOCX_SOURCES`, `RAYOMD_PACKAGE_SOURCES` in `CMakeLists.txt`; DOCX without PDF takes the
-PDF's `svg.cpp`, `png_filter.cpp` and `inflate.cpp`, `RAYOMD_DOCX_PDF_SOURCES`; a build without
-PDF has no session), the command lines refuse them (exit 2) and `--doctor` prints `formats=`. The
-core tests and fuzz targets need all three; CI builds and verifies each edition.
+`-DRAYOMD_FORMATS=pdf` or any list of `pdf;epub;docx;pptx;odt;html;png` (the default, all of them) compiles
+some output formats: the others' sources are left out, by lists in `CMakeLists.txt` for what one format has alone
+(`RAYOMD_<FORMAT>_SOURCES`) and what some share (`RAYOMD_PACKAGE_SOURCES`, `RAYOMD_XHTML_SOURCES`,
+`RAYOMD_OPC_SOURCES`, `RAYOMD_OFFICE_SOURCES`, `RAYOMD_RASTER_SOURCES`). PPTX and PNG are pages, so either keeps the
+page layout; the others go without it (`RAYOMD_PDF_ONLY_SOURCES`), those that draw pictures with a few of its
+units (`RAYOMD_RASTER_CORE_SOURCES`). A build without PDF has no session. The command lines refuse a format they
+lack (exit 2) and `--doctor` prints `formats=`. A unit goes into the narrowest list whose formats call it. The core
+tests and fuzz targets need every format; CI builds and verifies each edition.
 
 CMake 3.21 or newer can use the presets of `CMakePresets.json` instead: `release`
 (`build/linux`), `release-static`, `release-curl`, `asan` (AddressSanitizer and

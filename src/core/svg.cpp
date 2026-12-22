@@ -3742,6 +3742,14 @@ private:
 
 } // namespace
 
+bool ParseCssColor(std::string_view text, uint32_t& rgb) {
+    double alpha = 1.0;
+    uint32_t value = 0;
+    if (!ParseColor(text, value, alpha) || alpha == 0.0) return false;
+    rgb = value;
+    return true;
+}
+
 bool LooksLikeSvg(std::string_view bytes) {
     size_t at = bytes.substr(0, 3) == "\xEF\xBB\xBF" ? 3 : 0;
     while (true) {

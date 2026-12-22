@@ -2,7 +2,7 @@
 
 RayoMD renders a subset of Markdown natively. It is not Pandoc, LaTeX or a browser: what is
 outside the subset never fails the export but comes out as plain text, code or alt text. Write
-within the lists below and the PDF, EPUB or DOCX looks as intended.
+within the lists below and the output looks as intended.
 
 ## Renders
 
@@ -22,8 +22,8 @@ within the lists below and the PDF, EPUB or DOCX looks as intended.
   an EPUB each starts a chapter.
 - A paragraph `[TOC]` or `[[_TOC_]]`: a table of contents there.
 - `<br>`, character references (`&copy;`), HTML comments (hidden).
-- YAML front matter (`title`, `author`, `subject` or `description`, `keywords`, `lang`): PDF,
-  EPUB or DOCX metadata, not printed. Without `title` the first heading is the title.
+- YAML front matter (`title`, `author`, `subject` or `description`, `keywords`, `lang`): the
+  output's metadata, not printed. Without `title` the first heading is the title.
 - Unicode text in an embedded subset of a system font (or `RAYOMD_FONT`), with fallback fonts
   for other scripts; Noto Sans CJK first for Chinese, Japanese and Korean.
 
@@ -163,6 +163,61 @@ Callouts of every Obsidian type (folded ones print unfolded, nesting kept), `==h
 `![[Note]]`, `![[Note#Heading]]` and `![[Note#^id]]` alone on a line printed in place (from
 the vault, `--vault=DIR`), `^block ids` left out, `#tags` left out with `--hide-tags`.
 
+### Slides (a deck: PDF, PPTX, PNG)
+
+Since 6.1.0. Everything above works on a slide (except page breaks and `[TOC]`). A deck in
+Marp's Markdown:
+
+```markdown
+---
+marp: true
+theme: default
+paginate: true
+footer: Team review
+title: Team review
+---
+
+<!-- _class: lead -->
+
+# Team review
+
+October
+
+---
+
+## Two columns with a picture
+
+![bg right:40%](chart.svg)
+
+- The picture fills the right 40 % of the slide
+- $e^{i\pi} + 1 = 0$
+
+<!-- A comment is a speaker note: PowerPoint shows it to the presenter. -->
+
+---
+
+<!-- _class: invert -->
+
+## A dark slide
+```
+
+- `---` on a line of its own (a blank line before it) parts the slides; `headingDivider: 2` in the
+  front matter starts one at every `#` and `##` instead.
+- Front matter, or comments `<!-- key: value -->` for that slide and the ones after it, `<!-- _key:
+  value -->` for that slide only: `theme` (`default`, `gaia`, `uncover`), `size` (`16:9`, `4:3`),
+  `class` (`lead`: centred, gaia; `invert`: dark; `gaia`: blue, gaia), `paginate`, `header`,
+  `footer` (both text only), `backgroundColor`, `color`, `backgroundImage: url(a.png)`.
+- `![bg](a.png)` behind the slide, `![bg contain]`, `![bg left]`, `![bg right:33%]`, several side by
+  side (`![bg vertical]`: one below the other); `![w:300](a.png)`, `![h:200](a.png)` a picture's size.
+- `# <!-- fit --> Title`: a heading as wide as the slide.
+- Slidev's Markdown (`--slides=slidev`, or a front matter with `layout:`): a front matter a slide with
+  `layout` (`cover`, `intro`, `center`, `section`, `statement`, `fact`, `quote`, `two-cols` with
+  `::right::`, `two-cols-header`, `image`, `image-left`, `image-right` with `image: a.png`, `end`),
+  `background`, `class: text-center`, `zoom: 0.8`; `theme: seriph`; `colorSchema: dark`;
+  `src: other.md#2-4`. The last comment of a slide is its note.
+- Not read: `style:` and `<style>`, theme packages, image filters, animations (all steps show), Vue
+  components (what they hold stays).
+
 ## Degrades
 
 | Written | Printed |
@@ -179,6 +234,9 @@ the vault, `--vault=DIR`), `^block ids` left out, `#tags` left out with `--hide-
 | Arabic and Hebrew | Drawn left to right, unshaped. |
 | Page layout in an EPUB (`--format=epub`): page size, margins, page numbers, headers and footers | Left to the e-reader, which reflows the text. Formulas and diagrams are SVG images with their source as alt text. |
 | Page layout in a DOCX (`--format=docx`) | Left to Word: the table of contents gets its page numbers when Word updates fields, a page breaks where Word fills it. Formulas are Word equations; diagrams and SVG images are SVG pictures with a PNG for Word 2016 and older, whose text is set in a system font. |
+| Page layout in an ODT (`--format=odt`) | Left to LibreOffice. Formulas are LibreOffice Math objects with MathML; diagrams and SVG images are SVG pictures with a PNG beside them. |
+| Page layout in an HTML page (`--format=html`) | Left to the browser: page size, margins, page numbers, a theme's header and footer do not apply; page breaks count when it is printed. Links to other files stay as written. |
+| Formulas in a PPTX read by LibreOffice or Google Slides | A picture of a display formula, the TeX source of an inline one; PowerPoint shows equations. |
 | Citations, Pandoc filters and templates | Not supported. |
 
 Write diagrams of other types as a flowchart or a table, equations with the commands above,

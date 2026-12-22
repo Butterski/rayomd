@@ -18,9 +18,10 @@ the build change.
   EPUB's). No clock and no file time enters a DOCX; the bytes do not depend on how many CPUs
   deflate the parts. The PNG of a picture with text depends on the font the system offers for it
   (see [SVG pictures](#svg-pictures)), as the PDF's Unicode text does.
-- **The PDF and the EPUB do not change.** DOCX touches no file of the PDF renderers; what it
-  shares with EPUB (`xml_text.cpp`, `export_shared.cpp`) moved there with the EPUB corpus
-  byte-identical and EPUB timings within noise.
+- **The PDF and the EPUB do not change.** DOCX touches no file of the PDF renderers; what the
+  formats share is in units of its own (`export_parse.cpp`, `export_shared.cpp`, `xml_text.cpp`,
+  `style_colors.cpp`; with PPTX and ODT `picture_store.cpp`, `form_raster.cpp`, `font_names.cpp`,
+  with PPTX `omml.cpp` and `opc.cpp`), moved there with every format's corpus byte-identical.
 - **Every DOCX is one Word opens.** The checks of `tests/docx_checks.h` hold for every build in
   the core tests and the fuzz target: every part well formed and of a content type, every internal
   relationship's target in the package, bookmark names valid (a letter or `_` first, at most 40
@@ -198,9 +199,10 @@ declared encoding other than UTF-8) is its PNG alone.
 
 RayoMD draws the PNG itself, at two pixels a point of the picture's own size (144 dpi when it is
 not made smaller): `ConvertSvg` makes of the SVG the form XObject the PDF draws, and
-`FormRasterizer` (`form_raster.cpp`) interprets that form's operators (paths, fills and strokes
-with dashes, clips, opacity, axial gradients, `data:` PNG images, text) on `src/raster/`'s
-anti-aliased scanline rasterizer, rayomd-gui's. Text is set in a TrueType face with Helvetica's
+`FormRasterizer` (`form_raster.cpp`) draws that form's operators (paths, fills and strokes
+with dashes, clips, opacity, axial gradients, `data:` PNG images, text) with `ContentPainter`
+(`content_painter.cpp`), which also draws PNG pages, on `src/raster/`'s anti-aliased scanline
+rasterizer, rayomd-gui's. Text is set in a TrueType face with Helvetica's
 metrics, each run stretched to its Helvetica width where the SVG's layout put it: the theme's
 font and its bold face, `RAYOMD_FONT`, else the first of Liberation Sans, Arial (macOS), DejaVu
 Sans, Noto Sans, FreeSans and Roboto that the system has (Arial, Segoe UI or Tahoma on Windows);
@@ -348,8 +350,7 @@ documents edited at random to builds without one, and the pixels to the PNG's.
 
 ## Command line
 
-- `--format=pdf|epub|docx`. Without it an output named `.pdf`, `.epub` or `.docx` (any case)
-  decides, else the build's first format (PDF, else EPUB, else DOCX). `--format=X` with an output
+- `--format=docx`. Without it an output named `.docx` (any case) decides. `--format=X` with an output
   named with another format's extension is exit 2. Default outputs, folders and batches take the
   format's extension.
 - `--stdin`, `--stdin-batch`, `--batch`, `--serve`, `--serve --json` (a request's `args` may hold
@@ -359,16 +360,17 @@ documents edited at random to builds without one, and the pixels to the PNG's.
 
 ## Build
 
-`RAYOMD_FORMATS` (CMake list, default `pdf;epub;docx`) compiles a format's sources only when it is
-listed and defines `RAYOMD_FORMAT_DOCX` to 0 or 1; `docx.cpp`, `docx_body.cpp` and `image_info.cpp`
-are built at `-Os`, `omml.cpp` with the math units' small-step options, with the EPUB's package
-code (`export_shared.cpp`, `xml_text.cpp`, `zip_writer.cpp`) when either format is built. The
-rasterizer (`src/raster/`, `form_raster.cpp`) is DOCX's alone: `form_raster.cpp`, `raster.cpp`,
+`RAYOMD_FORMATS` (CMake list, default every format) compiles a format's sources only when it is
+listed and defines `RAYOMD_FORMAT_DOCX` to 0 or 1; `docx.cpp` and `docx_body.cpp` are built at `-Os`.
+With them come the lists of what formats share: the parse, XML and ZIP (`RAYOMD_PACKAGE_SOURCES`),
+relationships and Office Math (`RAYOMD_OPC_SOURCES`, with PPTX; `omml.cpp` with the math units' small-step
+options), pictures and font names (`RAYOMD_OFFICE_SOURCES`, with PPTX and ODT) and the rasterizer
+(`RAYOMD_RASTER_SOURCES`, with PNG too): `form_raster.cpp`, `content_painter.cpp`, `raster.cpp`,
 `canvas.cpp` and the kernels at `-O2` (diagrams 11 % faster for 17 KB), the stroker, flattener and
-glyph readers at `-Os` (at `-O2` 1 % faster for 11 KB more). A build with DOCX and
-without PDF compiles the PDF's `svg.cpp`, `png_filter.cpp` and `inflate.cpp` for it
-(`RAYOMD_DOCX_PDF_SOURCES`). The core tests and fuzz targets need all three formats. CI builds the
-default and each format alone.
+glyph readers at `-Os` (at `-O2` 1 % faster for 11 KB more). A build with DOCX and no format made of
+pages (PDF, PPTX, PNG) compiles of the page layout's units only those drawing needs (`svg.cpp`,
+`png_filter.cpp`, `inflate.cpp`, ...: `RAYOMD_RASTER_CORE_SOURCES`). The core tests and fuzz targets
+need every format. CI builds the default and each format alone.
 
 ## Validation
 

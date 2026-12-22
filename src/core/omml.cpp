@@ -4,6 +4,7 @@
 
 #include "math_layout.h"
 #include "math_parser.h"
+#include "math_text.h"
 #include "xml_text.h"
 
 #include <cstdint>
@@ -19,59 +20,6 @@ constexpr uint8_t kFontSymbol = 5;
 // U+200B: what an argument that holds nothing gets, so that Word draws no dashed box and
 // LibreOffice no "<?>"; kept with xml:space, as LibreOffice trims U+2000 to U+200B otherwise.
 constexpr char kZeroWidthSpace[] = "\xE2\x80\x8B";
-constexpr char kEmptyArgument[] = "<m:r><m:t xml:space=\"preserve\">\xE2\x80\x8B</m:t></m:r>";
-
-// MathDelimiter as text; kDelimNone empty.
-constexpr const char* kDelimiterText[kDelimCount] = {
-    "", "(", ")", "[", "]", "{", "}", "|", "\xE2\x80\x96", "\xE2\x9F\xA8", "\xE2\x9F\xA9", "\xE2\x8C\x8A",
-    "\xE2\x8C\x8B", "\xE2\x8C\x88", "\xE2\x8C\x89", "/", "\\", "\xE2\x86\x91", "\xE2\x86\x93", "\xE2\x86\x95",
-    "\xE2\x87\x91", "\xE2\x87\x93", "\xE2\x87\x95"};
-
-// MathAccent as the combining characters LibreOffice's import knows (hat, check, tilde, acute,
-// grave, dot, two dots, breve, bar, ring, vector, three dots, wide hat, wide tilde).
-constexpr const char* kAccentText[kAccentCount] = {
-    "\xCC\x82", "\xCC\x8C", "\xCC\x83", "\xCC\x81", "\xCC\x80", "\xCC\x87", "\xCC\x88",
-    "\xCC\x86", "\xCC\x85", "\xCC\x8A", "\xE2\x83\x97", "\xE2\x83\x9B", "\xCC\x82", "\xCC\x83"};
-
-const char* DelimiterText(unsigned delimiter) {
-    return delimiter < kDelimCount ? kDelimiterText[delimiter] : "";
-}
-
-// `cp` as UTF-8 into `bytes`; returns its length.
-size_t EncodeUtf8(uint32_t cp, char* bytes) {
-    if (cp < 0x80) {
-        bytes[0] = static_cast<char>(cp);
-        return 1;
-    }
-    if (cp < 0x800) {
-        bytes[0] = static_cast<char>(0xC0 | (cp >> 6));
-        bytes[1] = static_cast<char>(0x80 | (cp & 0x3F));
-        return 2;
-    }
-    if (cp < 0x10000) {
-        bytes[0] = static_cast<char>(0xE0 | (cp >> 12));
-        bytes[1] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-        bytes[2] = static_cast<char>(0x80 | (cp & 0x3F));
-        return 3;
-    }
-    bytes[0] = static_cast<char>(0xF0 | (cp >> 18));
-    bytes[1] = static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
-    bytes[2] = static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
-    bytes[3] = static_cast<char>(0x80 | (cp & 0x3F));
-    return 4;
-}
-
-void AppendUtf8(std::string& out, uint32_t cp) {
-    char bytes[4];
-    out.append(bytes, EncodeUtf8(cp, bytes));
-}
-
-// A Latin or Greek letter: Office Math sets them in italic unless a run says otherwise.
-bool IsLetter(uint32_t cp) {
-    return (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || (cp >= 0x391 && cp <= 0x3A9) ||
-        (cp >= 0x3B1 && cp <= 0x3C9) || cp == 0x3D1 || cp == 0x3D5 || cp == 0x3D6 || cp == 0x3F0 || cp == 0x3F1 ||
-        cp == 0x3F5;
-}
 
 // The n-ary operators LibreOffice reads as such: ∫ ∬ ∭ ∮ ∯ ∰ ∏ ∐ ∑. Others keep their scripts.
 bool IsNary(uint32_t cp) {
@@ -106,7 +54,7 @@ RunStyle Normal(bool bold = false, bool italic = false) {
 // One formula's OMML: the nodes of its parse in order, characters of one style in one m:r.
 class Writer {
 public:
-    Writer(const MathParseResult& parsed, std::string& out) : p_(parsed), out_(out) {}
+    Writer(const MathParseResult& parsed, std::string& out, const OmmlText* drawing) : p_(parsed), out_(out), drawing_(drawing) {}
 
     void Formula(bool display) {
         List(p_.root, display);
@@ -142,7 +90,7 @@ private:
         Lit(out_, "<m:r>");
         if (style_.normal) {
             Lit(out_, "<m:rPr><m:nor/></m:rPr>");
-            if (style_.bold || style_.italic) {
+            if (drawing_ == nullptr && (style_.bold || style_.italic)) {
                 Lit(out_, "<w:rPr>");
                 if (style_.bold) Lit(out_, "<w:b/>");
                 if (style_.italic) Lit(out_, "<w:i/>");
@@ -157,6 +105,7 @@ private:
             else if (style_.sty == kStyBoldItalic) Lit(out_, "<m:sty m:val=\"bi\"/>");
             Lit(out_, "</m:rPr>");
         }
+        if (drawing_ != nullptr) RunProperties(style_.normal && style_.bold, style_.normal && style_.italic);
         // Spaces kept: ASCII ones of text, and U+2000 to U+203F (the spaces and U+200B), which
         // LibreOffice trims as white space otherwise.
         if (text_.find(' ') != std::string::npos || text_.find("\xE2\x80") != std::string::npos) {
@@ -167,6 +116,25 @@ private:
         AppendXmlText(out_, text_);
         Lit(out_, "</m:t></m:r>");
         text_.clear();
+    }
+
+    // A slide's: the size and colour of a run, and that text is bold or italic.
+    void RunProperties(bool bold, bool italic) {
+        XmlTail w(out_);
+        w.Lit("<a:rPr lang=\"en-US\" sz=\"");
+        w.Int(drawing_->size);
+        if (bold) w.Lit("\" b=\"1");
+        if (italic) w.Lit("\" i=\"1");
+        w.Lit("\"><a:solidFill><a:srgbClr val=\"");
+        w.Hex(drawing_->rgb);
+        w.Lit("\"/></a:solidFill><a:latin typeface=\"Cambria Math\"/></a:rPr>");
+    }
+
+    // What fills an argument that holds nothing.
+    void Empty() {
+        Lit(out_, "<m:r>");
+        if (drawing_ != nullptr) RunProperties(false, false);
+        Lit(out_, "<m:t xml:space=\"preserve\">\xE2\x80\x8B</m:t></m:r>");
     }
 
     // Markup: what a run held so far goes first.
@@ -182,7 +150,7 @@ private:
         const size_t mark = out_.size();
         List(head, display);
         Flush();
-        if (out_.size() == mark) Lit(out_, kEmptyArgument);
+        if (out_.size() == mark) Empty();
     }
 
     template <size_t Open, size_t Close>
@@ -195,7 +163,7 @@ private:
     // An m:e of nothing: a matrix cell a row lacks, an equation array without rows.
     void EmptyCell() {
         Lit(out_, "<m:e>");
-        Lit(out_, kEmptyArgument);
+        Empty();
         Lit(out_, "</m:e>");
     }
 
@@ -222,7 +190,7 @@ private:
                     List(N(at).next, display);
                     stop_ = saved;
                     Flush();
-                    if (out_.size() == mark) Lit(out_, kEmptyArgument);
+                    if (out_.size() == mark) Empty();
                     Lit(out_, "</m:e></m:d>");
                     at = N(close).next;
                     continue;
@@ -296,7 +264,7 @@ private:
             break;
         case MathNodeKind::Accent:
             Put("<m:acc><m:accPr><m:chr m:val=\"");
-            out_ += kAccentText[n.aux < kAccentCount ? n.aux : 0];
+            out_ += AccentText(n.aux);
             Lit(out_, "\"/></m:accPr>");
             Arg("<m:e>", n.child[0], display, "</m:e></m:acc>");
             break;
@@ -343,29 +311,16 @@ private:
             const bool bold = n.aux == kFontBold || n.aux == kFontBoldItalic || (n.flags & kGlyphHeavy) != 0;
             const bool italic = n.aux == kFontItalic || n.aux == kFontBoldItalic ||
                 (n.aux == kFontSymbol && (n.flags & kGlyphSlant) != 0);
-            if (IsLetter(cp)) style.sty = italic ? (bold ? kStyBoldItalic : kStyDefault) : (bold ? kStyBold : kStyPlain);
+            if (IsMathLetter(cp)) style.sty = italic ? (bold ? kStyBoldItalic : kStyDefault) : (bold ? kStyBold : kStyPlain);
             else if (bold) style.sty = kStyBold;
         }
-        if ((n.flags & kAtomNegated) && Negated(cp) != 0) {
-            Char(Negated(cp), style);
+        if ((n.flags & kAtomNegated) && NegatedRelation(cp) != 0) {
+            Char(NegatedRelation(cp), style);
             return;
         }
         if (cp == '|' && n.cls == MathClass::Rel) cp = 0x2223;   // \mid: the divides bar, a relation
         Char(cp, style);
         Negation(n);
-    }
-
-    // The negated form Unicode has of a relation (≰ of ≤), 0 for none.
-    static uint32_t Negated(uint32_t cp) {
-        static constexpr uint32_t kPairs[][2] = {
-            {'<', 0x226E}, {'=', 0x2260}, {'>', 0x226F}, {0x2203, 0x2204}, {0x2208, 0x2209}, {0x220B, 0x220C},
-            {0x2223, 0x2224}, {0x2225, 0x2226}, {0x223C, 0x2241}, {0x2243, 0x2244}, {0x2245, 0x2247},
-            {0x2248, 0x2249}, {0x2261, 0x2262}, {0x2264, 0x2270}, {0x2265, 0x2271}, {0x2272, 0x2274},
-            {0x2273, 0x2275}, {0x227A, 0x2280}, {0x227B, 0x2281}, {0x2282, 0x2284}, {0x2283, 0x2285},
-            {0x2286, 0x2288}, {0x2287, 0x2289}, {0x22A2, 0x22AC}, {0x22A8, 0x22AD}};
-        for (const auto& pair : kPairs)
-            if (pair[0] == cp) return pair[1];
-        return 0;
     }
 
     // \not over what has no negated character: a long solidus over what came before.
@@ -525,7 +480,7 @@ private:
         }
         if (!func) return n.next;
         Flush();
-        if (EndsWith("<m:fName>")) Lit(out_, kEmptyArgument);
+        if (EndsWith("<m:fName>")) Empty();
         Lit(out_, "</m:fName>");
         return Argument(n.next, display, "</m:func>");
     }
@@ -543,7 +498,7 @@ private:
             taken_--;
         }
         Flush();
-        if (out_.size() == mark) Lit(out_, kEmptyArgument);
+        if (out_.size() == mark) Empty();
         Lit(out_, "</m:e>");
         Lit(out_, close);
         return next;
@@ -609,7 +564,7 @@ private:
             bool partDisplay = display;
             while (at != 0 && N(at).kind != MathNodeKind::Middle) at = Item(at, partDisplay);
             Flush();
-            if (out_.size() == mark) Lit(out_, kEmptyArgument);
+            if (out_.size() == mark) Empty();
             Lit(out_, "</m:e>");
             if (at == 0) break;
             at = N(at).next;
@@ -712,7 +667,7 @@ private:
             if (N(row).child[0] != 0) List(N(N(row).child[0]).child[0], display);
             if (N(row).child[1] != 0) Tag(N(row).child[1], !(N(row).flags & kRowTagNoParens));
             Flush();
-            if (out_.size() == mark) Lit(out_, kEmptyArgument);
+            if (out_.size() == mark) Empty();
             Lit(out_, "</m:e>");
         }
         if (!any) EmptyCell();
@@ -724,17 +679,22 @@ private:
     void Matrix(const MathNode& n, bool display) {
         const bool pairs = (n.aux & kArrayAligned) != 0;
         int columns = 0;
-        if (pairs) Put("<m:m><m:mPr><m:cGpRule m:val=\"3\"/><m:cGp m:val=\"0\"/><m:mcs>");
+        if (pairs && drawing_ == nullptr) Put("<m:m><m:mPr><m:cGpRule m:val=\"3\"/><m:cGp m:val=\"0\"/><m:mcs>");
         else Put("<m:m><m:mPr><m:mcs>");
         for (uint16_t column = n.child[1]; column != 0; column = N(column).next) {
             columns++;
+            if (drawing_ != nullptr) {
+                Lit(out_, "<m:mc><m:mcPr><m:count m:val=\"1\"/></m:mcPr></m:mc>");
+                continue;
+            }
             Lit(out_, "<m:mc><m:mcPr><m:count m:val=\"1\"/><m:mcJc m:val=\"");
             out_ += N(column).aux == kColumnLeft ? "left" : N(column).aux == kColumnRight ? "right" : "center";
             Lit(out_, "\"/></m:mcPr></m:mc>");
         }
         if (columns == 0) {
             columns = 1;
-            Lit(out_, "<m:mc><m:mcPr><m:count m:val=\"1\"/><m:mcJc m:val=\"center\"/></m:mcPr></m:mc>");
+            if (drawing_ != nullptr) Lit(out_, "<m:mc><m:mcPr><m:count m:val=\"1\"/></m:mcPr></m:mc>");
+            else Lit(out_, "<m:mc><m:mcPr><m:count m:val=\"1\"/><m:mcJc m:val=\"center\"/></m:mcPr></m:mc>");
         }
         Lit(out_, "</m:mcs></m:mPr>");
         bool any = false;
@@ -750,7 +710,7 @@ private:
                 List(N(cell).child[0], display);
                 if (tag != 0 && (N(cell).next == 0 || written + 1 == columns)) Tag(tag, !(N(row).flags & kRowTagNoParens));
                 Flush();
-                if (out_.size() == mark) Lit(out_, kEmptyArgument);
+                if (out_.size() == mark) Empty();
                 Lit(out_, "</m:e>");
             }
             for (; written < columns; written++) EmptyCell();
@@ -766,6 +726,7 @@ private:
 
     const MathParseResult& p_;
     std::string& out_;
+    const OmmlText* const drawing_;
     std::string text_;   // the open run's characters
     RunStyle style_;     // and its style
     bool open_ = false;
@@ -776,14 +737,14 @@ private:
 
 } // namespace
 
-bool AppendOmml(std::string& out, std::string_view tex, bool display, MathParseResult& parsed) {
+bool AppendOmml(std::string& out, std::string_view tex, bool display, MathParseResult& parsed, const OmmlText* drawing) {
     ParseMath(tex, display, true, parsed);
     if (parsed.sourceFallback || parsed.root == 0) return false;
     const size_t start = out.size();
     if (display) Lit(out, "<m:oMathPara><m:oMathParaPr><m:jc m:val=\"center\"/></m:oMathParaPr>");
     Lit(out, "<m:oMath>");
     const size_t body = out.size();
-    Writer(parsed, out).Formula(display);
+    Writer(parsed, out, drawing).Formula(display);
     if (out.size() == body) {
         out.resize(start);
         return false;

@@ -52,6 +52,18 @@ struct ImageSamples {
     bool opaque = true;
 };
 
+// Pixels [x0, x1) of a row; none while x1 <= x0.
+struct RowSpan {
+    int x0 = 0x7FFFFFFF;
+    int x1 = 0;
+
+    bool Empty() const { return x1 <= x0; }
+    void Add(int from, int to) {
+        if (from < x0) x0 = from;
+        if (to > x1) x1 = to;
+    }
+};
+
 class Canvas {
 public:
     Canvas();
@@ -117,6 +129,9 @@ public:
     // per pixel written. Once it is stopped, drawing and clip calls draw nothing (a clip path
     // then clips everything away).
     void SetBudget(WorkBudget* budget);
+    // Grows rows[y] to hold what is drawn from now on in row TargetTop() + y of the surface (nullptr: no
+    // longer), until the next SetTarget: a caller then knows which pixels are as it filled them.
+    void TrackRows(RowSpan* rows);
     // Frees scratch buffers grown beyond about `bytes`: after an unusually large page.
     void Trim(size_t bytes);
 

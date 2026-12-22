@@ -1,0 +1,73 @@
+ $---
+theme: seriph
+aspectRatio: 4/3
+canvasWidth: 800
+colorSchema: dark
+background: rgba.png
+defaults:
+  layout: center
+---
+# T
+
+<Toc maxDepth="2"/>
+
+---
+layout: two-cols-header
+zoom: 0.6
+---
+over
+::left::
+
+<v-click @x="1">
+
+- l
+
+</v-click>
+
+::right::
+
+```mermaid {scale: 0.8}
+graph TD; A-->B
+```
+
+::bottom::
+b
+
+---
+src: note-a.md#1-
+---
+
+---
+src: note-cycle.md
+---
+
+---
+
+```yaml
+layout: image-right
+image: basic.svg
+backgroundSize: 50% auto
+```
+
+[2](/2) <Link to="3" title="t"/>
+
+````md magic-move
+```js
+a
+```
+```js
+b
+```
+````
+
+<!-- note -->
+
+---
+layout: iframe-left
+url: https://a.b
+hide: false
+---
+
+---
+layout: end
+---

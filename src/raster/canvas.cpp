@@ -174,6 +174,7 @@ inline void FillRun(uint32_t* p, size_t n, uint32_t v) {
 struct Canvas::Impl {
     Surface target{};
     int top = 0;                 // the device row of the target's first row
+    RowSpan* drawn = nullptr;    // TrackRows
     std::vector<ClipState> clips{{RectI{}, -1}};
     std::vector<MaskBuffer> masks;
     size_t maskDepth = 0;
@@ -231,6 +232,11 @@ struct Canvas::Impl {
     }
 
     uint32_t* Dst(int y, int x) const { return target.Row(y - top) + x; }
+    // Pixels [x0, x0 + w) of rows y .. y + count - 1 are drawn on.
+    void Mark(int y, int count, int x0, int w) const {
+        if (!drawn) return;
+        for (RowSpan* row = drawn + (y - top); count > 0; --count, ++row) row->Add(x0, x0 + w);
+    }
 
     // The runs of a row of `color` under coverage c[0..w): runs of 16 or more zeros are skipped
     // and, for an opaque colour, runs as long of full coverage are stored (fill(start, n)); the
@@ -257,6 +263,7 @@ struct Canvas::Impl {
 
     // One row of `color` under coverage c[0..w).
     void SolidRow(int y, int x0, int w, const uint8_t* c, uint32_t color) const {
+        Mark(y, 1, x0, w);
         uint32_t* dst = Dst(y, x0);
         SolidRuns(
             w, c, (color >> 24) == 255,
@@ -270,6 +277,7 @@ struct Canvas::Impl {
         SolidRuns(
             w, c, (color >> 24) == 255, [&](int at, int n) { runs.push_back({at, n, false}); },
             [&](int at, int n) { runs.push_back({at, n, true}); });
+        Mark(y, count, x0, w);
         for (int row = y; row < y + count; ++row) {
             uint32_t* dst = Dst(row, x0);
             for (const Run& run : runs) {
@@ -286,6 +294,7 @@ struct Canvas::Impl {
     // src pixel is opaque, runs of full coverage are copied.
     void SpanRow(int y, int x0, int w, const uint32_t* s, const uint8_t* c, bool opaqueSrc) const {
         constexpr int kMinRun = 16;
+        Mark(y, 1, x0, w);
         uint32_t* dst = Dst(y, x0);
         int start = 0;
         int i = 0;
@@ -550,6 +559,7 @@ void Canvas::SetTarget(const Surface& target, int top) {
     c.top = valid ? top : 0;
     c.clips.assign(1, ClipState{valid ? RectI{0, top, target.width, top + target.height} : RectI{}, -1});
     c.maskDepth = 0;
+    c.drawn = nullptr;
     if (valid) c.Reserve(static_cast<size_t>(target.width));
 }
 
@@ -569,6 +579,7 @@ void Canvas::FillRect(RectI rect, uint32_t color) {
     Impl& c = *impl_;
     const RectI r = rect.Intersect(c.Clip().rect);
     if (r.Empty() || !c.Spend(Impl::Area(r))) return;
+    c.Mark(r.y0, r.Height(), r.x0, r.Width());
     const size_t w = static_cast<size_t>(r.Width());
     if (c.Clip().mask >= 0) {
         for (int y = r.y0; y < r.y1; ++y) {
@@ -640,6 +651,7 @@ void Canvas::DrawImage(const Image& image, const Matrix& unitSquareToDevice, uin
     if (c.Clip().mask < 0 && CopiedImageRect(image, m, opacity, copied)) {
         const RectI r = copied.Intersect(clip);
         if (r.Empty() || !c.Spend(Impl::Area(r))) return;
+        c.Mark(r.y0, r.Height(), r.x0, r.Width());
         for (int y = r.y0; y < r.y1; ++y) {
             std::memcpy(c.Dst(y, r.x0),
                         image.pixels.data() + static_cast<size_t>(y - copied.y0) * image.width + (r.x0 - copied.x0),
@@ -702,6 +714,7 @@ void Canvas::DrawMask(const uint8_t* alpha, int stride, RectI dst, uint32_t colo
     if (alpha == nullptr) return;
     const RectI r = dst.Intersect(c.Clip().rect);
     if (r.Empty() || !c.Spend(Impl::Area(r))) return;
+    c.Mark(r.y0, r.Height(), r.x0, r.Width());
     const uint8_t* first = alpha + static_cast<ptrdiff_t>(r.y0 - dst.y0) * stride + (r.x0 - dst.x0);
     if (c.Clip().mask < 0) {
         // The rectangle at once: the kernel's setup once, not per row.
@@ -814,6 +827,10 @@ void Canvas::SetBudget(WorkBudget* budget) {
     impl_->raster.SetBudget(budget);
 }
 
+void Canvas::TrackRows(RowSpan* rows) {
+    impl_->drawn = rows;
+}
+
 void Canvas::Trim(size_t bytes) {
     Impl& c = *impl_;
     c.raster.Trim(bytes);
@@ -825,6 +842,13 @@ void Canvas::Trim(size_t bytes) {
 }
 
 void FillPixels(uint32_t* p, size_t n, uint32_t v) {
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__x86_64__)
+    // The string store fills lines without reading them first: a page's 8 MB.
+    if (n >= 1024) {
+        __asm__ volatile("rep stosl" : "+D"(p), "+c"(n) : "a"(v) : "memory");
+        return;
+    }
+#endif
     FillRun(p, n, v);
 }
 

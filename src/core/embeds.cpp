@@ -355,10 +355,9 @@ size_t LabelEnd(std::string_view value, size_t from) {
     return end > from && end < value.size() ? end : kNone;
 }
 
-// `text` with the footnote labels it defines made its own, in place: "[^label]" as "[^label~eN]"
-// in its definitions and references, outside fenced code and code spans. Another note's "[^1]" is
-// then another note.
-void OwnFootnotes(std::string& text, uint32_t entry) {
+} // namespace
+
+void OwnFootnotes(std::string& text, std::string_view suffix) {
     if (text.find("[^") == std::string::npos || text.find("]:") == std::string::npos) return;
     const std::string_view source = text;
     // The labels defined (a value each, which nothing reads: this map type is the one the
@@ -378,7 +377,6 @@ void OwnFootnotes(std::string& text, uint32_t entry) {
         }
     }
     if (defined.empty()) return;
-    const std::string suffix = "~e" + std::to_string(entry);
     std::string out;
     out.reserve(text.size() + text.size() / 16);
     struct Run {
@@ -441,6 +439,8 @@ void OwnFootnotes(std::string& text, uint32_t entry) {
     }
     text = std::move(out);
 }
+
+namespace {
 
 // The standalone embeds of a text, in line order: each one's line and what it names (Next).
 class StandaloneEmbeds {
@@ -575,7 +575,7 @@ private:
             }
             if (entryText.empty() || entryText.size() > EmbedSet::kMaxBytes - bytes) continue;
             const uint32_t child = (uint32_t)set.entries.size();
-            OwnFootnotes(entryText, child);
+            OwnFootnotes(entryText, "~e" + std::to_string(child));
             // A first line "---" would begin a front matter again.
             const std::string_view first = std::string_view(entryText).substr(0, entryText.find('\n'));
             if (Trim(first) == "---"sv) entryText.insert(0, "\n");

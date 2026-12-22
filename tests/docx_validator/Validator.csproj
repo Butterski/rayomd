@@ -1,5 +1,5 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-<!-- The Open XML SDK's schema and semantic validation of DOCX files, for CI (tests/verify_cli.py's
+<!-- The Open XML SDK's schema and semantic validation of DOCX and PPTX files, for CI (tests/verify_cli.py's
      DOCX_VALIDATOR): dotnet build tests/docx_validator -c Release -o OUT; dotnet OUT/Validator.dll FILES. -->
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>

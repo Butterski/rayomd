@@ -562,6 +562,238 @@ bool Desubroutinize(const CffFont& font, uint16_t glyph, std::string& out) {
     return true;
 }
 
+namespace {
+
+// Runs a charstring (Adobe Technical Note #5177, The Type 2 Charstring Format; from rayomd-gui's
+// text/cff_outlines.cpp) into a sink. Operand counts are checked as strictly as FreeType checks them:
+// a glyph that breaks a rule is left out, not guessed at.
+class OutlineReader {
+public:
+    explicit OutlineReader(OutlineSink& sink) : sink_(sink) {}
+
+    bool Run(std::string_view charstring) {
+        const uint8_t* const bytes = reinterpret_cast<const uint8_t*>(charstring.data());
+        const size_t size = charstring.size();
+        size_t at = 0;
+        for (uint32_t operators = 0; at < size;) {
+            const uint8_t b0 = bytes[at++];
+            if (b0 == 28 || b0 >= 32) {
+                if (!Operand(bytes, size, b0, at)) return false;
+                continue;
+            }
+            if (++operators > kMaxOperators) return false;
+            switch (b0) {
+            case 1:      // hstem
+            case 3:      // vstem
+            case 18:     // hstemhm
+            case 23:     // vstemhm
+            case 19:     // hintmask
+            case 20:     // cntrmask
+                TakeWidth((count_ & 1) != 0);
+                stems_ += (uint32_t)count_ / 2;
+                if (b0 == 19 || b0 == 20) {
+                    const size_t maskBytes = (stems_ + 7) / 8;
+                    if (maskBytes > size - at) return false;
+                    at += maskBytes;
+                }
+                break;
+            case 21:     // rmoveto
+                TakeWidth(count_ > 2);
+                if (count_ < 2) return false;
+                MoveTo(stack_[0], stack_[1]);
+                break;
+            case 22:     // hmoveto
+            case 4:      // vmoveto
+                TakeWidth(count_ > 1);
+                if (count_ < 1) return false;
+                if (b0 == 22) MoveTo(stack_[0], 0.0);
+                else MoveTo(0.0, stack_[0]);
+                break;
+            case 14:     // endchar
+                TakeWidth(count_ > 0);
+                if (count_ > 0) return false;   // seac never survives Desubroutinize
+                ClosePath();
+                return true;
+            case 12:
+                if (at >= size || !Flex(bytes[at++])) return false;
+                break;
+            default:
+                if (!Draw(b0)) return false;
+            }
+            count_ = 0;
+        }
+        return false;   // no endchar
+    }
+
+private:
+    static constexpr int kMaxStack = 48;
+    static constexpr uint32_t kMaxOperators = 65536;
+
+    bool Operand(const uint8_t* bytes, size_t size, uint8_t b0, size_t& at) {
+        if (count_ >= kMaxStack) return false;
+        const size_t more = b0 == 28 ? 2 : b0 <= 246 ? 0 : b0 <= 254 ? 1 : 4;
+        if (size - at < more) return false;
+        const uint8_t* const p = bytes + at;
+        double value = 0;
+        if (b0 == 28) value = (int16_t)ReadU16(p);
+        else if (b0 <= 246) value = b0 - 139;
+        else if (b0 <= 250) value = (b0 - 247) * 256 + p[0] + 108;
+        else if (b0 <= 254) value = -(b0 - 251) * 256 - p[0] - 108;
+        else value = (int32_t)ReadOffset(p, 4) / 65536.0;
+        at += more;
+        stack_[count_++] = value;
+        return true;
+    }
+
+    // At the first operator that clears the stack an operand more is the glyph's width.
+    void TakeWidth(bool present) {
+        if (!widthTaken_ && present && count_ > 0) {
+            for (int i = 1; i < count_; i++) stack_[i - 1] = stack_[i];
+            count_--;
+        }
+        widthTaken_ = true;
+    }
+
+    void ClosePath() {
+        if (open_) sink_.Close();
+        open_ = false;
+    }
+    void MoveTo(double dx, double dy) {
+        ClosePath();
+        x_ += dx;
+        y_ += dy;
+        EnsureOpen();
+    }
+    void EnsureOpen() {
+        if (!open_) sink_.Move(x_, y_);
+        open_ = true;
+    }
+    void LineTo(double dx, double dy) {
+        EnsureOpen();
+        x_ += dx;
+        y_ += dy;
+        sink_.Line(x_, y_);
+    }
+    void CurveTo(double dx1, double dy1, double dx2, double dy2, double dx3, double dy3) {
+        EnsureOpen();
+        const double x1 = x_ + dx1, y1 = y_ + dy1;
+        const double x2 = x1 + dx2, y2 = y1 + dy2;
+        x_ = x2 + dx3;
+        y_ = y2 + dy3;
+        sink_.Curve(x1, y1, x2, y2, x_, y_);
+    }
+    void Curve(int i) {
+        CurveTo(stack_[i], stack_[i + 1], stack_[i + 2], stack_[i + 3], stack_[i + 4], stack_[i + 5]);
+    }
+
+    // The path operators of one byte; false for an operator outlines have no use for.
+    bool Draw(uint8_t op) {
+        const double* const s = stack_;
+        int i = 0;
+        switch (op) {
+        case 5:      // rlineto
+            if (count_ < 2 || (count_ & 1) != 0) return false;
+            for (; i < count_; i += 2) LineTo(s[i], s[i + 1]);
+            return true;
+        case 6:      // hlineto
+        case 7:      // vlineto
+            if (count_ < 1) return false;
+            for (; i < count_; i++) {
+                if (((i & 1) == 0) == (op == 6)) LineTo(s[i], 0.0);
+                else LineTo(0.0, s[i]);
+            }
+            return true;
+        case 8:      // rrcurveto
+            if (count_ < 6 || count_ % 6 != 0) return false;
+            for (; i < count_; i += 6) Curve(i);
+            return true;
+        case 24:     // rcurveline
+            if (count_ < 8 || (count_ - 2) % 6 != 0) return false;
+            for (; i < count_ - 2; i += 6) Curve(i);
+            LineTo(s[i], s[i + 1]);
+            return true;
+        case 25:     // rlinecurve
+            if (count_ < 8 || (count_ & 1) != 0) return false;
+            for (; i < count_ - 6; i += 2) LineTo(s[i], s[i + 1]);
+            Curve(i);
+            return true;
+        case 26:     // vvcurveto: dx1? {dya dxb dyb dyc}+
+        case 27: {   // hhcurveto: dy1? {dxa dxb dyb dxc}+
+            if (count_ < 4 || count_ % 4 > 1) return false;
+            double across = count_ % 4 == 1 ? s[i++] : 0.0;
+            for (; i < count_; i += 4, across = 0.0) {
+                if (op == 26) CurveTo(across, s[i], s[i + 1], s[i + 2], 0.0, s[i + 3]);
+                else CurveTo(s[i], across, s[i + 1], s[i + 2], s[i + 3], 0.0);
+            }
+            return true;
+        }
+        case 30:     // vhcurveto
+        case 31: {   // hvcurveto: groups of four in turn, the last with an optional fifth
+            if (count_ < 4 || count_ % 4 > 1) return false;
+            for (bool horizontal = op == 31; i + 4 <= count_; i += 4, horizontal = !horizontal) {
+                const double last = i + 5 == count_ ? s[i + 4] : 0.0;
+                if (horizontal) CurveTo(s[i], 0.0, s[i + 1], s[i + 2], last, s[i + 3]);
+                else CurveTo(0.0, s[i], s[i + 1], s[i + 2], s[i + 3], last);
+            }
+            return true;
+        }
+        default:     // subroutine calls are inlined; everything else is reserved
+            return false;
+        }
+    }
+
+    // The flex operators, two curves each, and the deprecated dotsection, which draws nothing; the
+    // arithmetic and storage operators are not in fonts RayoMD reads.
+    bool Flex(uint8_t op) {
+        const double* const s = stack_;
+        switch (op) {
+        case 0:      // dotsection
+            return true;
+        case 35:     // flex, with a flex depth
+            if (count_ != 13) return false;
+            Curve(0);
+            Curve(6);
+            return true;
+        case 34:     // hflex: dx1 dx2 dy2 dx3 dx4 dx5 dx6
+            if (count_ != 7) return false;
+            CurveTo(s[0], 0.0, s[1], s[2], s[3], 0.0);
+            CurveTo(s[4], 0.0, s[5], -s[2], s[6], 0.0);
+            return true;
+        case 36:     // hflex1: dx1 dy1 dx2 dy2 dx3 dx4 dx5 dy5 dx6
+            if (count_ != 9) return false;
+            CurveTo(s[0], s[1], s[2], s[3], s[4], 0.0);
+            CurveTo(s[5], 0.0, s[6], s[7], s[8], -(s[1] + s[3] + s[7]));
+            return true;
+        case 37: {   // flex1: dx1 dy1 dx2 dy2 dx3 dy3 dx4 dy4 dx5 dy5 d6
+            if (count_ != 11) return false;
+            const double dx = s[0] + s[2] + s[4] + s[6] + s[8];
+            const double dy = s[1] + s[3] + s[5] + s[7] + s[9];
+            Curve(0);
+            if ((dx < 0 ? -dx : dx) > (dy < 0 ? -dy : dy)) CurveTo(s[6], s[7], s[8], s[9], s[10], -dy);
+            else CurveTo(s[6], s[7], s[8], s[9], -dx, s[10]);
+            return true;
+        }
+        default:
+            return false;
+        }
+    }
+
+    OutlineSink& sink_;
+    double stack_[kMaxStack] = {};
+    int count_ = 0;
+    uint32_t stems_ = 0;
+    double x_ = 0;
+    double y_ = 0;
+    bool open_ = false;
+    bool widthTaken_ = false;
+};
+
+} // namespace
+
+bool ReadOutline(std::string_view charstring, OutlineSink& sink) {
+    return OutlineReader(sink).Run(charstring);
+}
+
 bool WriteCidKeyedSubset(const CffFont& font, const char* fontName, const std::vector<CidGlyph>& glyphs,
     std::string& out) {
     out.clear();

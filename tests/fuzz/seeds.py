@@ -9,10 +9,10 @@
       theme files, Markdown and Mermaid diagrams, and, with --rayomd, PDFs of the reversible
       profile.
   seeds.py collect OUT
-      Makes OUT/<target>/ corpora for libFuzzer: the committed seeds (buildpdf's for buildepub and
-      builddocx as well) plus the repository's Markdown (tester.md, docs/**/*.md) and the string
-      literals of the core tests, each Markdown file under a few option prefixes of the buildpdf,
-      buildepub and builddocx targets, and the Markdown files up to eight at a time as books within
+      Makes OUT/<target>/ corpora for libFuzzer: the committed seeds (buildpdf's for the other targets
+      that take a document as well, the JPEGs among the images for jpeg) plus the repository's Markdown
+      (tester.md, docs/**/*.md) and the string literals of the core tests, each Markdown file under a few
+      option prefixes of those targets, and the Markdown files up to eight at a time as books within
       -max_len (buildbook).
 
 Only the standard library."""
@@ -96,6 +96,8 @@ def make_jpegs(cjpeg):
             "gray.jpg": ["-quality", "50", "gray.pgm"],
             "color.jpg": ["-quality", "60", "color.ppm"],
             "color444.jpg": ["-sample", "1x1", "-optimize", "color.ppm"],
+            "color411.jpg": ["-sample", "4x1", "-optimize", "color.ppm"],
+            "color410.jpg": ["-sample", "4x2", "-optimize", "color.ppm"],
             "progressive.jpg": ["-progressive", "color.ppm"],
             "restart.jpg": ["-restart", "1B", "color.ppm"],
         }
@@ -623,7 +625,18 @@ NOTES = {
     "note-cycle-2.md": "Back\n\n![[note-cycle]]\n\n![[doc]]\n",
 }
 
+# The targets that take BuildPdf's input: two option bytes and a document.
+DOCUMENT_TARGETS = ["buildpdf", "buildepub", "builddocx", "buildodt", "buildhtml", "buildpng"]
 OPTION_PREFIXES = [b"\x01\x00", b"\x00\x01", b"\x87\x10", b"\x25\x22", b"\x40\x04", b"\x13\x08", b"\xf2\x51", b"\x00\xc3"]
+
+
+# The buildhtml target's own seed: HTML ids that meet the page's (a glyph's, a note's, a file's, "id."),
+# with quotes and bytes a parser would change, headings of one anchor and of none, and links to all.
+HTML_ANCHORS = (
+    b"# fn 1\n\n## Same\n\n## Same\n\n## !!!\n\n<a id=\"g.1-120\"></a>\n\n$x$ [a](#g.1-120)[^n] [b](#fn-1) [c](#same-1)\n\n"
+    b"<a id='x\" y&lt;'></a>\n\n[d](#x%22%20y%3C) [e](#section) [f](#top) [g](other.md#x) [h](index.html#y)\n\n"
+    b"<a id=\"id.0\"></a>\n\n<h2 id=\"file.2\">Two</h2>\n\n<a id=\"t&#9;s\"></a>\n\n[i](#t%09s) [j](#id.0) [k](#file.2)\n\n"
+    b"[^n]: Note $\\frac{1}{2}$[^m].\n[^m]: More.\n")
 
 
 def make_text_seeds(images):
@@ -639,9 +652,47 @@ def make_text_seeds(images):
         write(SEEDS / "notes" / name, text)
     for name, text in MARKDOWN.items():
         for index, prefix in enumerate(OPTION_PREFIXES[:4]):
-            # The buildepub and builddocx targets replay these too (replay_main.cpp, collect).
+            # The other DOCUMENT_TARGETS replay these too (replay_main.cpp, collect).
             write(SEEDS / "buildpdf" / ("%s.%d" % (name, index)), prefix + text.encode("utf-8"))
+    for name, text in DECKS.items():
+        for index, prefix in enumerate(DECK_PREFIXES):
+            write(SEEDS / "builddeck" / ("%s.%d" % (name, index)), prefix + text.encode("utf-8"))
+    for index, prefix in enumerate(OPTION_PREFIXES[:2]):
+        write(SEEDS / "buildhtml" / ("anchors.md.%d" % index), prefix + HTML_ANCHORS)
+    for name, text in ODT_MARKDOWN.items():
+        for index, prefix in enumerate(OPTION_PREFIXES[:2]):
+            write(SEEDS / "buildodt" / ("%s.%d" % (name, index)), prefix + text.encode("utf-8"))
 
+
+# Decks for the builddeck target, each in the three syntaxes its first byte chooses; `src` slides are read
+# from the scratch folder, which has NOTES.
+DECKS = {
+    "marp.md": "---\nmarp: true\ntheme: gaia\nclass: [lead, invert]\npaginate: true\nheader: '**H**'\nsize: 4:3\n---\n<!-- _paginate: skip -->\n"
+        "# <!-- fit --> Title\n\n![bg left:40%](rgba.png) ![bg contain](basic.svg)\n\n---\n<!--\nbackgroundColor: '#123'\n_color: white\n-->\n\n"
+        "one\ntwo[^1]\n\n![w:200 h:3em a](color.jpg)\ncaption\n\n- a\n  - b `c`\n- [x] d\n\n---\n\n$$\\frac{a}{b}$$\n\n| a | b |\n|---|---|\n| $x$ | 2 |\n\n"
+        "```cpp\nint x; // y\n```\n\n<!-- a note -->\n\n[^1]: Note[^2].\n[^2]: Other.\n\n***\n<!-- headingDivider: 2 -->\n## A\n## B\n\n[1](#1) [A](#a)\n",
+    "slidev.md": "---\ntheme: seriph\naspectRatio: 4/3\ncanvasWidth: 800\ncolorSchema: dark\nbackground: rgba.png\ndefaults:\n  layout: center\n---\n# T\n\n"
+        "<Toc maxDepth=\"2\"/>\n\n---\nlayout: two-cols-header\nzoom: 0.6\n---\nover\n::left::\n\n<v-click @x=\"1\">\n\n- l\n\n</v-click>\n\n::right::\n\n"
+        "```mermaid {scale: 0.8}\ngraph TD; A-->B\n```\n\n::bottom::\nb\n\n---\nsrc: note-a.md#1-\n---\n\n---\nsrc: note-cycle.md\n---\n\n---\n\n"
+        "```yaml\nlayout: image-right\nimage: basic.svg\nbackgroundSize: 50% auto\n```\n\n[2](/2) <Link to=\"3\" title=\"t\"/>\n\n````md magic-move\n```js\na\n```\n```js\nb\n```\n````\n\n"
+        "<!-- note -->\n\n---\nlayout: iframe-left\nurl: https://a.b\nhide: false\n---\n\n---\nlayout: end\n---\n",
+    "plain.md": "# One\n\ntext\n\n## Two\n\n" + "- item\n" * 40 + "\n<!-- open\n\n```\n---\n",
+}
+
+DECK_PREFIXES = [b"\x00\x00", b"\x10\x11", b"\x20\x24"]
+
+
+# For the buildodt target alone: what ODF's lists may not hold inside of them, in notes and in
+# quotes; formulas of every construct, whose StarMath and MathML nest alike.
+ODT_MARKDOWN = {
+    "lists.md": "3. three\n4. four\n\n   | a | b |\n   |---|---|\n   | c[^n] | d |\n\n   after\n   - x\n\n     > - boxed\n     >\n     >   "
+                "| e | f |\n     >   |---|---|\n     >   | g | h |\n\n     $$y^2$$\n   - z\n5. five\n\n- [x] done\n\n  ```diff\n  + a\n  ```\n\n"
+                "<ol start=\"-2\"><li>minus</li></ol>\n\n[^n]: Note[^m].\n\n    1. in a note\n\n       > # quoted\n\n[^m]: Other.\n",
+    "math.md": "# $\\hat{a}^{12^2}$[^n]\n\n$\\left. \\frac{\\binom{n}{k}}{\\sqrt[3]{x}} \\middle| \\begin{cases} a & b \\\\ c \\end{cases} \\right\\}$ "
+               "$\\underbrace{\\overbrace{x}^y}_z \\cancel{\\boxed{\\text{if $q$ \" #}}} \\vphantom{x} f''_i$ "
+               "$$\\begin{aligned} a &= \\sum\\limits_i^n i \\tag{1} \\\\ &\\not= \\mathbb{R} \\mathcal{L} \\xrightarrow[a]{b} "
+               "\\overset{!}{=} \\end{aligned}$$ text\n\n[^n]: $|x|$\n",
+}
 
 # Books for the buildbook target: files separated by NUL bytes, named f0.md to f7.md (every third
 # in sub/), a file beginning with \x01 a part titled by the rest. The scratch folder holds the
@@ -1334,11 +1385,13 @@ def collect(args):
     out = pathlib.Path(args.out)
     for folder in SEEDS.iterdir():
         if folder.is_dir():
-            # The buildepub and builddocx targets take the buildpdf seeds as they are (BuildPdf's input).
-            for target in [folder.name] + (["buildepub", "builddocx"] if folder.name == "buildpdf" else []):
+            for target in DOCUMENT_TARGETS if folder.name == "buildpdf" else [folder.name]:
                 (out / target).mkdir(parents=True, exist_ok=True)
                 for item in folder.iterdir():
                     shutil.copy(item, out / target / item.name)
+    (out / "jpeg").mkdir(parents=True, exist_ok=True)
+    for item in (SEEDS / "image").glob("*.jpg"):
+        shutil.copy(item, out / "jpeg" / item.name)
     # The image and SVG seeds are fonts' and SVG's too: svg gets the SVGs, font the fonts.
     markdown = [ROOT / "tester.md"] + sorted((ROOT / "docs").rglob("*.md"))
     documents = [path.read_bytes() for path in markdown]
@@ -1351,14 +1404,15 @@ def collect(args):
             continue
         seen.add(digest)
         prefix = OPTION_PREFIXES[index % len(OPTION_PREFIXES)]
-        write(out / "buildpdf" / ("doc-%s" % digest[:16]), prefix + document)
-        write(out / "buildepub" / ("doc-%s" % digest[:16]), prefix + document)
-        write(out / "builddocx" / ("doc-%s" % digest[:16]), prefix + document)
+        for target in DOCUMENT_TARGETS:
+            write(out / target / ("doc-%s" % digest[:16]), prefix + document)
         if b"<svg" in document:
             write(out / "svg" / ("doc-%s" % digest[:16]), document[document.find(b"<svg"):])
     for document in markdown:
         for prefix in OPTION_PREFIXES:
             write(out / "buildpdf" / ("%s-%s" % (document.stem, prefix.hex())), prefix + document.read_bytes())
+        for prefix in DECK_PREFIXES:
+            write(out / "builddeck" / ("%s-%s" % (document.stem, prefix.hex())), prefix + document.read_bytes())
     # The repository's documents as books of up to eight files, each within MAX_BUILD_INPUT with
     # its two option bytes and separators; a document longer than that alone is left out.
     books, files, size = [], [], 2

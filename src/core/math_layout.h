@@ -14,6 +14,9 @@
 namespace TinyPdf::Internal {
 
 struct MathParseResult;   // math_parser.h
+namespace Cff {
+class OutlineSink;        // cff.h
+}
 
 // ---- fonts -----------------------------------------------------------------------------
 // Five fonts, embedded: the outlines of TeX Gyre Termes and TeX Gyre Termes Math at the
@@ -55,11 +58,21 @@ bool BuildMathFaceFont(int face, const MathGlyphUse& use, MathFaceFont& out);
 // whether its whole charstring was read.
 bool MathGlyphSvgPath(int face, unsigned code, std::string& d, bool* complete = nullptr);
 
+// The same outline into `sink` (cff.h), for PNG pages; false for a code without a glyph.
+bool MathGlyphOutline(int face, unsigned code, Cff::OutlineSink& sink);
+
+// A <path id="g.F-C"> for each glyph `use` marks that has an outline: what EmitSvgUses' formulas name.
+void AppendMathGlyphDefs(std::string& out, const MathGlyphUse& use);
+
 // The character formula glyph `code` of face `face` (0 .. 4) stands for, as its ToUnicode CMap
 // maps it, and that of composite `id` (a Composite node's a); 0 for none. What Office Math writes
 // (omml.cpp).
 uint32_t MathGlyphUnicode(int face, unsigned code);
 uint32_t MathCompositeUnicode(unsigned id);
+
+// The advance of formula glyph `code` of face `face` (0 .. 4), the Adobe AFM files' and the embedded
+// fonts', in 1/1000 em; 0 where the face encodes none.
+uint16_t MathGlyphAdvance(int face, unsigned code);
 
 // ---- exact widths of the standard renderer's text fonts -----------------------------------
 // /F1 Helvetica, /F2 Helvetica-Bold, /F3 Courier, all in WinAnsiEncoding: the text is ASCII,
@@ -183,6 +196,10 @@ public:
     // glyphs that overhang the box (SvgPad, SvgOverhang). `rgb` 0xRRGGBB. False for an empty
     // formula, a source fallback and one with fallback text items. Writes no non-ASCII byte.
     bool EmitSvg(std::string& svg, uint32_t rgb) const;
+    // The same picture for an HTML page: an <svg> without a namespace, drawn in `currentColor`, whose
+    // glyphs are <use> elements of the outlines the page defines once (AppendMathGlyphDefs); marks in
+    // `use` those it takes. False as EmitSvg.
+    bool EmitSvgUses(std::string& svg, MathGlyphUse& use) const;
     // Hands the formula's pieces to `painter`; false, with nothing handed over, for an empty formula
     // and a source fallback. Only the engine library has it (RAYOMD_VIEWER).
     bool Paint(MathPainter& painter) const;
@@ -190,6 +207,8 @@ public:
     double SvgOverhang() const { return 0.2 * size_; }
 
 private:
+    bool EmitSvgIn(std::string& svg, std::string_view color, MathGlyphUse* use) const;
+
     friend struct MathFormulaInspector;          // item access for the layout harness only
     std::vector<MathItem> items_;
     std::string text_;                           // UTF-8 of fallback text items (usually empty)

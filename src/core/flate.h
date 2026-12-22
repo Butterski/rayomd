@@ -63,6 +63,7 @@ struct Scratch {
     std::unique_ptr<uint32_t[]> tokens;
     size_t tokenRoom = 0;
     uint32_t base = 0;                  // table position of the next input's first byte
+    std::unique_ptr<uint8_t[]> window;  // SparseDeflater's
 };
 
 // The largest input ZlibCompress takes.
@@ -179,6 +180,54 @@ inline size_t ZlibImageBound(size_t size) {
 // compressed in any threads and put together make. `out` has room for ZlibImageBound(input.size())
 // bytes. `fast` as for DeflateImageSegment.
 size_t ZlibCompressImage(std::string_view input, uint8_t* out, Scratch& scratch, bool fast = false);
+
+// A zlib stream of bytes among runs of zeros that its writer knows of: the rows of a PNG page, most of
+// which repeat the row above (page_png.cpp). A run costs its few tokens and is not looked at; the bytes
+// between are matched as DeflateImageSegment's fast mode matches them, in the 32 KB before. Its blocks
+// end when their tokens have filled the scratch, so a page takes one or two. The output depends only on
+// the calls. Appends to `out`; all calls on one thread, whose Scratch it is.
+class SparseDeflater {
+public:
+    // Matches start and end at multiples of `step` bytes from where a piece begins: a pixel's bytes.
+    SparseDeflater(Scratch& scratch, std::string& out, unsigned step);
+    SparseDeflater(const SparseDeflater&) = delete;
+    SparseDeflater& operator=(const SparseDeflater&) = delete;
+
+    // The most bytes one Room gives, and the most a stream may have: positions are 32 bits.
+    static constexpr size_t kMaxPiece = size_t(256) << 10;
+    static constexpr size_t kMaxBytes = size_t(1) << 28;
+
+    void Byte(uint8_t value);
+    void Zeros(size_t count);
+    // `rows` times `first` and `zeros` zeros.
+    void Rows(size_t rows, uint8_t first, size_t zeros);
+    // Where the next bytes go, room for `count` of them; then Take says how many were written there.
+    uint8_t* Room(size_t count);
+    void Take(size_t count);
+    // The last block and the checksum.
+    void Finish();
+
+private:
+    void Literal(uint8_t value);
+    void Match(uint32_t length, uint32_t distance);
+    void ZeroTokens(size_t count);
+    void Search(size_t end);
+    void EndBlock(bool last);
+
+    Scratch& scratch_;
+    std::string& out_;
+    const unsigned step_;
+    uint8_t* window_;            // the scratch's: the bytes of the last 32 KB and more, `at_` of them
+    size_t at_ = 0;
+    uint32_t base_ = 0;          // the table position of window_[0]
+    bool zero_ = false;          // the last byte is one
+    uint32_t adler_ = 1;
+    size_t count_ = 0;           // of the block's tokens
+    uint32_t litFreq_[286] = {};
+    uint32_t distanceFreq_[30] = {};
+    uint64_t bits_ = 0;          // of the byte being written
+    unsigned bitCount_ = 0;
+};
 
 // The Adler-32 of two byte runs one after the other, from their own: zlib's adler32_combine.
 uint32_t Adler32Combine(uint32_t first, uint32_t second, size_t secondSize);
