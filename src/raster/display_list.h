@@ -123,7 +123,8 @@ public:
     // Reads the letters on rows [y0, y1).
     void Read(const DisplayList& list, int y0, int y1);
     // For each byte of row `y` of those read last, how many bytes before it the same byte of the same letter is, if
-    // nothing else was drawn there, or 0; null where no letters are.
+    // nothing else was drawn there, or 0; null where no letters are. Of a letter that reached above the drawing that
+    // may be before its first row.
     const uint16_t* Row(int y) const { return rows_[static_cast<size_t>(y - y0_)]; }
 
 private:

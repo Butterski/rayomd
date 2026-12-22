@@ -393,7 +393,8 @@ private:
             size_t distance, reached;   // that all ones or none
             if (kKnown) {
                 distance = distances[at];
-                reached = size_t(0) - static_cast<size_t>(distance != 0);
+                // None is 0; a letter partly above the page was drawn where there are no rows.
+                reached = size_t(0) - static_cast<size_t>(distance - 1 < next_ * rowBytes_ + at);
             } else {
                 uint32_t four;
                 std::memcpy(&four, here, 4);

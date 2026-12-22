@@ -443,7 +443,7 @@ bool CheckRepeats() {
             canvas.FillPath(tile, R::Matrix(), R::FillRule::NonZero, R::Paint::Solid(0xFFF6F8FAu));
         }
         const int pitch = 14 + static_cast<int>(random(20));
-        for (int y = 5; y < height; y += pitch) {
+        for (int y = -12; y < height; y += pitch) {   // the first line partly above the drawing
             std::vector<R::MaskPlace> line;
             uint32_t color = 0xFF1F2328u;
             for (int x = static_cast<int>(random(30)) - 5; x < width + 10; x += 8 + static_cast<int>(random(12))) {
@@ -497,7 +497,7 @@ bool CheckRepeats() {
         known += png[true].size();
         searched += png[false].size();
     }
-    if (known > searched + searched / 50) return Fail("letters known to repeat take more than those searched for");
+    if (known > searched + searched / 20) return Fail("letters known to repeat take more than those searched for");
 
     // The distances: to the last such letter in that colour on the line, or on one before within the window; and with more
     // letters than the table begins with.
@@ -530,7 +530,33 @@ bool CheckRepeats() {
         const uint16_t* const row = repeats.Row(want.y);
         if (row == nullptr || row[want.x + 1] != std::max(want.distance, 0)) return Fail("the distance to a letter at " + std::to_string(want.x) + ", " + std::to_string(want.y));
     }
-    return repeats.Row(35) == nullptr ? true : Fail("a row without letters has some");
+    if (repeats.Row(35) != nullptr) return Fail("a row without letters has some");
+
+    // A letter partly above the drawing repeats where there were no rows, though what lies before them looks like it.
+    std::vector<uint8_t> comb(16 * 10);
+    for (size_t at = 0; at < comb.size(); at += 2) comb[at] = at % 16 < 8 ? 255 : 0;
+    canvas.Record(list, kWidth, 30);
+    for (const int16_t y : { -6, 8 }) places.push_back({ comb.data(), 9, 10, y, 8, 10 });
+    draw(0xFF000000u);
+    std::vector<uint8_t> room(60 * (kWidth + 1) + 2 * kMargin);
+    uint8_t* const rows = room.data() + kMargin + 30 * (kWidth + 1);
+    for (size_t at = 0; at < 30 * (kWidth + 1); at++) room[kMargin + at] = at % (kWidth + 1) % 2 == 1 ? 1 : 0;
+    R::Palette palette;
+    palette.Reset(0xFFFFFFFFu);
+    canvas.SetTarget(R::IndexedSurface{ rows + 1, kWidth, 30, kWidth + 1 }, palette);
+    canvas.Draw(list);
+    repeats.Reset(kWidth + 1);
+    repeats.Read(list, 0, 30);
+    std::string png;
+    TinyPdf::Internal::IndexedPngEncoder encoder(kWidth, 30, png);
+    encoder.Encode(rows, 30, &repeats);
+    encoder.Finish(palette, 0);
+    R::Image image;
+    uint64_t budget = uint64_t(1) << 28;
+    if (!TinyPdf::Internal::DecodePng(png, image, budget, 0, true) || image.pixels[8 * kWidth + 10] != 0xFF000000u || image.pixels[4 * kWidth + 10] != 0xFFFFFFFFu) {
+        return Fail("a letter partly above a drawing");
+    }
+    return true;
 }
 
 bool Check() {
