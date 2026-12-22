@@ -9,6 +9,7 @@
 #include "xml_check.h"
 #include "../common/crc32.h"
 #include "../common/exact_math.h"
+#include "../common/text_utils.h"
 #include "../common/thread_object.h"
 
 #include <algorithm>
@@ -173,7 +174,7 @@ namespace {
 size_t AuthorityEnd(std::string_view url) {
     const size_t colon = url.find(':');
     if (colon == std::string_view::npos || url.compare(colon + 1, 2, "//") != 0) return 0;
-    const size_t end = url.find_first_of("/?#", colon + 3);
+    const size_t end = RayoMd::Text::FindAny(url, colon + 3, '/', '?', '#');
     return end == std::string_view::npos ? url.size() : end;
 }
 
