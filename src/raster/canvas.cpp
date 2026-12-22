@@ -178,6 +178,7 @@ struct Canvas::Impl {
     const uint8_t* ramp = nullptr;   // the palette's last one asked for: of rampColor over rampUnder
     uint32_t rampColor = 0;
     uint8_t rampUnder = 0;
+    DisplayList* list = nullptr;   // Record's: no target then
     int top = 0;                 // the device row of the target's first row
     RowSpan* drawn = nullptr;    // TrackRows
     std::vector<ClipState> clips{{RectI{}, -1}};
@@ -633,6 +634,7 @@ void Canvas::SetTarget(const Surface& target, int top) {
     c.indexed = IndexedSurface();
     c.palette = nullptr;
     c.ramp = nullptr;
+    c.list = nullptr;
     const bool valid = target.pixels != nullptr && target.width > 0 && target.height > 0 && target.stride >= target.width &&
                        top >= 0 && top <= std::numeric_limits<int>::max() - target.height;
     c.top = valid ? top : 0;
@@ -640,6 +642,35 @@ void Canvas::SetTarget(const Surface& target, int top) {
     c.maskDepth = 0;
     c.drawn = nullptr;
     if (valid) c.Reserve(static_cast<size_t>(target.width));
+}
+
+void Canvas::Record(DisplayList& list, int width, int height) {
+    SetTarget(Surface());
+    Impl& c = *impl_;
+    list.Clear();
+    c.list = &list;
+    c.clips.assign(1, ClipState{RectI{0, 0, width, height}, -1});
+}
+
+DisplayList* Canvas::Recording() const {
+    return impl_->list;
+}
+
+void Canvas::Draw(const DisplayList& list) {
+    using Kind = DisplayList::Kind;
+    const Impl& c = *impl_;
+    const RectI clip = c.Clip().rect;
+    list.ForEach(clip.y0, clip.y1, [&](const DisplayList::Call& call) {
+        switch (call.kind) {
+        case Kind::Masks: DrawMasks(list.masks_.data() + call.first, call.count, call.color); break;
+        case Kind::Path:
+            FillPath(list.shapes_[call.first].path, list.shapes_[call.first].matrix, call.rule, Paint::Solid(call.color));
+            break;
+        case Kind::ClipRect: PushClipRect(list.rects_[call.first]); break;
+        case Kind::ClipPath: PushClipPath(list.shapes_[call.first].path, list.shapes_[call.first].matrix, call.rule); break;
+        case Kind::PopClip: PopClip(); break;
+        }
+    });
 }
 
 const Surface& Canvas::Target() const {
@@ -656,6 +687,7 @@ RectI Canvas::ClipBounds() const {
 
 void Canvas::FillRect(RectI rect, uint32_t color) {
     Impl& c = *impl_;
+    if (c.list) return c.list->Fail();
     const RectI r = rect.Intersect(c.Clip().rect);
     if (r.Empty() || !c.Spend(Impl::Area(r))) return;
     c.Mark(r.y0, r.Height(), r.x0, r.Width());
@@ -698,9 +730,31 @@ static RectI ShapeBox(const Path& path, const Matrix& m, const RectI& clip) {
     return RectI{static_cast<int>(Floor(x0)), static_cast<int>(Floor(y0)), static_cast<int>(Ceil(x1)), static_cast<int>(Ceil(y1))}.Intersect(clip);
 }
 
+// The rows a path may cover, the columns all; every one for a path that is not finite or reaches far.
+static RectI PathRows(const Path& path, const Matrix& m) {
+    RectI rows{std::numeric_limits<int>::min(), std::numeric_limits<int>::min(), std::numeric_limits<int>::max(), std::numeric_limits<int>::max()};
+    double y0 = 1e9, y1 = -1e9;
+    for (const PointF& point : path.Points()) {
+        const double y = m.b * point.x + m.d * point.y + m.f;
+        if (!(y > -1e8 && y < 1e8)) return rows;
+        y0 = std::min(y0, y);
+        y1 = std::max(y1, y);
+    }
+    // A row more on each side: what a point is rounded by.
+    rows.y0 = static_cast<int>(RayoMd::ExactMath::Floor(y0)) - 1;
+    rows.y1 = static_cast<int>(RayoMd::ExactMath::Ceil(y1)) + 1;
+    return rows;
+}
+
 void Canvas::FillPath(const Path& path, const Matrix& m, FillRule rule, const Paint& paint) {
     Impl& c = *impl_;
     if (c.Clip().rect.Empty() || path.Empty() || c.Stopped()) return;
+    if (c.list) {
+        if (paint.gradient) return c.list->Fail();
+        const RectI rows = PathRows(path, m).Intersect(c.Clip().rect);
+        if (rows.y0 < rows.y1) c.list->AddPath(DisplayList::Kind::Path, path, m, rule, paint.color, rows.y0, rows.y1);
+        return;
+    }
     if (paint.gradient) {
         const LinearGradient& g = *paint.gradient;
         Matrix inv;
@@ -752,6 +806,7 @@ bool Canvas::CopiedImageRect(const Image& image, const Matrix& unitSquareToDevic
 void Canvas::DrawImage(const Image& image, const Matrix& unitSquareToDevice, uint8_t opacity, bool smooth) {
     Impl& c = *impl_;
     const RectI clip = c.Clip().rect;
+    if (c.list) return c.list->Fail();
     if (clip.Empty() || opacity == 0 || image.width <= 0 || image.height <= 0 || c.Stopped()) return;
     if (image.pixels.size() < static_cast<size_t>(image.width) * static_cast<size_t>(image.height)) return;
     if (c.palette) {
@@ -815,6 +870,7 @@ bool Canvas::SampleImage(const Image& image, const Matrix& unitSquareToDevice, b
 void Canvas::DrawSamples(const ImageSamples& samples, const Matrix& unitSquareToDevice, uint8_t opacity) {
     Impl& c = *impl_;
     const RectI clip = c.Clip().rect;
+    if (c.list) return c.list->Fail();
     if (clip.Empty() || opacity == 0 || samples.rect.Empty() || c.Stopped()) return;
     if (c.palette) {
         c.palette->Fail();
@@ -829,6 +885,7 @@ void Canvas::DrawSamples(const ImageSamples& samples, const Matrix& unitSquareTo
 
 void Canvas::DrawMask(const uint8_t* alpha, int stride, RectI dst, uint32_t color) {
     Impl& c = *impl_;
+    if (c.list) return c.list->Fail();
     if (alpha == nullptr) return;
     const RectI r = dst.Intersect(c.Clip().rect);
     if (r.Empty() || !c.Spend(Impl::Area(r))) return;
@@ -858,10 +915,35 @@ void Canvas::DrawMask(const uint8_t* alpha, int stride, RectI dst, uint32_t colo
     }
 }
 
+void Canvas::DrawMasks(const MaskPlace* places, size_t count, uint32_t color) {
+    Impl& c = *impl_;
+    const ClipState clip = c.Clip();
+    if (c.list) {
+        if (!c.Stopped()) c.list->AddMasks(places, count, color, clip.rect);
+        return;
+    }
+    for (const MaskPlace* place = places; place != places + count; ++place) {
+        const RectI dst = place->Rect();
+        if (c.palette && clip.mask < 0 && dst.x0 >= clip.rect.x0 && dst.x1 <= clip.rect.x1) {
+            const int y0 = std::max(dst.y0, clip.rect.y0), y1 = std::min(dst.y1, clip.rect.y1);
+            if (y0 >= y1 || dst.x0 >= dst.x1) continue;
+            const size_t stride = static_cast<size_t>(place->Stride()), h = static_cast<size_t>(y1 - y0);
+            if (!c.Spend(uint64_t{place->width} * h)) return;
+            c.IndexedMask(c.Entries(y0, dst.x0), place->alpha + static_cast<size_t>(y0 - dst.y0) * stride, stride, h, color);
+        } else {
+            DrawMask(place->alpha, place->Stride(), dst, color);
+        }
+    }
+}
+
 void Canvas::PushClipRect(RectI rect) {
     Impl& c = *impl_;
     const ClipState top = c.Clip();
     c.clips.push_back({rect.Intersect(top.rect), top.mask});
+    if (c.list) {
+        c.list->Add({DisplayList::Kind::ClipRect, FillRule::NonZero, 0, 0, 0, c.list->rects_.size(), 0});
+        c.list->rects_.push_back(rect);
+    }
 }
 
 bool Canvas::Impl::RasterMask(const Path& path, const Matrix& m, FillRule rule, RectI rect, int old, MaskBuffer& mask) {
@@ -889,6 +971,12 @@ bool Canvas::Impl::RasterMask(const Path& path, const Matrix& m, FillRule rule, 
 void Canvas::PushClipPath(const Path& path, const Matrix& m, FillRule rule) {
     Impl& c = *impl_;
     const ClipState top = c.Clip();
+    if (c.list) {
+        // Its rows alone: the columns are known when it is drawn.
+        c.clips.push_back({PathRows(path, m).Intersect(top.rect), -1});
+        c.list->AddPath(DisplayList::Kind::ClipPath, path, m, rule, 0, 0, 0);
+        return;
+    }
     if (c.maskDepth == c.masks.size()) c.masks.emplace_back();
     if (!c.RasterMask(path, m, rule, top.rect, top.mask, c.masks[c.maskDepth])) {
         c.clips.push_back({RectI{}, top.mask});
@@ -901,6 +989,7 @@ void Canvas::PushClipPath(const Path& path, const Matrix& m, FillRule rule) {
 void Canvas::PopClip() {
     Impl& c = *impl_;
     if (c.clips.size() <= 1) return;
+    if (c.list) c.list->Add({DisplayList::Kind::PopClip, FillRule::NonZero, 0, 0, 0, 0, 0});
     const int mask = c.clips.back().mask;
     c.clips.pop_back();
     if (mask != c.clips.back().mask) --c.maskDepth;
@@ -908,6 +997,7 @@ void Canvas::PopClip() {
 
 void Canvas::IntersectClipRect(RectI rect) {
     Impl& c = *impl_;
+    if (c.list) return c.list->Fail();
     if (c.clips.size() <= 1) {
         PushClipRect(rect);
         return;
@@ -918,6 +1008,7 @@ void Canvas::IntersectClipRect(RectI rect) {
 
 void Canvas::IntersectClipPath(const Path& path, const Matrix& m, FillRule rule) {
     Impl& c = *impl_;
+    if (c.list) return c.list->Fail();
     if (c.clips.size() <= 1) {
         PushClipPath(path, m, rule);
         return;

@@ -3,6 +3,7 @@
 // clips. Colours are premultiplied 0xAARRGGBB (surface.h).
 #pragma once
 
+#include "display_list.h"
 #include "geometry.h"
 #include "palette.h"
 #include "path.h"
@@ -82,6 +83,12 @@ public:
     // gradient or one colour too many, fails it (Palette::Failed): nothing more is drawn then, and the surface
     // means nothing. Coverage takes 32 steps.
     void SetTarget(const IndexedSurface& target, Palette& palette, int top = 0);
+    // Keeps in `list`, emptied first, what is drawn from now on, as on a surface of this size, instead of drawing it.
+    // The masks must stay until it is drawn.
+    void Record(DisplayList& list, int width, int height);
+    DisplayList* Recording() const;   // null when it draws
+    // Draws what `list` holds on the target: the pixels of those rows that the calls kept would have drawn.
+    void Draw(const DisplayList& list);
     const Surface& Target() const;
     int TargetTop() const;
 
@@ -112,6 +119,8 @@ public:
     // An 8-bit coverage mask (glyphs, icons) in `color`: alpha row r starts at alpha + r * stride
     // and covers dst.y0 + r; dst's size is the mask's. Bytes of a row past the mask's width are 0.
     void DrawMask(const uint8_t* alpha, int stride, RectI dst, uint32_t color);
+    // The letters of a line, in one colour.
+    void DrawMasks(const MaskPlace* places, size_t count, uint32_t color);
 
     // Clips: a rectangle intersects the current clip; a path is rasterized into an 8-bit mask
     // over its bounds within the current clip, times any mask already there. PopClip restores

@@ -239,8 +239,7 @@ Work& ThreadWork() {
 // The zlib stream of the rows, in work.stream.
 class RowDeflater {
 public:
-    RowDeflater(uint8_t* rows, size_t rowBytes, size_t height, Work& work)
-        : rows_(rows), rowBytes_(rowBytes), height_(height), work_(work), out_(work.stream) {
+    RowDeflater(size_t rowBytes, Work& work) : rowBytes_(rowBytes), work_(work), out_(work.stream) {
         const size_t words = (rowBytes + 63) / 64 + 2;
         for (std::vector<uint64_t>* bits : { &work_.bits.left, &work_.bits.above, &work_.bits.start }) bits->assign(words, 0);
         blockTokens_ = std::max(kBlockTokens, RowTokens());
@@ -251,14 +250,17 @@ public:
         if (!work_.places) work_.places.reset(new uint32_t[size_t(1) << kHashBits]);
         std::memset(work_.places.get(), 0, sizeof(uint32_t) << kHashBits);
         token_ = Tokens();
+        out_.assign("\x78\x01", 2);
     }
 
-    void Run() {
-        out_.assign("\x78\x01", 2);
+    // The next `count` rows; those before them are there as far back as the window reaches.
+    void Rows(uint8_t* rows, size_t count) {
         const ReadRowFunction readRow = ActiveReadRow();
-        const uint8_t* above = nullptr;   // the row above as it was drawn: the last one that did not repeat it
-        for (size_t y = 0; y < height_; y++) {
-            uint8_t* const row = rows_ + y * rowBytes_;
+        // The row above as it was drawn: the last one that did not repeat it.
+        const size_t back = (next_ - drawn_ + 1) * rowBytes_;
+        const uint8_t* above = drawn_ != 0 && back <= kWindow ? rows - back : nullptr;
+        for (const size_t first = next_; next_ < first + count; next_++) {
+            uint8_t* const row = rows + (next_ - first) * rowBytes_;
             if (static_cast<size_t>(token_ - Tokens()) + zeros_ / Flate::kMaxMatch + RowTokens() > blockTokens_) {
                 PutZeros();
                 EndBlock(false);
@@ -266,6 +268,7 @@ public:
             if (Blank(row, rowBytes_)) {   // more of the zeros before it
                 zeros_ += rowBytes_;
                 above = row;
+                drawn_ = next_ + 1;
                 continue;
             }
             const RowFacts facts = readRow(row, above ? above : row, rowBytes_, work_.bits.left.data(), work_.bits.above.data());
@@ -280,10 +283,14 @@ public:
             } else {
                 Row(row, facts, above != nullptr && static_cast<size_t>(row - above) <= kWindow ? static_cast<size_t>(row - above) : 0);
                 above = row;
+                drawn_ = next_ + 1;
             }
-            Sum(y);
+            Sum(row);
         }
-        SumZeros(height_);
+    }
+
+    void End() {
+        SumZeros(next_);
         PutZeros();
         EndBlock(true);
         if (pending_ > 0) out_ += static_cast<char>(buffer_ & 0xFF);
@@ -351,7 +358,7 @@ private:
         const uint32_t runToken = Flate::DistanceToken(1);
         const size_t last = facts.last;
         // Places are offsets in the rows and a window more: 0, no place yet, is then out of reach.
-        const size_t base = static_cast<size_t>(row - rows_) + kWindow + 1;
+        const size_t base = next_ * rowBytes_ + kWindow + 1;
         zeros_ += facts.first;
         PutZeros();
         uint32_t* token = token_;
@@ -394,11 +401,11 @@ private:
         zeros_ = rowBytes_ - at;
     }
 
-    // The checksum up to row `row`, which is not blank, and past it.
-    void Sum(size_t row) {
-        SumZeros(row);
-        adler_ = Flate::Adler32(rows_ + row * rowBytes_, rowBytes_, adler_);
-        summed_ = row + 1;
+    // The checksum up to the next row, `row`, which is not blank, and past it.
+    void Sum(const uint8_t* row) {
+        SumZeros(next_);
+        adler_ = Flate::Adler32(row, rowBytes_, adler_);
+        summed_ = next_ + 1;
     }
 
     // And over the blank rows before `row`: zeros add their sum so far to the second sum each.
@@ -423,15 +430,15 @@ private:
         token_ = Tokens();
     }
 
-    uint8_t* const rows_;
     const size_t rowBytes_;
-    const size_t height_;
     Work& work_;
     std::string& out_;
     size_t blockTokens_ = 0;     // the most of a block
     uint32_t* token_;            // the block's next
     size_t zeros_ = 0;           // bytes put off
     bool afterZero_ = false;     // the last byte put is one
+    size_t next_ = 0;            // the row that comes next
+    size_t drawn_ = 0;           // one past the last that did not repeat the one above it; 0 for none
     size_t summed_ = 0;          // rows in adler_
     uint32_t adler_ = 1;
     uint64_t buffer_ = 0;        // bits of the byte being written
@@ -440,7 +447,26 @@ private:
 
 } // namespace
 
-void EncodeIndexedPng(uint8_t* rows, size_t width, size_t height, const RayoMd::Raster::Palette& palette, int dpi, std::string& png) {
+struct IndexedPngEncoder::Impl {
+    Impl(size_t columns, size_t rows) : width(columns), height(rows), deflater(columns + 1, ThreadWork()) {}
+    const size_t width, height;
+    RowDeflater deflater;
+};
+
+IndexedPngEncoder::IndexedPngEncoder(size_t width, size_t height) : impl_(new Impl(width, height)) {}
+IndexedPngEncoder::~IndexedPngEncoder() = default;
+
+size_t IndexedPngEncoder::History() const {
+    return kWindow / (impl_->width + 1) + 1;
+}
+
+void IndexedPngEncoder::Encode(uint8_t* rows, size_t count) {
+    impl_->deflater.Rows(rows, count);
+}
+
+void IndexedPngEncoder::Finish(const RayoMd::Raster::Palette& palette, int dpi, std::string& png) {
+    const size_t width = impl_->width, height = impl_->height;
+    impl_->deflater.End();
     png.clear();
     StartPng(png, width, height, '\x03', dpi);
     std::string colors, alphas;
@@ -458,11 +484,16 @@ void EncodeIndexedPng(uint8_t* rows, size_t width, size_t height, const RayoMd::
     AppendPngChunk(png, "PLTE", colors);
     if (clear != 0) AppendPngChunk(png, "tRNS", std::string_view(alphas).substr(0, clear));
     Work& work = ThreadWork();
-    RowDeflater(rows, width + 1, height, work).Run();
     png.reserve(png.size() + work.stream.size() + 24);
     AppendPngChunk(png, "IDAT", work.stream);
     AppendPngChunk(png, "IEND", std::string_view());
     work.Trim();
+}
+
+void EncodeIndexedPng(uint8_t* rows, size_t width, size_t height, const RayoMd::Raster::Palette& palette, int dpi, std::string& png) {
+    IndexedPngEncoder encoder(width, height);
+    encoder.Encode(rows, height);
+    encoder.Finish(palette, dpi, png);
 }
 
 } // namespace TinyPdf::Internal

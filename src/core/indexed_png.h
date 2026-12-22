@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 
 namespace TinyPdf::Internal {
@@ -19,9 +20,30 @@ namespace TinyPdf::Internal {
 // back, raster/surface.h).
 constexpr size_t kIndexedMargin = 64;
 
-// The PNG of `height` rows at `rows`, each a zero (PNG's filter None) and `width` entries of `palette`; an RGB
-// palette, with the alpha of its entries where one is not opaque. States `dpi` pixels an inch unless it is 0.
-// The bytes of a row that repeats the one above are overwritten.
+// The PNG of a drawing given a band of rows after the other, as they are drawn. Its bytes do not depend on
+// where one band ends and the next begins.
+class IndexedPngEncoder {
+public:
+    // Of `height` rows, each a zero (PNG's filter None) and `width` entries of a palette.
+    IndexedPngEncoder(size_t width, size_t height);
+    ~IndexedPngEncoder();
+    IndexedPngEncoder(const IndexedPngEncoder&) = delete;
+    IndexedPngEncoder& operator=(const IndexedPngEncoder&) = delete;
+
+    // The rows before a band that must still stand before it, as the encoder left them.
+    size_t History() const;
+    // Encodes the next `count` rows. The bytes of a row that repeats the one above are overwritten.
+    void Encode(uint8_t* rows, size_t count);
+    // The file: an RGB palette, with the alpha of its entries where one is not opaque. States `dpi` pixels an
+    // inch unless it is 0.
+    void Finish(const RayoMd::Raster::Palette& palette, int dpi, std::string& png);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+// The same for all rows of a drawing at once.
 void EncodeIndexedPng(uint8_t* rows, size_t width, size_t height, const RayoMd::Raster::Palette& palette, int dpi, std::string& png);
 
 } // namespace TinyPdf::Internal

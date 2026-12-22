@@ -48,6 +48,8 @@ public:
     PageText(const PageFonts& fonts, const std::atomic<bool>* cancel);
     // Shows `bytes` in the painter's font, state and text matrix, which it moves to their end.
     void Show(ContentPainter& painter, const std::string& bytes);
+    // Lets go of masks that a canvas only recorded (Canvas::Record), once they are drawn.
+    void Release() { masks_.Release(); }
 
 private:
     const PageFonts& fonts_;

@@ -21,6 +21,8 @@ namespace ExactMath = RayoMd::ExactMath;
 constexpr double kMaxMaskSize = 256.0;
 // The masks kept for the process: a page of text shows a few hundred, one of CJK text some thousands.
 constexpr size_t kMaskStoreBytes = size_t(32) << 20;
+// What a page may keep of masks that made room for others before it is drawn.
+constexpr size_t kMaxReplacedBytes = size_t(8) << 20;
 // Where a family has no such face: bold is drawn twice this many points apart, as the PDF's own bold is
 // (PaintText), and italics lean by this much.
 constexpr double kBoldShift = 0.28;
@@ -352,6 +354,13 @@ void PageText::Show(ContentPainter& painter, const std::string& bytes) {
         key.size64 = static_cast<uint32_t>(ExactMath::LlRound(toDevice.a * 64.0));
     }
     const R::Paint paint = s.FillPaint();
+    R::Canvas& canvas = painter.Canvas();
+    R::MaskPlace line[64];   // masks not drawn yet
+    size_t placed = 0;
+    const auto draw = [&] {
+        if (placed != 0) canvas.DrawMasks(line, placed, paint.color);
+        placed = 0;
+    };
     const int baseline = masks ? static_cast<int>(ExactMath::Floor(toDevice.f + 0.5)) : 0;
     const double boldShift = face->twice ? kBoldShift * s.ctm.a : 0.0;   // pixels
     double pen = 0.0;   // ems
@@ -375,19 +384,27 @@ void PageText::Show(ContentPainter& painter, const std::string& bytes) {
                     if (masked) {
                         if (mask.width == 0) break;
                         const int x0 = static_cast<int>(whole) + mask.left, y0 = baseline + mask.top;
-                        painter.Canvas().DrawMask(mask.alpha.data(), mask.stride, { x0, y0, x0 + mask.width, y0 + mask.height }, paint.color);
+                        if (x0 != static_cast<int16_t>(x0) || y0 != static_cast<int16_t>(y0)) break;   // beyond any page
+                        if (placed == std::size(line)) draw();
+                        line[placed++] = { mask.alpha.data(), static_cast<int16_t>(x0), static_cast<int16_t>(y0), static_cast<uint16_t>(mask.width),
+                                           static_cast<uint16_t>(mask.height) };
                         continue;
                     }
                 }
                 face->Outline(glyph, outline_);
                 if (outline_.Empty()) break;
+                draw();
                 const R::Matrix place = R::Matrix::Translate(x + pass * kBoldShift / s.fontSize, 0.0).Multiply(toUser);
-                if (fill) painter.Canvas().FillPath(outline_, place.Multiply(s.ctm), R::FillRule::NonZero, paint);
-                if (stroke) painter.Canvas().StrokePath(outline_.Transformed(place), s.ctm, s.style, s.StrokePaint());
+                if (fill) canvas.FillPath(outline_, place.Multiply(s.ctm), R::FillRule::NonZero, paint);
+                if (stroke) canvas.StrokePath(outline_.Transformed(place), s.ctm, s.style, s.StrokePaint());
             }
         }
         pen += face->Advance(code) + spacing;
     }
+    draw();
+    R::DisplayList* const list = canvas.Recording();
+    if (list == nullptr) masks_.Release();
+    else if (masks_.ReplacedBytes() > kMaxReplacedBytes) list->Fail();
     painter.textMatrix = R::Matrix::Translate(pen * s.fontSize, 0.0).Multiply(painter.textMatrix);
 }
 

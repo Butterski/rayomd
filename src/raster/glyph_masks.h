@@ -89,12 +89,16 @@ public:
     // `cancel`: the build's; what it cuts short is not kept in the store. `slots`: a power of two.
     GlyphCache(GlyphStore& store, const std::atomic<bool>* cancel, size_t slots) : store_(store), cancel_(cancel), slots_(slots) {}
 
-    // The mask of `key`, valid until the next call; `outline(path)` draws the glyph when no one has it
+    // The mask of `key`, valid until the next Release; `outline(path)` draws the glyph when no one has it
     // yet, in units of an em with y up (an empty path for a glyph without an outline).
     template <typename Outline>
     const GlyphMask& Get(const GlyphKey& key, const Outline& outline) {
         Slot& slot = slots_[GlyphKeyHash()(key) & (slots_.size() - 1)];
         if (slot.mask == nullptr || !(slot.key == key)) {
+            if (slot.mask != nullptr) {
+                replacedBytes_ += slot.mask->alpha.size();
+                replaced_.push_back(std::move(slot.mask));
+            }
             slot.key = key;
             slot.mask = store_.Find(key);
             if (slot.mask == nullptr) {
@@ -107,6 +111,12 @@ public:
         }
         return *slot.mask;
     }
+    // Lets go of the masks whose places others took since the last call, and what they take until then.
+    void Release() {
+        replaced_.clear();
+        replacedBytes_ = 0;
+    }
+    size_t ReplacedBytes() const { return replacedBytes_; }
 
 private:
     struct Slot {
@@ -117,6 +127,8 @@ private:
     GlyphStore& store_;
     const std::atomic<bool>* const cancel_;
     std::vector<Slot> slots_;
+    std::vector<std::shared_ptr<const GlyphMask>> replaced_;
+    size_t replacedBytes_ = 0;
     Path path_;
 };
 

@@ -269,6 +269,7 @@ public:
         const bool boldFont = s.font != 0;
         const FaceFile* face = boldFont && fonts.bold != nullptr ? fonts.bold.get() : fonts.regular.get();
         if (face == nullptr || utf8.empty() || !(s.fontSize > 0.0) || s.render == 3) return;
+        masks_.Release();
         glyphs_.clear();
         double natural = 0;
         for (size_t at = 0; at < utf8.size();) {

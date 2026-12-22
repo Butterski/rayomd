@@ -37,6 +37,8 @@ constexpr double kMaxPagePixels = 67108864.0;            // 2^26
 // Decoded images kept for later pages; the lately drawn stay.
 constexpr size_t kKeptImageBytes = size_t(256) << 20;
 constexpr int kMaxImageLevel = 6;
+// A page's rows are drawn and encoded so many bytes at a time: they fit a second-level cache with what drawing reads.
+constexpr size_t kBandBytes = size_t(128) << 10;
 // What a thread keeps of a page's buffers after a build: four 1920 x 1080 pages.
 constexpr size_t kKeptPageBytes = size_t(32) << 20;
 // A form's work, as a DOCX picture's of the same size (form_raster.cpp), and a limit of its own on the rows its
@@ -207,6 +209,7 @@ public:
 
     int Font(std::string_view name) override { return PageFonts::Number(name); }
     void ShowText(ContentPainter& painter, const std::string& bytes) override { text_.Show(painter, bytes); }
+    void Release() { text_.Release(); }   // once a page that was recorded is drawn
 
     void Draw(ContentPainter& painter, std::string_view name) override {
         const size_t index = ImageNumber(name) - 1;
@@ -308,7 +311,8 @@ bool TakeBackground(std::string_view& content, double width, double height, uint
 struct PageBuffers {
     R::Canvas canvas;
     std::unique_ptr<R::Palette> palette;   // 12 KB, which every thread of a process would take here
-    Region entries;               // a page in the palette's colours
+    R::DisplayList list;          // the page, where it is drawn in bands
+    Region entries;               // a page, or a band of it, in the palette's colours
     Region region;                // one in pixels
     int columns = 0, rows = 0;    // the page in `region`; 0 for none
     uint32_t background = 0;
@@ -337,6 +341,7 @@ struct PageBuffers {
     void Trim() {
         canvas.SetBudget(nullptr);
         canvas.Trim(kKeptPageBytes);
+        list.Trim(kKeptPageBytes);
         entries.Trim(kKeptPageBytes);
         if (region.Trim(kKeptPageBytes)) columns = 0;   // its room may be that of a larger page before it
         if (png.capacity() > kKeptPageBytes) std::string().swap(png);
@@ -419,19 +424,40 @@ private:
         const size_t across = static_cast<size_t>(columns), rowCount = static_cast<size_t>(rows);
         const int dpi = static_cast<int>(ExactMath::LlRound(scale * 72.0));
         // In a palette's colours where they are few enough, else in pixels.
-        if (!HasPictures(page)) {
+        const Images images = ImagesOf(page);
+        if (images != Images::Pictures) {
+            // Text, tables and rules a band of rows at a time, which then stays in the cache until it is encoded. A
+            // form's drawing has a budget, which would pay for each band.
+            R::DisplayList& list = buffers.list;
+            if (images == Images::None) {
+                canvas.Record(list, columns, rows);
+                if (!draw()) return BuildError::Cancelled;
+            }
+            const bool banded = images == Images::None && list.Whole();
             const size_t stride = across + 1;   // PNG's filter byte before each row
-            uint8_t* const room = buffers.entries.Take(stride * rowCount + 2 * kIndexedMargin);
+            const size_t bandRows = banded ? std::min(rowCount, kBandBytes / stride + 1) : rowCount;
+            IndexedPngEncoder encoder(across, rowCount);
+            const size_t history = bandRows < rowCount ? encoder.History() : 0;   // rows of the bands before
+            uint8_t* const room = buffers.entries.Take(stride * (history + bandRows) + 2 * kIndexedMargin);
             if (room == nullptr) return BuildError::OutputTooLarge;
-            std::memset(room, 0, stride * rowCount + 2 * kIndexedMargin);
-            uint8_t* const entries = room + kIndexedMargin;
+            uint8_t* const before = room + kIndexedMargin;
+            uint8_t* const band = before + history * stride;
             if (buffers.palette == nullptr) buffers.palette.reset(new R::Palette);
             R::Palette& palette = *buffers.palette;
             palette.Reset(background);
-            canvas.SetTarget(R::IndexedSurface{ entries + 1, columns, rows, static_cast<int>(stride) }, palette);
-            if (!draw()) return BuildError::Cancelled;
+            for (size_t top = 0; top < rowCount && !palette.Failed(); top += bandRows) {
+                const size_t count = std::min(bandRows, rowCount - top);
+                if (top != 0) std::memmove(before, before + bandRows * stride, history * stride);
+                if (CancelSet(options_.cancel)) return BuildError::Cancelled;
+                std::memset(band, 0, count * stride + kIndexedMargin);
+                canvas.SetTarget(R::IndexedSurface{ band + 1, columns, static_cast<int>(count), static_cast<int>(stride) }, palette, static_cast<int>(top));
+                if (banded) canvas.Draw(list);
+                else if (!draw()) return BuildError::Cancelled;
+                if (!palette.Failed()) encoder.Encode(band, count);
+            }
+            host.Release();
             if (!palette.Failed()) {
-                EncodeIndexedPng(entries, across, rowCount, palette, dpi, buffers.png);
+                encoder.Finish(palette, dpi, buffers.png);
                 return BuildError::None;
             }
         }
@@ -444,17 +470,21 @@ private:
         return BuildError::None;
     }
 
-    // Whether a page shows a raster image or a gradient, for which a palette is too small.
-    bool HasPictures(const ScenePage& page) const {
+    // What a page shows besides text and rules: raster images or gradients, for which a palette is too small, or
+    // drawings alone.
+    enum class Images : uint8_t { None, Forms, Pictures };
+    Images ImagesOf(const ScenePage& page) const {
+        Images images = Images::None;
         for (const std::string_view layer : page.layers) {
             for (size_t at = layer.find("/Im"); at != std::string_view::npos; at = layer.find("/Im", at + 3)) {
                 const size_t index = ImageNumber(layer.substr(at + 1, layer.find(' ', at) - at - 1)) - 1;
                 if (index >= scene_.images.size()) continue;
                 const SvgForm* const form = scene_.images[index].form;
-                if (form == nullptr || !form->shadings.empty() || form->content.find("/Im") != std::string::npos) return true;
+                if (form == nullptr || !form->shadings.empty() || form->content.find("/Im") != std::string::npos) return Images::Pictures;
+                images = Images::Forms;
             }
         }
-        return false;
+        return images;
     }
 
     const PageScene& scene_;

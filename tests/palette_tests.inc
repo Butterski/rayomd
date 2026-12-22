@@ -294,12 +294,103 @@ bool CheckWriter() {
         TinyPdf::Internal::EncodeIndexedPng(rows.data() + kMargin, width, height, palette, dpi, again);
         if (again != png || (png.find("pHYs") != std::string::npos) != (dpi != 0)) return Fail("one drawing gave two PNGs");
         (void)wide;
+        // And one given in bands, the rows before each moved in front of it.
+        const size_t stride = width + 1;
+        TinyPdf::Internal::IndexedPngEncoder encoder(width, height);
+        const size_t history = encoder.History(), most = history + random(60);
+        std::vector<uint8_t> room((history + most) * stride + 2 * kMargin, 0xEE);
+        uint8_t* const band = room.data() + kMargin + history * stride;
+        for (size_t top = 0; top < height;) {
+            const size_t count = std::min(height - top, top == 0 ? most : 1 + random(static_cast<uint32_t>(most)));
+            std::memcpy(band, before.data() + kMargin + top * stride, count * stride);
+            std::memset(band + count * stride, 0, kMargin);
+            encoder.Encode(band, count);
+            std::memmove(band - history * stride, band - history * stride + count * stride, history * stride);
+            top += count;
+        }
+        encoder.Finish(palette, dpi, again);
+        if (again != png) return Fail("a drawing in bands gave another PNG");
     }
     return true;
 }
 
+// A drawing kept as its calls and drawn on a band is the band of the drawing.
+bool CheckDisplayList() {
+    Random random;
+    R::Canvas direct, recorder, drawer;
+    R::DisplayList list;
+    for (int round = 0; round < 400; round++) {
+        const int width = 20 + static_cast<int>(random(150)), height = 20 + static_cast<int>(random(200));
+        std::vector<std::vector<uint8_t>> masks;
+        std::vector<std::function<void(R::Canvas&)>> calls;
+        int clips = 0;
+        for (uint32_t k = 1 + random(random(4) ? 12 : 150); k > 0; k--) {
+            const uint32_t color = random(3) ? 0xFF000000u | random() : R::Premultiply(9, 105, 218, 100);
+            const int x = static_cast<int>(random(static_cast<uint32_t>(width))) - 10, y = static_cast<int>(random(static_cast<uint32_t>(height))) - 10;
+            const R::Path path = Shape(random, static_cast<float>(5 + random(90)));
+            const R::Matrix place = R::Matrix::Translate(x, y);
+            const uint32_t kind = random(8);
+            if (kind < 3) {
+                std::vector<R::MaskPlace> line;
+                for (uint32_t letter = 1 + random(12); letter > 0; letter--) {
+                    const uint16_t across = static_cast<uint16_t>(1 + random(40)), down = static_cast<uint16_t>(1 + random(30));
+                    const size_t rowBytes = (across + 15u) & ~15u;
+                    std::vector<uint8_t>& mask = masks.emplace_back(rowBytes * down);
+                    for (size_t at = 0; at < mask.size(); at++) mask[at] = at % rowBytes < across && random(2) ? static_cast<uint8_t>(random()) : uint8_t(0);
+                    line.push_back({ mask.data(), static_cast<int16_t>(x + static_cast<int>(letter) * 9), static_cast<int16_t>(y + static_cast<int>(random(9))), across, down });
+                }
+                calls.push_back([line, color](R::Canvas& canvas) { canvas.DrawMasks(line.data(), line.size(), color); });
+            } else if (kind < 5) {
+                const R::FillRule rule = random(2) ? R::FillRule::NonZero : R::FillRule::EvenOdd;
+                calls.push_back([=](R::Canvas& canvas) { canvas.FillPath(path, place, rule, R::Paint::Solid(color)); });
+            } else if (kind == 5) {
+                R::StrokeStyle style;
+                style.width = 0.5f + static_cast<float>(random(5));   // undashed: a curve above a band is a chord, whose dashes end elsewhere
+                calls.push_back([=](R::Canvas& canvas) { canvas.StrokePath(path, place, style, R::Paint::Solid(color)); });
+            } else if (kind == 6 && clips < 3) {
+                const bool box = random(2) != 0;
+                calls.push_back([=](R::Canvas& canvas) {
+                    if (box) canvas.PushClipRect({ x, y, x + 90, y + 90 });
+                    else canvas.PushClipPath(path, place, R::FillRule::NonZero);
+                });
+                clips++;
+            } else if (kind == 7 && clips > 0) {
+                calls.push_back([](R::Canvas& canvas) { canvas.PopClip(); });
+                clips--;
+            }
+        }
+        recorder.Record(list, width, height);
+        for (const auto& call : calls) call(recorder);
+        if (recorder.Recording() != &list || !list.Whole()) return Fail("a drawing is not kept");
+        for (int top = 0; top < height;) {
+            const int count = std::min(height - top, round % 4 == 0 ? height : 1 + static_cast<int>(random(60)));
+            std::vector<uint32_t> want(static_cast<size_t>(width * count), 0xFFFFFFFFu), have = want;
+            direct.SetTarget(R::Surface{ want.data(), width, count, width }, top);
+            for (const auto& call : calls) call(direct);
+            drawer.SetTarget(R::Surface{ have.data(), width, count, width }, top);
+            drawer.Draw(list);
+            if (have != want) return Fail("a drawing kept is not the one drawn");
+            if (!list.Touches(top, top + count) && std::any_of(want.begin(), want.end(), [](uint32_t pixel) { return pixel != 0xFFFFFFFFu; })) {
+                return Fail("rows drawn on that a kept drawing does not know of");
+            }
+            top += count;
+        }
+        direct.SetTarget(R::Surface());
+        drawer.SetTarget(R::Surface());
+    }
+    // What is not kept, the caller draws otherwise.
+    R::Image image;
+    image.width = image.height = 1;
+    image.pixels.assign(1, 0xFF808080u);
+    recorder.Record(list, 10, 10);
+    recorder.DrawImage(image, R::Matrix::Scale(8, 8), 255, true);
+    if (list.Whole()) return Fail("an image is not kept");
+    recorder.Record(list, 10, 10);
+    return list.Whole() && !list.Touches(0, 10) ? true : Fail("a list begun anew");
+}
+
 bool Check() {
-    return CheckEntries() && CheckKernels() && CheckSmallShapes() && CheckCanvas() && CheckWriter();
+    return CheckEntries() && CheckKernels() && CheckSmallShapes() && CheckCanvas() && CheckDisplayList() && CheckWriter();
 }
 
 } // namespace palette_tests
