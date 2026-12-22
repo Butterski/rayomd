@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 #pragma once
 
-// Room for buffers of a megabyte and more: on Linux on 2 MB pages (transparent huge pages in "madvise" or
-// "always" mode), which a fresh process faults in once where it would 512 times.
+// Room for large buffers: from 512 KB on Linux on 2 MB pages (transparent huge pages in "madvise" or "always"
+// mode). A fault, with the page it clears and the accounting, takes about as long as clearing 50 KB, so a buffer
+// of a quarter of such a page is there sooner on one than on 128 small ones.
 
 #include <cstddef>
 #include <cstdlib>

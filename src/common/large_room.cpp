@@ -12,7 +12,7 @@ namespace RayoMd::Memory {
 void* LargeRoom(size_t bytes, size_t& got) {
 #ifdef __linux__
     constexpr size_t kHugePage = size_t(2) << 20;
-    if (bytes >= kHugePage / 2 && bytes <= SIZE_MAX - kHugePage) {
+    if (bytes >= kHugePage / 4 && bytes <= SIZE_MAX - kHugePage) {
         const size_t rounded = (bytes + kHugePage - 1) & ~(kHugePage - 1);
         if (void* const room = std::aligned_alloc(kHugePage, rounded)) {
             madvise(room, rounded, MADV_HUGEPAGE);
