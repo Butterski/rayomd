@@ -328,6 +328,10 @@ void Rasterizer::AddLine(PointF from, PointF to) {
         if ((++r.added & 4095) == 0 && !r.budget->Poll()) return;
     }
     const double x0 = from.x, y0 = from.y, x1 = to.x, y1 = to.y;
+    if (r.budget && r.budget->rows != WorkBudget::kUnlimited) {
+        const double top = std::max<double>(std::min(y0, y1), r.clip.y0), bottom = std::min<double>(std::max(y0, y1), r.clip.y1);
+        if (bottom > top && !r.budget->Take(r.budget->rows, static_cast<uint64_t>(bottom - top) + 1, WorkBudget::Stop::Rows)) return;
+    }
     // NaN and infinities fail these comparisons; floats are finite below 3.5e38.
     if (!(x0 > -1e300 && x0 < 1e300 && y0 > -1e300 && y0 < 1e300 && x1 > -1e300 && x1 < 1e300 &&
           y1 > -1e300 && y1 < 1e300)) {

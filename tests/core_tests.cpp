@@ -44,6 +44,11 @@
 #include "../src/core/deck_looks.h"
 #include "../src/core/slides.h"
 #include "../src/core/pptx.h"
+#include "../src/core/page_png.h"
+#include "../src/core/png_codec.h"
+#include "../src/raster/glyph_masks.h"
+#include "../src/raster/jpeg.h"
+#include "../src/raster/jpeg_kernels.h"
 #include "../src/raster/kernels.h"
 #include "docx_checks.h"
 #include "pptx_checks.h"
@@ -4454,6 +4459,7 @@ bool CheckSourceMap() {
 #include "page_notes_tests.inc"
 #include "slides_tests.inc"
 #include "pptx_tests.inc"
+#include "png_tests.inc"
 
 } // namespace
 
@@ -4546,6 +4552,7 @@ int main() {
     if (!deck_tests::CheckDecks()) return 144;
     if (!slides_tests::CheckSlides()) return 145;
     if (!pptx_tests::CheckPptx()) return 146;
+    if (!png_tests::CheckPng()) return 147;
 #ifdef _WIN32
     if (!CheckDirectImageLinks()) return 123;
 #endif

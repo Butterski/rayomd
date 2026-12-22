@@ -26,6 +26,10 @@ int ChoosePngFilterScalar(const uint8_t* row, const uint8_t* up, size_t rowBytes
 int ChoosePngFilterSse2(const uint8_t* row, const uint8_t* up, size_t rowBytes, size_t bpp);
 #endif
 
+// Of the filters Up (2) and Paeth (4), whose residuals are 0 where a row repeats the one above and its
+// left neighbours do too, the one with the smaller sum of magnitudes, Up on ties.
+int ChooseUpOrPaeth(const uint8_t* row, const uint8_t* up, size_t rowBytes, size_t bpp);
+
 // Writes the residuals of `row` under `filter` (0 to 4) to `out`, rowBytes bytes.
 void FilterPngRow(int filter, const uint8_t* row, const uint8_t* up, size_t rowBytes, size_t bpp, uint8_t* out);
 void FilterPngRowScalar(int filter, const uint8_t* row, const uint8_t* up, size_t rowBytes, size_t bpp,

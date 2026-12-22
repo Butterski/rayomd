@@ -206,6 +206,48 @@ void BlendMaskSse2(uint32_t* dst, size_t dstStride, const uint8_t* mask, size_t 
     for (size_t r = 0; r < h; r++) BlendSolidSse2(dst + r * dstStride, mask + r * maskStride, w, color);
 }
 
+// BilinearRow's channels are 16-bit: a column's vertical blend a y0 + p y1 is at most 255 * 256 = 65,280,
+// exact in a 16-bit lane. Biased by -32,768 it is a signed word, so pmaddwd with the pair (w0, w1) gives
+// v - 32,768 * 256 exactly; kBilinearBias adds that back with the rounding 32,768, and the sum stays
+// within [32,768, 16,744,448] before the shift.
+constexpr int kBilinearBias = 32768 * 256 + 32768;
+
+inline __m128i LoadPair(const uint32_t* p) {
+    return _mm_loadl_epi64(reinterpret_cast<const __m128i*>(p));
+}
+
+// Two pixels' interleaved columns, (a, b) of rowA and (p, q) of rowB at x0 in the low half and at x1 in
+// the high half: the four channels of each, rounded, as 32-bit lanes.
+inline void BilinearTwo(__m128i top, __m128i bottom, __m128i y0, __m128i y1, __m128i w0, __m128i w1, __m128i& r0, __m128i& r1) {
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i sign = _mm_set1_epi16(-32768);
+    const __m128i bias = _mm_set1_epi32(kBilinearBias);
+    __m128i v0 = _mm_add_epi16(_mm_mullo_epi16(_mm_unpacklo_epi8(top, zero), y0), _mm_mullo_epi16(_mm_unpacklo_epi8(bottom, zero), y1));
+    __m128i v1 = _mm_add_epi16(_mm_mullo_epi16(_mm_unpackhi_epi8(top, zero), y0), _mm_mullo_epi16(_mm_unpackhi_epi8(bottom, zero), y1));
+    v0 = _mm_xor_si128(v0, sign);
+    v1 = _mm_xor_si128(v1, sign);
+    v0 = _mm_unpacklo_epi16(v0, _mm_srli_si128(v0, 8));
+    v1 = _mm_unpacklo_epi16(v1, _mm_srli_si128(v1, 8));
+    r0 = _mm_srli_epi32(_mm_add_epi32(_mm_madd_epi16(v0, w0), bias), 16);
+    r1 = _mm_srli_epi32(_mm_add_epi32(_mm_madd_epi16(v1, w1), bias), 16);
+}
+
+void BilinearRowSse2(const uint32_t* rowA, const uint32_t* rowB, uint32_t wy1, const int32_t* xs, const uint32_t* ws, size_t n,
+                     uint32_t* dst) {
+    const __m128i y1 = _mm_set1_epi16(static_cast<short>(wy1));
+    const __m128i y0 = _mm_set1_epi16(static_cast<short>(256 - wy1));
+    const auto pairs = [xs](const uint32_t* row, size_t i) { return _mm_unpacklo_epi64(LoadPair(row + xs[i]), LoadPair(row + xs[i + 1])); };
+    size_t i = 0;
+    for (; i + 4 <= n; i += 4) {
+        const __m128i w = _mm_loadu_si128(reinterpret_cast<const __m128i*>(ws + i));
+        __m128i r0, r1, r2, r3;
+        BilinearTwo(pairs(rowA, i), pairs(rowB, i), y0, y1, _mm_shuffle_epi32(w, 0x00), _mm_shuffle_epi32(w, 0x55), r0, r1);
+        BilinearTwo(pairs(rowA, i + 2), pairs(rowB, i + 2), y0, y1, _mm_shuffle_epi32(w, 0xAA), _mm_shuffle_epi32(w, 0xFF), r2, r3);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i), _mm_packus_epi16(_mm_packs_epi32(r0, r1), _mm_packs_epi32(r2, r3)));
+    }
+    BilinearRow(rowA, rowB, wy1, xs + i, ws + i, n - i, dst + i);
+}
+
 // Four cells a step: the covers' running sum in the lanes (shifted adds), carried from the last
 // lane; then each lane's CellAlpha, the clamp to 255 by saturating packs of the non-negative m.
 uint32_t AccumulateRowSse2(int32_t* cells, uint8_t* alpha, size_t width, uint32_t evenOdd) {
@@ -323,6 +365,51 @@ RAYOMD_AVX2 void BlendSpanAvx2(uint32_t* dst, const uint32_t* src, const uint8_t
     BlendSpanSse2(dst + i, src + i, coverage + i, n - i);
 }
 
+RAYOMD_AVX2 inline __m256i LoadFourPairs(const uint32_t* row, const int32_t* xs) {
+    const __m128i low = _mm_unpacklo_epi64(LoadPair(row + xs[0]), LoadPair(row + xs[1]));
+    const __m128i high = _mm_unpacklo_epi64(LoadPair(row + xs[2]), LoadPair(row + xs[3]));
+    return _mm256_inserti128_si256(_mm256_castsi128_si256(low), high, 1);
+}
+
+// Four pixels of BilinearRow as 16-bit lanes: pixels 0 and 1 in the low half, 2 and 3 in the high.
+RAYOMD_AVX2 inline __m256i BilinearFour(const uint32_t* rowA, const uint32_t* rowB, const int32_t* xs, const uint32_t* ws, __m256i y0,
+                                        __m256i y1) {
+    const __m256i zero = _mm256_setzero_si256();
+    const __m256i sign = _mm256_set1_epi16(-32768);
+    const __m256i bias = _mm256_set1_epi32(kBilinearBias);
+    const __m256i top = LoadFourPairs(rowA, xs);
+    const __m256i bottom = LoadFourPairs(rowB, xs);
+    // Pixels 0 and 2 (the low halves of the lanes), and 1 and 3.
+    __m256i v02 = _mm256_add_epi16(_mm256_mullo_epi16(_mm256_unpacklo_epi8(top, zero), y0),
+                                   _mm256_mullo_epi16(_mm256_unpacklo_epi8(bottom, zero), y1));
+    __m256i v13 = _mm256_add_epi16(_mm256_mullo_epi16(_mm256_unpackhi_epi8(top, zero), y0),
+                                   _mm256_mullo_epi16(_mm256_unpackhi_epi8(bottom, zero), y1));
+    v02 = _mm256_xor_si256(v02, sign);
+    v13 = _mm256_xor_si256(v13, sign);
+    v02 = _mm256_unpacklo_epi16(v02, _mm256_srli_si256(v02, 8));
+    v13 = _mm256_unpacklo_epi16(v13, _mm256_srli_si256(v13, 8));
+    const __m256i w = _mm256_castsi128_si256(_mm_loadu_si128(reinterpret_cast<const __m128i*>(ws)));
+    const __m256i w02 = _mm256_permutevar8x32_epi32(w, _mm256_setr_epi32(0, 0, 0, 0, 2, 2, 2, 2));
+    const __m256i w13 = _mm256_permutevar8x32_epi32(w, _mm256_setr_epi32(1, 1, 1, 1, 3, 3, 3, 3));
+    const __m256i r02 = _mm256_srli_epi32(_mm256_add_epi32(_mm256_madd_epi16(v02, w02), bias), 16);
+    const __m256i r13 = _mm256_srli_epi32(_mm256_add_epi32(_mm256_madd_epi16(v13, w13), bias), 16);
+    return _mm256_packs_epi32(r02, r13);
+}
+
+RAYOMD_AVX2 void BilinearRowAvx2(const uint32_t* rowA, const uint32_t* rowB, uint32_t wy1, const int32_t* xs, const uint32_t* ws,
+                                 size_t n, uint32_t* dst) {
+    const __m256i y1 = _mm256_set1_epi16(static_cast<short>(wy1));
+    const __m256i y0 = _mm256_set1_epi16(static_cast<short>(256 - wy1));
+    size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        const __m256i low = BilinearFour(rowA, rowB, xs + i, ws + i, y0, y1);
+        const __m256i high = BilinearFour(rowA, rowB, xs + i + 4, ws + i + 4, y0, y1);
+        // Packed, pixels 0 1 4 5 and 2 3 6 7: put in order by 64-bit quarters.
+        _mm256_storeu_si256(reinterpret_cast<__m256i*>(dst + i), _mm256_permute4x64_epi64(_mm256_packus_epi16(low, high), 0xD8));
+    }
+    BilinearRow(rowA, rowB, wy1, xs + i, ws + i, n - i, dst + i);
+}
+
 RAYOMD_AVX2 void BlendMaskAvx2(uint32_t* dst, size_t dstStride, const uint8_t* mask, size_t maskStride, size_t w,
                                size_t h, uint32_t color) {
     for (size_t r = 0; r < h; r++) BlendSolidAvx2(dst + r * dstStride, mask + r * maskStride, w, color);
@@ -340,11 +427,11 @@ const Kernels& ActiveKernels() {
 #if RAYOMD_RASTER_AVX2
     static const Kernels kernels =
         RayoMd::Cpu::HasAvx2()
-            ? Kernels{ AccumulateRowSse2, BlendSolidAvx2, BlendSpanAvx2, BilinearRow, BlendMaskAvx2, "avx2" }
-            : Kernels{ AccumulateRowSse2, BlendSolidSse2, BlendSpanSse2, BilinearRow, BlendMaskSse2, "sse2" };
+            ? Kernels{ AccumulateRowSse2, BlendSolidAvx2, BlendSpanAvx2, BilinearRowAvx2, BlendMaskAvx2, "avx2" }
+            : Kernels{ AccumulateRowSse2, BlendSolidSse2, BlendSpanSse2, BilinearRowSse2, BlendMaskSse2, "sse2" };
     return kernels;
 #elif RAYOMD_RASTER_SSE2
-    static const Kernels kernels{ AccumulateRowSse2, BlendSolidSse2, BlendSpanSse2, BilinearRow, BlendMaskSse2, "sse2" };
+    static const Kernels kernels{ AccumulateRowSse2, BlendSolidSse2, BlendSpanSse2, BilinearRowSse2, BlendMaskSse2, "sse2" };
     return kernels;
 #else
     return ScalarKernels();

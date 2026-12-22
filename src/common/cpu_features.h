@@ -23,6 +23,12 @@ inline bool HasAvx2(bool bmi = false) {
     return (b & bit_AVX2) && (!bmi || (b & bit_BMI));
 }
 
+// SSSE3: byte shuffles in the SSE registers, as for PCLMULQDQ.
+inline bool HasSsse3() {
+    unsigned a = 0, b = 0, c = 0, d = 0;
+    return __get_cpuid(1, &a, &b, &c, &d) && (c & bit_SSSE3);
+}
+
 // PCLMULQDQ: carry-less multiplication in the SSE registers, whose state every x86-64 system saves.
 inline bool HasPclmul() {
     unsigned a = 0, b = 0, c = 0, d = 0;

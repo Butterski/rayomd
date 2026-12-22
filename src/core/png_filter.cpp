@@ -301,6 +301,38 @@ int ChoosePngFilter(const uint8_t* row, const uint8_t* up, size_t rowBytes, size
 #endif
 }
 
+#if RAYOMD_PNG_AVX2
+// The sums of Up's and Paeth's magnitudes over bytes [x, rowBytes) of whole 32-byte steps; returns where
+// they end.
+RAYOMD_AVX2 static size_t UpAndPaethCosts32(const uint8_t* row, const uint8_t* up, size_t x, size_t rowBytes, size_t bpp,
+    uint64_t& sumUp, uint64_t& sumPaeth) {
+    const __m256i zero = _mm256_setzero_si256();
+    __m256i s2 = zero, s4 = zero;
+    for (; x + 32 <= rowBytes; x += 32) {
+        const __m256i v = Load32(row + x), b = Load32(up + x);
+        s2 = AddCost32<false>(s2, v, b, zero);
+        s4 = AddCost32<false>(s4, v, Paeth32(Load32(row + x - bpp), b, Load32(up + x - bpp)), zero);
+    }
+    sumUp += LaneSum32(s2);
+    sumPaeth += LaneSum32(s4);
+    return x;
+}
+#endif
+
+int ChooseUpOrPaeth(const uint8_t* row, const uint8_t* up, size_t rowBytes, size_t bpp) {
+    // The first pixel has no left neighbour: Paeth is Up there.
+    size_t x = std::min(bpp, rowBytes);
+    uint64_t sumUp = 0, sumPaeth = 0;
+#if RAYOMD_PNG_AVX2
+    if (UseAvx2()) x = UpAndPaethCosts32(row, up, x, rowBytes, bpp, sumUp, sumPaeth);
+#endif
+    for (; x < rowBytes; x++) {
+        sumUp += ResidualCost(row[x] - up[x]);
+        sumPaeth += ResidualCost(row[x] - Paeth(row[x - bpp], up[x], up[x - bpp]));
+    }
+    return sumPaeth < sumUp ? 4 : 2;
+}
+
 // The residuals of bytes [from, to) under filter 1 to 4; the row's first `bpp` bytes have no left
 // neighbour.
 static void FilterBytes(int filter, const uint8_t* row, const uint8_t* up, size_t from, size_t to, size_t bpp,

@@ -47,9 +47,10 @@ protected:
 // flattens a curve that lies wholly beyond one edge of the clip as its chord (FlattenCull),
 // which covers the clip the same.
 //
-// With a WorkBudget, every segment AddLine takes costs one unit of geometry and every pixel
-// Sweep accumulates one of pixels; once the budget is stopped (spent or cancelled, the flag
-// polled every band and every 4096 segments) AddLine takes nothing and Sweep ends.
+// With a WorkBudget, every segment AddLine takes costs one unit of geometry, each row of the clip it
+// crosses one of rows, and every pixel Sweep accumulates one of pixels; once the budget is stopped
+// (spent or cancelled, the flag polled every band and every 4096 segments) AddLine takes nothing and
+// Sweep ends.
 class Rasterizer {
 public:
     Rasterizer();
