@@ -14,6 +14,10 @@ namespace TinyPdf::Internal {
 // bytes that are not are dropped.
 std::string HeadingSlug(std::string_view text);
 
+// `text` (UTF-8) in the lower case HeadingSlug gives letters, nothing dropped: file names that differ
+// in letter case alone are one file on Windows and macOS.
+std::string LowerCase(std::string_view text);
+
 // `text` with its %XX escapes decoded, as a browser reads the fragment of a link.
 std::string PercentDecoded(std::string_view text);
 

@@ -38,30 +38,31 @@ endif()
 # libFuzzer targets of the engine's untrusted-input entry points (tests/fuzz/), clang only. The
 # normal build never builds them; a test build runs their regression inputs without libFuzzer.
 option(RAYOMD_FUZZ "Build the libFuzzer targets of tests/fuzz (clang, ASan and UBSan)" OFF)
-# The output formats compiled in (docs/development/native_epub.md, native_docx.md): any of pdf,
-# epub and docx. A format left out leaves its sources out, as MinGW's linker keeps functions
-# nothing calls.
-set(RAYOMD_FORMATS "pdf;epub;docx" CACHE STRING "Output formats compiled in: pdf, epub, docx")
-set(RAYOMD_FORMAT_PDF 0)
-set(RAYOMD_FORMAT_EPUB 0)
-set(RAYOMD_FORMAT_DOCX 0)
-foreach(format IN LISTS RAYOMD_FORMATS)
-    if(format STREQUAL "pdf")
-        set(RAYOMD_FORMAT_PDF 1)
-    elseif(format STREQUAL "epub")
-        set(RAYOMD_FORMAT_EPUB 1)
-    elseif(format STREQUAL "docx")
-        set(RAYOMD_FORMAT_DOCX 1)
-    else()
-        message(FATAL_ERROR "RAYOMD_FORMATS: '${format}' is no format; use pdf, epub, docx or a list (\"pdf;epub;docx\").")
-    endif()
+# The output formats compiled in (docs/development/native_*.md), any of rayomd_known_formats. A
+# format left out leaves its sources out, as MinGW's linker keeps functions nothing calls.
+set(rayomd_known_formats pdf epub docx pptx odt html png)
+set(RAYOMD_FORMATS "pdf;epub;docx" CACHE STRING "Output formats compiled in: ${rayomd_known_formats}")
+foreach(format IN LISTS rayomd_known_formats)
+    string(TOUPPER "${format}" name)
+    set(RAYOMD_FORMAT_${name} 0)
 endforeach()
-if(NOT RAYOMD_FORMAT_PDF AND NOT RAYOMD_FORMAT_EPUB AND NOT RAYOMD_FORMAT_DOCX)
-    message(FATAL_ERROR "RAYOMD_FORMATS: no format; use pdf, epub, docx or a list (\"pdf;epub;docx\").")
+set(rayomd_any_format OFF)
+foreach(format IN LISTS RAYOMD_FORMATS)
+    if(NOT format IN_LIST rayomd_known_formats)
+        message(FATAL_ERROR "RAYOMD_FORMATS: '${format}' is no format; use any of \"${rayomd_known_formats}\".")
+    endif()
+    string(TOUPPER "${format}" name)
+    set(RAYOMD_FORMAT_${name} 1)
+    set(rayomd_any_format ON)
+endforeach()
+if(NOT rayomd_any_format)
+    message(FATAL_ERROR "RAYOMD_FORMATS: no format; use any of \"${rayomd_known_formats}\".")
 endif()
 function(rayomd_format_definitions target scope)
-    target_compile_definitions(${target} ${scope} RAYOMD_FORMAT_PDF=${RAYOMD_FORMAT_PDF} RAYOMD_FORMAT_EPUB=${RAYOMD_FORMAT_EPUB}
-        RAYOMD_FORMAT_DOCX=${RAYOMD_FORMAT_DOCX})
+    foreach(format IN LISTS rayomd_known_formats)
+        string(TOUPPER "${format}" name)
+        target_compile_definitions(${target} ${scope} RAYOMD_FORMAT_${name}=${RAYOMD_FORMAT_${name}})
+    endforeach()
 endfunction()
 
 function(rayomd_release_flags target)
@@ -264,12 +265,27 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/zip_writer.cpp
         src/core/xml_text.cpp
         src/core/export_shared.cpp
+        src/core/style_colors.cpp
+        src/core/export_parse.cpp
+        src/core/picture_store.cpp
+        src/core/opc.cpp
+        src/core/font_names.cpp
+        src/core/math_text.cpp
+        src/core/deck.cpp
+        src/core/deck_looks.cpp
+        src/core/slides.cpp
         src/core/epub.cpp
         src/core/epub_xhtml.cpp
+        src/core/html_export.cpp
         src/core/image_info.cpp
         src/core/docx.cpp
         src/core/docx_body.cpp
         src/core/docx_source.cpp
+        src/core/pptx.cpp
+        src/core/pptx_shapes.cpp
+        src/core/face_files.cpp
+        src/core/odt.cpp
+        src/core/odt_body.cpp
         src/raster/path.cpp
         src/raster/stroke.cpp
         src/raster/sfnt.cpp
@@ -289,6 +305,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
             list(APPEND small_step_options -mstringop-strategy=vector_loop)
         endif()
         set_source_files_properties(src/core/math_parser.cpp src/core/math_layout.cpp src/core/cff.cpp src/core/omml.cpp
+            src/core/mathml.cpp
             PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:${small_step_options}>")
     endif()
     # The DEFLATE encoder of --compress and re-encoded images: -O2 is within 1 % of -O3 on
@@ -303,10 +320,13 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     # -Os their vector helpers were calls. A DOCX picture's form interpreter and PNG writer, the
     # rasterizer's sweep and the canvas's span sinks run per operator, cell and row: diagrams.md
     # 11 % faster for 17 KB (the stroker, flattener and glyph readers at -O2: 1 % for 11 KB more).
+    # An HTML page has its images as base64: every byte of them. PNG pages paint their operators, blend
+    # their letters' masks and decode their JPEGs a pixel at a time.
     set_source_files_properties(src/core/flate.cpp src/core/inflate.cpp src/core/highlight.cpp src/core/html.cpp
         src/core/dialect_rewrite.cpp src/core/print_colors.cpp src/core/png_filter.cpp src/common/crc32.cpp
-        src/core/xml_check.cpp src/raster/kernels.cpp src/core/form_raster.cpp src/raster/raster.cpp
-        src/raster/canvas.cpp
+        src/core/xml_check.cpp src/raster/kernels.cpp src/core/form_raster.cpp src/core/png_codec.cpp src/raster/raster.cpp
+        src/raster/canvas.cpp src/common/base64.cpp src/core/content_painter.cpp src/core/page_text.cpp
+        src/core/page_raster.cpp src/core/page_png.cpp src/raster/glyph_masks.cpp src/raster/jpeg.cpp src/raster/jpeg_kernels.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-O2>")
     # The command lines' terminate handler rethrows the exception it reports.
     set_source_files_properties(src/cli/terminate.cpp PROPERTIES COMPILE_OPTIONS "-fexceptions;$<$<CONFIG:Release>:-Os>")
@@ -374,8 +394,11 @@ set(RAYOMD_CORE_SOURCES
     src/core/front_matter.cpp
     src/core/anchors.cpp
     src/core/image_source.cpp
-    src/core/helper_pool.cpp)
-# What only PDF output needs: left out of a build without it. A unit EPUB calls stays shared.
+    src/core/helper_pool.cpp
+    src/core/style_colors.cpp
+    src/core/image_info.cpp)
+# The page layout and what only it needs: the core is compiled whole for the formats made of pages
+# (PDF, PPTX, PNG) and without these for the others. A unit EPUB calls stays shared.
 set(RAYOMD_PDF_ONLY_SOURCES
     src/core/tiny_pdf.cpp
     src/core/theme.cpp
@@ -392,23 +415,22 @@ set(RAYOMD_PDF_ONLY_SOURCES
     src/core/print_colors.cpp
     src/core/word_bounds.cpp
     src/core/page_numbers.cpp)
-# What EPUB and DOCX share, their ZIP and XML, then each format's own, after the shared sources:
-# the PDF build's link order stays as it was.
+# What the outputs without a layout of their own share (the parse, XML and ZIP), then what some of
+# them do, then each format's own, after the shared sources: the PDF build's link order stays as it
+# was. A unit in several lists is compiled once (REMOVE_DUPLICATES, below).
 set(RAYOMD_PACKAGE_SOURCES
     src/common/crc32.cpp
     src/core/zip_writer.cpp
     src/core/xml_check.cpp
     src/core/xml_text.cpp
-    src/core/export_shared.cpp)
-set(RAYOMD_EPUB_SOURCES
-    src/core/epub.cpp
-    src/core/epub_xhtml.cpp)
-set(RAYOMD_DOCX_SOURCES
-    src/core/image_info.cpp
-    src/core/docx.cpp
-    src/core/docx_body.cpp
-    src/core/omml.cpp
-    src/core/form_raster.cpp
+    src/core/export_shared.cpp
+    src/core/export_parse.cpp)
+# Drawing: SVG pictures beside their SVG (DOCX, PPTX, ODT) and pages (PNG).
+set(RAYOMD_RASTER_SOURCES
+    src/core/content_painter.cpp
+    src/core/face_files.cpp
+    src/core/png_codec.cpp
+    src/common/crc32.cpp
     src/raster/path.cpp
     src/raster/raster.cpp
     src/raster/stroke.cpp
@@ -416,33 +438,79 @@ set(RAYOMD_DOCX_SOURCES
     src/raster/kernels.cpp
     src/raster/sfnt.cpp
     src/raster/glyf.cpp)
-# What DOCX's SVG pictures take from PDF output's units (the SVG converter, PNG filters, the
-# threaded PNG row encoder, the inflater and the image cache): added when PDF output is left out.
-set(RAYOMD_DOCX_PDF_SOURCES
+# What drawing takes of the page layout's units (the SVG converter, PNG filters, the threaded PNG
+# row encoder, the inflater and the image cache), where the core is not compiled whole.
+set(RAYOMD_RASTER_CORE_SOURCES
     src/core/svg.cpp
     src/core/png_filter.cpp
     src/core/image_encoder.cpp
     src/core/inflate.cpp
     src/core/image_cache.cpp)
+set(RAYOMD_XHTML_SOURCES src/core/epub_xhtml.cpp)   # EPUB, HTML
+set(RAYOMD_OPC_SOURCES src/core/opc.cpp src/core/omml.cpp)   # DOCX, PPTX
+set(RAYOMD_OFFICE_SOURCES   # DOCX, PPTX, ODT
+    src/core/form_raster.cpp
+    src/core/font_names.cpp
+    src/core/math_text.cpp
+    src/core/picture_store.cpp)
+set(RAYOMD_EPUB_SOURCES src/core/epub.cpp)
+set(RAYOMD_DOCX_SOURCES
+    src/core/docx.cpp
+    src/core/docx_body.cpp)
+set(RAYOMD_PPTX_SOURCES
+    src/core/pptx.cpp
+    src/core/pptx_shapes.cpp)
+set(RAYOMD_HTML_SOURCES src/core/html_export.cpp src/common/base64.cpp)
+set(RAYOMD_PNG_SOURCES
+    src/core/page_raster.cpp
+    src/core/page_png.cpp
+    src/core/page_text.cpp
+    src/raster/glyph_masks.cpp
+    src/raster/jpeg.cpp
+    src/raster/jpeg_kernels.cpp)
+set(RAYOMD_ODT_SOURCES
+    src/core/odt.cpp
+    src/core/odt_body.cpp
+    src/core/mathml.cpp)
 # The engine of this build's formats.
-if(RAYOMD_FORMAT_PDF)
-    set(RAYOMD_ENGINE_SOURCES ${RAYOMD_CORE_SOURCES})
-else()
-    set(RAYOMD_ENGINE_SOURCES ${RAYOMD_CORE_SOURCES})
+set(RAYOMD_ENGINE_SOURCES ${RAYOMD_CORE_SOURCES})
+if(NOT (RAYOMD_FORMAT_PDF OR RAYOMD_FORMAT_PPTX OR RAYOMD_FORMAT_PNG))
     list(REMOVE_ITEM RAYOMD_ENGINE_SOURCES ${RAYOMD_PDF_ONLY_SOURCES})
 endif()
-if(RAYOMD_FORMAT_EPUB OR RAYOMD_FORMAT_DOCX)
+if(RAYOMD_FORMAT_EPUB OR RAYOMD_FORMAT_DOCX OR RAYOMD_FORMAT_PPTX OR RAYOMD_FORMAT_ODT OR RAYOMD_FORMAT_HTML)
     list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_PACKAGE_SOURCES})
 endif()
 if(RAYOMD_FORMAT_EPUB)
     list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_EPUB_SOURCES})
 endif()
+if(RAYOMD_FORMAT_EPUB OR RAYOMD_FORMAT_HTML)
+    list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_XHTML_SOURCES})
+endif()
 if(RAYOMD_FORMAT_DOCX)
     list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_DOCX_SOURCES})
-    if(NOT RAYOMD_FORMAT_PDF)
-        list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_DOCX_PDF_SOURCES})
-    endif()
 endif()
+if(RAYOMD_FORMAT_PPTX)
+    list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_PPTX_SOURCES})
+endif()
+if(RAYOMD_FORMAT_DOCX OR RAYOMD_FORMAT_PPTX)
+    list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_OPC_SOURCES})
+endif()
+if(RAYOMD_FORMAT_DOCX OR RAYOMD_FORMAT_PPTX OR RAYOMD_FORMAT_ODT)
+    list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_OFFICE_SOURCES})
+endif()
+if(RAYOMD_FORMAT_HTML)
+    list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_HTML_SOURCES})
+endif()
+if(RAYOMD_FORMAT_PNG)
+    list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_PNG_SOURCES})
+endif()
+if(RAYOMD_FORMAT_ODT)
+    list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_ODT_SOURCES})
+endif()
+if(RAYOMD_FORMAT_DOCX OR RAYOMD_FORMAT_PPTX OR RAYOMD_FORMAT_ODT OR RAYOMD_FORMAT_PNG)
+    list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_RASTER_SOURCES} ${RAYOMD_RASTER_CORE_SOURCES})
+endif()
+list(REMOVE_DUPLICATES RAYOMD_ENGINE_SOURCES)
 # BuildSession (incremental builds for an editor's preview): only the engine library and the core
 # tests have it, compiled with RAYOMD_BUILD_SESSION; the command lines make no session and carry
 # none of its code (MinGW's linker kept 24 KB of it in rayomd.exe when it was there unused).

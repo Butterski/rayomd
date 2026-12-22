@@ -60,7 +60,6 @@ bool MayEmbedNotes(const std::string& markdown, const PdfOptions& options);
 // ".md" is added to one without a note's extension (Vault::Find), also "v1.2 notes".
 bool IsNoteTarget(std::string_view name);
 
-
 // Reads the notes `markdown`'s standalone embeds name, and theirs, into `set` (its `all` too);
 // false when none could be read, the document then built as it is. Stops early, with what it has,
 // once options.cancel is set.
@@ -100,5 +99,10 @@ std::vector<Block> ParseWithEmbeds(const std::string& markdown, Footnotes& footn
 // definitions, the document's ParseBudget and footnotes), each stamped with the embed's line,
 // their images resolving from their note's folder, their own embeds spliced in too.
 void SpliceEmbeds(std::vector<Block>& blocks, const EmbedEntry& entry, FootnoteParse* notes);
+
+// `text` with the footnote labels it defines made its own, in place: "[^label]" as "[^label" and
+// `suffix` ("~e3") "]" in its definitions and references, outside fenced code and code spans.
+// Another file's "[^1]" is then another note: an embedded note's, an imported slide's (deck.h).
+void OwnFootnotes(std::string& text, std::string_view suffix);
 
 } // namespace TinyPdf::Internal

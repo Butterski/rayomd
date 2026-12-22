@@ -83,6 +83,16 @@ private:
 // U+FFFE, U+FFFF). Printable ASCII is copied 16 bytes a step (SSE2).
 void AppendXmlText(std::string& out, std::string_view text, bool attribute = false);
 
+// `value` in decimal, written into the end of `buffer`: a note's label or number without a string.
+inline std::string_view Decimal(char (&buffer)[20], uint64_t value) {
+    char* at = buffer + sizeof(buffer);
+    do {
+        *--at = static_cast<char>('0' + value % 10);
+        value /= 10;
+    } while (value != 0);
+    return std::string_view(at, static_cast<size_t>(buffer + sizeof(buffer) - at));
+}
+
 // `value` in decimal, with leading zeros to `width` digits.
 void AppendUnsigned(std::string& out, uint64_t value, int width = 0);
 

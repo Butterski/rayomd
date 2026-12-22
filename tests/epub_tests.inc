@@ -758,7 +758,8 @@ bool CheckEpubReview() {
     // A build holds 50,000 media files at most.
     const TinyPdf::PdfOptions defaults;
     const TinyPdf::Internal::Colors colors = TinyPdf::Internal::MakeColors(defaults);
-    TinyPdf::Internal::Epub::Builder builder(defaults, colors);
+    const TinyPdf::Internal::ExportParse nothing(defaults);
+    TinyPdf::Internal::Epub::Builder builder(defaults, colors, nothing);
     for (size_t k = 0; k < TinyPdf::Internal::kMaxMediaFiles; k++)
         if (!builder.AddMedia({ "img/x" + std::to_string(k), "x", "image/png", true })) return Fail("media files refused early");
     if (builder.AddMedia({ "img/last", "x", "image/png", true }) || builder.media.size() != 50000 ||

@@ -2,23 +2,13 @@
 
 #include "docx_body.h"
 
-#include "access_policy.h"
-#include "anchors.h"
 #include "book.h"
-#include "embeds.h"
 #include "export_options.h"
-#include "form_raster.h"
 #include "highlight.h"
-#include "image_info.h"
-#include "image_source.h"
 #include "inline_markdown.h"
 #include "math_parser.h"
-#include "mermaid.h"
 #include "omml.h"
-#include "svg.h"
-#include "xml_check.h"
 #include "../common/exact_math.h"
-#include "../common/file_io.h"
 #include "../common/path.h"
 
 #include <algorithm>
@@ -46,7 +36,6 @@
 namespace TinyPdf::Internal::Docx {
 namespace {
 
-constexpr size_t kMaxAllImageBytes = size_t(256) << 20;
 constexpr size_t kReserveFromBytes = size_t(256) << 10;   // Write: the body's room taken once
 // Word refuses hyperlink targets much longer than a browser's 2,083 characters: longer ones keep
 // their text without a link.
@@ -56,13 +45,6 @@ constexpr int kListStep = 360;      // twips a list level moves right (18 points
 constexpr double kEmuPerPoint = 12700.0;
 // What a build's formulas may take as Office Math; past it they show their TeX.
 constexpr size_t kMaxOmmlBytes = size_t(64) << 20;
-// A build's diagrams as SVG, as the EPUB's; past it they are code.
-constexpr size_t kMaxDiagramBytes = size_t(64) << 20;
-// The PNG beside an SVG picture: two pixels a point.
-constexpr double kPixelsPerPoint = 2.0;
-// The extension of a blip that names its SVG (MS-ODRAWXML, CT_SVGBlip).
-constexpr char kSvgBlip[] = "<a:extLst><a:ext uri=\"{96DAC541-7B7A-43D3-8B79-37D633B846F1}\"><asvg:svgBlip "
-                            "xmlns:asvg=\"http://schemas.microsoft.com/office/drawing/2016/SVG/main\" r:embed=\"rId";
 
 // The left edge of the text of a list item of level `level`, its marker `kListStep` before it.
 int ListTextIndent(int level) {
@@ -73,16 +55,6 @@ int ListTextIndent(int level) {
 void AppendInt(std::string& out, long long value) {
     XmlTail w(out);
     w.Int(value);
-}
-
-// `value` in decimal, written into the end of `buffer`: a note's label or number without a string.
-std::string_view Decimal(char (&buffer)[20], uint64_t value) {
-    char* at = buffer + sizeof(buffer);
-    do {
-        *--at = static_cast<char>('0' + value % 10);
-        value /= 10;
-    } while (value != 0);
-    return std::string_view(at, static_cast<size_t>(buffer + sizeof(buffer) - at));
 }
 
 // The first tab, LF or CR of `text` from `from` on, else its size: 16 bytes a step with SSE2, where
@@ -103,50 +75,12 @@ size_t RunBreak(std::string_view text, size_t from) {
     return from;
 }
 
-// A code block's text as it is written: without a byte order mark, a CR before a LF (a copy into
-// `scratch`, only of code that has one) and the last line's LF.
-std::string_view CodeText(const Block& block, std::string& scratch) {
-    std::string_view text(block.text);
-    if (text.size() >= 3 && std::memcmp(text.data(), "\xEF\xBB\xBF", 3) == 0) text.remove_prefix(3);
-    size_t crlf = text.find("\r\n");
-    if (crlf != std::string_view::npos) {
-        scratch.clear();
-        size_t from = 0;
-        do {
-            scratch.append(text.data() + from, crlf - from);
-            from = crlf + 1;
-            crlf = text.find("\r\n", from);
-        } while (crlf != std::string_view::npos);
-        scratch.append(text.data() + from, text.size() - from);
-        text = scratch;
-    }
-    if (!text.empty() && text.back() == '\n') text.remove_suffix(1);
-    return text;
-}
-
 // The style of a note's text and its number, by where the notes are.
 const char* NoteTextStyle(bool footnotes) {
     return footnotes ? "FootnoteText" : "EndnoteText";
 }
 const char* NoteReferenceStyle(bool footnotes) {
     return footnotes ? "FootnoteReference" : "EndnoteReference";
-}
-
-// "[N.](#^rN)", in front of note N's first paragraph (footnotes.cpp), which Word's own note number
-// stands for: what follows it, a space less.
-std::string_view NoteBody(const Block& note, size_t number) {
-    char buffer[20];
-    const std::string_view digits = Decimal(buffer, number);
-    const size_t prefix = digits.size() * 2 + 8;   // "[" N ".](#^r" N ")"
-    std::string_view text = note.text;
-    if (text.size() < prefix || text[0] != '[' || text.compare(1, digits.size(), digits) != 0 ||
-        text.compare(1 + digits.size(), 6, ".](#^r") != 0 || text.compare(7 + digits.size(), digits.size(), digits) != 0 ||
-        text[prefix - 1] != ')') {
-        return text;
-    }
-    text.remove_prefix(prefix);
-    if (!text.empty() && text[0] == ' ') text.remove_prefix(1);
-    return text;
 }
 
 // The paragraph properties of one paragraph, written in the schema's order.
@@ -199,15 +133,15 @@ Layout MakeLayout(const PdfOptions& options) {
 
 class Builder::Impl {
 public:
-    Impl(Builder& owner, const PdfOptions& buildOptions, const Colors& buildColors, const Layout& buildLayout)
-        : b(owner), options(buildOptions), colors(buildColors), layout(buildLayout), policy(buildOptions) {}
+    Impl(Builder& owner, const PdfOptions& buildOptions, const Colors& buildColors, const Layout& buildLayout,
+        const ExportParse& buildParse)
+        : b(owner), options(buildOptions), colors(buildColors), layout(buildLayout), parse(buildParse) {}
 
     Builder& b;
     const PdfOptions& options;
     const Colors& colors;
     const Layout& layout;
-    LocalImagePolicy policy;
-    UrlFetchBudget urlBudget;
+    const ExportParse& parse;
     InlineRuns runs;
 
     // Every bookmark a link may go to, by the index files keep: its name ("_h3"), whether it was
@@ -268,22 +202,10 @@ public:
     std::vector<size_t> appended;
     uint32_t appendedLabels = 0;      // labels given to notes no Word note holds
 
-    // Pictures by what they were read as (the resolved path or URL; kNone those that cannot be
-    // shown), and by source as a document names them.
-    std::unordered_map<std::string, uint32_t> imageIndices;
-    std::unordered_map<std::string, uint32_t> sourceIndices;
-    size_t imageBytes = 0;
     size_t nextOffer = EntryStream::kStreamFromBytes;   // the body's size at which OfferBody runs next
     uint32_t drawings = 0;            // wp:docPr ids, across all parts
-    uint32_t logo = kNone;            // the theme's logo, once read (Builder::Logo)
-    bool logoRead = false;
-    std::unique_ptr<FormRasterizer> raster;   // the PNGs beside SVG pictures, made on first use
-    std::unordered_map<std::string, uint32_t> diagrams;   // a diagram's picture by its source; kNone: code
-    std::unordered_map<std::string, std::string> aheadSvgs;   // SVGs drawn ahead (DrawDiagramsAhead) by source
-    size_t diagramBytes = 0;
     std::vector<uint8_t> codeClasses;
     std::string codeText;             // a code block's text with CRLF line ends made LF
-    std::string linkKey;              // LinkRelationship's look-up key, its room kept
     MathParseResult mathParse;        // a formula's parse, reused
     std::string displayMath;          // a display formula's OMML before its paragraph is started
     // What the paragraph being written holds: text (a run or a note's reference), an inline
@@ -363,7 +285,7 @@ public:
         const size_t next = at + was.blocks;
         if (was.own || was.sources == 0 || next > blocks.size() || was.pageBreak != pendingBreak || was.afterTable != AfterTable() ||
             (was.lists != 0 && was.list != b.lists.size()) || (was.bookmarks != 0 && was.bookmark != bookmarks) ||
-            (was.bookmarks != 0 && (was.heading != headingsBefore || !b.numbers.empty())) ||
+            (was.bookmarks != 0 && (was.heading != headingsBefore || !parse.numbers.empty())) ||
             b.ommlBytes + was.omml >= kMaxOmmlBytes) {
             return false;
         }
@@ -394,9 +316,9 @@ public:
                 if (link.bookmark != (target != kNone ? std::string_view(targets[target]) : std::string_view())) return false;
                 continue;
             }
-            const auto known = b.bodyRelationships.links.find(link.target);
-            if (known != b.bodyRelationships.links.end()) {
-                if (known->second != link.id) return false;
+            const uint32_t known = b.bodyRelationships.LinkGiven(link.target);
+            if (known != 0) {
+                if (known != link.id) return false;
             } else if (link.id <= made) {
                 bool repeated = false;   // one of its own, the second time
                 for (uint32_t earlier = was.link; earlier < k && !repeated; earlier++) {
@@ -451,7 +373,7 @@ public:
             b.sourceBlocks.body.push_back(of);
         }
         for (uint32_t k = was->link; k < was->link + was->links; k++) {
-            if (last.links[k].id != 0) LinkRelationship(last.links[k].target);
+            if (last.links[k].id != 0) rels->Link(last.links[k].target);
             b.next->links.push_back(last.links[k]);
         }
         b.lists.insert(b.lists.end(), last.lists.begin() + was->list, last.lists.begin() + was->list + was->lists);
@@ -559,7 +481,7 @@ public:
     // Whether writing ends: the build was cancelled, or what was written passed kMaxOutputBytes.
     bool Stopped() {
         if (!b.cancelled && CancelSet(options.cancel)) b.cancelled = true;
-        if (!b.tooLarge && b.writtenBytes + b.body.size() + b.notes.size() > kMaxOutputBytes) b.tooLarge = true;
+        if (!b.tooLarge && b.pictures.Bytes() + b.streamedBytes + b.body.size() + b.notes.size() > kMaxOutputBytes) b.tooLarge = true;
         return b.cancelled || b.tooLarge;
     }
 
@@ -588,46 +510,29 @@ public:
     }
 
     // ---- index ----------------------------------------------------------------------------------
-    // Every heading's anchor by GitHub's rules, a repeated one numbered "-1", "-2", ... skipping one
-    // another heading has (as the EPUB's and the PDF's); then every HTML id no heading has; then the
-    // notes and their first references. Bookmark names are short and unique ("_h12"), far below
-    // Word's 40 characters; their leading '_' hides them in Word's list of bookmarks.
+    // The bookmarks links to file `index` may name (IndexAnchors, as the EPUB's and the PDF's). Their
+    // names are short and unique ("_h12"), far below Word's 40 characters; their leading '_' hides
+    // them in Word's list of bookmarks.
     void Index(size_t index) {
         SourceFile& f = b.files[index];
         f.top = NewTarget(TargetName('f', index));
-        std::unordered_map<std::string, int> repeats;
-        const auto heading = [&](const Block& block) {
-            if (block.type != BlockType::Heading) return;
-            const uint32_t target = NewTarget(TargetName('h', headings++));
-            headingIndex.emplace(block.text.data(), HeadingIndex{ target, std::clamp(block.level, 1, 6) });
-            std::string anchor = HeadingSlug(HeadingText(block));
-            if (f.anchors.try_emplace(std::move(anchor), target).second) return;   // moves `anchor` only when it takes it
-            const std::string base = std::move(anchor);
-            int& repeat = repeats[base];
-            do {
-                anchor = base + '-' + std::to_string(++repeat);
-            } while (f.anchors.count(anchor) != 0);
-            f.anchors.emplace(std::move(anchor), target);
-        };
-        const auto anchor = [&](const Block& block) {
-            if (block.type != BlockType::Anchor || block.text.empty() || f.anchors.count(block.text) != 0) return;
-            const uint32_t target = NewTarget(TargetName('a', anchorCount++));
-            anchorTargets.emplace(&block, target);
-            f.anchors.emplace(block.text, target);
-        };
-        const std::vector<Block>* noteBlocks = f.notes != nullptr ? &f.notes->notes : nullptr;
-        WalkBlocks(*f.blocks, heading);
-        if (noteBlocks != nullptr) WalkBlocks(*noteBlocks, heading);
-        WalkBlocks(*f.blocks, anchor);
-        if (noteBlocks != nullptr) WalkBlocks(*noteBlocks, anchor);
-        const size_t count = noteBlocks != nullptr ? noteBlocks->size() : 0;
-        for (size_t number = 1; number <= count; number++) {
-            noteNames++;
-            f.noteTargets.push_back(NewTarget(TargetName('n', noteNames)));
-            f.referenceTargets.push_back(NewTarget(TargetName('r', noteNames)));
+        IndexAnchors(f, [&](char kind, const Block& block, const std::string&) {
+            if (kind == 'h') {
+                const uint32_t target = NewTarget(TargetName('h', headings++));
+                headingIndex.emplace(block.text.data(), HeadingIndex{ target, std::clamp(block.level, 1, 6) });
+                return target;
+            }
+            if (kind == 'a') {
+                const uint32_t target = NewTarget(TargetName('a', anchorCount++));
+                anchorTargets.emplace(&block, target);
+                return target;
+            }
+            if (kind == 'n') return NewTarget(TargetName('n', ++noteNames));
+            const uint32_t reference = NewTarget(TargetName('r', noteNames));
             noteOfReference.back() = f.noteTargets.back();
-        }
-        if (f.notes != nullptr) referencedNotes += static_cast<uint32_t>(std::min(f.notes->referenced, count));
+            return reference;
+        });
+        if (f.notes != nullptr) referencedNotes += static_cast<uint32_t>(std::min(f.notes->referenced, f.notes->notes.size()));
     }
 
     // ---- files ----------------------------------------------------------------------------------
@@ -637,7 +542,7 @@ public:
         out = &b.body;
         rels = &b.bodyRelationships;
         ctx = Context();
-        if (b.book != nullptr) policy.SetChapter(f.path);   // as the PDF does, for every file
+        if (parse.book != nullptr) b.pictures.SetChapter(f.path);   // as the PDF does, for every file
         const size_t notesInFile = f.notes != nullptr ? f.notes->notes.size() : 0;
         labels.assign(notesInFile, 0);
         wordIds.assign(notesInFile, 0);
@@ -652,7 +557,7 @@ public:
         if (anyContent) pendingBreak = true;   // a book's file begins a page
         pending.push_back(f.top);
         const std::vector<Block>& blocks = *f.blocks;
-        DrawDiagramsAhead(blocks);
+        b.pictures.DrawDiagramsAhead(blocks);
         // A page break begins a page where something follows it, after something; blocks that write
         // nothing count as neither.
         bool content = false;
@@ -703,7 +608,7 @@ public:
     // with its target.
     bool Writes(const Block& block) const {
         if (block.type == BlockType::Contents) {
-            return !contentsWritten && !b.contentsPage && b.contents != nullptr && !b.contents->empty();
+            return !contentsWritten && !parse.contentsPage && !parse.contents.empty();
         }
         if (block.type == BlockType::Anchor) return anchorTargets.count(&block) != 0;
         return true;
@@ -901,7 +806,7 @@ public:
         }
         const size_t before = b.body.size();
         b.stream->Offer(b.body);   // leaves the body its last bytes
-        b.writtenBytes += before - b.body.size();   // the output limit counts them (Stopped)
+        b.streamedBytes += before - b.body.size();   // the output limit counts them (Stopped)
         nextOffer = b.body.size() + EntryStream::kOfferStep;
     }
 
@@ -927,8 +832,8 @@ public:
         StartParagraph(p);
         const uint32_t target = HeadingTarget(block.text.data());
         const uint32_t id = target != kNone ? BookmarkStart(target) : 0;
-        const auto number = b.numbers.find(block.text.data());
-        if (number != b.numbers.end()) {
+        const auto number = parse.numbers.find(block.text.data());
+        if (number != parse.numbers.end()) {
             RAYOMD_SOURCE(step.own = true;)
             WriteTextRun(number->second, RunProps());
             WriteTextRun(" ", RunProps());
@@ -1112,28 +1017,13 @@ public:
         WriteCodeLines(text, highlight, "SourceCode");
     }
 
-    // A diagram as an SVG picture with its PNG (AddSvgPicture), drawn once a source, centred as the
-    // PDF draws it, its source the alternative text, as the EPUB's; past kMaxDiagramBytes of SVG,
-    // or when it cannot be drawn, its code.
+    // A diagram as an SVG picture with its PNG (PictureStore::Diagram), centred as the PDF draws it,
+    // its source the alternative text, as the EPUB's; false, and it is its code, when it cannot be.
     bool WriteDiagram(std::string_view source) {
         RAYOMD_SOURCE(step.own = true;)
         if (Stopped()) return false;
-        auto found = diagrams.find(std::string(source));
-        if (found == diagrams.end()) {
-            uint32_t picture = kNone;
-            std::string svg;
-            const auto ahead = aheadSvgs.find(std::string(source));
-            const bool made = ahead != aheadSvgs.end();
-            if (made) svg = std::move(ahead->second);
-            if (diagramBytes < kMaxDiagramBytes && (made || DiagramSvg(source, svg)) &&
-                diagramBytes + svg.size() <= kMaxDiagramBytes) {
-                diagramBytes += svg.size();
-                picture = AddSvgPicture(std::move(svg), true);
-            }
-            if (Stopped()) return false;   // a cancelled drawing is no failure to keep
-            found = diagrams.emplace(std::string(source), picture).first;
-        }
-        if (found->second == kNone) return false;
+        const uint32_t picture = b.pictures.Diagram(source);
+        if (picture == kNone) return false;
         Para p;
         p.style = "Figure";
         Contain(p, false);
@@ -1141,47 +1031,9 @@ public:
         StartParagraph(p);
         RAYOMD_SOURCE(if (wholeSource) SourceMark(wholeBegin, wholeEnd);)
         const double maxW = std::max(36.0, std::min(layout.fitWidth, (layout.textWidth - ctx.inset - Indent()) / 20.0));
-        WriteDrawing(found->second, ImageSource(), std::string(source), maxW);
+        WriteDrawing(picture, ImageSource(), std::string(source), maxW);
         EndParagraph();
         return true;
-    }
-
-    FormRasterizer& Raster() {
-        if (raster == nullptr) raster.reset(new FormRasterizer(options));
-        return *raster;
-    }
-
-    // A diagram's SVG as the body draws it: Mermaid's, in the Helvetica of its layout, grey for
-    // --black-text, and well-formed XML (else none).
-    bool DiagramSvg(std::string_view source, std::string& svg) {
-        if (!Mermaid::ToSvg(source, Raster().Host(), Mermaid::PaletteFor(options.theme, options.blackText), svg) ||
-            svg.compare(0, 4, "<svg") != 0) {
-            return false;
-        }
-        svg.insert(4, " font-family=\"Helvetica, Arial, sans-serif\"");
-        if (options.blackText) svg = GreySvgColors(svg);
-        return XmlWellFormed(svg);
-    }
-
-    // The file's diagrams drawn ahead on the helper threads (FormRasterizer::DrawAhead) while its
-    // body is written: their SVGs made here once, which WriteDiagram then takes, up to the bytes it
-    // would draw. Only where the process has a CPU to spare: else the body draws them in turn,
-    // without this pass.
-    void DrawDiagramsAhead(const std::vector<Block>& blocks) {
-        if (!options.diagrams || !FormRasterizer::CanDrawAhead()) return;
-        std::vector<std::string_view> svgs;
-        std::string scratch;
-        size_t bytes = diagramBytes;
-        WalkBlocks(blocks, [&](const Block& block) {
-            if (block.type != BlockType::Code || block.codeLanguage != kMermaidCode || bytes >= kMaxDiagramBytes) return;
-            std::string source(CodeText(block, scratch));
-            if (diagrams.count(source) != 0 || aheadSvgs.count(source) != 0) return;
-            std::string svg;
-            if (!DiagramSvg(source, svg)) return;
-            bytes += svg.size();
-            svgs.push_back(aheadSvgs.emplace(std::move(source), std::move(svg)).first->second);
-        });
-        if (!svgs.empty() && !Stopped()) Raster().DrawAhead(svgs, kPixelsPerPoint);
     }
 
     void WriteCodeLines(std::string_view text, bool highlight, const char* style) {
@@ -1379,7 +1231,7 @@ public:
 
     // ---- table of contents ----------------------------------------------------------------------
     void WriteContents() {
-        if (contentsWritten || b.contentsPage || b.contents == nullptr || b.contents->empty()) return;
+        if (contentsWritten || parse.contentsPage || parse.contents.empty()) return;
         contentsWritten = true;
         RAYOMD_SOURCE(step.own = true;)
         WriteContentsField();
@@ -1390,7 +1242,7 @@ public:
     // numbers; readers that do not update fields show the entries as they are. Its levels are the
     // headings' from the table's top (b.contentsTop), styled "toc N".
     void WriteContentsField() {
-        const std::vector<ContentsEntry>& entries = *b.contents;
+        const std::vector<ContentsEntry>& entries = parse.contents;
         // The table's top: the level of the headings it lists first.
         for (const ContentsEntry& entry : entries) {
             const auto found = headingIndex.find(entry.heading);
@@ -1440,97 +1292,8 @@ public:
     }
 
     // ---- pictures -------------------------------------------------------------------------------
-    // The media file of `source`'s image (its index), added the first time; kNone when it cannot be
-    // shown. A file is read once a build however its path is spelled, as in the EPUB.
     uint32_t ShowImage(const ImageSource& source) {
-        if (Stopped()) return kNone;
-        const uint32_t base = EmbedImageBase(source);
-        std::string sourceKey = std::to_string(base);
-        sourceKey += '\0';
-        if (!IsHttpUrl(source.src)) sourceKey += RayoMd::File::ParentOf(b.files[file].path);
-        sourceKey += '\0';
-        sourceKey += source.src;
-        const auto known = sourceIndices.find(sourceKey);
-        if (known != sourceIndices.end()) return known->second;
-        uint32_t index = kNone;
-        ResolvedImage resolved;
-        if (ResolveImageSource(policy, options, source.src, base, resolved)) {
-            const auto added = imageIndices.find(resolved.key);
-            if (added != imageIndices.end()) {
-                index = added->second;
-            } else {
-                std::string bytes;
-                const bool read = ReadResolvedImage(resolved, options, urlBudget, source.src, bytes);
-                if (Stopped()) return kNone;   // a cancelled read is no failure to keep
-                if (read) index = AddPicture(std::move(bytes));
-                imageIndices.emplace(resolved.key, index);
-            }
-        }
-        sourceIndices.emplace(std::move(sourceKey), index);
-        return index;
-    }
-
-    // A PNG, JPEG or GIF of a size its header tells, or an SVG as the PDF takes one (LooksLikeSvg;
-    // AddSvgPicture), within the build's 256 MiB of images and the package's media files; its media
-    // index, or kNone.
-    uint32_t AddPicture(std::string&& bytes) {
-        const char* extension = "";
-        bool stored = true;
-        const char* type = ImageType(bytes, extension, stored);
-        if (type == nullptr ? LooksLikeSvg(bytes) : std::strcmp(extension, "svg") == 0)
-            return AddSvgPicture(std::move(bytes), type != nullptr);
-        uint32_t width = 0, height = 0;
-        if (type == nullptr || std::strcmp(extension, "webp") == 0 || !ImagePixelSize(bytes, width, height) ||
-            imageBytes + bytes.size() > kMaxAllImageBytes || b.media.size() >= kMaxMediaFiles) {
-            return kNone;
-        }
-        return AddMedia(std::move(bytes), extension, type, width, height);
-    }
-
-    uint32_t AddMedia(std::string&& bytes, const char* extension, const char* type, uint32_t width, uint32_t height) {
-        const uint32_t index = NewMedia(bytes.size(), extension, type, width, height);
-        b.media[index].data = std::move(bytes);
-        return index;
-    }
-    // A media file of `size` bytes, counted in the build's image and output bytes; its bytes are
-    // the caller's to give.
-    uint32_t NewMedia(size_t size, const char* extension, const char* type, uint32_t width, uint32_t height) {
-        imageBytes += size;
-        b.writtenBytes += size;
-        MediaFile entry;
-        entry.name = "media/image" + std::to_string(b.media.size() + 1) + '.' + extension;
-        entry.extension = extension;
-        entry.type = type;
-        entry.width = width;
-        entry.height = height;
-        b.media.push_back(std::move(entry));
-        return static_cast<uint32_t>(b.media.size() - 1);
-    }
-
-    // An SVG as a picture: the SVG part, which Word 2019 and later and LibreOffice 24.2 and later
-    // draw, and beside it the PNG of the form ConvertSvg makes of it (FormRasterizer), which older
-    // readers draw; an SVG that is not XML as the EPUB stores it (`wellFormed`, XmlWellFormed) as
-    // its PNG alone. The PNG's media index, or kNone when the SVG cannot be drawn (as in the PDF,
-    // which then shows the alt text) or its PNG not made. The PNG's bytes are the rasterizer's, held
-    // by the media file without a copy.
-    uint32_t AddSvgPicture(std::string&& svg, bool wellFormed) {
-        if (Stopped()) return kNone;
-        std::shared_ptr<const std::string> png;
-        double pointWidth = 0, pointHeight = 0;
-        uint32_t width = 0, height = 0;
-        if (!Raster().DrawSvg(svg, kPixelsPerPoint, png, pointWidth, pointHeight) || !ImagePixelSize(*png, width, height)) {
-            return kNone;
-        }
-        if (!wellFormed) svg.clear();
-        if (imageBytes + svg.size() + png->size() > kMaxAllImageBytes || b.media.size() + 2 > kMaxMediaFiles) return kNone;
-        const uint32_t vector = svg.empty() ? kNone : AddMedia(std::move(svg), "svg", "image/svg+xml", 0, 0);
-        const uint32_t picture = NewMedia(png->size(), "png", "image/png", width, height);
-        MediaFile& drawn = b.media[picture];
-        drawn.held = std::move(png);
-        drawn.svg = vector;
-        drawn.pointWidth = pointWidth;
-        drawn.pointHeight = pointHeight;
-        return picture;
+        return Stopped() ? kNone : b.pictures.Show(source, RayoMd::File::ParentOf(b.files[file].path));
     }
 
     // An image block: its pictures side by side, one of a row that cannot be shown as its alt text
@@ -1551,8 +1314,7 @@ public:
         }
         size_t shown = 0;
         for (const Shown& item : items) {
-            if (item.media == kNone) b.failedImages++;
-            else shown++;
+            if (item.media != kNone) shown++;
         }
         if (shown == 0) {
             WriteImageFallback(block);
@@ -1583,32 +1345,19 @@ public:
     // An inline picture at the PDF's size: 96 pixels to the inch (an SVG's own size), an <img>'s
     // width and height (ApplySizeHints), then fitted to the text width and the page's height.
     void WriteDrawing(uint32_t index, const ImageSource& source, const std::string& alt, double maxW) {
-        const MediaFile& picture = b.media[index];
-        double w = picture.pointWidth > 0.0 ? picture.pointWidth : picture.width * 0.75;
-        double h = picture.pointWidth > 0.0 ? picture.pointHeight : picture.height * 0.75;
-        const double wantW = source.widthPercent ? source.widthHint * maxW : source.widthHint;
-        const double wantH = source.heightHint;
-        if (wantW > 0.0 && wantH > 0.0) {
-            w = wantW;
-            h = wantH;
-        } else if (wantW > 0.0) {
-            h *= wantW / w;
-            w = wantW;
-        } else if (wantH > 0.0) {
-            w *= wantH / h;
-            h = wantH;
-        }
-        const double scale = std::min(1.0, std::min(maxW / w, layout.fitHeight / h));
-        const long long cx = std::max(1LL, RayoMd::ExactMath::LlRound(w * scale * kEmuPerPoint));
-        const long long cy = std::max(1LL, RayoMd::ExactMath::LlRound(h * scale * kEmuPerPoint));
+        double w = 0, h = 0;
+        FitPicture(b.pictures.all[index], source, maxW, layout.fitHeight, w, h);
+        const long long cx = std::max(1LL, RayoMd::ExactMath::LlRound(w * kEmuPerPoint));
+        const long long cy = std::max(1LL, RayoMd::ExactMath::LlRound(h * kEmuPerPoint));
         AppendPicture(*out, *rels, index, cx, cy, alt);
     }
 
     // An inline picture of media `index`, `cx` by `cy` EMUs, into `o`, the part whose relationships
     // are `r`; the PNG of an SVG names the SVG in its blip's extension, which Office draws instead.
     void AppendPicture(std::string& o, Relationships& r, uint32_t index, long long cx, long long cy, std::string_view alt) {
-        const MediaFile& picture = b.media[index];
+        const Picture& picture = b.pictures.all[index];
         const uint32_t relationship = MediaRelationship(r, index);
+        const uint32_t vector = picture.svg != kNone ? MediaRelationship(r, picture.svg) : 0;
         const uint32_t id = ++drawings;
         Lit(o, "<w:r><w:drawing><wp:inline distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\"><wp:extent cx=\"");
         AppendInt(o, cx);
@@ -1623,19 +1372,11 @@ public:
         Lit(o, "\"/><wp:cNvGraphicFramePr><a:graphicFrameLocks noChangeAspect=\"1\"/></wp:cNvGraphicFramePr>"
                "<a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\"><pic:pic>"
                "<pic:nvPicPr><pic:cNvPr id=\"0\" name=\"");
-        o += picture.name.c_str() + 6;   // "imageN.ext", without "media/"
+        AppendMediaName(o, index, picture.extension);
         Lit(o, "\" descr=\"");
         AppendXmlText(o, alt, true);
-        Lit(o, "\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed=\"rId");
-        AppendUnsigned(o, relationship);
-        if (picture.svg != kNone) {
-            Lit(o, "\">");
-            Lit(o, kSvgBlip);
-            AppendUnsigned(o, MediaRelationship(r, picture.svg));
-            Lit(o, "\"/></a:ext></a:extLst></a:blip>");
-        } else {
-            Lit(o, "\"/>");
-        }
+        Lit(o, "\"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill>");
+        AppendBlip(o, relationship, vector);
         Lit(o, "<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/>"
                "<a:ext cx=\"");
         AppendInt(o, cx);
@@ -1674,35 +1415,8 @@ public:
         EndParagraph();
     }
 
-    // ---- relationships --------------------------------------------------------------------------
     uint32_t MediaRelationship(Relationships& r, uint32_t index) {
-        const auto found = r.media.find(index);
-        if (found != r.media.end()) return found->second;
-        const uint32_t id = ++r.count;
-        r.media.emplace(index, id);
-        Lit(r.xml, "<Relationship Id=\"rId");
-        AppendUnsigned(r.xml, id);
-        Lit(r.xml, "\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"");
-        r.xml += b.media[index].name;
-        Lit(r.xml, "\"/>");
-        return id;
-    }
-
-    uint32_t LinkRelationship(std::string_view url) {
-        linkKey.assign(url.data(), url.size());   // a look-up copies the URL into kept room, not a new string
-        const auto found = rels->links.find(linkKey);
-        if (found != rels->links.end()) return found->second;
-        const uint32_t id = ++rels->count;
-        rels->links.emplace(linkKey, id);
-        {
-            XmlTail w(rels->xml);
-            w.Lit("<Relationship Id=\"rId");
-            w.Unsigned(id);
-            w.Lit("\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"");
-        }
-        AppendExternalUrl(rels->xml, url);
-        Lit(rels->xml, "\" TargetMode=\"External\"/>");
-        return id;
+        return r.Media(index, "media/", b.pictures.all[index].extension);
     }
 
     // ---- inline text ----------------------------------------------------------------------------
@@ -2033,11 +1747,11 @@ public:
         uint32_t target = kNone;
         if (url[0] == '#') {
             target = FragmentTargetOf(file, url.substr(1));
-        } else if (b.book != nullptr) {
+        } else if (parse.book != nullptr) {
             const size_t hash = url.find('#');
-            const size_t other = BookFileOfLink(b.book->chapters, b.bookPaths, b.files[file].bookIndex, url.substr(0, hash));
-            if (other != std::string::npos && other < b.sourceOfBookFile.size() && b.sourceOfBookFile[other] != kNone) {
-                const size_t index = b.sourceOfBookFile[other];
+            const size_t other = BookFileOfLink(parse.book->chapters, parse.bookPaths, b.files[file].bookIndex, url.substr(0, hash));
+            if (other != std::string::npos && other < parse.sourceOfBookFile.size() && parse.sourceOfBookFile[other] != kNone) {
+                const size_t index = parse.sourceOfBookFile[other];
                 target = hash == std::string_view::npos ? b.files[index].top : FragmentTargetOf(index, url.substr(hash + 1));
                 if (target == kNone) target = b.files[index].top;
             }
@@ -2051,7 +1765,7 @@ public:
             return true;
         }
         if (url[0] == '#' || url.size() > kMaxLinkBytes || !HasScheme(url) || !UsableAuthority(url)) return false;
-        const uint32_t id = LinkRelationship(url);
+        const uint32_t id = rels->Link(url);
         RAYOMD_SOURCE(NoteLink(url, kNone, id);)
         XmlTail w(*out);
         w.Lit("<w:hyperlink r:id=\"rId");
@@ -2064,22 +1778,22 @@ public:
     // the note, which every build writes.
     uint32_t FragmentTargetOf(size_t index, std::string_view fragment) {
         const uint32_t target =
-            FragmentTarget(b.files[index], b.contents, fragment, [this](const char* text) { return HeadingTarget(text); }, kNone);
+            FragmentTarget(b.files[index], &parse.contents, fragment, [this](const char* text) { return HeadingTarget(text); }, kNone);
         if (target == kNone || noteOfReference[target] == kNone || placed[target]) return target;
         return noteOfReference[target];
     }
 };
 
-Builder::Builder(const PdfOptions& options, const Colors& colors, const Layout& layout)
-    : impl(new Impl(*this, options, colors, layout)) {}
+Builder::Builder(const PdfOptions& options, const Colors& colors, const Layout& layout, const ExportParse& parse)
+    : pictures(options), footnotes(options.footnotes == FootnotePlacement::Page), impl(new Impl(*this, options, colors, layout, parse)) {
+    files.reserve(parse.files.size());
+    for (const ParsedFile& file : parse.files) {
+        files.emplace_back(file);
+        impl->Index(files.size() - 1);
+    }
+}
 
 Builder::~Builder() = default;
-
-size_t Builder::AddFile(SourceFile file) {
-    files.push_back(std::move(file));
-    impl->Index(files.size() - 1);
-    return files.size() - 1;
-}
 
 void Builder::Write(size_t file) {
     if (cancelled || tooLarge) return;
@@ -2096,28 +1810,10 @@ void Builder::WriteTitlePage(std::string_view title) {
 }
 
 void Builder::WriteContentsPage() {
-    if (contents == nullptr || contents->empty()) return;
+    if (impl->parse.contents.empty()) return;
     impl->out = &body;
     if (impl->anyContent) impl->pendingBreak = true;
     impl->WriteContentsField();
-}
-
-uint32_t Builder::Logo() {
-    Impl& i = *impl;
-    if (i.logoRead) return i.logo;
-    i.logoRead = true;
-    const std::string& path = i.options.theme.logoPath;
-    if (path.empty()) return kNone;
-    std::string bytes;
-    bool local = true;
-#ifdef _WIN32
-    local = IsLocalThemeFile(path);
-#endif
-    if (local && RayoMd::File::ReadAll(RayoMd::File::PathFromUtf8(path), kMaxImageBytes, bytes)) {
-        i.logo = i.AddPicture(std::move(bytes));
-    }
-    if (i.logo == kNone) failedImages++;   // as the PDF counts a logo it cannot show
-    return i.logo;
 }
 
 void Builder::WritePicture(std::string& out, Relationships& rels, uint32_t picture, double width, double height) {

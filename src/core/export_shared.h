@@ -2,16 +2,17 @@
 
 #pragma once
 
-// What the package formats share, EPUB (docs/development/native_epub.md) and DOCX
-// (docs/development/native_docx.md): the colours of the style, the external links a reader
-// takes, image types by their bytes, a package's date and identifier, and the ZIP of a package's
-// entries, deflated on the helper threads. Built at -Os.
+// What the outputs without pages of RayoMD's own share (EPUB, DOCX, PPTX, ODT, HTML;
+// docs/development/native_*.md): colours as they are written, a file's anchors and the external
+// links a reader takes, image types by their bytes, a package's date and identifier, and the ZIP of
+// a package's entries, deflated on the helper threads. Built at -Os.
 
 #include "rayomd/tiny_pdf.h"
 #include "anchors.h"
 #include "contents.h"
 #include "front_matter.h"
 #include "markdown_parser.h"
+#include "style_colors.h"
 #include "xml_text.h"
 
 #include <atomic>
@@ -20,12 +21,11 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace TinyPdf::Internal {
 
-// The Markdown a package is made of, as the PDF takes it (a book: its files together).
-constexpr size_t kMaxPackageSourceBytes = size_t(128) << 20;
 // What a package may hold: its entries' bytes before the ZIP (BuildError::OutputTooLarge past it),
 // and its media files (images, diagrams, formulas, fonts; past it a formula shows its source, a
 // diagram its code and an image its alt text), within the ZIP's 65,000 entries.
@@ -38,19 +38,6 @@ inline bool CancelSet(const std::atomic<bool>* cancel) {
 }
 
 // ---- colours ----------------------------------------------------------------------------------
-// The style's colours as 0xRRGGBB (Appendix B of the EPUB contract): the style's, those a theme
-// sets, all greyed by --black-text.
-struct Colors {
-    uint32_t text, heading, link, rule, quoteBar, codeText, codeFill, codeTile, tableFill, border;
-    uint32_t quoteFill, quoteText, mark, mathTile, plainCode, inserted, deleted;
-    uint32_t muted;           // a DOCX's header and footer
-    uint32_t alerts[8];       // [1] .. [7]: Block::alert's bars
-    uint32_t alertTitles[8];  // [1] .. [7]: their titles, 4.5:1 on quoteFill
-    uint32_t tokens[10];      // [1] .. [9]: kCodeColorOfClass's indices
-};
-Colors MakeColors(const PdfOptions& options);
-// --black-text: black below half luminance, else the grey of it.
-uint32_t Grey(uint32_t rgb);
 // "#rrggbb".
 void AppendColor(std::string& out, uint32_t rgb);
 // "RRGGBB", as WordprocessingML's colour values.
@@ -77,6 +64,14 @@ void WalkBlocks(const std::vector<Block>& blocks, const Fn& fn) {
         WalkBlocks(block.children, fn);
     }
 }
+
+// A code block's text as it is written: without a byte order mark, a CR before a LF (a copy into
+// `scratch`, only of code that has one) and the last line's LF.
+std::string_view CodeText(const Block& block, std::string& scratch);
+
+// The first paragraph's text of note `number` (footnotes.cpp) without its number, "[N.](#^rN) ",
+// for which an output's own note number stands.
+std::string_view NoteBody(const Block& note, size_t number);
 
 // ---- links ------------------------------------------------------------------------------------
 // Whether a URL names its scheme ("https:", "mailto:"): one that does not is relative, and in a
@@ -125,6 +120,49 @@ uint32_t FragmentTarget(const File& f, const std::vector<ContentsEntry>* content
     return top ? f.top : none;
 }
 
+// What links may name in file `f`, as the PDF's HeadingTargets::Index finds it: every heading's
+// anchor by GitHub's rules, a repeated one numbered "-1", "-2", ... skipping one another heading
+// has; then every HTML id no heading has; then the notes and their first references. `make(kind,
+// block, anchor)` gives the writer's target of each, in that order: 'h' a heading and 'a' an HTML
+// id under their anchor, 'n' note N and 'r' its first reference (`block` the note, no anchor).
+// `File` is FragmentTarget's, with `blocks` and `notes`; a heading of no letters or digits has the
+// anchor `unnamed`.
+template <typename File, typename Make>
+void IndexAnchors(File& f, const Make& make, std::string_view unnamed = {}) {
+    std::unordered_map<std::string, int> repeats;
+    const auto heading = [&](const Block& block) {
+        if (block.type != BlockType::Heading) return;
+        std::string anchor = HeadingSlug(HeadingText(block));
+        if (anchor.empty()) anchor = unnamed;
+        auto added = f.anchors.try_emplace(std::move(anchor), 0);   // moves `anchor` only when it takes it
+        if (!added.second) {
+            const std::string base = std::move(anchor);
+            int& repeat = repeats[base];
+            do {
+                added = f.anchors.try_emplace(base + '-' + std::to_string(++repeat), 0);
+            } while (!added.second);
+        }
+        added.first->second = make('h', block, added.first->first);
+    };
+    const auto anchor = [&](const Block& block) {
+        if (block.type != BlockType::Anchor || block.text.empty()) return;
+        const auto added = f.anchors.try_emplace(block.text, 0);
+        if (added.second) added.first->second = make('a', block, block.text);
+    };
+    WalkBlocks(*f.blocks, heading);
+    if (f.notes == nullptr) {
+        WalkBlocks(*f.blocks, anchor);
+        return;
+    }
+    WalkBlocks(f.notes->notes, heading);
+    WalkBlocks(*f.blocks, anchor);
+    WalkBlocks(f.notes->notes, anchor);
+    for (const Block& note : f.notes->notes) {
+        f.noteTargets.push_back(make('n', note, std::string()));
+        f.referenceTargets.push_back(make('r', note, std::string()));
+    }
+}
+
 // ---- images -----------------------------------------------------------------------------------
 // The media type and extension of image bytes by their magic bytes (SVG: well-formed XML with an
 // <svg> root, XmlWellFormed), or null for none a package can show. `stored`: compressed already.
@@ -141,7 +179,7 @@ std::string PackageDate(const DocumentMetadata& front);
 // identifier hashes its whole source).
 std::string NameBasedUuid(std::string_view source, const std::atomic<bool>* cancel = nullptr);
 
-// --embed-fonts: a theme's font files, at most this much in all (EPUB and DOCX).
+// --embed-fonts: a theme's font files, at most this much in all (EPUB, DOCX and ODT).
 constexpr size_t kMaxFontBytes = size_t(32) << 20;
 
 // ---- the ZIP ----------------------------------------------------------------------------------

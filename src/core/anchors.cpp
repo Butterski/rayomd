@@ -104,6 +104,29 @@ std::string HeadingSlug(std::string_view text) {
     return slug;
 }
 
+std::string LowerCase(std::string_view text) {
+    std::string lower(text);
+    for (size_t at = 0; at < lower.size();) {
+        uint32_t cp = 0;
+        size_t length = 1;
+        const unsigned char ch = static_cast<unsigned char>(lower[at]);
+        if (ch < 0x80) {
+            if (ch >= 'A' && ch <= 'Z') lower[at] = static_cast<char>(ch + 32);
+        } else if (RayoMd::Text::DecodeUtf8(lower, at, cp, length)) {
+            const uint32_t small = LowerCodePoint(cp);
+            if (small != cp) {
+                cp = small;
+                for (size_t index = length; index-- > 1; cp >>= 6) lower[at + index] = static_cast<char>(0x80 | (cp & 0x3F));
+                lower[at] = static_cast<char>((length == 2 ? 0xC0 : 0xE0) | cp);
+            }
+        } else {
+            length = 1;
+        }
+        at += length;
+    }
+    return lower;
+}
+
 std::string PercentDecoded(std::string_view text) {
     const auto digit = [](char ch) {
         return ch >= '0' && ch <= '9' ? ch - '0' : ch >= 'a' && ch <= 'f' ? ch - 'a' + 10 : ch >= 'A' && ch <= 'F' ? ch - 'A' + 10 : -1;

@@ -839,6 +839,18 @@ bool CheckRasterKernels() {
             vector.blendMask(a.data() + offset, 9, cov.data(), w, w, h, color);
             scalar.blendMask(b.data() + offset, 9, cov.data(), w, w, h, color);
             if (a != b) return Fail(std::string("raster kernels: ") + vector.isa + " blendMask");
+            std::vector<int32_t> xs(n);
+            std::vector<uint32_t> ws(n);
+            for (size_t i = 0; i < n; i++) {
+                const uint32_t w1 = next() % 257;
+                xs[i] = static_cast<int32_t>(next() % 79);
+                ws[i] = (256 - w1) | w1 << 16;
+            }
+            const uint32_t wy1 = next() & 255;
+            std::vector<uint32_t> sampledA(n + 1, 5), sampledB(n + 1, 5);
+            vector.bilinearRow(a.data(), src.data(), wy1, xs.data(), ws.data(), n, sampledA.data());
+            scalar.bilinearRow(a.data(), src.data(), wy1, xs.data(), ws.data(), n, sampledB.data());
+            if (sampledA != sampledB) return Fail(std::string("raster kernels: ") + vector.isa + " bilinearRow");
             for (uint32_t evenOdd = 0; evenOdd < 2; evenOdd++) {
                 // Covers and areas as a path makes them, and any 32-bit value.
                 const bool wide = next() & 1;

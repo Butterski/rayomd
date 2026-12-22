@@ -1234,10 +1234,10 @@ public:
         at_[1] = b;
         at_ += 2;
     }
-    // " value", as AppendFixed2 writes it (which may write a byte past its end).
-    void Number(double value) {
+    // `before` and `value`, as AppendFixed2 writes it (which may write a byte past its end).
+    void Number(double value, char before = ' ') {
         Room(RayoMd::Text::kFixed2MaxChars + 2);
-        *at_++ = ' ';
+        *at_++ = before;
         at_ = RayoMd::Text::WriteFixed2(at_, value);
     }
     RAYOMD_NOINLINE void Flush() {
@@ -1502,7 +1502,7 @@ void EmitShape(OpWriter& out, const MathItem& item, double ox, double oy, long l
     EmitShapeTo(sink, item, ox, oy);
 }
 
-// ---- SVG (EPUB) ---------------------------------------------------------------------------------
+// ---- SVG (EPUB, HTML) ---------------------------------------------------------------------------
 // The glyph program of `code` in formula face `face` (0 to 4), null for none.
 const MathGlyphProgram* FindGlyphProgram(int face, unsigned code) {
     // Each face's programs by code, one past their index (0: none), made at compile time: an SVG
@@ -1529,10 +1529,10 @@ void AppendSvgColor(std::string& out, uint32_t rgb) {
 
 // The paths of shapes as SVG elements, in the formula's coordinates (y up).
 struct SvgShapeSink {
-    std::string& svg;
-    uint32_t rgb;
-    std::string d;
+    OpWriter& svg;
+    std::string_view color;
     double width = 1.0;
+    bool open = false;      // inside of a path's data
     bool round = false;
 
     struct PathWriter {
@@ -1540,28 +1540,19 @@ struct SvgShapeSink {
         double ox, oy, width;
         bool mirror, transpose;
 
-        void Point(double x, double y) {
+        void Point(char before, double x, double y) {
             if (mirror) x = width - x;
             if (transpose) std::swap(x, y);
-            RayoMd::Text::AppendFixed2(sink.d, ox + x);
-            sink.d += ' ';
-            RayoMd::Text::AppendFixed2(sink.d, oy + y);
+            sink.Begin();
+            sink.svg.Number(ox + x, before);
+            sink.svg.Number(oy + y);
         }
-        void Move(double x, double y) {
-            sink.d += 'M';
-            Point(x, y);
-        }
-        void Line(double x, double y) {
-            sink.d += 'L';
-            Point(x, y);
-        }
+        void Move(double x, double y) { Point('M', x, y); }
+        void Line(double x, double y) { Point('L', x, y); }
         void Curve(double x1, double y1, double x2, double y2, double x3, double y3) {
-            sink.d += 'C';
-            Point(x1, y1);
-            sink.d += ' ';
-            Point(x2, y2);
-            sink.d += ' ';
-            Point(x3, y3);
+            Point('C', x1, y1);
+            Point(' ', x2, y2);
+            Point(' ', x3, y3);
         }
         template <size_t N>
         void Polygon(const double* xy, int count, const char (&paint)[N]) {
@@ -1576,185 +1567,56 @@ struct SvgShapeSink {
         return PathWriter{*this, ox, oy, pathWidth, mirror, transpose};
     }
     void Width(double lineWidth) { width = lineWidth; }
+    void Begin() {
+        if (!open) svg.Lit("<path d=\"");
+        open = true;
+    }
     void Fill() {
-        svg += "<path d=\"";
-        svg += d;
-        svg += "Z\"/>";
-        d.clear();
+        Begin();
+        svg.Lit("Z\"/>");
+        open = false;
     }
     void Stroke(bool close) {
-        svg += "<path d=\"";
-        svg += d;
-        if (close) svg += 'Z';
-        svg += "\" fill=\"none\" stroke=\"";
-        AppendSvgColor(svg, rgb);
-        svg += "\" stroke-width=\"";
-        RayoMd::Text::AppendFixed2(svg, std::max(0.01, width));
-        svg += round ? "\" stroke-linecap=\"round\"/>" : "\"/>";
-        d.clear();
+        Begin();
+        if (close) svg.Char('Z');
+        svg.Lit("\" fill=\"none\" stroke=\"");
+        svg.Text(color);
+        svg.Lit("\" stroke-width=");
+        svg.Number(std::max(0.01, width), '"');
+        if (round) svg.Lit("\" stroke-linecap=\"round\"/>");
+        else svg.Lit("\"/>");
+        open = false;
     }
     void RoundCaps(bool on) { round = on; }
 };
 
-// The outline of a Type 2 charstring without hints or subroutines (math_glyphs.inc), as SVG path
-// data in font units, y up: absolute moves, lines and curves. A program it cannot read ends the
-// path where it stopped, and returns false.
-bool AppendCharstringPath(std::string& d, const uint8_t* program, size_t length) {
-    double stack[48];
-    int count = 0;
-    double x = 0.0, y = 0.0;
-    bool open = false;
-    bool first = true;   // the first stack-clearing operator may carry the width
-    bool complete = false;
-    const auto point = [&](char command, double px, double py) {
-        d += command;
-        RayoMd::Text::AppendFixed2(d, px);
-        d += ' ';
-        RayoMd::Text::AppendFixed2(d, py);
-    };
-    const auto start = [&]() {
-        if (!open) {
-            point('M', x, y);
-            open = true;
-        }
-    };
-    const auto line = [&](double dx, double dy) {
-        start();
-        x += dx;
-        y += dy;
-        point('L', x, y);
-    };
-    const auto curve = [&](double dx1, double dy1, double dx2, double dy2, double dx3, double dy3) {
-        start();
-        const double x1 = x + dx1, y1 = y + dy1, x2 = x1 + dx2, y2 = y1 + dy2;
-        x = x2 + dx3;
-        y = y2 + dy3;
-        point('C', x1, y1);
-        d += ' ';
-        RayoMd::Text::AppendFixed2(d, x2);
-        d += ' ';
-        RayoMd::Text::AppendFixed2(d, y2);
-        d += ' ';
-        RayoMd::Text::AppendFixed2(d, x);
-        d += ' ';
-        RayoMd::Text::AppendFixed2(d, y);
-    };
-    const auto close = [&]() {
-        if (open) d += 'Z';
-        open = false;
-    };
-    const auto move = [&](double dx, double dy) {
-        close();
-        x += dx;
-        y += dy;
-        point('M', x, y);
-        open = true;
-    };
-    size_t at = 0;
-    while (at < length) {
-        const uint8_t b = program[at++];
-        if (b >= 32 || b == 28) {
-            double value;
-            if (b == 28) {
-                if (at + 2 > length) break;
-                value = static_cast<int16_t>((program[at] << 8) | program[at + 1]);
-                at += 2;
-            } else if (b <= 246) {
-                value = static_cast<int>(b) - 139;
-            } else if (b <= 250) {
-                if (at >= length) break;
-                value = (static_cast<int>(b) - 247) * 256 + program[at++] + 108;
-            } else if (b <= 254) {
-                if (at >= length) break;
-                value = -(static_cast<int>(b) - 251) * 256 - program[at++] - 108;
-            } else {
-                if (at + 4 > length) break;
-                const int32_t fixed = static_cast<int32_t>((uint32_t)program[at] << 24 | (uint32_t)program[at + 1] << 16 |
-                                                           (uint32_t)program[at + 2] << 8 | program[at + 3]);
-                value = fixed / 65536.0;
-                at += 4;
-            }
-            if (count == 48) break;
-            stack[count++] = value;
-            continue;
-        }
-        int i = 0;
-        switch (b) {
-        case 21:   // rmoveto
-            if (first && count > 2) i = 1;
-            if (count - i < 2) goto done;
-            move(stack[i], stack[i + 1]);
-            break;
-        case 22:   // hmoveto
-        case 4:    // vmoveto
-            if (first && count > 1) i = 1;
-            if (count - i < 1) goto done;
-            if (b == 22) move(stack[i], 0.0);
-            else move(0.0, stack[i]);
-            break;
-        case 5:    // rlineto
-            for (; i + 1 < count; i += 2) line(stack[i], stack[i + 1]);
-            break;
-        case 6:    // hlineto
-        case 7: {  // vlineto
-            bool horizontal = b == 6;
-            for (; i < count; ++i, horizontal = !horizontal) {
-                if (horizontal) line(stack[i], 0.0);
-                else line(0.0, stack[i]);
-            }
-            break;
-        }
-        case 8:    // rrcurveto
-            for (; i + 5 < count; i += 6)
-                curve(stack[i], stack[i + 1], stack[i + 2], stack[i + 3], stack[i + 4], stack[i + 5]);
-            break;
-        case 24:   // rcurveline
-            for (; i + 7 < count; i += 6)
-                curve(stack[i], stack[i + 1], stack[i + 2], stack[i + 3], stack[i + 4], stack[i + 5]);
-            if (i + 1 < count) line(stack[i], stack[i + 1]);
-            break;
-        case 25:   // rlinecurve
-            for (; i + 7 < count; i += 2) line(stack[i], stack[i + 1]);
-            if (i + 5 < count) curve(stack[i], stack[i + 1], stack[i + 2], stack[i + 3], stack[i + 4], stack[i + 5]);
-            break;
-        case 26: { // vvcurveto
-            double dx1 = 0.0;
-            if (count & 1) dx1 = stack[i++];
-            for (; i + 3 < count; i += 4, dx1 = 0.0) curve(dx1, stack[i], stack[i + 1], stack[i + 2], 0.0, stack[i + 3]);
-            break;
-        }
-        case 27: { // hhcurveto
-            double dy1 = 0.0;
-            if (count & 1) dy1 = stack[i++];
-            for (; i + 3 < count; i += 4, dy1 = 0.0) curve(stack[i], dy1, stack[i + 1], stack[i + 2], stack[i + 3], 0.0);
-            break;
-        }
-        case 30:   // vhcurveto
-        case 31: { // hvcurveto
-            bool horizontal = b == 31;
-            for (; i + 3 < count; i += 4, horizontal = !horizontal) {
-                const double last = i + 5 == count ? stack[i + 4] : 0.0;
-                if (horizontal) curve(stack[i], 0.0, stack[i + 1], stack[i + 2], last, stack[i + 3]);
-                else curve(0.0, stack[i], stack[i + 1], stack[i + 2], stack[i + 3], last);
-            }
-            break;
-        }
-        case 14:   // endchar
-            complete = true;
-            goto done;
-        default:
-            goto done;
-        }
-        first = false;
-        count = 0;
-    }
-done:
-    close();
-    return complete;
+// The charstring of a formula glyph (math_glyphs.inc), without hints or subroutines.
+std::string_view Charstring(const MathGlyphProgram& program) {
+    return {reinterpret_cast<const char*>(kMathGlyphBytes) + program.offset, program.length};
 }
 
+// An outline as SVG path data in font units, y up: absolute moves, lines and curves.
+struct SvgPathData final : Cff::OutlineSink {
+    explicit SvgPathData(std::string& out) : d(out) {}
+
+    void Point(char before, double x, double y) {
+        d.Number(x, before);
+        d.Number(y);
+    }
+    void Move(double x, double y) override { Point('M', x, y); }
+    void Line(double x, double y) override { Point('L', x, y); }
+    void Curve(double x1, double y1, double x2, double y2, double x3, double y3) override {
+        Point('C', x1, y1);
+        Point(' ', x2, y2);
+        Point(' ', x3, y3);
+    }
+    void Close() override { d.Char('Z'); }
+
+    OpWriter d;
+};
+
 // "0.ddddd": a glyph's scale, font units to points, from its size in points (below 1000).
-void AppendGlyphScale(std::string& out, double size) {
+void WriteGlyphScale(OpWriter& out, double size) {
     long long units = RayoMd::ExactMath::LlRound(size * 100.0);
     units = std::max<long long>(1, std::min<long long>(units, 99999));
     char digits[8] = "0.00000";
@@ -1762,7 +1624,7 @@ void AppendGlyphScale(std::string& out, double size) {
         digits[k] = static_cast<char>('0' + units % 10);
         units /= 10;
     }
-    out.append(digits, 7);
+    out.Text({ digits, 7 });
 }
 
 // The path data of each glyph program, read once a thread: EmitSvg draws a glyph in font units,
@@ -1780,7 +1642,8 @@ const std::string& GlyphPathData(const MathGlyphProgram& program) {
     }
     const size_t index = static_cast<size_t>(&program - kMathGlyphPrograms);
     if (!paths.read[index]) {
-        AppendCharstringPath(paths.data[index], kMathGlyphBytes + program.offset, program.length);
+        SvgPathData path(paths.data[index]);
+        Cff::ReadOutline(Charstring(program), path);
         paths.read[index] = true;
     }
     return paths.data[index];
@@ -1881,8 +1744,7 @@ bool BuildMathFaceFont(int face, const MathGlyphUse& use, MathFaceFont& out) {
     for (const MathGlyphProgram* program = begin; program != std::end(kMathGlyphPrograms) && program->face == face; ++program) {
         if (!use.Has(face, program->code)) continue;
         const char* const name = program->sid == 0xFFFF ? kMathGlyphNames + program->nameIndex : "";
-        glyphs.push_back({program->code, program->sid, name,
-                          std::string_view(reinterpret_cast<const char*>(kMathGlyphBytes) + program->offset, program->length)});
+        glyphs.push_back({program->code, program->sid, name, Charstring(*program)});
         unicodes.push_back(program->unicode);
         out.codes.push_back(static_cast<char>(program->code));
     }
@@ -2112,91 +1974,137 @@ bool MathGlyphSvgPath(int face, unsigned code, std::string& d, bool* complete) {
     d.clear();
     const MathGlyphProgram* program = FindGlyphProgram(face, code);
     if (program == nullptr) return false;
-    const bool read = AppendCharstringPath(d, kMathGlyphBytes + program->offset, program->length);
+    SvgPathData path(d);
+    const bool read = Cff::ReadOutline(Charstring(*program), path);
     if (complete) *complete = read;
     return true;
 }
 
+bool MathGlyphOutline(int face, unsigned code, Cff::OutlineSink& sink) {
+    const MathGlyphProgram* const program = FindGlyphProgram(face, code);
+    return program != nullptr && Cff::ReadOutline(Charstring(*program), sink);
+}
+
+
+namespace {
+
+// "g.F-C", the id of glyph `code` of face `face` in a page's definitions: a heading's anchor has no
+// '.', and an HTML id that begins so gets another (epub_xhtml.cpp's ReservedId).
+void WriteGlyphId(OpWriter& out, int face, unsigned code) {
+    out.Lit("g.");
+    out.Chars(static_cast<char>('0' + face), '-');
+    if (code >= 100) out.Char(static_cast<char>('0' + code / 100));
+    if (code >= 10) out.Char(static_cast<char>('0' + code / 10 % 10));
+    out.Char(static_cast<char>('0' + code % 10));
+}
+
+} // namespace
+
+void AppendMathGlyphDefs(std::string& out, const MathGlyphUse& use) {
+    OpWriter defs(out);
+    for (int face = 0; face < kMathFontCount; ++face) {
+        for (unsigned code = 0; code < 256; ++code) {
+            const MathGlyphProgram* program = use.Has(face, code) ? FindGlyphProgram(face, code) : nullptr;
+            if (program == nullptr) continue;
+            defs.Lit("<path id=\"");
+            WriteGlyphId(defs, face, code);
+            defs.Lit("\" d=\"");
+            defs.Text(GlyphPathData(*program));
+            defs.Lit("\"/>");
+        }
+    }
+}
+
 bool MathFormula::EmitSvg(std::string& svg, uint32_t rgb) const {
+    std::string color;
+    AppendSvgColor(color, rgb);
+    return EmitSvgIn(svg, color, nullptr);
+}
+
+bool MathFormula::EmitSvgUses(std::string& svg, MathGlyphUse& use) const {
+    return EmitSvgIn(svg, "currentColor", &use);
+}
+
+bool MathFormula::EmitSvgIn(std::string& svg, std::string_view color, MathGlyphUse* use) const {
     svg.clear();
     if (Empty() || sourceFallback_) return false;
     for (const MathItem& item : items_)
         if (item.kind == kItemFallbackText) return false;
     const double pad = SvgPad(), overhang = SvgOverhang();
-    svg += "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"";
-    RayoMd::Text::AppendFixed2(svg, -overhang);
-    svg += ' ';
-    RayoMd::Text::AppendFixed2(svg, -(ascent_ + pad));
-    svg += ' ';
-    RayoMd::Text::AppendFixed2(svg, width_ + 2.0 * overhang);
-    svg += ' ';
-    RayoMd::Text::AppendFixed2(svg, ascent_ + descent_ + 2.0 * pad);
-    svg += "\"><g transform=\"matrix(";
-    RayoMd::Text::AppendFixed2(svg, scale_);
-    svg += " 0 0 ";
-    RayoMd::Text::AppendFixed2(svg, -scale_);
-    svg += " 0 0)\" fill=\"";
-    AppendSvgColor(svg, rgb);
-    svg += "\" stroke-miterlimit=\"10\">";
+    OpWriter out(svg);
+    if (use != nullptr) out.Lit("<svg viewBox=");
+    else out.Lit("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=");
+    out.Number(-overhang, '"');
+    out.Number(-(ascent_ + pad));
+    out.Number(width_ + 2.0 * overhang);
+    out.Number(ascent_ + descent_ + 2.0 * pad);
+    out.Lit("\"><g transform=\"matrix");
+    out.Number(scale_, '(');
+    out.Lit(" 0 0");
+    out.Number(-scale_);
+    out.Lit(" 0 0)\" fill=\"");
+    out.Text(color);
+    out.Lit("\" stroke-miterlimit=\"10\">");
     for (const MathItem& item : items_) {
         if (item.kind != kItemGlyph) continue;
         const MathGlyphProgram* program = FindGlyphProgram(item.font - 1, item.code);
         if (program == nullptr) continue;
-        svg += "<path transform=\"matrix(";
+        if (use != nullptr) out.Lit("<use transform=\"matrix(");
+        else out.Lit("<path transform=\"matrix(");
         const unsigned transform = item.flags >> 5;
         const bool scaled = (item.flags & kItemSlant) || transform != 0;
         if (item.flags & kItemSlant) {
-            svg += "1 0 0.18 1";
+            out.Lit("1 0 0.18 1");
         } else if (transform != 0) {
-            svg += kMathTransformOps[transform];
+            out.Text(kMathTransformOps[transform]);
         } else {
-            AppendGlyphScale(svg, item.a);
-            svg += " 0 0 ";
-            AppendGlyphScale(svg, item.a);
+            WriteGlyphScale(out, item.a);
+            out.Lit(" 0 0 ");
+            WriteGlyphScale(out, item.a);
         }
-        svg += ' ';
-        RayoMd::Text::AppendFixed2(svg, item.x);
-        svg += ' ';
-        RayoMd::Text::AppendFixed2(svg, item.y);
-        svg += ')';
+        out.Number(item.x);
+        out.Number(item.y);
+        out.Char(')');
         if (scaled) {
-            svg += " scale(";
-            AppendGlyphScale(svg, item.a);
-            svg += ')';
+            out.Lit(" scale(");
+            WriteGlyphScale(out, item.a);
+            out.Char(')');
         }
-        svg += '"';
+        out.Char('"');
         if (item.flags & kItemHeavy) {
-            svg += " stroke=\"";
-            AppendSvgColor(svg, rgb);
-            svg += "\" stroke-width=\"30\"";
+            out.Lit(" stroke=\"");
+            out.Text(color);
+            out.Lit("\" stroke-width=\"30\"");
         } else if (item.flags & kItemOutline) {
-            svg += " fill=\"none\" stroke=\"";
-            AppendSvgColor(svg, rgb);
-            svg += "\" stroke-width=\"25\"";
+            out.Lit(" fill=\"none\" stroke=\"");
+            out.Text(color);
+            out.Lit("\" stroke-width=\"25\"");
         }
-        svg += " d=\"";
-        svg += GlyphPathData(*program);
-        svg += "\"/>";
+        if (use != nullptr) {
+            use->bits[item.font - 1][item.code >> 6] |= uint64_t(1) << (item.code & 63);
+            out.Lit(" href=\"#");
+            WriteGlyphId(out, item.font - 1, item.code);
+        } else {
+            out.Lit(" d=\"");
+            out.Text(GlyphPathData(*program));
+        }
+        out.Lit("\"/>");
     }
-    SvgShapeSink sink{svg, rgb, {}};
+    SvgShapeSink sink{ out, color };
     for (const MathItem& item : items_) {
         if (item.kind == kItemRule) {
-            svg += "<path d=\"M";
-            RayoMd::Text::AppendFixed2(svg, item.x);
-            svg += ' ';
-            RayoMd::Text::AppendFixed2(svg, item.y);
-            svg += 'h';
-            RayoMd::Text::AppendFixed2(svg, item.a);
-            svg += 'v';
-            RayoMd::Text::AppendFixed2(svg, item.b);
-            svg += 'h';
-            RayoMd::Text::AppendFixed2(svg, -item.a);
-            svg += "Z\"/>";
+            out.Lit("<path d=\"");
+            out.Number(item.x, 'M');
+            out.Number(item.y);
+            out.Number(item.a, 'h');
+            out.Number(item.b, 'v');
+            out.Number(-item.a, 'h');
+            out.Lit("Z\"/>");
         } else if (item.kind == kItemShape) {
             EmitShapeTo(sink, item, 0.0, 0.0);
         }
     }
-    svg += "</g></svg>";
+    out.Lit("</g></svg>");
     return true;
 }
 
@@ -2214,8 +2122,11 @@ std::string_view AttributeOf(std::string_view element, std::string_view name) {
 // Hands `shape` to `painter` as SvgShapeSink's elements tell it, one for each path it paints.
 void PaintShape(MathPainter& painter, const MathItem& shape, double x, double y) {
     std::string svg;
-    SvgShapeSink sink{svg, 0, {}};
-    EmitShapeTo(sink, shape, 0.0, 0.0);
+    {
+        OpWriter out(svg);
+        SvgShapeSink sink{ out, "000" };
+        EmitShapeTo(sink, shape, 0.0, 0.0);
+    }
     std::string_view rest = svg;
     while (!rest.empty()) {
         const size_t end = rest.find("/>") + 2;
@@ -2302,6 +2213,11 @@ uint32_t MathGlyphUnicode(int face, unsigned code) {
 
 uint32_t MathCompositeUnicode(unsigned id) {
     return id < static_cast<unsigned>(kMathCompositeCount) ? kMathCompositeUnicode[id] : 0;
+}
+
+uint16_t MathGlyphAdvance(int face, unsigned code) {
+    if (static_cast<unsigned>(face) >= static_cast<unsigned>(kMathFontCount) || code - 0x20u >= 224u) return 0;
+    return static_cast<uint16_t>(kMathGlyphMetrics[face][code - 0x20].advance);
 }
 
 } // namespace TinyPdf::Internal

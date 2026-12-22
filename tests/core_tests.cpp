@@ -38,6 +38,7 @@
 #include "../src/core/epub_xhtml.h"
 #include "../src/core/docx.h"
 #include "../src/core/form_raster.h"
+#include "../src/core/image_source.h"
 #include "../src/core/inline_trace.h"
 #include "../src/raster/kernels.h"
 #include "docx_checks.h"
