@@ -1075,7 +1075,8 @@ Important image/link details:
   export, stdin Markdown export, folder batch, stdin batch, warm serve mode (also
   `--serve --json`, protocol 1 for front ends: `RunServeJson`),
   books, and benchmarks. Built at `-Os` with `batch_report.cpp` and the Windows CLI: the glue
-  runs once a run (`--bench` and `--serve` only call the engine in their loops).
+  runs once a run (`--bench` and `--serve` only call the engine in their loops). What exports free
+  stays the process's (`KeepFreedMemory`, glibc's `mallopt`), but for a single short document.
 
 - `src/cli/serve_request.h` and `src/cli/serve_request.cpp`
   `--serve --json`'s request reader for both command lines: the JSON of one request a line
@@ -1385,7 +1386,9 @@ Important image/link details:
   Keep building and timing outside this verifier.
 
 - tests/core_tests.cpp
-  Unit and PDF-level tests linked against the core sources. The math checks live in
+  Unit and PDF-level tests linked against the core sources, with libstdc++'s assertions on
+  (`_GLIBCXX_ASSERTIONS`, as the fuzz targets: Arch builds everything so, and an index past a view's end
+  stopped its packages of 6.1.0). The math checks live in
   `tests/math_markdown_tests.inc`, `tests/math_parser_tests.inc`,
   `tests/math_layout_tests.inc`, and `tests/no_math_golden.inc`, which it includes;
   `tests/inline_lookahead_tests.inc` holds the checks of the inline parser's
