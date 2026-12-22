@@ -160,7 +160,7 @@ bool CheckPageWriter() {
             return 0xFF000000u | (grey ? (value & 0xFF) * 0x010101u : value & 0xFFFFFF);
         };
         const uint32_t background = random(3) == 0 ? color() : 0xFFFFFFFFu;
-        std::vector<uint32_t> pixels(width * height, background);
+        RayoMd::Raster::PixelVector pixels(width * height, background);
         std::vector<RowSpan> drawn(height);
         for (uint32_t shape = random(12); shape > 0; shape--) {
             const size_t x0 = random(static_cast<uint32_t>(width)), y0 = random(static_cast<uint32_t>(height));
@@ -189,9 +189,16 @@ bool CheckPageWriter() {
         std::string again;
         TinyPdf::Internal::EncodePagePng(pixels.data(), width, height, drawn.data(), background, dpi, again);
         if (again != png) return Fail("one page gave two PNGs");
+        TinyPdf::Internal::PagePngEncoder encoder(width, height, !colored, dpi, again);
+        for (size_t top = 0, count = 0; top < height; top += count) {
+            count = std::min<size_t>(height - top, 1 + random(40));
+            encoder.Encode(pixels.data() + top * width, count, drawn.data() + top);
+        }
+        encoder.Finish();
+        if (again != png) return Fail("a page in bands gave another PNG");
     }
     // Noise fills a block's tokens many times over.
-    std::vector<uint32_t> noise(700 * 500);
+    RayoMd::Raster::PixelVector noise(700 * 500);
     for (uint32_t& pixel : noise) pixel = 0xFF000000u | (random() & 0xFFFFFF);
     std::vector<RowSpan> all(500);
     for (RowSpan& row : all) row.Add(0, 700);
@@ -202,7 +209,7 @@ bool CheckPageWriter() {
     // Rows that differ in a few bytes: pieces shorter than a step of the search, at every distance from a full block.
     for (size_t first = 1; first <= 12; first++) {
         const size_t width = 64, height = 16000;
-        std::vector<uint32_t> pixels(width * height, 0xFFFFFFFFu);
+        RayoMd::Raster::PixelVector pixels(width * height, 0xFFFFFFFFu);
         std::vector<RowSpan> drawn(height);
         for (size_t y = 0; y < height; y++) {
             const size_t count = y == 0 ? first : 6;
@@ -255,7 +262,7 @@ bool CheckPageImages() {
     const std::string tall = file(1, 18000, 0, {}, std::string(2 * 18000, '\0'));
     if (Decode(tall, image) || !TinyPdf::Internal::DecodePng(tall, image, budget, 1, true) || image.height != 9000) return Fail("an image taller than a picture may be");
     const std::string indexed = file(3, 1, 3, std::string("\x10\x20\x30\x40\x50\x60", 6), std::string("\0\0\x01\x09", 4));
-    if (Decode(indexed, image) || !TinyPdf::Internal::DecodePng(indexed, image, budget, 0, true) || image.pixels != std::vector<uint32_t>{ 0xFF102030u, 0xFF405060u, 0xFF405060u }) {
+    if (Decode(indexed, image) || !TinyPdf::Internal::DecodePng(indexed, image, budget, 0, true) || image.pixels != RayoMd::Raster::PixelVector{ 0xFF102030u, 0xFF405060u, 0xFF405060u }) {
         return Fail("an index past the palette");
     }
     RayoMd::Raster::GlyphKey key;

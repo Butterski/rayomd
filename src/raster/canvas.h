@@ -50,7 +50,7 @@ struct Paint {
 // and the premultiplied sample of every pixel in it (Canvas::SampleImage).
 struct ImageSamples {
     RectI rect;
-    std::vector<uint32_t> pixels;  // rect.Width() per row
+    PixelVector pixels;  // rect.Width() per row
     bool opaque = true;
 };
 
@@ -103,6 +103,8 @@ public:
     // `smooth`, else nearest), times `opacity`. An opaque image at an integer translation and
     // scale 1, with no clip mask, is copied row by row.
     void DrawImage(const Image& image, const Matrix& unitSquareToDevice, uint8_t opacity, bool smooth);
+    // The same, which a list can keep.
+    void DrawImage(const std::shared_ptr<const Image>& image, const Matrix& unitSquareToDevice, uint8_t opacity, bool smooth);
     // Where DrawImage copies `image` row by row when the clip has no mask: an opaque, complete
     // image at full opacity, scale 1 and an integer translation, its device rectangle in
     // `rect` (before clipping); false for any other drawing.

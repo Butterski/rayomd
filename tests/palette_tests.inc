@@ -329,8 +329,17 @@ bool CheckDisplayList() {
             const int x = static_cast<int>(random(static_cast<uint32_t>(width))) - 10, y = static_cast<int>(random(static_cast<uint32_t>(height))) - 10;
             const R::Path path = Shape(random, static_cast<float>(5 + random(90)));
             const R::Matrix place = R::Matrix::Translate(x, y);
-            const uint32_t kind = random(8);
-            if (kind < 3) {
+            const uint32_t kind = random(9);
+            if (kind == 8) {
+                auto image = std::make_shared<R::Image>();
+                image->width = 1 + static_cast<int>(random(30));
+                image->height = 1 + static_cast<int>(random(30));
+                image->opaque = random(2) != 0;
+                for (int at = image->width * image->height; at > 0; at--) image->pixels.push_back(image->opaque ? 0xFF000000u | random() : R::Premultiply(200, 40, 90, 128));
+                const R::Matrix square{ 5.0 + random(80), 0, random(4) ? 0.0 : 3.5, 5.0 + random(80), static_cast<double>(x), static_cast<double>(y) };
+                const uint8_t opacity = random(3) ? uint8_t(255) : uint8_t(90);
+                calls.push_back([=](R::Canvas& canvas) { canvas.DrawImage(image, square, opacity, true); });
+            } else if (kind < 3) {
                 std::vector<R::MaskPlace> line;
                 for (uint32_t letter = 1 + random(12); letter > 0; letter--) {
                     const uint16_t across = static_cast<uint16_t>(1 + random(40)), down = static_cast<uint16_t>(1 + random(30));
@@ -377,6 +386,22 @@ bool CheckDisplayList() {
         }
         direct.SetTarget(R::Surface());
         drawer.SetTarget(R::Surface());
+    }
+    // Whether there is a colour, an image's too.
+    auto shared = std::make_shared<R::Image>();
+    shared->width = shared->height = 1;
+    shared->pixels.assign(1, 0xFF808080u);
+    R::Path rule;
+    rule.AddRect(1, 1, 5, 5);
+    for (const bool grey : { true, false }) {
+        shared->grey = grey;
+        recorder.Record(list, 10, 10);
+        recorder.FillPath(rule, R::Matrix(), R::FillRule::NonZero, R::Paint::Solid(0xFF333333u));
+        if (!list.Grey()) return Fail("a grey rule has a colour");
+        recorder.DrawImage(shared, R::Matrix::Scale(8, 8), 255, true);
+        if (!list.Whole() || list.Grey() != grey) return Fail("the colours of an image kept");
+        recorder.FillPath(rule, R::Matrix(), R::FillRule::NonZero, R::Paint::Solid(0xFF333334u));
+        if (list.Grey()) return Fail("a rule's colour is not seen");
     }
     // What is not kept, the caller draws otherwise.
     R::Image image;

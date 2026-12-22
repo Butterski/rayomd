@@ -6,6 +6,7 @@
 #include "geometry.h"
 #include "path.h"
 #include "raster.h"
+#include "surface.h"
 
 #include <cstddef>
 #include <climits>
@@ -34,11 +35,14 @@ public:
         groups_.clear();
         masks_.clear();
         rects_.clear();
+        pictures_.clear();
         shapeCount_ = 0;
-        whole_ = true;
+        whole_ = grey_ = true;
     }
-    // Whether all that was drawn is here: solid fills, strokes, masks and clips are kept, an image or a gradient is not.
+    // Whether all that was drawn is here: solid fills, strokes, masks, clips and images it can share are kept, a gradient is not.
     bool Whole() const { return whole_; }
+    // Whether nothing here has a colour (Image::grey tells of images).
+    bool Grey() const { return grey_; }
     // Lets it be drawn otherwise.
     void Fail() { whole_ = false; }
     // Whether anything may be drawn on rows [y0, y1).
@@ -50,16 +54,16 @@ private:
     friend class Canvas;
     friend class LetterRepeats;
 
-    enum class Kind : uint8_t { Masks, Path, ClipRect, ClipPath, PopClip };
+    enum class Kind : uint8_t { Masks, Path, Picture, ClipRect, ClipPath, PopClip };
     struct Call {
         Kind kind;
         FillRule rule;
         uint32_t color;
         int y0, y1;        // the rows of masks or a path
-        size_t first;      // the index of its first mask, its shape or its rectangle
+        size_t first;      // the index of its first mask, its shape, its picture or its rectangle
         size_t count;      // of masks
 
-        bool Draws() const { return kind <= Kind::Path; }
+        bool Draws() const { return kind <= Kind::Picture; }
         bool Touches(int from, int to) const { return y0 < to && y1 > from; }
     };
     // kGroup calls and the rows they draw on: most of a page's are not a band's.
@@ -71,6 +75,12 @@ private:
     struct Shape {
         Path path;
         Matrix matrix;
+    };
+    struct Picture {
+        std::shared_ptr<const Image> image;
+        Matrix matrix;
+        uint8_t opacity;
+        bool smooth;
     };
 
     void AddMasks(const MaskPlace* places, size_t count, uint32_t color, const RectI& clip);
@@ -94,9 +104,11 @@ private:
     std::vector<Group> groups_;
     std::vector<MaskPlace> masks_;
     std::vector<RectI> rects_;
+    std::vector<Picture> pictures_;
     std::vector<Shape> shapes_;   // shapeCount_ of them in use, the others' room kept
     size_t shapeCount_ = 0;
     bool whole_ = true;
+    bool grey_ = true;
 };
 
 // Where the letters of a kept drawing were drawn before: what an encoder of its rows would search for. The rows are

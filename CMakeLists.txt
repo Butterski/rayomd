@@ -233,6 +233,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/common/batch_report.cpp
         src/core/rayomd_pdf_source.cpp
         src/core/image_cache.cpp
+        src/common/large_room.cpp
         src/core/image_encoder.cpp
         src/core/math_parser.cpp
         src/core/math_layout.cpp
@@ -358,6 +359,7 @@ set(RAYOMD_CORE_SOURCES
     src/core/flate.cpp
     src/core/flate_block.cpp
     src/core/image_cache.cpp
+    src/common/large_room.cpp
     src/core/image_encoder.cpp
     src/core/inflate.cpp
     src/core/export_options.cpp
@@ -410,6 +412,7 @@ set(RAYOMD_PDF_ONLY_SOURCES
     src/core/pdfa.cpp
     src/core/png_filter.cpp
     src/core/image_cache.cpp
+    src/common/large_room.cpp
     src/core/image_encoder.cpp
     src/core/inflate.cpp
     src/core/svg.cpp
@@ -457,6 +460,7 @@ set(RAYOMD_RASTER_SOURCES
 set(RAYOMD_RASTER_CORE_SOURCES
     src/core/svg.cpp
     src/core/png_filter.cpp
+    src/common/large_room.cpp
     src/core/image_encoder.cpp
     src/core/inflate.cpp
     src/core/image_cache.cpp)

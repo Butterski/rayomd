@@ -5,6 +5,7 @@
 #include "inflate.h"
 #include "png_filter.h"
 #include "../common/crc32.h"
+#include "../common/large_room.h"
 #include "../common/thread_object.h"
 
 #include <algorithm>
@@ -14,9 +15,6 @@
 
 #if defined(__SSE2__)
 #include <emmintrin.h>
-#endif
-#ifdef __linux__
-#include <sys/mman.h>
 #endif
 
 namespace TinyPdf::Internal {
@@ -236,20 +234,7 @@ Region::~Region() {
 uint8_t* Region::Take(size_t bytes) {
     if (bytes <= capacity_) return data_;
     Release();
-#ifdef __linux__
-    constexpr size_t kHugePage = size_t(2) << 20;
-    if (bytes >= kHugePage / 2 && bytes <= SIZE_MAX - kHugePage) {
-        const size_t rounded = (bytes + kHugePage - 1) & ~(kHugePage - 1);
-        if (void* const region = std::aligned_alloc(kHugePage, rounded)) {
-            madvise(region, rounded, MADV_HUGEPAGE);
-            data_ = static_cast<uint8_t*>(region);
-            capacity_ = rounded;
-            return data_;
-        }
-    }
-#endif
-    data_ = static_cast<uint8_t*>(std::malloc(bytes));
-    if (data_) capacity_ = bytes;
+    data_ = static_cast<uint8_t*>(RayoMd::Memory::LargeRoom(bytes, capacity_));
     return data_;
 }
 
@@ -427,7 +412,7 @@ bool DecodePng(std::string_view bytes, R::Image& image, uint64_t& budget, int sh
     const uint32_t square = 1u << shift;   // pixels a side of a reduced one
     image.width = static_cast<int>((width + square - 1) >> shift);
     image.height = static_cast<int>((height + square - 1) >> shift);
-    image.pixels.assign(static_cast<size_t>(image.width) * static_cast<size_t>(image.height), 0);
+    image.pixels.resize(static_cast<size_t>(image.width) * static_cast<size_t>(image.height));
     image.opaque = true;
     std::vector<uint8_t> row(rowBytes), up(rowBytes, 0);
     // The row being reduced, and the sums of its squares' channels.

@@ -13,6 +13,7 @@ bool DisplayList::Touches(int y0, int y1) const {
 
 void DisplayList::Add(const Call& call) {
     if (calls_.size() % kGroup == 0) groups_.emplace_back();
+    grey_ = grey_ && ((call.color ^ call.color << 8) & 0x00FFFF00u) == 0;
     calls_.push_back(call);
     Note(call);
 }

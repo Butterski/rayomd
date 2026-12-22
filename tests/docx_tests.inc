@@ -775,11 +775,11 @@ bool CheckPngCodec() {
     const std::string bits = MakePng(3, 1, 1, 3, std::string("\x00\xA0", 2), palette, std::string("\xFF\x00", 2));
     budget = 100;
     ok = TinyPdf::Internal::DecodePngPixels(bits, back, budget) && back.width == 3 &&
-        back.pixels == std::vector<uint32_t>{ 0u, 0xFFFF0000u, 0u };
+        back.pixels == RayoMd::Raster::PixelVector{ 0u, 0xFFFF0000u, 0u };
     const std::string grey16 = MakePng(2, 1, 16, 0, std::string("\x00\x12\x34\xFF\xFF", 5), std::string(), std::string("\x12\x34", 2));
-    ok = ok && TinyPdf::Internal::DecodePngPixels(grey16, back, budget) && back.pixels == std::vector<uint32_t>{ 0u, 0xFFFFFFFFu };
+    ok = ok && TinyPdf::Internal::DecodePngPixels(grey16, back, budget) && back.pixels == RayoMd::Raster::PixelVector{ 0u, 0xFFFFFFFFu };
     const std::string rgba16 = MakePng(1, 1, 16, 6, std::string("\x00\xFF\x00\x80\x00\x00\x00\xFF\xFF", 9));
-    ok = ok && TinyPdf::Internal::DecodePngPixels(rgba16, back, budget) && back.pixels == std::vector<uint32_t>{ 0xFFFF8000u };
+    ok = ok && TinyPdf::Internal::DecodePngPixels(rgba16, back, budget) && back.pixels == RayoMd::Raster::PixelVector{ 0xFFFF8000u };
     if (!ok) return Fail("PNG decoder: palettes, 16-bit grey with a key, 16-bit RGBA");
     // Refused: interlacing, a palette index past the palette, a stream cut short, past the budget.
     budget = 100;

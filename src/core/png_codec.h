@@ -21,8 +21,7 @@ constexpr double kMaxPageImageSide = 20000.0;
 
 // A buffer kept for the thread, its bytes left as they were. Memory a process maps afresh faults a
 // page at a time as it is first written: README.md's diagram of 0.6 megapixels took 1,900 faults
-// of a fresh export, 6.6 ms with drawing it. From 1 MiB on Linux a buffer lies on 2 MB pages
-// (transparent huge pages in "madvise" mode, as the image encoder's), faulted in once each.
+// of a fresh export, 6.6 ms with drawing it (common/large_room.h).
 class Region {
 public:
     Region() = default;

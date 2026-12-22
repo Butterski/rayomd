@@ -53,23 +53,6 @@ size_t LastDifference(const uint32_t* a, const uint32_t* b, size_t first, size_t
     return x;
 }
 
-// Whether every pixel has equal red, green and blue.
-bool AllGrey(const uint32_t* pixels, size_t count) {
-    size_t k = 0;
-#if defined(__SSE2__)
-    const __m128i color = _mm_set1_epi32(0x00FFFF00);   // each byte and the one below it
-    for (; k + 4 <= count; k += 4) {
-        const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(pixels + k));
-        const __m128i differs = _mm_and_si128(_mm_xor_si128(v, _mm_slli_epi32(v, 8)), color);
-        if (_mm_movemask_epi8(_mm_cmpeq_epi32(differs, _mm_setzero_si128())) != 0xFFFF) return false;
-    }
-#endif
-    for (; k < count; k++) {
-        if (((pixels[k] ^ pixels[k] << 8) & 0x00FFFF00) != 0) return false;
-    }
-    return true;
-}
-
 #if RAYOMD_PNG_SSSE3
 // The R, G and B bytes of pixels, four a step of 16 written bytes, while two more follow; the pixels done.
 __attribute__((target("ssse3"))) size_t PackRgbSteps(const uint32_t* source, size_t count, uint8_t* out) {
@@ -122,24 +105,32 @@ PageRows& ThreadRows() {
 
 } // namespace
 
-void EncodePagePng(const uint32_t* pixels, size_t width, size_t height, const RayoMd::Raster::RowSpan* drawn, uint32_t background,
-                   int dpi, std::string& png) {
-    bool grey = AllGrey(&background, 1);
-    for (size_t y = 0; y < height && grey; y++) {
-        if (!drawn[y].Empty()) grey = AllGrey(pixels + y * width + drawn[y].x0, static_cast<size_t>(drawn[y].x1 - drawn[y].x0));
+bool AllGrey(const uint32_t* pixels, size_t count) {
+    size_t k = 0;
+#if defined(__SSE2__)
+    const __m128i color = _mm_set1_epi32(0x00FFFF00);   // each byte and the one below it
+    for (; k + 4 <= count; k += 4) {
+        const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(pixels + k));
+        const __m128i differs = _mm_and_si128(_mm_xor_si128(v, _mm_slli_epi32(v, 8)), color);
+        if (_mm_movemask_epi8(_mm_cmpeq_epi32(differs, _mm_setzero_si128())) != 0xFFFF) return false;
     }
-    const size_t bpp = grey ? 1 : 3;
+#endif
+    for (; k < count; k++) {
+        if (((pixels[k] ^ pixels[k] << 8) & 0x00FFFF00) != 0) return false;
+    }
+    return true;
+}
 
-    png.clear();
-    StartPng(png, width, height, grey ? '\0' : '\x02', dpi);
-    const size_t start = png.size();   // of the IDAT chunk, whose length its end tells
-    png.append("\0\0\0\0IDAT", 8);
-    PageRows& kept = ThreadRows();
-    kept.residuals.resize(width);
-    uint32_t* const residuals = kept.residuals.data();
-    RayoMd::Flate::SparseDeflater stream(kept.scratch, png, static_cast<unsigned>(bpp));
+struct PagePngEncoder::Impl {
+    Impl(size_t columns, size_t bytes, std::string& file)
+        : width(columns), bpp(bytes), png(file), start(file.size()), kept(ThreadRows()),
+          stream(kept.scratch, (png.append("\0\0\0\0IDAT", 8), png), static_cast<unsigned>(bytes)) {
+        kept.residuals.resize(width);
+    }
+
     // The pixels [from, to) of a row under `filter`, what lies outside them being zeros under it.
-    const auto write = [&](const uint32_t* row, const uint32_t* up, size_t from, size_t to, int filter) {
+    void Write(const uint32_t* row, const uint32_t* up, size_t from, size_t to, int filter) {
+        uint32_t* const residuals = kept.residuals.data();
         // With the pixel before them, their left neighbour, whose own residual is not written.
         const size_t left = from > 0 ? 1 : 0;
         FilterPngRow(filter, reinterpret_cast<const uint8_t*>(row + from - left), reinterpret_cast<const uint8_t*>(up + from - left),
@@ -147,18 +138,16 @@ void EncodePagePng(const uint32_t* pixels, size_t width, size_t height, const Ra
         stream.Byte(static_cast<uint8_t>(filter));
         stream.Zeros(from * bpp);
         uint8_t* const room = stream.Room((to - from) * bpp);
-        if (grey) PackGrey(residuals + left, to - from, room);
+        if (bpp == 1) PackGrey(residuals + left, to - from, room);
         else PackRgb(residuals + left, to - from, room);
         stream.Take((to - from) * bpp);
         stream.Zeros((width - to) * bpp);
-    };
-    write(pixels, pixels, 0, width, 1);   // Sub: the first row has none above it
-    size_t repeated = 0;
-    for (size_t y = 1; y < height; y++) {
+    }
+    void Row(const uint32_t* row, const RayoMd::Raster::RowSpan& drawn) {
         // Where the row may differ from the one above: what is drawn on either.
-        RayoMd::Raster::RowSpan span = drawn[y];
-        if (!drawn[y - 1].Empty()) span.Add(drawn[y - 1].x0, drawn[y - 1].x1);
-        const uint32_t* const row = pixels + y * width;
+        RayoMd::Raster::RowSpan span = drawn;
+        if (!above.Empty()) span.Add(above.x0, above.x1);
+        above = drawn;
         const uint32_t* const up = row - width;
         size_t from = 0, to = 0;
         if (!span.Empty()) {
@@ -167,23 +156,74 @@ void EncodePagePng(const uint32_t* pixels, size_t width, size_t height, const Ra
         }
         if (from == to) {
             repeated++;
-            continue;
+            return;
         }
-        if (repeated > 0) stream.Rows(repeated, 2, width * bpp);
-        repeated = 0;
+        PutRepeated();
         // The pixel after the last has a left neighbour that differs, which Paeth sees.
         to = std::min(width, LastDifference(row, up, from, to) + 1);
         const size_t left = from > 0 ? 1 : 0;
         const int filter = ChooseUpOrPaeth(reinterpret_cast<const uint8_t*>(row + from - left), reinterpret_cast<const uint8_t*>(up + from - left),
                                            (to - from + left) * 4, 4);
-        write(row, up, from, to, filter);
+        Write(row, up, from, to, filter);
     }
-    if (repeated > 0) stream.Rows(repeated, 2, width * bpp);
-    stream.Finish();
-    const size_t size = png.size() - start - 8;
-    for (size_t k = 0; k < 4; k++) png[start + k] = static_cast<char>(size >> (24 - 8 * k) & 0xFF);
-    AppendBe32(png, RayoMd::Crc32(reinterpret_cast<const uint8_t*>(png.data()) + start + 4, size + 4));
+    void PutRepeated() {
+        if (repeated > 0) stream.Rows(repeated, 2, width * bpp);
+        repeated = 0;
+    }
+
+    const size_t width;
+    const size_t bpp;
+    std::string& png;
+    const size_t start;   // of the IDAT chunk, whose length its end tells
+    PageRows& kept;
+    RayoMd::Flate::SparseDeflater stream;
+    RayoMd::Raster::RowSpan above;   // the last row's
+    bool first = true;
+    size_t repeated = 0;
+};
+
+PagePngEncoder::PagePngEncoder(size_t width, size_t height, bool grey, int dpi, std::string& png) {
+    png.clear();
+    StartPng(png, width, height, grey ? '\0' : '\x02', dpi);
+    impl_.reset(new Impl(width, grey ? 1 : 3, png));
+}
+
+PagePngEncoder::~PagePngEncoder() = default;
+
+void PagePngEncoder::Encode(const uint32_t* rows, size_t count, const RayoMd::Raster::RowSpan* drawn) {
+    Impl& i = *impl_;
+    for (size_t y = 0; y < count; y++) {
+        const uint32_t* const row = rows + y * i.width;
+        if (!i.first) {
+            i.Row(row, drawn[y]);
+            continue;
+        }
+        i.Write(row, row, 0, i.width, 1);   // Sub: the first row has none above it
+        i.above = drawn[y];
+        i.first = false;
+    }
+}
+
+void PagePngEncoder::Finish() {
+    Impl& i = *impl_;
+    std::string& png = i.png;
+    i.PutRepeated();
+    i.stream.Finish();
+    const size_t size = png.size() - i.start - 8;
+    for (size_t k = 0; k < 4; k++) png[i.start + k] = static_cast<char>(size >> (24 - 8 * k) & 0xFF);
+    AppendBe32(png, RayoMd::Crc32(reinterpret_cast<const uint8_t*>(png.data()) + i.start + 4, size + 4));
     AppendPngChunk(png, "IEND", std::string_view());
+}
+
+void EncodePagePng(const uint32_t* pixels, size_t width, size_t height, const RayoMd::Raster::RowSpan* drawn, uint32_t background,
+                   int dpi, std::string& png) {
+    bool grey = AllGrey(&background, 1);
+    for (size_t y = 0; y < height && grey; y++) {
+        if (!drawn[y].Empty()) grey = AllGrey(pixels + y * width + drawn[y].x0, static_cast<size_t>(drawn[y].x1 - drawn[y].x0));
+    }
+    PagePngEncoder encoder(width, height, grey, dpi, png);
+    encoder.Encode(pixels, height, drawn);
+    encoder.Finish();
 }
 
 } // namespace TinyPdf::Internal

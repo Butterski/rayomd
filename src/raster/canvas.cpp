@@ -666,6 +666,11 @@ void Canvas::Draw(const DisplayList& list) {
         case Kind::Path:
             FillPath(list.shapes_[call.first].path, list.shapes_[call.first].matrix, call.rule, Paint::Solid(call.color));
             break;
+        case Kind::Picture: {
+            const DisplayList::Picture& picture = list.pictures_[call.first];
+            DrawImage(*picture.image, picture.matrix, picture.opacity, picture.smooth);
+            break;
+        }
         case Kind::ClipRect: PushClipRect(list.rects_[call.first]); break;
         case Kind::ClipPath: PushClipPath(list.shapes_[call.first].path, list.shapes_[call.first].matrix, call.rule); break;
         case Kind::PopClip: PopClip(); break;
@@ -801,6 +806,19 @@ bool Canvas::CopiedImageRect(const Image& image, const Matrix& unitSquareToDevic
     const int ex = static_cast<int>(m.e), fy = static_cast<int>(m.f);
     rect = RectI{ex, fy, ex + image.width, fy + image.height};
     return true;
+}
+
+void Canvas::DrawImage(const std::shared_ptr<const Image>& image, const Matrix& unitSquareToDevice, uint8_t opacity, bool smooth) {
+    Impl& c = *impl_;
+    if (c.list == nullptr) {
+        DrawImage(*image, unitSquareToDevice, opacity, smooth);
+        return;
+    }
+    const RectI rows = PathRows(c.unitSquare, unitSquareToDevice).Intersect(c.Clip().rect);
+    if (rows.Empty() || c.Stopped()) return;
+    c.list->Add({DisplayList::Kind::Picture, FillRule::NonZero, 0, rows.y0, rows.y1, c.list->pictures_.size(), 0});
+    c.list->pictures_.push_back({image, unitSquareToDevice, opacity, smooth});
+    c.list->grey_ = c.list->grey_ && image->grey;
 }
 
 void Canvas::DrawImage(const Image& image, const Matrix& unitSquareToDevice, uint8_t opacity, bool smooth) {

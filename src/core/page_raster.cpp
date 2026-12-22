@@ -39,6 +39,7 @@ constexpr size_t kKeptImageBytes = size_t(256) << 20;
 constexpr int kMaxImageLevel = 6;
 // A page's rows are drawn and encoded so many bytes at a time: they fit a second-level cache with what drawing reads.
 constexpr size_t kBandBytes = size_t(128) << 10;
+constexpr size_t kPixelBandBytes = size_t(256) << 10;
 // What a thread keeps of a page's buffers after a build: four 1920 x 1080 pages.
 constexpr size_t kKeptPageBytes = size_t(32) << 20;
 // A form's work, as a DOCX picture's of the same size (form_raster.cpp), and a limit of its own on the rows its
@@ -118,9 +119,13 @@ private:
         const std::string_view file = images_[index].file;
         auto image = std::make_shared<R::Image>();
         uint64_t budget = uint64_t(1) << 32;   // the build's registry charged its decode budget already
-        if (!file.empty() && file[0] == '\x89') return DecodePng(file, *image, budget, level, true) ? image : nullptr;
-        if (!R::DecodeJpeg(reinterpret_cast<const uint8_t*>(file.data()), file.size(), *image, std::min(level, 3))) return nullptr;
-        if (level > 3) Reduce(*image, level - 3);   // its blocks give an eighth at least
+        if (!file.empty() && file[0] == '\x89') {
+            if (!DecodePng(file, *image, budget, level, true)) return nullptr;
+        } else {
+            if (!R::DecodeJpeg(reinterpret_cast<const uint8_t*>(file.data()), file.size(), *image, std::min(level, 3))) return nullptr;
+            if (level > 3) Reduce(*image, level - 3);   // its blocks give an eighth at least
+        }
+        image->grey = AllGrey(image->pixels.data(), image->pixels.size());
         return image;
     }
 
@@ -128,7 +133,7 @@ private:
     static void Reduce(R::Image& image, int shift) {
         const int side = 1 << shift;
         const int width = (image.width + side - 1) >> shift, height = (image.height + side - 1) >> shift;
-        std::vector<uint32_t> pixels(static_cast<size_t>(width) * static_cast<size_t>(height));
+        R::PixelVector pixels(static_cast<size_t>(width) * static_cast<size_t>(height));
         for (int y = 0; y < height; y++) {
             for (int x = 0; x < width; x++) {
                 uint32_t sums[3] = {}, count = 0;
@@ -224,7 +229,7 @@ public:
         const auto length = [](double x, double y) { return ExactMath::Sqrt(x * x + y * y); };
         const int level = ImageLevel(image, length(place.a, place.b), length(place.c, place.d));
         const std::shared_ptr<const R::Image> pixels = images_.Get(index, level);
-        if (pixels != nullptr) painter.Canvas().DrawImage(*pixels, place, painter.State().fillAlpha, true);
+        if (pixels != nullptr) painter.Canvas().DrawImage(pixels, place, painter.State().fillAlpha, true);
     }
 
 private:
@@ -315,7 +320,7 @@ struct PageBuffers {
     R::LetterRepeats repeats;     // and its letters
     Region entries;               // a page, or a band of it, in the palette's colours
     Region region;                // one in pixels
-    int columns = 0, rows = 0;    // the page in `region`; 0 for none
+    int columns = 0, rows = 0;    // the whole page in `region`; 0 for none
     uint32_t background = 0;
     std::vector<R::RowSpan> drawn;   // R::Canvas::TrackRows
     std::string png;
@@ -337,6 +342,12 @@ struct PageBuffers {
         rows = newRows;
         background = newBackground;
         return pixels;
+    }
+
+    // Room for `count` pixels of a band.
+    uint32_t* Rows(size_t count) {
+        columns = 0;
+        return reinterpret_cast<uint32_t*>(region.Take(count * sizeof(uint32_t)));
     }
 
     void Trim() {
@@ -424,19 +435,25 @@ private:
         };
         const size_t across = static_cast<size_t>(columns), rowCount = static_cast<size_t>(rows);
         const int dpi = static_cast<int>(ExactMath::LlRound(scale * 72.0));
+        // A page without forms is kept, and drawn a band of rows at a time: that stays in the cache until it is encoded.
+        // A form's drawing has a budget, which would pay for each band, so its page is drawn whole.
+        host.Release();
+        R::DisplayList& list = buffers.list;
+        struct Emptied {
+            R::DisplayList& list;
+            ~Emptied() { list.Clear(); }   // lets its images go
+        } emptied{ list };
+        const Shown shown = ShownOn(page);
+        bool kept = !shown.forms;
+        if (kept) {
+            canvas.Record(list, columns, rows);
+            if (!draw()) return BuildError::Cancelled;
+            kept = list.Whole();
+        }
         // In a palette's colours where they are few enough, else in pixels.
-        const Images images = ImagesOf(page);
-        if (images != Images::Pictures) {
-            // Text, tables and rules a band of rows at a time, which then stays in the cache until it is encoded. A
-            // form's drawing has a budget, which would pay for each band.
-            R::DisplayList& list = buffers.list;
-            if (images == Images::None) {
-                canvas.Record(list, columns, rows);
-                if (!draw()) return BuildError::Cancelled;
-            }
-            const bool banded = images == Images::None && list.Whole();
+        if (!shown.pictures) {
             const size_t stride = across + 1;   // PNG's filter byte before each row
-            const size_t bandRows = banded ? std::min(rowCount, kBandBytes / stride + 1) : rowCount;
+            const size_t bandRows = kept ? std::min(rowCount, kBandBytes / stride + 1) : rowCount;
             IndexedPngEncoder encoder(across, rowCount);
             const size_t history = bandRows < rowCount ? encoder.History() : 0;   // rows of the bands before
             uint8_t* const room = buffers.entries.Take(stride * (history + bandRows) + 2 * kIndexedMargin);
@@ -446,51 +463,72 @@ private:
             if (buffers.palette == nullptr) buffers.palette.reset(new R::Palette);
             R::Palette& palette = *buffers.palette;
             palette.Reset(background);
-            if (banded) buffers.repeats.Reset(stride);
+            if (kept) buffers.repeats.Reset(stride);
             for (size_t top = 0; top < rowCount && !palette.Failed(); top += bandRows) {
                 const size_t count = std::min(bandRows, rowCount - top);
                 if (top != 0) std::memmove(before, before + bandRows * stride, history * stride);
                 if (CancelSet(options_.cancel)) return BuildError::Cancelled;
                 std::memset(band, 0, count * stride + kIndexedMargin);
                 canvas.SetTarget(R::IndexedSurface{ band + 1, columns, static_cast<int>(count), static_cast<int>(stride) }, palette, static_cast<int>(top));
-                if (banded) {
+                if (kept) {
                     canvas.Draw(list);
                     buffers.repeats.Read(list, static_cast<int>(top), static_cast<int>(top + count));
                 } else if (!draw()) {
                     return BuildError::Cancelled;
                 }
-                if (!palette.Failed()) encoder.Encode(band, count, banded ? &buffers.repeats : nullptr);
+                if (!palette.Failed()) encoder.Encode(band, count, kept ? &buffers.repeats : nullptr);
             }
-            host.Release();
             if (!palette.Failed()) {
                 encoder.Finish(palette, dpi, buffers.png);
                 return BuildError::None;
             }
         }
-        uint32_t* const pixels = buffers.Clear(columns, rows, background);
-        if (pixels == nullptr) return BuildError::OutputTooLarge;
-        canvas.SetTarget(R::Surface{ pixels, columns, rows, columns });
-        canvas.TrackRows(buffers.drawn.data());
-        if (!draw()) return BuildError::Cancelled;
-        EncodePagePng(pixels, across, rowCount, buffers.drawn.data(), background, dpi, buffers.png);
+        if (!kept) {
+            uint32_t* const pixels = buffers.Clear(columns, rows, background);
+            if (pixels == nullptr) return BuildError::OutputTooLarge;
+            canvas.SetTarget(R::Surface{ pixels, columns, rows, columns });
+            canvas.TrackRows(buffers.drawn.data());
+            if (!draw()) return BuildError::Cancelled;
+            EncodePagePng(pixels, across, rowCount, buffers.drawn.data(), background, dpi, buffers.png);
+            return BuildError::None;
+        }
+        const size_t bandRows = std::min(rowCount, kPixelBandBytes / (across * sizeof(uint32_t)) + 1);
+        uint32_t* const before = buffers.Rows((bandRows + 1) * across);   // the row above the band
+        if (before == nullptr) return BuildError::OutputTooLarge;
+        uint32_t* const band = before + across;
+        PagePngEncoder encoder(across, rowCount, list.Grey() && AllGrey(&background, 1), dpi, buffers.png);
+        for (size_t top = 0; top < rowCount; top += bandRows) {
+            const size_t count = std::min(bandRows, rowCount - top);
+            if (top != 0) std::memcpy(before, before + bandRows * across, across * sizeof(uint32_t));
+            if (CancelSet(options_.cancel)) return BuildError::Cancelled;
+            R::FillPixels(band, count * across, background);
+            buffers.drawn.assign(count, R::RowSpan());
+            canvas.SetTarget(R::Surface{ band, columns, static_cast<int>(count), columns }, static_cast<int>(top));
+            canvas.TrackRows(buffers.drawn.data());
+            canvas.Draw(list);
+            encoder.Encode(band, count, buffers.drawn.data());
+        }
+        encoder.Finish();
         return BuildError::None;
     }
 
-    // What a page shows besides text and rules: raster images or gradients, for which a palette is too small, or
-    // drawings alone.
-    enum class Images : uint8_t { None, Forms, Pictures };
-    Images ImagesOf(const ScenePage& page) const {
-        Images images = Images::None;
+    // What a page shows besides text and rules.
+    struct Shown {
+        bool forms = false;
+        bool pictures = false;   // raster images or gradients, for which a palette is too small
+    };
+    Shown ShownOn(const ScenePage& page) const {
+        Shown shown;
         for (const std::string_view layer : page.layers) {
             for (size_t at = layer.find("/Im"); at != std::string_view::npos; at = layer.find("/Im", at + 3)) {
                 const size_t index = ImageNumber(layer.substr(at + 1, layer.find(' ', at) - at - 1)) - 1;
                 if (index >= scene_.images.size()) continue;
                 const SvgForm* const form = scene_.images[index].form;
-                if (form == nullptr || !form->shadings.empty() || form->content.find("/Im") != std::string::npos) return Images::Pictures;
-                images = Images::Forms;
+                shown.forms = shown.forms || form != nullptr;
+                shown.pictures = shown.pictures || form == nullptr || !form->shadings.empty() || form->content.find("/Im") != std::string::npos;
             }
         }
-        return images;
+        return shown;
     }
 
     const PageScene& scene_;
