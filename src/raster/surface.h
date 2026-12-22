@@ -19,6 +19,16 @@ struct Surface {
     uint32_t* Row(int y) const { return pixels + static_cast<std::ptrdiff_t>(y) * stride; }
 };
 
+// A view of a drawing in a palette's colours (palette.h), a byte a pixel: its entry. `stride` counts bytes.
+// kIndexedSlack bytes after the last row's pixels are there too: drawing reads them and writes them back.
+struct IndexedSurface {
+    uint8_t* pixels = nullptr;
+    int width = 0;
+    int height = 0;
+    int stride = 0;
+};
+constexpr int kIndexedSlack = 16;
+
 // An owned image, rows top to bottom, `width` pixels each (stride == width).
 // `id` names the image for caches and display lists; `version` changes with its pixels.
 struct Image {

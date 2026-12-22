@@ -7,9 +7,11 @@
 #include "face_files.h"
 #include "helper_pool.h"
 #include "image_cache.h"
+#include "indexed_png.h"
 #include "math_layout.h"
 #include "png_codec.h"
 #include "rayomd_pdf_source.h"
+#include "../raster/glyph_masks.h"
 #include "../common/compiler.h"
 #include "../common/exact_math.h"
 #include "../common/text_utils.h"
@@ -36,6 +38,9 @@ constexpr uint64_t kMaxBuildPixels = uint64_t(1) << 28;
 constexpr uint64_t kMaxDecodedPixels = uint64_t(1) << 30;   // as the PDF's kDecodeBudgetPixels
 constexpr uint32_t kMaxOperators = 1u << 21;
 constexpr uint32_t kMaxGlyphs = 1u << 18;
+// Letters up to so many pixels an em are drawn as masks, kept from picture to picture of a build.
+constexpr double kMaxMaskSize = 128.0;
+constexpr size_t kMaskBytes = size_t(2) << 20;
 
 // What drawing a picture and writing its PNG keep from picture to picture on a thread: the canvas
 // (its rasterizer's cells and masks), the pixels, and the PNG's rows being filtered. What passes
@@ -45,7 +50,8 @@ constexpr size_t kKeptBytes = size_t(8) << 20;
 
 struct Kept {
     R::Canvas canvas;
-    Region pixels;
+    std::unique_ptr<R::Palette> palette;   // 12 KB, which every thread of a process would take here
+    Region pixels;   // or a palette's entries
     PngRows rows;
 
     void Trim() {
@@ -224,7 +230,8 @@ uint32_t NextCodePoint(std::string_view text, size_t& at) {
 // widths, and the form's data: images.
 class RasterHost final : public SvgHost, public ContentHost {
 public:
-    RasterHost(const PdfOptions& buildOptions, Fonts& buildFonts) : options(buildOptions), fonts(buildFonts) {}
+    RasterHost(const PdfOptions& buildOptions, Fonts& buildFonts)
+        : options(buildOptions), fonts(buildFonts), store_(kMaskBytes), masks_(store_, buildOptions.cancel, 512) {}
 
     double TextWidth(std::string_view text, double size, bool bold) override {
         latin_.clear();
@@ -272,10 +279,36 @@ public:
         const double unit = s.fontSize / face->face.UnitsPerEm();
         const double target = TextWidth(utf8, s.fontSize, boldFont);
         const double stretch = natural > 0.0 ? std::max(0.25, std::min(4.0, target / (natural * unit))) : 1.0;
+        // Upright letters are masks, their pen at quarter pixels along the line and whole ones across it.
+        const R::Matrix toDevice = R::Matrix::Scale(s.fontSize * stretch, s.fontSize).Multiply(painter.textMatrix).Multiply(s.ctm);
+        const bool upright = s.render == 0 && toDevice.b == 0.0 && toDevice.c == 0.0 && toDevice.a > 0.0 && toDevice.d < 0.0 &&
+            toDevice.a <= kMaxMaskSize && -toDevice.d <= kMaxMaskSize && toDevice.e > -1e6 && toDevice.e < 1e6 && toDevice.f > -1e6 && toDevice.f < 1e6;
+        R::GlyphKey key;
+        if (upright) {
+            key.face = boldFont && fonts.bold != nullptr ? 1 : 0;
+            key.size64 = static_cast<uint32_t>(ExactMath::LlRound(-toDevice.d * 64.0));
+            key.stretch = static_cast<uint32_t>(ExactMath::LlRound(toDevice.a / -toDevice.d * R::GlyphKey::kUnstretched));
+        }
+        const int baseline = upright ? static_cast<int>(ExactMath::Floor(toDevice.f + 0.5)) : 0;
+        const uint32_t color = s.FillPaint().color;
+        const double em = 1.0 / face->face.UnitsPerEm();
         double pen = 0;
         for (const uint16_t glyph : glyphs_) {
             if (++glyphCount > kMaxGlyphs) painter.Stop();
             if (glyphCount > kMaxGlyphs || painter.Budget().Stopped()) return;
+            const double left = toDevice.e + pen / (s.fontSize * stretch) * toDevice.a;
+            if (upright && left > -1e6 && left < 1e6) {
+                const double whole = ExactMath::Floor(left);
+                key.glyph = glyph;
+                key.phase = static_cast<uint8_t>(static_cast<int>((left - whole) * 4.0) & 3);
+                const R::GlyphMask& mask = masks_.Get(key, [&](R::Path& path) { R::GlyphOutline(face->face, glyph, path, R::Matrix::Scale(em, em)); });
+                if (!mask.asPath) {
+                    const int x0 = static_cast<int>(whole) + mask.left, y0 = baseline + mask.top;
+                    if (mask.width != 0) painter.Canvas().DrawMask(mask.alpha.data(), mask.stride, { x0, y0, x0 + mask.width, y0 + mask.height }, color);
+                    pen += face->face.AdvanceWidth(glyph) * unit * stretch;
+                    continue;
+                }
+            }
             if (R::GlyphOutline(face->face, glyph, outline_) && !outline_.Empty()) {
                 const R::Path user = outline_.Transformed(R::Matrix{ unit * stretch, 0, 0, unit, pen, 0 }.Multiply(painter.textMatrix));
                 if (s.render != 1) painter.Canvas().FillPath(user, s.ctm, R::FillRule::NonZero, s.FillPaint());
@@ -304,6 +337,8 @@ private:
     std::string latin_;
     std::vector<uint16_t> glyphs_;
     R::Path outline_;
+    R::GlyphStore store_;
+    R::GlyphCache masks_;
 };
 
 
@@ -520,23 +555,45 @@ bool FormRasterizer::Draw(const SvgForm& form, double scale, std::string& png) {
     const uint64_t count = static_cast<uint64_t>(width) * static_cast<uint64_t>(height);
     if (count > i.pixels) return false;
     i.pixels -= count;
+    g_drawnPictures.fetch_add(1, std::memory_order_relaxed);
+    R::Canvas& canvas = kept.canvas;
+    const size_t columns = static_cast<size_t>(width), rows = static_cast<size_t>(height);
+    // Whole or not at all, as ConvertSvg fails at its limits.
+    const auto draw = [&] {
+        R::WorkBudget budget;
+        budget.cancel = i.options.cancel;
+        budget.geometry = uint64_t(1) << 22;
+        budget.pixels = 64 * count + (uint64_t(1) << 24);
+        budget.dashes = uint64_t(1) << 18;
+        canvas.SetBudget(&budget);
+        i.host.glyphCount = 0;
+        const bool whole = ContentPainter(i.host, canvas, budget, R::Matrix{ scale, 0, 0, -scale, 0, form.height * scale }, form.extGStates,
+                                          form.shadings).Run(form.content, kMaxOperators);
+        canvas.SetBudget(nullptr);
+        return whole && !CancelSet(i.options.cancel);
+    };
+    // In a palette's colours where they are few enough, as a diagram's are, else in pixels.
+    if (form.shadings.empty() && i.host.images.empty()) {
+        const size_t stride = columns + 1, bytes = stride * rows + 2 * kIndexedMargin;   // PNG's filter byte before each row
+        uint8_t* const room = kept.pixels.Take(bytes);
+        if (!room) return false;
+        std::memset(room, 0, bytes);
+        uint8_t* const entries = room + kIndexedMargin;
+        if (kept.palette == nullptr) kept.palette.reset(new R::Palette);
+        R::Palette& palette = *kept.palette;
+        palette.Reset(0);
+        canvas.SetTarget(R::IndexedSurface{ entries + 1, width, height, static_cast<int>(stride) }, palette);
+        const bool drawn = draw();
+        if (!palette.Failed()) {
+            if (drawn) EncodeIndexedPng(entries, columns, rows, palette, 0, png);
+            return drawn;
+        }
+    }
     uint32_t* const pixels = reinterpret_cast<uint32_t*>(kept.pixels.Take(static_cast<size_t>(count) * sizeof(uint32_t)));
     if (!pixels) return false;
     std::memset(pixels, 0, static_cast<size_t>(count) * sizeof(uint32_t));
-    R::Canvas& canvas = kept.canvas;
     canvas.SetTarget(R::Surface{ pixels, width, height, width });
-    R::WorkBudget budget;
-    budget.cancel = i.options.cancel;
-    budget.geometry = uint64_t(1) << 22;
-    budget.pixels = 64 * count + (uint64_t(1) << 24);
-    budget.dashes = uint64_t(1) << 18;
-    canvas.SetBudget(&budget);
-    i.host.glyphCount = 0;
-    ContentPainter painter(i.host, canvas, budget, R::Matrix{ scale, 0, 0, -scale, 0, form.height * scale }, form.extGStates, form.shadings);
-    g_drawnPictures.fetch_add(1, std::memory_order_relaxed);
-    // Whole or not at all, as ConvertSvg fails at its limits.
-    if (!painter.Run(form.content, kMaxOperators) || CancelSet(i.options.cancel)) return false;
-    return EncodePng(pixels, static_cast<size_t>(width), static_cast<size_t>(height), kept.rows, png);
+    return draw() && EncodePng(pixels, columns, rows, kept.rows, png);
 }
 
 #ifdef RAYOMD_VIEWER

@@ -172,7 +172,12 @@ inline void FillRun(uint32_t* p, size_t n, uint32_t v) {
 } // namespace
 
 struct Canvas::Impl {
-    Surface target{};
+    Surface target{};            // no pixels while a palette's drawing is the target
+    IndexedSurface indexed{};
+    Palette* palette = nullptr;  // indexed's, null otherwise
+    const uint8_t* ramp = nullptr;   // the palette's last one asked for: of rampColor over rampUnder
+    uint32_t rampColor = 0;
+    uint8_t rampUnder = 0;
     int top = 0;                 // the device row of the target's first row
     RowSpan* drawn = nullptr;    // TrackRows
     std::vector<ClipState> clips{{RectI{}, -1}};
@@ -202,9 +207,12 @@ struct Canvas::Impl {
 
     const ClipState& Clip() const { return clips.back(); }
 
-    bool Stopped() const { return budget && budget->Stopped(); }
+    bool Stopped() const { return (budget && budget->Stopped()) || (palette && palette->Failed()); }
     // Pays `pixels` written outside the rasterizer; false once the budget is stopped.
-    bool Spend(uint64_t pixels) { return !budget || budget->Take(budget->pixels, pixels, WorkBudget::Stop::Pixels); }
+    bool Spend(uint64_t pixels) {
+        if (palette && palette->Failed()) return false;
+        return !budget || budget->Take(budget->pixels, pixels, WorkBudget::Stop::Pixels);
+    }
     static uint64_t Area(const RectI& r) { return static_cast<uint64_t>(r.Width()) * static_cast<uint64_t>(r.Height()); }
 
     // Rasterizes `path` into `mask` over the part of `rect` it touches, times the mask `old`
@@ -232,6 +240,49 @@ struct Canvas::Impl {
     }
 
     uint32_t* Dst(int y, int x) const { return target.Row(y - top) + x; }
+    uint8_t* Entries(int y, int x) const { return indexed.pixels + static_cast<ptrdiff_t>(y - top) * indexed.stride + x; }
+
+    const uint8_t* Ramp(uint32_t color, uint8_t under) {
+        if (ramp == nullptr || color != rampColor || under != rampUnder) {
+            ramp = palette->Ramp(color, under);
+            rampColor = color;
+            rampUnder = under;
+        }
+        return ramp;
+    }
+
+    // `color` under coverage c[0..n) over the entries at dst: a ramp for as long as the pixels below are of
+    // one colour, 16 at a time, and one by one where an edge or two colours are.
+    void IndexedRun(uint8_t* dst, const uint8_t* c, size_t n, uint32_t color) {
+        for (size_t i = 0; i < n;) {
+            if (CoverageStep(c[i]) == 0) {
+                i++;
+                continue;
+            }
+            const uint8_t under = dst[i];
+            if (palette->IsExact(under)) {
+                const size_t done = k.rampRow(dst + i, c + i, n - i, under, Ramp(color, under));
+                i += done;
+                if (done != 0) continue;
+            }
+            for (const size_t end = std::min(n, i + 16); i < end; i++) {
+                if (const uint32_t step = CoverageStep(c[i])) dst[i] = palette->Mixed(color, dst[i], step);
+            }
+        }
+    }
+
+    // A letter's mask, its rows padded to 16 bytes with zeros: most stand on one colour.
+    void IndexedMask(uint8_t* dst, const uint8_t* mask, size_t stride, size_t h, uint32_t color) {
+        const size_t dstStride = static_cast<size_t>(indexed.stride);
+        for (size_t row = 0; row < h; row++) {
+            const uint8_t under = dst[row * dstStride];
+            if (palette->IsExact(under)) {
+                row += k.rampMask(dst + row * dstStride, dstStride, mask + row * stride, stride, stride, h - row, under, Ramp(color, under));
+                if (row == h) break;
+            }
+            IndexedRun(dst + row * dstStride, mask + row * stride, stride, color);
+        }
+    }
     // Pixels [x0, x0 + w) of rows y .. y + count - 1 are drawn on.
     void Mark(int y, int count, int x0, int w) const {
         if (!drawn) return;
@@ -262,7 +313,14 @@ struct Canvas::Impl {
     }
 
     // One row of `color` under coverage c[0..w).
-    void SolidRow(int y, int x0, int w, const uint8_t* c, uint32_t color) const {
+    void SolidRow(int y, int x0, int w, const uint8_t* c, uint32_t color) {
+        if (palette) {
+            uint8_t* const entries = Entries(y, x0);
+            SolidRuns(
+                w, c, (color >> 24) == 255, [&](int at, int n) { IndexedRun(entries + at, c + at, static_cast<size_t>(n), color); },
+                [&](int at, int n) { std::memset(entries + at, palette->Exact(color), static_cast<size_t>(n)); });
+            return;
+        }
         Mark(y, 1, x0, w);
         uint32_t* dst = Dst(y, x0);
         SolidRuns(
@@ -277,6 +335,14 @@ struct Canvas::Impl {
         SolidRuns(
             w, c, (color >> 24) == 255, [&](int at, int n) { runs.push_back({at, n, false}); },
             [&](int at, int n) { runs.push_back({at, n, true}); });
+        for (int row = y; palette && row < y + count; ++row) {
+            uint8_t* const entries = Entries(row, x0);
+            for (const Run& run : runs) {
+                if (run.fill) std::memset(entries + run.at, palette->Exact(color), static_cast<size_t>(run.n));
+                else IndexedRun(entries + run.at, c + run.at, static_cast<size_t>(run.n), color);
+            }
+        }
+        if (palette) return;
         Mark(y, count, x0, w);
         for (int row = y; row < y + count; ++row) {
             uint32_t* dst = Dst(row, x0);
@@ -551,9 +617,22 @@ Canvas::Canvas(const Surface& target) : impl_(new Impl) {
 
 Canvas::~Canvas() = default;
 
+void Canvas::SetTarget(const IndexedSurface& target, Palette& palette, int top) {
+    // The clip and the scratch rows of a surface of its size, whose pixels nothing touches.
+    static uint32_t none = 0;
+    SetTarget(Surface{ target.pixels ? &none : nullptr, target.width, target.height, target.width }, top);
+    Impl& c = *impl_;
+    c.target.pixels = nullptr;
+    c.indexed = target;
+    c.palette = &palette;
+}
+
 void Canvas::SetTarget(const Surface& target, int top) {
     Impl& c = *impl_;
     c.target = target;
+    c.indexed = IndexedSurface();
+    c.palette = nullptr;
+    c.ramp = nullptr;
     const bool valid = target.pixels != nullptr && target.width > 0 && target.height > 0 && target.stride >= target.width &&
                        top >= 0 && top <= std::numeric_limits<int>::max() - target.height;
     c.top = valid ? top : 0;
@@ -585,6 +664,12 @@ void Canvas::FillRect(RectI rect, uint32_t color) {
         for (int y = r.y0; y < r.y1; ++y) {
             c.SolidRow(y, r.x0, r.Width(), c.Masked(c.full.data(), y, r.x0, r.Width()), color);
         }
+    } else if (c.palette) {
+        const bool opaque = (color >> 24) == 255;
+        for (int y = r.y0; y < r.y1; ++y) {
+            if (opaque) std::memset(c.Entries(y, r.x0), c.palette->Exact(color), w);
+            else c.IndexedRun(c.Entries(y, r.x0), c.full.data(), w, color);
+        }
     } else if ((color >> 24) == 255) {
         for (int y = r.y0; y < r.y1; ++y) FillRun(c.Dst(y, r.x0), w, color);
     } else {
@@ -594,6 +679,25 @@ void Canvas::FillRect(RectI rect, uint32_t color) {
     }
 }
 
+// The pixels within `clip` that a shape with curves may cover: a letter, a dot. An empty box for one that is not
+// finite or reaches far, and for one of straight lines, a rule or a border, whose rows repeat (SpanSink::Rows).
+static RectI ShapeBox(const Path& path, const Matrix& m, const RectI& clip) {
+    double x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    if (!path.Curved()) return {};
+    for (const PointF& point : path.Points()) {
+        double x = 0, y = 0;
+        m.Apply(point.x, point.y, x, y);
+        if (!(x > -1e6 && x < 1e6 && y > -1e6 && y < 1e6)) return {};
+        x0 = std::min(x0, x);
+        y0 = std::min(y0, y);
+        x1 = std::max(x1, x);
+        y1 = std::max(y1, y);
+    }
+    using RayoMd::ExactMath::Ceil;
+    using RayoMd::ExactMath::Floor;
+    return RectI{static_cast<int>(Floor(x0)), static_cast<int>(Floor(y0)), static_cast<int>(Ceil(x1)), static_cast<int>(Ceil(y1))}.Intersect(clip);
+}
+
 void Canvas::FillPath(const Path& path, const Matrix& m, FillRule rule, const Paint& paint) {
     Impl& c = *impl_;
     if (c.Clip().rect.Empty() || path.Empty() || c.Stopped()) return;
@@ -601,6 +705,10 @@ void Canvas::FillPath(const Path& path, const Matrix& m, FillRule rule, const Pa
         const LinearGradient& g = *paint.gradient;
         Matrix inv;
         if (g.stops.empty() || !m.Invert(inv)) return;
+        if (c.palette) {
+            c.palette->Fail();
+            return;
+        }
         const double gx = static_cast<double>(g.p1.x) - g.p0.x, gy = static_cast<double>(g.p1.y) - g.p0.y;
         if (!(gx * gx + gy * gy > 0)) return;
         for (int i = 0; i < 256; ++i) c.lut[i] = GradientColor(g, i / 255.0);
@@ -610,7 +718,9 @@ void Canvas::FillPath(const Path& path, const Matrix& m, FillRule rule, const Pa
         c.raster.Sweep(rule, sink);
         return;
     }
-    c.raster.Reset(c.Clip().rect);
+    // A small shape in its own box: the rasterizer sums its lines as they come.
+    const RectI box = ShapeBox(path, m, c.Clip().rect);
+    if (box.Empty() || !c.raster.ResetSmall(box)) c.raster.Reset(c.Clip().rect);
     c.raster.AddPath(path, m);
     Impl::SolidSink sink(c, paint.color);
     c.raster.Sweep(rule, sink);
@@ -644,6 +754,10 @@ void Canvas::DrawImage(const Image& image, const Matrix& unitSquareToDevice, uin
     const RectI clip = c.Clip().rect;
     if (clip.Empty() || opacity == 0 || image.width <= 0 || image.height <= 0 || c.Stopped()) return;
     if (image.pixels.size() < static_cast<size_t>(image.width) * static_cast<size_t>(image.height)) return;
+    if (c.palette) {
+        c.palette->Fail();
+        return;
+    }
     const Matrix& m = unitSquareToDevice;
     const double w = image.width, h = image.height;
     // An opaque image at an integer translation and scale 1: rows copied as they are.
@@ -702,6 +816,10 @@ void Canvas::DrawSamples(const ImageSamples& samples, const Matrix& unitSquareTo
     Impl& c = *impl_;
     const RectI clip = c.Clip().rect;
     if (clip.Empty() || opacity == 0 || samples.rect.Empty() || c.Stopped()) return;
+    if (c.palette) {
+        c.palette->Fail();
+        return;
+    }
     if (samples.pixels.size() < static_cast<size_t>(samples.rect.Width()) * static_cast<size_t>(samples.rect.Height())) return;
     c.raster.Reset(clip);
     c.raster.AddPath(c.unitSquare, unitSquareToDevice);
@@ -716,6 +834,18 @@ void Canvas::DrawMask(const uint8_t* alpha, int stride, RectI dst, uint32_t colo
     if (r.Empty() || !c.Spend(Impl::Area(r))) return;
     c.Mark(r.y0, r.Height(), r.x0, r.Width());
     const uint8_t* first = alpha + static_cast<ptrdiff_t>(r.y0 - dst.y0) * stride + (r.x0 - dst.x0);
+    if (c.palette) {
+        const size_t w = static_cast<size_t>(r.Width()), h = static_cast<size_t>(r.Height());
+        if (c.Clip().mask < 0 && stride % 16 == 0 && r.x0 == dst.x0 && r.x1 == dst.x1) {
+            c.IndexedMask(c.Entries(r.y0, r.x0), first, static_cast<size_t>(stride), h, color);
+            return;
+        }
+        for (int y = r.y0; y < r.y1; ++y) {
+            const uint8_t* const row = first + static_cast<ptrdiff_t>(y - r.y0) * stride;
+            c.IndexedRun(c.Entries(y, r.x0), c.Masked(row, y, r.x0, r.Width()), w, color);
+        }
+        return;
+    }
     if (c.Clip().mask < 0) {
         // The rectangle at once: the kernel's setup once, not per row.
         c.k.blendMask(c.Dst(r.y0, r.x0), static_cast<size_t>(c.target.stride), first, static_cast<size_t>(stride),
@@ -838,7 +968,7 @@ void Canvas::Trim(size_t bytes) {
         if (c.masks[i].alpha.capacity() > bytes) std::vector<uint8_t>().swap(c.masks[i].alpha);
     }
     if (c.spare.alpha.capacity() > bytes) std::vector<uint8_t>().swap(c.spare.alpha);
-    if (c.outline.Points().capacity() * sizeof(PointF) > bytes) c.outline = Path();
+    if (c.outline.PointRoom() * sizeof(PointF) > bytes) c.outline = Path();
 }
 
 void FillPixels(uint32_t* p, size_t n, uint32_t v) {

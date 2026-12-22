@@ -332,6 +332,10 @@ double Ink(const Image& page, double x, double y, double width, double height, u
     return static_cast<double>(ink) / std::max(1, (x1 - x0) * (y1 - y0));
 }
 
+bool AllGrey(const Image& page) {
+    return std::all_of(page.pixels.begin(), page.pixels.end(), [](uint32_t pixel) { return (pixel >> 16 & 0xFF) == (pixel & 0xFF) && (pixel >> 8 & 0xFF) == (pixel & 0xFF); });
+}
+
 TinyPdf::PdfOptions Options() {
     TinyPdf::PdfOptions options;
     options.sourcePath = std::string(RAYOMD_TEST_SOURCE_DIR) + "/docs/test.md";
@@ -347,10 +351,10 @@ bool CheckDocuments() {
     if (Ink(plain.pages[0], 0.05, 0.03, 0.9, 0.1) < 0.005 || Ink(plain.pages[0], 0.0, 0.5, 1.0, 0.5) != 0.0) return Fail("a document's text is not at its top");
     options.dpi = 72;
     const Built link("# Title\n\n[a link](https://example.com)\n", options);
-    if (!link.problem.empty() || link.pages[0].width != 595 || link.pages[0].height != 842 || link.files[0][25] != 2) return Fail("a page of 72 pixels an inch with a link");
+    if (!link.problem.empty() || link.pages[0].width != 595 || link.pages[0].height != 842 || AllGrey(link.pages[0])) return Fail("a page of 72 pixels an inch with a link");
     options.dpi = 144;
     const Built bare("Text\n", options);
-    if (bare.files.empty() || bare.files[0][25] != 0) return Fail("a page without colours is not grey");
+    if (bare.files.empty() || bare.files[0][25] != 3 || !AllGrey(bare.pages[0])) return Fail("a page of text is not in a palette of greys");
     // The same bytes again, in this process, from kept masks.
     if (Built("Text\n", options).files != bare.files) return Fail("one document gave two pages");
 
@@ -396,7 +400,7 @@ bool CheckDocuments() {
     options.theme = TinyPdf::PdfTheme();
     options.blackText = true;
     const Built black("[a link](https://example.com) and `code`\n", options);
-    if (!black.problem.empty() || black.files[0][25] != 0) return Fail("black text is not grey");
+    if (!black.problem.empty() || !AllGrey(black.pages[0])) return Fail("black text is not grey");
     return true;
 }
 
@@ -433,7 +437,7 @@ bool CheckDecksAndBooks() {
         if (page.width != 1920 || page.height != 1080) return Fail("a slide's size");
     }
     if (deck.pages[1].pixels.front() != 0xFF102030u || deck.pages[1].pixels.back() != 0xFF102030u || Ink(deck.pages[1], 0.05, 0.4, 0.4, 0.2, 0xFF102030u) < 0.01) return Fail("a dark slide");
-    if (Ink(deck.pages[2], 0.0, 0.0, 0.5, 1.0) < 0.1) return Fail("a slide's picture at its left");
+    if (Ink(deck.pages[2], 0.0, 0.0, 0.5, 1.0) < 0.1 || deck.files[2][25] != 2 || deck.files[1][25] != 3) return Fail("a slide's picture at its left, in full colour");
     // A ratio whose width is no whole number of pixels: the background reaches both edges.
     const Built odd("---\nlayout: cover\naspectRatio: 1.7777\n---\n\n# T\n\n---\nbackground: \"#112233\"\n---\n\nx\n", [&] {
         TinyPdf::PdfOptions slides = options;

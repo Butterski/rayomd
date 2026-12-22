@@ -211,6 +211,24 @@ void AppendPngChunk(std::string& png, const char* type, std::string_view data) {
     AppendBe32(png, RayoMd::Crc32(reinterpret_cast<const uint8_t*>(png.data()) + start, png.size() - start));
 }
 
+void StartPng(std::string& png, size_t width, size_t height, char colorType, int dpi) {
+    png.append("\x89PNG\r\n\x1A\n", 8);
+    std::string chunk;
+    AppendBe32(chunk, static_cast<uint32_t>(width));
+    AppendBe32(chunk, static_cast<uint32_t>(height));
+    chunk += '\x08';
+    chunk += colorType;
+    chunk.append(3, '\0');
+    AppendPngChunk(png, "IHDR", chunk);
+    if (dpi == 0) return;
+    chunk.clear();
+    const uint32_t perMetre = static_cast<uint32_t>((static_cast<uint64_t>(dpi) * 10000 + 127) / 254);
+    AppendBe32(chunk, perMetre);
+    AppendBe32(chunk, perMetre);
+    chunk += '\x01';
+    AppendPngChunk(png, "pHYs", chunk);
+}
+
 Region::~Region() {
     std::free(data_);
 }
@@ -333,14 +351,8 @@ bool EncodePng(const uint32_t* pixels, size_t width, size_t height, PngRows& row
     }
     std::string stream;
     if (!encoder.Finish(&stream)) return false;
-    png.assign("\x89PNG\r\n\x1A\n", 8);
-    std::string header;
-    AppendBe32(header, static_cast<uint32_t>(width));
-    AppendBe32(header, static_cast<uint32_t>(height));
-    header += '\x08';
-    header += opaque ? '\x02' : '\x06';
-    header.append(3, '\0');
-    AppendPngChunk(png, "IHDR", header);
+    png.clear();
+    StartPng(png, width, height, opaque ? '\x02' : '\x06');
     AppendPngChunk(png, "IDAT", stream);
     AppendPngChunk(png, "IEND", std::string_view());
     return true;

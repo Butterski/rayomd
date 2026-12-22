@@ -2,6 +2,8 @@
 // TrueType outlines ('glyf' and 'loca', OpenType specification 1.9).
 #include "sfnt.h"
 
+#include "../common/thread_object.h"
+
 #include <vector>
 
 namespace RayoMd::Raster {
@@ -34,9 +36,23 @@ struct Budget {
     uint32_t components = 0;
 };
 
+// A simple glyph's points, kept by the thread from glyph to glyph.
+struct GlyfPoints {
+    std::vector<uint16_t> ends;    // of the contours
+    std::vector<uint8_t> flags;
+    std::vector<int32_t> xs;
+    std::vector<int32_t> ys;
+};
+
+GlyfPoints& ThreadPoints() {
+    RAYOMD_THREAD_OBJECT(GlyfPoints, points);
+    return points;
+}
+
 class GlyfReader {
 public:
-    explicit GlyfReader(const FontFace& face) : face_(face) {}
+    explicit GlyfReader(const FontFace& face)
+        : face_(face), endPoints_(ThreadPoints().ends), flags_(ThreadPoints().flags), xs_(ThreadPoints().xs), ys_(ThreadPoints().ys) {}
 
     // The glyph's bytes within glyf; false when loca is out of range.
     bool Locate(uint16_t glyph, uint32_t& start, uint32_t& end) const {
@@ -239,11 +255,7 @@ private:
             // Point-matched components (anchor points instead of offsets) are skipped.
             if ((flags & kArgsAreXy) != 0) {
                 const Matrix local{a, b, c, d, dx, dy};
-                // The component's own point arrays are reused, so decode it with a fresh reader.
-                GlyfReader child(face_);
-                child.budget_ = budget_;
-                if (!child.Emit(component, local.Multiply(m), depth + 1, out)) return false;
-                budget_ = child.budget_;
+                if (!Emit(component, local.Multiply(m), depth + 1, out)) return false;
             }
             if ((flags & kMoreComponents) == 0) break;
         }
@@ -252,19 +264,20 @@ private:
 
     const FontFace& face_;
     Budget budget_;
-    std::vector<uint16_t> endPoints_;
-    std::vector<uint8_t> flags_;
-    std::vector<int32_t> xs_;
-    std::vector<int32_t> ys_;
+    // A composite holds no points of its own while its components are read into these.
+    std::vector<uint16_t>& endPoints_;
+    std::vector<uint8_t>& flags_;
+    std::vector<int32_t>& xs_;
+    std::vector<int32_t>& ys_;
 };
 
 } // namespace
 
-bool GlyphOutline(const FontFace& face, uint16_t glyph, Path& out) {
+bool GlyphOutline(const FontFace& face, uint16_t glyph, Path& out, const Matrix& m) {
     out.Clear();
     if (!face.IsOpen() || glyph >= face.GlyphCount()) return false;
     GlyfReader reader(face);
-    const bool ok = reader.Emit(glyph, Matrix(), 0, out);
+    const bool ok = reader.Emit(glyph, m, 0, out);
     if (!ok) out.Clear();
     return ok;
 }

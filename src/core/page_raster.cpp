@@ -4,6 +4,7 @@
 #include "content_painter.h"
 #include "export_shared.h"
 #include "helper_pool.h"
+#include "indexed_png.h"
 #include "page_png.h"
 #include "page_text.h"
 #include "png_codec.h"
@@ -16,6 +17,7 @@
 #include <algorithm>
 #include <atomic>
 #include <condition_variable>
+#include <cstring>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -305,7 +307,9 @@ bool TakeBackground(std::string_view& content, double width, double height, uint
 // which the next one of the same size and background fills only the rows drawn on.
 struct PageBuffers {
     R::Canvas canvas;
-    Region region;
+    std::unique_ptr<R::Palette> palette;   // 12 KB, which every thread of a process would take here
+    Region entries;               // a page in the palette's colours
+    Region region;                // one in pixels
     int columns = 0, rows = 0;    // the page in `region`; 0 for none
     uint32_t background = 0;
     std::vector<R::RowSpan> drawn;   // R::Canvas::TrackRows
@@ -333,6 +337,7 @@ struct PageBuffers {
     void Trim() {
         canvas.SetBudget(nullptr);
         canvas.Trim(kKeptPageBytes);
+        entries.Trim(kKeptPageBytes);
         if (region.Trim(kKeptPageBytes)) columns = 0;   // its room may be that of a larger page before it
         if (png.capacity() > kKeptPageBytes) std::string().swap(png);
     }
@@ -397,24 +402,59 @@ private:
         std::string_view content = page.layers[0];
         uint32_t background = 0xFFFFFFFFu;
         TakeBackground(content, width, height, background);
-        uint32_t* const pixels = buffers.Clear(columns, rows, background);
-        if (pixels == nullptr) return BuildError::OutputTooLarge;
         R::Canvas& canvas = buffers.canvas;
-        canvas.SetTarget(R::Surface{ pixels, columns, rows, columns });
-        canvas.TrackRows(buffers.drawn.data());
-        R::WorkBudget budget;
-        budget.cancel = options_.cancel;
-        canvas.SetBudget(&budget);
         // The page fills its image: the sides' scales differ by what rounding them to pixels did.
         const double down = rows / height;
         const R::Matrix base{ columns / width, 0, 0, -down, 0, page.top * down };
-        for (const std::string_view layer : { content, page.layers[1], page.layers[2] }) {
-            if (!layer.empty()) ContentPainter(host, canvas, budget, base).Run(layer);
+        const auto draw = [&] {
+            R::WorkBudget budget;
+            budget.cancel = options_.cancel;
+            canvas.SetBudget(&budget);
+            for (const std::string_view layer : { content, page.layers[1], page.layers[2] }) {
+                if (!layer.empty()) ContentPainter(host, canvas, budget, base).Run(layer);
+            }
+            canvas.SetBudget(nullptr);
+            return !CancelSet(options_.cancel);
+        };
+        const size_t across = static_cast<size_t>(columns), rowCount = static_cast<size_t>(rows);
+        const int dpi = static_cast<int>(ExactMath::LlRound(scale * 72.0));
+        // In a palette's colours where they are few enough, else in pixels.
+        if (!HasPictures(page)) {
+            const size_t stride = across + 1;   // PNG's filter byte before each row
+            uint8_t* const room = buffers.entries.Take(stride * rowCount + 2 * kIndexedMargin);
+            if (room == nullptr) return BuildError::OutputTooLarge;
+            std::memset(room, 0, stride * rowCount + 2 * kIndexedMargin);
+            uint8_t* const entries = room + kIndexedMargin;
+            if (buffers.palette == nullptr) buffers.palette.reset(new R::Palette);
+            R::Palette& palette = *buffers.palette;
+            palette.Reset(background);
+            canvas.SetTarget(R::IndexedSurface{ entries + 1, columns, rows, static_cast<int>(stride) }, palette);
+            if (!draw()) return BuildError::Cancelled;
+            if (!palette.Failed()) {
+                EncodeIndexedPng(entries, across, rowCount, palette, dpi, buffers.png);
+                return BuildError::None;
+            }
         }
-        if (CancelSet(options_.cancel)) return BuildError::Cancelled;
-        EncodePagePng(pixels, static_cast<size_t>(columns), static_cast<size_t>(rows), buffers.drawn.data(), background,
-                      static_cast<int>(ExactMath::LlRound(scale * 72.0)), buffers.png);
+        uint32_t* const pixels = buffers.Clear(columns, rows, background);
+        if (pixels == nullptr) return BuildError::OutputTooLarge;
+        canvas.SetTarget(R::Surface{ pixels, columns, rows, columns });
+        canvas.TrackRows(buffers.drawn.data());
+        if (!draw()) return BuildError::Cancelled;
+        EncodePagePng(pixels, across, rowCount, buffers.drawn.data(), background, dpi, buffers.png);
         return BuildError::None;
+    }
+
+    // Whether a page shows a raster image or a gradient, for which a palette is too small.
+    bool HasPictures(const ScenePage& page) const {
+        for (const std::string_view layer : page.layers) {
+            for (size_t at = layer.find("/Im"); at != std::string_view::npos; at = layer.find("/Im", at + 3)) {
+                const size_t index = ImageNumber(layer.substr(at + 1, layer.find(' ', at) - at - 1)) - 1;
+                if (index >= scene_.images.size()) continue;
+                const SvgForm* const form = scene_.images[index].form;
+                if (form == nullptr || !form->shadings.empty() || form->content.find("/Im") != std::string::npos) return true;
+            }
+        }
+        return false;
     }
 
     const PageScene& scene_;

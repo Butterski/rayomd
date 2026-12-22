@@ -59,6 +59,9 @@ struct PngRows {
 // an empty picture or when memory for it could not be had.
 bool EncodePng(const uint32_t* pixels, size_t width, size_t height, PngRows& rows, std::string& png);
 
+// Appends a PNG file's signature, its header (`colorType`, 8 bits a channel) and, unless `dpi` is 0, its
+// resolution.
+void StartPng(std::string& png, size_t width, size_t height, char colorType, int dpi = 0);
 // Appends a chunk of a PNG file: its length, `type` (four letters), `data` and their CRC.
 void AppendPngChunk(std::string& png, const char* type, std::string_view data);
 // Appends `value`, the highest byte first.

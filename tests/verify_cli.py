@@ -1197,7 +1197,7 @@ def verify_pptx(binary: Path, root: Path) -> None:
 
 def read_png(path: Path) -> tuple[int, int, int, dict[bytes, bytes], list[bytes]]:
     """An 8-bit PNG: its width and height, the bytes a pixel takes, its chunks but the data, each checked
-    against its CRC, and its rows."""
+    against its CRC, and its rows, those of a palette as the RGB they stand for."""
     data = path.read_bytes()
     if data[:8] != b"\x89PNG\r\n\x1a\n" or data[-12:] != png_chunk(b"IEND", b""):
         raise AssertionError(f"{path}: not a whole PNG")
@@ -1217,7 +1217,7 @@ def read_png(path: Path) -> tuple[int, int, int, dict[bytes, bytes], list[bytes]
     width, height, depth, color, _, _, interlace = struct.unpack(">IIBBBBB", chunks[b"IHDR"])
     if depth != 8 or interlace != 0:
         raise AssertionError(f"{path}: depth {depth}, interlacing {interlace}")
-    bpp = {0: 1, 2: 3, 6: 4}[color]
+    bpp = {0: 1, 2: 3, 3: 1, 6: 4}[color]
     stride = width * bpp
     raw = zlib.decompress(packed)
     if len(raw) != (stride + 1) * height:
@@ -1251,6 +1251,11 @@ def read_png(path: Path) -> tuple[int, int, int, dict[bytes, bytes], list[bytes]
                 row[x] = row[x] + guess & 255
             above = bytes(row)
         rows.append(above)
+    if color == 3:
+        palette = [chunks[b"PLTE"][at:at + 3] for at in range(0, len(chunks[b"PLTE"]), 3)]
+        if max(max(row) for row in rows) >= len(palette):
+            raise AssertionError(f"{path}: a pixel past its palette of {len(palette)}")
+        return width, height, 3, chunks, [b"".join(map(palette.__getitem__, row)) for row in rows]
     return width, height, bpp, chunks, rows
 
 

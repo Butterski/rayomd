@@ -1,0 +1,468 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "indexed_png.h"
+
+#include "flate.h"
+#include "flate_block.h"
+#include "png_codec.h"
+#include "../common/string_growth.h"
+#include "../common/thread_object.h"
+
+#include <algorithm>
+#include <cstring>
+#include <memory>
+#include <vector>
+
+#if RAYOMD_FLATE_SSE2 && (defined(__GNUC__) || defined(__clang__)) && defined(__x86_64__)
+#include "../common/cpu_features.h"
+
+#include <immintrin.h>
+#define RAYOMD_INDEXED_AVX2 1
+#endif
+
+namespace TinyPdf::Internal {
+namespace {
+
+namespace Flate = RayoMd::Flate;
+
+constexpr size_t kWindow = 32768;
+// A run of the byte before it is a match at distance 1, whose code is short; one of the row above costs its
+// distance's nine or ten extra bits too, as much as a few pixels of an edge do.
+constexpr size_t kMinRun = 3;
+constexpr size_t kMinAbove = 5;
+// Letters drawn before are looked for where at least so many pixels are neither, by their first four.
+constexpr size_t kMinLiterals = 2;
+constexpr size_t kMinFound = 4;
+constexpr unsigned kHashBits = 13;
+constexpr size_t kBlockTokens = size_t(1) << 14;
+// What a thread keeps of a deflated drawing's room.
+constexpr size_t kKeptStreamBytes = size_t(4) << 20;
+
+// What a row's bytes have in common with those before them, a bit a byte.
+struct RowBits {
+    std::vector<uint64_t> left;    // equal to the byte before it
+    std::vector<uint64_t> above;   // equal to the one in the row above
+    std::vector<uint64_t> start;   // the first of a run of either kind that is long enough
+};
+
+struct RowFacts {
+    size_t first = 0;   // the first byte that is not zero, and one past the last; equal in a blank row
+    size_t last = 0;
+    bool repeats = false;   // every byte is that of the row above
+};
+
+inline uint64_t ValidBits(size_t at, size_t size) { return size - at >= 64 ? ~uint64_t(0) : (uint64_t(1) << (size - at)) - 1; }
+
+// The bits of a row of `size` bytes, 64 from `at` in each word, and its facts. `Compare` gives the
+// bits of 64 bytes equal to 64 others, `Zeros` those that are zero.
+template <typename Step>
+inline __attribute__((always_inline)) RowFacts ReadRowWith(const uint8_t* row, const uint8_t* above, size_t size, uint64_t* left, uint64_t* same,
+                                                           const Step& step) {
+    RowFacts facts;
+    uint64_t differs = 0;
+    bool found = false;
+    for (size_t at = 0, word = 0; at < size; at += 64, word++) {
+        const uint64_t valid = ValidBits(at, size);
+        uint64_t l = 0, a = 0, zero = 0;
+        step(row + at, above + at, l, a, zero);
+        left[word] = l & valid;
+        same[word] = a & valid;
+        differs |= ~a & valid;
+        const uint64_t set = ~zero & valid;
+        if (set != 0) {
+            if (!found) facts.first = at + static_cast<size_t>(__builtin_ctzll(set));
+            found = true;
+            facts.last = at + 64 - static_cast<size_t>(__builtin_clzll(set));
+        }
+    }
+    facts.repeats = differs == 0;
+    return facts;
+}
+
+#if RAYOMD_FLATE_SSE2
+RowFacts ReadRowBase(const uint8_t* row, const uint8_t* above, size_t size, uint64_t* left, uint64_t* same) {
+    return ReadRowWith(row, above, size, left, same, [](const uint8_t* here, const uint8_t* up, uint64_t& l, uint64_t& a, uint64_t& zero) {
+        for (int k = 0; k < 4; k++) {
+            const auto load = [k](const uint8_t* bytes) { return _mm_loadu_si128(reinterpret_cast<const __m128i*>(bytes + 16 * k)); };
+            const auto equal = [k](__m128i x, __m128i y) {
+                return static_cast<uint64_t>(static_cast<uint32_t>(_mm_movemask_epi8(_mm_cmpeq_epi8(x, y)))) << (16 * k);
+            };
+            const __m128i v = load(here);
+            l |= equal(v, load(here - 1));
+            a |= equal(v, load(up));
+            zero |= equal(v, _mm_setzero_si128());
+        }
+    });
+}
+#else
+RowFacts ReadRowBase(const uint8_t* row, const uint8_t* above, size_t size, uint64_t* left, uint64_t* same) {
+    return ReadRowWith(row, above, size, left, same, [](const uint8_t* here, const uint8_t* up, uint64_t& l, uint64_t& a, uint64_t& zero) {
+        for (int k = 0; k < 64; k++) {
+            l |= static_cast<uint64_t>(here[k] == here[k - 1]) << k;
+            a |= static_cast<uint64_t>(here[k] == up[k]) << k;
+            zero |= static_cast<uint64_t>(here[k] == 0) << k;
+        }
+    });
+}
+#endif
+
+#if RAYOMD_INDEXED_AVX2
+__attribute__((target("avx2"))) inline uint64_t EqualAvx2(const __m256i (&v)[2], const uint8_t* bytes) {
+    const __m256i low = _mm256_cmpeq_epi8(v[0], _mm256_loadu_si256(reinterpret_cast<const __m256i*>(bytes)));
+    const __m256i high = _mm256_cmpeq_epi8(v[1], _mm256_loadu_si256(reinterpret_cast<const __m256i*>(bytes + 32)));
+    return static_cast<uint32_t>(_mm256_movemask_epi8(low)) | static_cast<uint64_t>(static_cast<uint32_t>(_mm256_movemask_epi8(high))) << 32;
+}
+
+// ReadRowBase in AVX2, two registers a word: written out, as a lambda has no target of its own.
+__attribute__((target("avx2"))) RowFacts ReadRowAvx2(const uint8_t* row, const uint8_t* above, size_t size, uint64_t* left, uint64_t* same) {
+    alignas(32) static const uint8_t kZeros[64] = {};
+    RowFacts facts;
+    uint64_t differs = 0;
+    bool found = false;
+    for (size_t at = 0, word = 0; at < size; at += 64, word++) {
+        const uint64_t valid = ValidBits(at, size);
+        const __m256i v[2] = { _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row + at)),
+                               _mm256_loadu_si256(reinterpret_cast<const __m256i*>(row + at + 32)) };
+        const uint64_t a = EqualAvx2(v, above + at);
+        left[word] = EqualAvx2(v, row + at - 1) & valid;
+        same[word] = a & valid;
+        differs |= ~a & valid;
+        const uint64_t set = ~EqualAvx2(v, kZeros) & valid;
+        if (set != 0) {
+            if (!found) facts.first = at + static_cast<size_t>(__builtin_ctzll(set));
+            found = true;
+            facts.last = at + 64 - static_cast<size_t>(__builtin_clzll(set));
+        }
+    }
+    facts.repeats = differs == 0;
+    return facts;
+}
+#endif
+
+using ReadRowFunction = RowFacts (*)(const uint8_t*, const uint8_t*, size_t, uint64_t*, uint64_t*);
+
+ReadRowFunction ActiveReadRow() {
+#if RAYOMD_INDEXED_AVX2
+    static const ReadRowFunction read = RayoMd::Cpu::HasAvx2() ? ReadRowAvx2 : ReadRowBase;
+    return read;
+#else
+    return ReadRowBase;
+#endif
+}
+
+// 64 bits from bit `at` on, the last seven of which may be missing (zero).
+inline uint64_t BitsFrom(const uint64_t* bits, size_t at) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    return Flate::Load64(reinterpret_cast<const uint8_t*>(bits) + (at >> 3)) >> (at & 7);
+#else
+    const size_t word = at >> 6, shift = at & 63;
+    return shift == 0 ? bits[word] : bits[word] >> shift | bits[word + 1] << (64 - shift);
+#endif
+}
+
+// How many bits from `at` on are set.
+inline size_t RunLength(const uint64_t* bits, size_t at) {
+    for (size_t length = 0;; length += 57) {
+        const uint64_t clear = ~BitsFrom(bits, at + length) & ((uint64_t(1) << 57) - 1);
+        if (clear != 0) return length + static_cast<size_t>(__builtin_ctzll(clear));
+    }
+}
+
+// Where the first bit set from `at` on is; there is one.
+inline size_t NextBit(const uint64_t* bits, size_t at) {
+    for (;; at += 57) {
+        const uint64_t set = BitsFrom(bits, at) & ((uint64_t(1) << 57) - 1);
+        if (set != 0) return at + static_cast<size_t>(__builtin_ctzll(set));
+    }
+}
+
+// How many bytes `here` shares with `earlier`, at most `limit`; both have kIndexedMargin bytes more.
+inline size_t SharedBytes(const uint8_t* earlier, const uint8_t* here, size_t limit) {
+    size_t length = 0;
+#if RAYOMD_FLATE_SSE2
+    for (; length < limit; length += 16) {
+        const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(earlier + length));
+        const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(here + length));
+        const uint32_t differ = static_cast<uint32_t>(_mm_movemask_epi8(_mm_cmpeq_epi8(a, b))) ^ 0xFFFFu;
+        if (differ != 0) return std::min(limit, length + static_cast<size_t>(__builtin_ctz(differ)));
+    }
+    return limit;
+#else
+    while (length < limit && earlier[length] == here[length]) length++;
+    return length;
+#endif
+}
+
+// Whether a row of `size` bytes is all zeros; reads up to 63 bytes more, which may be anything.
+inline bool Blank(const uint8_t* row, size_t size) {
+    size_t at = 0;
+#if RAYOMD_FLATE_SSE2
+    for (; at + 64 <= size; at += 64) {
+        const auto load = [&](size_t by) { return _mm_loadu_si128(reinterpret_cast<const __m128i*>(row + at + by)); };
+        const __m128i any = _mm_or_si128(_mm_or_si128(load(0), load(16)), _mm_or_si128(load(32), load(48)));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi8(any, _mm_setzero_si128())) != 0xFFFF) return false;
+    }
+#endif
+    for (; at < size; at++) {
+        if (row[at] != 0) return false;
+    }
+    return true;
+}
+
+// How many of the 16 bytes at `here` those at `earlier` share before one differs.
+inline size_t SharedStart(const uint8_t* earlier, const uint8_t* here) {
+#if RAYOMD_FLATE_SSE2
+    const __m128i equal = _mm_cmpeq_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(earlier)), _mm_loadu_si128(reinterpret_cast<const __m128i*>(here)));
+    return static_cast<size_t>(__builtin_ctz(~static_cast<uint32_t>(_mm_movemask_epi8(equal))));
+#else
+    return SharedBytes(earlier, here, 16);
+#endif
+}
+
+// What a thread keeps from drawing to drawing.
+struct Work {
+    RowBits bits;
+    std::unique_ptr<uint32_t[]> tokens;   // a block's, after kTokenLead; neither cleared
+    size_t tokenRoom = 0;
+    std::unique_ptr<uint32_t[]> places;   // where four pixels were last, by their hash
+    std::string stream;                   // the deflated rows
+
+    void Trim() {
+        if (stream.capacity() > kKeptStreamBytes) std::string().swap(stream);
+    }
+};
+
+Work& ThreadWork() {
+    RAYOMD_THREAD_OBJECT(Work, work);
+    return work;
+}
+
+// The zlib stream of the rows, in work.stream.
+class RowDeflater {
+public:
+    RowDeflater(uint8_t* rows, size_t rowBytes, size_t height, Work& work)
+        : rows_(rows), rowBytes_(rowBytes), height_(height), work_(work), out_(work.stream) {
+        const size_t words = (rowBytes + 63) / 64 + 2;
+        for (std::vector<uint64_t>* bits : { &work_.bits.left, &work_.bits.above, &work_.bits.start }) bits->assign(words, 0);
+        blockTokens_ = std::max(kBlockTokens, RowTokens());
+        if (work_.tokenRoom < blockTokens_) {
+            work_.tokens.reset(new uint32_t[Flate::kTokenLead + blockTokens_]);
+            work_.tokenRoom = blockTokens_;
+        }
+        if (!work_.places) work_.places.reset(new uint32_t[size_t(1) << kHashBits]);
+        std::memset(work_.places.get(), 0, sizeof(uint32_t) << kHashBits);
+        token_ = Tokens();
+    }
+
+    void Run() {
+        out_.assign("\x78\x01", 2);
+        const ReadRowFunction readRow = ActiveReadRow();
+        const uint8_t* above = nullptr;   // the row above as it was drawn: the last one that did not repeat it
+        for (size_t y = 0; y < height_; y++) {
+            uint8_t* const row = rows_ + y * rowBytes_;
+            if (static_cast<size_t>(token_ - Tokens()) + zeros_ / Flate::kMaxMatch + RowTokens() > blockTokens_) {
+                PutZeros();
+                EndBlock(false);
+            }
+            if (Blank(row, rowBytes_)) {   // more of the zeros before it
+                zeros_ += rowBytes_;
+                above = row;
+                continue;
+            }
+            const RowFacts facts = readRow(row, above ? above : row, rowBytes_, work_.bits.left.data(), work_.bits.above.data());
+            if (above != nullptr && facts.repeats && static_cast<size_t>(row - above) + rowBytes_ <= kWindow) {
+                // PNG's filter Up makes zeros of it; `above` stays within reach of the next row.
+                PutZeros();
+                *token_++ = Flate::LiteralToken(2);
+                afterZero_ = false;
+                row[0] = 2;
+                std::memset(row + 1, 0, rowBytes_ - 1);
+                zeros_ = rowBytes_ - 1;
+            } else {
+                Row(row, facts, above != nullptr && static_cast<size_t>(row - above) <= kWindow ? static_cast<size_t>(row - above) : 0);
+                above = row;
+            }
+            Sum(y);
+        }
+        SumZeros(height_);
+        PutZeros();
+        EndBlock(true);
+        if (pending_ > 0) out_ += static_cast<char>(buffer_ & 0xFF);
+        AppendBe32(out_, adler_);
+    }
+
+private:
+    uint32_t* Tokens() const { return work_.tokens.get() + Flate::kTokenLead; }
+    // More than a row makes: two bytes a token, at least, but for a few at its ends.
+    size_t RowTokens() const { return rowBytes_ / 2 + 64 + Flate::kTokenSlack; }
+
+    // Matches of `length` bytes, 3 at least, whose distance makes `distanceToken`.
+    void Repeat(size_t length, uint32_t distanceToken) {
+        // The rest after a longest match is never one or two, which are no match.
+        for (; length > Flate::kMaxMatch + 2 || length == Flate::kMaxMatch; length -= Flate::kMaxMatch) {
+            *token_++ = Flate::MatchToken(Flate::kMaxMatch, distanceToken);
+        }
+        if (length > Flate::kMaxMatch) {
+            *token_++ = Flate::MatchToken(static_cast<uint32_t>(length - 3), distanceToken);
+            length = 3;
+        }
+        if (length != 0) *token_++ = Flate::MatchToken(static_cast<uint32_t>(length), distanceToken);
+    }
+
+    // The zeros put off until now: the background between rows' first and last other pixels.
+    void PutZeros() {
+        if (zeros_ == 0) return;
+        if (!afterZero_) {
+            *token_++ = Flate::LiteralToken(0);
+            zeros_--;
+        }
+        if (zeros_ >= kMinRun) Repeat(zeros_, Flate::DistanceToken(1));
+        else for (; zeros_ > 0; zeros_--) *token_++ = Flate::LiteralToken(0);
+        zeros_ = 0;
+        afterZero_ = true;
+    }
+
+    // Marks where a run of kMinRun bytes or kMinAbove bytes of the row above starts, and the row's end.
+    void FindStarts(size_t last) {
+        static_assert(kMinRun == 3 && kMinAbove == 5, "the shifts below");
+        const uint64_t* const left = work_.bits.left.data();
+        const uint64_t* const above = work_.bits.above.data();
+        uint64_t* const start = work_.bits.start.data();
+        const size_t end = last >> 6;
+        for (size_t word = 0; word <= end; word++) {
+            const auto shifted = [word](const uint64_t* bits, unsigned by) { return bits[word] >> by | bits[word + 1] << (64 - by); };
+            const uint64_t run = left[word] & shifted(left, 1) & shifted(left, 2);
+            const uint64_t up = above[word] & shifted(above, 1) & shifted(above, 2) & shifted(above, 3) & shifted(above, 4);
+            start[word] = run | up;
+        }
+        start[end] |= uint64_t(1) << (last & 63);
+    }
+
+    // The tokens of a row that is not blank; `reach` is the distance of the one above, 0 where that is out of the window.
+    // Which kind of token comes next is as good as random, so nothing branches on it that need not: a look-up,
+    // a store of 16 literals and the longer of two runs are made each time, whatever comes of them.
+    void Row(const uint8_t* row, const RowFacts& facts, size_t reach) {
+        if (reach == 0) std::fill(work_.bits.above.begin(), work_.bits.above.end(), uint64_t(0));
+        FindStarts(facts.last);
+        const uint64_t* const left = work_.bits.left.data();
+        const uint64_t* const above = work_.bits.above.data();
+        const uint64_t* const start = work_.bits.start.data();
+        uint32_t* const places = work_.places.get();
+        const uint32_t upToken = reach == 0 ? 0 : Flate::DistanceToken(static_cast<uint32_t>(reach));
+        const uint32_t runToken = Flate::DistanceToken(1);
+        const size_t last = facts.last;
+        // Places are offsets in the rows and a window more: 0, no place yet, is then out of reach.
+        const size_t base = static_cast<size_t>(row - rows_) + kWindow + 1;
+        zeros_ += facts.first;
+        PutZeros();
+        uint32_t* token = token_;
+        size_t at = facts.first;
+        while (at < last) {
+            const size_t next = NextBit(start, at);
+            const uint8_t* const here = row + at;
+            uint32_t four;
+            std::memcpy(&four, here, 4);
+            uint32_t& place = places[(four * 0x9E3779B1u) >> (32 - kHashBits)];
+            const size_t distance = base + at - place;
+            place = static_cast<uint32_t>(base + at);
+            const bool reached = distance <= kWindow;
+            const size_t shared = std::min(SharedStart(here - (reached ? distance : 0), here), last - at);
+            if (reached & (shared >= kMinFound) & (next - at >= kMinLiterals)) {
+                const size_t length = shared < 16 ? shared : SharedBytes(here - distance, here, std::min<size_t>(last - at, Flate::kMaxMatch));
+                *token++ = Flate::MatchToken(static_cast<uint32_t>(length), Flate::DistanceToken(static_cast<uint32_t>(distance)));
+                at += length;
+                continue;
+            }
+            token = Flate::PutLiterals(token, row, at, next, rowBytes_ + kIndexedMargin);
+            at = next;
+            if (at == last) break;
+            const size_t run = RunLength(left, at), up = RunLength(above, at);
+            const bool isRun = (run >= kMinRun) & (run + 2 >= up);
+            const size_t length = isRun ? run : up;
+            const uint32_t distanceToken = isRun ? runToken : upToken;
+            at += length;
+            if (length <= Flate::kMaxMatch) {
+                *token++ = Flate::MatchToken(static_cast<uint32_t>(length), distanceToken);
+            } else {
+                token_ = token;
+                Repeat(length, distanceToken);
+                token = token_;
+            }
+        }
+        token_ = token;
+        // A match may have run on into the background after the last pixel.
+        afterZero_ = at > last;
+        zeros_ = rowBytes_ - at;
+    }
+
+    // The checksum up to row `row`, which is not blank, and past it.
+    void Sum(size_t row) {
+        SumZeros(row);
+        adler_ = Flate::Adler32(rows_ + row * rowBytes_, rowBytes_, adler_);
+        summed_ = row + 1;
+    }
+
+    // And over the blank rows before `row`: zeros add their sum so far to the second sum each.
+    void SumZeros(size_t row) {
+        const uint64_t low = adler_ & 0xFFFF, high = adler_ >> 16;
+        const uint64_t zeros = static_cast<uint64_t>(row - summed_) * rowBytes_ % 65521;
+        adler_ = static_cast<uint32_t>((high + zeros * low) % 65521 << 16 | low);
+        summed_ = row;
+    }
+
+    void EndBlock(bool last) {
+        const uint32_t* const tokens = Tokens();
+        const size_t count = static_cast<size_t>(token_ - tokens);
+        // A token takes at most 48 bits, a block's codes under 600 bytes; the writer's slack is 8.
+        const size_t used = out_.size();
+        ResizeForOverwrite(out_, used + count * 6 + 1024);
+        Flate::BitWriter writer{ reinterpret_cast<uint8_t*>(&out_[used]), buffer_, pending_ };
+        Flate::EmitBlock(writer, nullptr, 0, tokens, count, last);
+        buffer_ = writer.buffer;
+        pending_ = writer.count;
+        ResizeForOverwrite(out_, static_cast<size_t>(reinterpret_cast<char*>(writer.out) - out_.data()));
+        token_ = Tokens();
+    }
+
+    uint8_t* const rows_;
+    const size_t rowBytes_;
+    const size_t height_;
+    Work& work_;
+    std::string& out_;
+    size_t blockTokens_ = 0;     // the most of a block
+    uint32_t* token_;            // the block's next
+    size_t zeros_ = 0;           // bytes put off
+    bool afterZero_ = false;     // the last byte put is one
+    size_t summed_ = 0;          // rows in adler_
+    uint32_t adler_ = 1;
+    uint64_t buffer_ = 0;        // bits of the byte being written
+    unsigned pending_ = 0;
+};
+
+} // namespace
+
+void EncodeIndexedPng(uint8_t* rows, size_t width, size_t height, const RayoMd::Raster::Palette& palette, int dpi, std::string& png) {
+    png.clear();
+    StartPng(png, width, height, '\x03', dpi);
+    std::string colors, alphas;
+    size_t clear = 0;   // entries up to the last that is not opaque
+    for (size_t entry = 0; entry < palette.Size(); entry++) {
+        const uint32_t color = palette.Color(entry);
+        const uint32_t alpha = color >> 24;
+        for (int shift = 16; shift >= 0; shift -= 8) {
+            const uint32_t value = color >> shift & 0xFF;
+            colors += static_cast<char>(alpha == 0 || alpha == 255 ? value : std::min<uint32_t>(255, (value * 255 + alpha / 2) / alpha));
+        }
+        alphas += static_cast<char>(alpha);
+        if (alpha != 255) clear = entry + 1;
+    }
+    AppendPngChunk(png, "PLTE", colors);
+    if (clear != 0) AppendPngChunk(png, "tRNS", std::string_view(alphas).substr(0, clear));
+    Work& work = ThreadWork();
+    RowDeflater(rows, width + 1, height, work).Run();
+    png.reserve(png.size() + work.stream.size() + 24);
+    AppendPngChunk(png, "IDAT", work.stream);
+    AppendPngChunk(png, "IEND", std::string_view());
+    work.Trim();
+}
+
+} // namespace TinyPdf::Internal

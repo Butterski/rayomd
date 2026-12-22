@@ -326,8 +326,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/html.cpp
         src/core/dialect_rewrite.cpp src/core/print_colors.cpp src/core/png_filter.cpp src/common/crc32.cpp
         src/core/xml_check.cpp src/raster/kernels.cpp src/core/form_raster.cpp src/core/png_codec.cpp src/raster/raster.cpp
-        src/raster/canvas.cpp src/common/base64.cpp src/core/content_painter.cpp src/core/page_text.cpp
-        src/core/page_raster.cpp src/core/page_png.cpp src/raster/glyph_masks.cpp src/raster/jpeg.cpp src/raster/jpeg_kernels.cpp
+        src/raster/canvas.cpp src/raster/palette.cpp src/common/base64.cpp src/core/content_painter.cpp src/core/page_text.cpp
+        src/core/page_raster.cpp src/core/page_png.cpp src/core/indexed_png.cpp src/raster/glyph_masks.cpp src/raster/jpeg.cpp src/raster/jpeg_kernels.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-O2>")
     # The command lines' terminate handler rethrows the exception it reports.
     set_source_files_properties(src/cli/terminate.cpp PROPERTIES COMPILE_OPTIONS "-fexceptions;$<$<CONFIG:Release>:-Os>")
@@ -439,14 +439,17 @@ set(RAYOMD_RASTER_SOURCES
     src/core/content_painter.cpp
     src/core/face_files.cpp
     src/core/png_codec.cpp
+    src/core/indexed_png.cpp
     src/common/crc32.cpp
     src/raster/path.cpp
     src/raster/raster.cpp
     src/raster/stroke.cpp
     src/raster/canvas.cpp
+    src/raster/palette.cpp
     src/raster/kernels.cpp
     src/raster/sfnt.cpp
-    src/raster/glyf.cpp)
+    src/raster/glyf.cpp
+    src/raster/glyph_masks.cpp)
 # What drawing takes of the page layout's units (the SVG converter, PNG filters, the threaded PNG
 # row encoder, the inflater and the image cache), where the core is not compiled whole.
 set(RAYOMD_RASTER_CORE_SOURCES
@@ -474,7 +477,6 @@ set(RAYOMD_PNG_SOURCES
     src/core/page_raster.cpp
     src/core/page_png.cpp
     src/core/page_text.cpp
-    src/raster/glyph_masks.cpp
     src/raster/jpeg.cpp
     src/raster/jpeg_kernels.cpp)
 set(RAYOMD_ODT_SOURCES

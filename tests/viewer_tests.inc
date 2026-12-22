@@ -423,11 +423,12 @@ bool CheckPixels() {
         !rasterizer.DrawPixels(form, decoded.width, decoded.height, drawn) || drawn.width != decoded.width || drawn.opaque) {
         return Fail("a form drawn into pixels");
     }
-    // The PNG's pixels are the drawn ones, but for the rounding of straight alpha.
+    // The PNG's pixels are the drawn ones, but for a palette's 32 steps at an edge (raster/palette.h) and the rounding
+    // of straight alpha.
     for (size_t k = 0; k < drawn.pixels.size(); k++) {
         for (int shift = 0; shift < 32; shift += 8) {
             const int a = static_cast<int>(drawn.pixels[k] >> shift & 0xFF), b = static_cast<int>(decoded.pixels[k] >> shift & 0xFF);
-            if (a - b > 1 || b - a > 1) return Fail("the pixels are the PNG's");
+            if (a - b > 7 || b - a > 7) return Fail("the pixels are the PNG's");
         }
     }
     return !rasterizer.DrawPixels(form, 0, 5, drawn) && !rasterizer.DrawPixels(form, 20000, 5, drawn) ? true

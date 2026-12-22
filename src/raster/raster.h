@@ -60,6 +60,10 @@ public:
 
     // Forgets every segment and sets the clip; an empty clip draws nothing.
     void Reset(RectI clip);
+    // The same for a small clip, of 16,384 pixels at most: its lines are summed into the pixels as they come,
+    // in 1/65536 of one, which takes a third of the time of keeping, sorting and rendering them; every row the
+    // lines reach goes to the sink whole. False, and as Reset, for a larger clip.
+    bool ResetSmall(RectI clip);
     void AddPath(const Path& path, const Matrix& m, float tolerance = kFlattenTolerance);
     // One device-space segment; a closed outline's segments must sum to zero cover on each row.
     void AddLine(PointF from, PointF to);
@@ -70,11 +74,12 @@ public:
     // Frees buffers grown beyond about `bytes` (after an unusually large path).
     void Trim(size_t bytes);
 
-    // The device rows and columns any segment touched, within the clip (empty if none).
+    // The device rows and columns any segment touched, within the clip (empty if none). Not after ResetSmall.
     RectI Bounds() const;
 
 private:
     struct Impl;
+    struct SummedLines;
     Impl* impl_;
 };
 

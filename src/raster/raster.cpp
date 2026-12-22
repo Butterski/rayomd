@@ -14,6 +14,7 @@
 
 #include "../common/exact_math.h"
 #include "budget.h"
+#include "flatten.h"
 #include "kernels.h"
 
 #include <algorithm>
@@ -36,6 +37,8 @@ constexpr int kChunkShift = 6;              // cells per touched-run bit: 64
 constexpr int kWordShift = kChunkShift + 6; // cells per word of bits: 4096
 // A row is handed over in pieces (SpanSink::Splittable) only when at least this long.
 constexpr int32_t kSplitCells = 256;
+// A clip of at most so many pixels, a letter's, may have its lines summed as they come (ResetSmall).
+constexpr int64_t kSmallClip = 16384;
 
 struct Segment {
     int32_t x0, y0, x1, y1;  // y0 < y1
@@ -77,11 +80,33 @@ inline int32_t CoverSum(const int32_t* cells, size_t n) {
     return static_cast<int32_t>(total);
 }
 
-// floor(a / b) for b > 0.
-inline int64_t FloorDiv(int64_t a, int64_t b) {
-    const int64_t q = a / b;
-    return (a % b != 0 && a < 0) ? q - 1 : q;
-}
+// floor(a / b) for one b, 0 < b < 2^29, and any number of a, |a| < 2^57, whose quotients are under 2^30: a
+// product with the reciprocal in place of a 64-bit division, which takes three times as long. The
+// product is within one of the quotient, and the remainder, exact, tells which it is.
+class FloorDivider {
+public:
+    explicit FloorDivider(int64_t b) : b_(b), inverse_(1.0 / static_cast<double>(b)) {}
+    int64_t operator()(int64_t a, int64_t& remainder) const {
+        int64_t q = static_cast<int64_t>(static_cast<double>(a) * inverse_);
+        remainder = a - q * b_;
+        if (remainder < 0) {
+            q--;
+            remainder += b_;
+        } else if (remainder >= b_) {
+            q++;
+            remainder -= b_;
+        }
+        return q;
+    }
+    int64_t operator()(int64_t a) const {
+        int64_t remainder = 0;
+        return (*this)(a, remainder);
+    }
+
+private:
+    const int64_t b_;
+    const double inverse_;
+};
 
 inline int32_t WrapAdd(int32_t a, int32_t b) {
     return static_cast<int32_t>(static_cast<uint32_t>(a) + static_cast<uint32_t>(b));
@@ -108,13 +133,19 @@ struct Rasterizer::Impl {
     std::vector<uint32_t> bandStart;
     std::vector<uint32_t> active;
     RowStat rows[kBandRows];
+    bool summed = false;              // a small clip's lines go into `sums` as they come, not into `segments`
+    std::vector<int32_t> sums;        // rows of sumStride; all zero between sweeps
+    int sumStride = 0;
 
     void Push(double x0, double y0, double x1, double y1);
     void ClipAndPush(double x0, double y0, double x1, double y1);
+    void Line(double x0, double y0, double x1, double y1);
     void Cell(int32_t* row, RowStat& st, int32_t c, int32_t cover, int32_t area) const;
     void RowPiece(int32_t* row, RowStat& st, int32_t sx, int32_t sy, int32_t ex, int32_t ey, int32_t dir) const;
     void RenderBand(const Segment& s, int bandTop);
     void SweepUpright(uint32_t evenOdd, SpanSink& sink);
+    void AddSummed(float x0, float y0, float x1, float y1);
+    void SweepSums(uint32_t evenOdd, SpanSink& sink);
 };
 
 inline void Rasterizer::Impl::Cell(int32_t* row, RowStat& st, int32_t c, int32_t cover, int32_t area) const {
@@ -152,13 +183,13 @@ void Rasterizer::Impl::RowPiece(int32_t* row, RowStat& st, int32_t sx, int32_t s
         Cell(row, st, ca, dir * dy, dir * dy * (lx + rx - 2 * (ca << kPixelBits)));
         return;
     }
-    const int64_t dxt = rx - lx;
+    const FloorDivider byWidth(rx - lx);
     const int64_t dyt = yr - yl;
     int64_t yPrev = yl;
     int32_t xPrev = lx;
     for (int32_t c = ca; c <= cb && c < width; ++c) {
         const int32_t xNext = c == cb ? rx : (c + 1) << kPixelBits;
-        const int64_t yNext = c == cb ? yr : yl + FloorDiv(dyt * (xNext - lx), dxt);
+        const int64_t yNext = c == cb ? yr : yl + byWidth(dyt * (xNext - lx));
         const int32_t dyp = static_cast<int32_t>(yNext > yPrev ? yNext - yPrev : yPrev - yNext);
         const int32_t base = c << kPixelBits;
         Cell(row, st, c, dir * dyp, dir * dyp * ((xPrev - base) + (xNext - base)));
@@ -173,26 +204,29 @@ void Rasterizer::Impl::RenderBand(const Segment& s, int bandTop) {
     const int32_t ya = std::max(s.y0, top);
     const int32_t yb = std::min(s.y1, bottom);
     if (ya >= yb) return;
+    const int32_t r0 = ya >> kPixelBits;
+    const int32_t r1 = (yb - 1) >> kPixelBits;
+    if (r0 == r1 && ya == s.y0 && yb == s.y1) {   // in one row
+        const int local = r0 - bandTop;
+        RowPiece(cells.data() + 2 * static_cast<ptrdiff_t>(local) * width, rows[local], s.x0, ya, s.x1, yb, s.dir);
+        return;
+    }
     const int64_t dxs = static_cast<int64_t>(s.x1) - s.x0;
     const int64_t dys = static_cast<int64_t>(s.y1) - s.y0;
+    const FloorDivider byHeight(dys);
     auto xAt = [&](int32_t y) -> int32_t {
         if (y == s.y0) return s.x0;
         if (y == s.y1) return s.x1;
-        return static_cast<int32_t>(s.x0 + FloorDiv(dxs * (y - s.y0), dys));
+        return static_cast<int32_t>(s.x0 + byHeight(dxs * (y - s.y0)));
     };
-    const int32_t r0 = ya >> kPixelBits;
-    const int32_t r1 = (yb - 1) >> kPixelBits;
     int32_t yPrev = ya;
     int32_t xPrev = xAt(ya);
     // x at the row boundaries (r + 1) * 256 below the first row, floor(dxs * (y - y0) / dys), by
     // an exact DDA: quotient and remainder stepped by those of dxs * 256 / dys.
     int64_t q = 0, rem = 0, stepQ = 0, stepR = 0;
     if (r0 < r1 && dxs != 0) {
-        const int64_t num = dxs * ((static_cast<int64_t>(r0) + 1) * kOne - s.y0);
-        q = FloorDiv(num, dys);
-        rem = num - q * dys;
-        stepQ = FloorDiv(dxs * kOne, dys);
-        stepR = dxs * kOne - stepQ * dys;
+        q = byHeight(dxs * ((static_cast<int64_t>(r0) + 1) * kOne - s.y0), rem);
+        stepQ = byHeight(dxs * kOne, stepR);
     }
     for (int32_t r = r0; r <= r1; ++r) {
         int32_t yNext, xNext;
@@ -218,17 +252,19 @@ void Rasterizer::Impl::RenderBand(const Segment& s, int bandTop) {
 }
 
 // A segment in device pixels, already within the clip's rows and columns, to 24.8.
-void Rasterizer::Impl::Push(double x0, double y0, double x1, double y1) {
+inline void Rasterizer::Impl::Push(double x0, double y0, double x1, double y1) {
+    if (summed) {
+        const auto in = [](double v, int most) { return static_cast<float>(std::clamp(v, 0.0, static_cast<double>(most))); };
+        const float ax = in(x0 - clip.x0, width), ay = in(y0 - clip.y0, height), bx = in(x1 - clip.x0, width), by = in(y1 - clip.y0, height);
+        AddSummed(ax, ay, bx, by);
+        return;
+    }
+    // Rounded as llround does: a coordinate is not under 0 but for what clipping rounded, under half a unit.
+    const auto fixed = [](double v, int most) {
+        return static_cast<int32_t>(std::clamp<int64_t>(static_cast<int64_t>(v * kOne + 0.5), 0, static_cast<int64_t>(most) << kPixelBits));
+    };
     const double cx = clip.x0, cy = clip.y0;
-    const int64_t maxXs = static_cast<int64_t>(width) << kPixelBits;
-    const int64_t maxYs = static_cast<int64_t>(height) << kPixelBits;
-    auto fx = [&](double x) {
-        return static_cast<int32_t>(std::clamp<int64_t>(RayoMd::ExactMath::LlRound((x - cx) * kOne), 0, maxXs));
-    };
-    auto fy = [&](double y) {
-        return static_cast<int32_t>(std::clamp<int64_t>(RayoMd::ExactMath::LlRound((y - cy) * kOne), 0, maxYs));
-    };
-    Segment s{fx(x0), fy(y0), fx(x1), fy(y1), 1};
+    Segment s{fixed(x0 - cx, width), fixed(y0 - cy, height), fixed(x1 - cx, width), fixed(y1 - cy, height), 1};
     if (s.y0 == s.y1) return;
     if (s.y0 > s.y1) {
         std::swap(s.x0, s.x1);
@@ -247,6 +283,16 @@ void Rasterizer::Impl::Push(double x0, double y0, double x1, double y1) {
         maxX = std::max(maxX, std::max(s.x0, s.x1));
         minY = std::min(minY, s.y0);
         maxY = std::max(maxY, s.y1);
+    }
+}
+
+// A segment anywhere: most lie within the clip whole.
+inline void Rasterizer::Impl::Line(double x0, double y0, double x1, double y1) {
+    const double cx0 = clip.x0, cy0 = clip.y0, cx1 = clip.x1, cy1 = clip.y1;
+    if ((x0 > cx0) & (x0 < cx1) & (x1 > cx0) & (x1 < cx1) & (y0 >= cy0) & (y0 <= cy1) & (y1 >= cy0) & (y1 <= cy1)) {
+        Push(x0, y0, x1, y1);
+    } else {
+        ClipAndPush(x0, y0, x1, y1);
     }
 }
 
@@ -318,6 +364,20 @@ void Rasterizer::Reset(RectI clip) {
     r.maxX = r.maxY = -1;
     r.rightDropped = false;
     r.upright = true;
+    r.summed = false;
+}
+
+bool Rasterizer::ResetSmall(RectI clip) {
+    Impl& r = *impl_;
+    Reset(clip);
+    if (r.width <= 0 || static_cast<int64_t>(r.width) * r.height > kSmallClip) return false;
+    r.summed = true;
+    r.maxY = 0;
+    r.sumStride = r.width + 2;   // a line on the right edge adds to the pixel after it, and to the next
+    const size_t size = static_cast<size_t>(r.sumStride) * static_cast<size_t>(r.height);
+    if (r.sums.size() < size) r.sums.resize(size, 0);
+    if (r.alpha.size() < static_cast<size_t>(r.width)) r.alpha.resize(static_cast<size_t>(r.width));
+    return true;
 }
 
 void Rasterizer::AddLine(PointF from, PointF to) {
@@ -337,29 +397,125 @@ void Rasterizer::AddLine(PointF from, PointF to) {
           y1 > -1e300 && y1 < 1e300)) {
         return;
     }
-    r.ClipAndPush(x0, y0, x1, y1);
+    r.Line(x0, y0, x1, y1);
 }
 
-namespace {
+// Whether every point of `path` lies within `clip`, as a letter's lie in the box of its mask, and so every line.
+static bool Encloses(const RectI& clip, const Path& path, const Matrix& m) {
+    for (const PointF& point : path.Points()) {
+        const Pt p = Transform(m, point);
+        if (!(p.x >= clip.x0 && p.x <= clip.x1 && p.y >= clip.y0 && p.y <= clip.y1)) return false;
+    }
+    return true;
+}
 
-struct RasterLineSink final : LineSink {
-    Rasterizer& raster;
-    explicit RasterLineSink(Rasterizer& r) : raster(r) {}
-    void Line(PointF from, PointF to) override { raster.AddLine(from, to); }
+// The lines of a path within a small clip, straight into its sums.
+struct Rasterizer::SummedLines {
+    Impl& raster;
+    float firstX = 0, firstY = 0, x = 0, y = 0;
+
+    void Begin(Pt p) {
+        firstX = x = static_cast<float>(p.x - raster.clip.x0);
+        firstY = y = static_cast<float>(p.y - raster.clip.y0);
+    }
+    void To(Pt p) { Line(static_cast<float>(p.x - raster.clip.x0), static_cast<float>(p.y - raster.clip.y0)); }
+    void End(bool) { Line(firstX, firstY); }
+    void Line(float toX, float toY) {
+        if (raster.budget == nullptr || raster.budget->Take(raster.budget->geometry, 1, WorkBudget::Stop::Geometry)) raster.AddSummed(x, y, toX, toY);
+        x = toX;
+        y = toY;
+    }
 };
-
-} // namespace
 
 void Rasterizer::AddPath(const Path& path, const Matrix& m, float tolerance) {
     Impl& r = *impl_;
     if (r.width <= 0) return;
-    RasterLineSink sink(*this);
+    if (r.summed && Encloses(r.clip, path, m)) {
+        SummedLines visitor{r};
+        WalkFlattened(path, m, tolerance, visitor, nullptr);
+        return;
+    }
+    // AddLine, seen by the compiler from the flattening's loops.
+    struct Sink {
+        Rasterizer& raster;
+        void Line(PointF from, PointF to) { raster.AddLine(from, to); }
+    } sink{*this};
     FlattenCull cull;
     cull.x0 = r.clip.x0 - 1.0;
     cull.y0 = r.clip.y0 - 1.0;
     cull.x1 = r.clip.x1 + 1.0;
     cull.y1 = r.clip.y1 + 1.0;
-    Flatten(path, m, tolerance, sink, &cull);
+    LineVisitor<Sink> visitor{sink};
+    WalkFlattened(path, m, tolerance, visitor, &cull);
+}
+
+// A line of a small clip, from (x0, y0) to (x1, y1) in pixels from the clip's corner, summed up. What a
+// line that runs down covers of a pixel is the part of its row's height it runs along times what lies
+// right of it there; a row's running sum over the differences from pixel to pixel gives those back.
+void Rasterizer::Impl::AddSummed(float x0, float y0, float x1, float y1) {
+    if (y0 == y1) return;
+    float down = 65536.0f;   // the sums' unit: a whole pixel
+    if (y0 > y1) {
+        std::swap(x0, x1);
+        std::swap(y0, y1);
+        down = -down;
+    }
+    const float slope = (x1 - x0) / (y1 - y0);
+    const auto whole = [](float v) { return static_cast<int32_t>(v); };
+    const auto above = [](float v) {   // ceil of what is not negative
+        const int32_t n = static_cast<int32_t>(v);
+        return n + (static_cast<float>(n) < v);
+    };
+    const int32_t end = std::min(height, above(y1));
+    minY = minY < maxY ? std::min(minY, whole(y0)) : whole(y0);
+    maxY = std::max(maxY, end);
+    float x = x0;
+    for (int32_t y = whole(y0); y < end; ++y) {
+        int32_t* const row = sums.data() + static_cast<ptrdiff_t>(y) * sumStride;
+        const float part = std::min(static_cast<float>(y + 1), y1) - std::max(static_cast<float>(y), y0);
+        const float next = x + slope * part;
+        const float d = part * down;
+        const int32_t all = whole(d);
+        const float left = std::max(0.0f, std::min(x, next)), right = std::min(static_cast<float>(width), std::max(x, next));
+        const int32_t l = whole(left), r = above(right);
+        if (r <= l + 1) {   // within one pixel's column
+            const int32_t covered = whole(d * (1.0f - (0.5f * (left + right) - static_cast<float>(l))));
+            row[l] += covered;
+            row[l + 1] += all - covered;
+        } else {
+            const float share = 1.0f / (right - left);   // of the height, along one pixel's width
+            const float first = 1.0f - (left - static_cast<float>(l));
+            int32_t covered = whole(d * (0.5f * share * first * first));
+            row[l] += covered;
+            float reach = share * (first + 0.5f);
+            for (int32_t c = l + 1; c < r - 1; ++c, reach += share) {
+                const int32_t more = whole(d * reach);
+                row[c] += more - covered;
+                covered = more;
+            }
+            const float last = right - static_cast<float>(r - 1);
+            const int32_t more = whole(d * (1.0f - 0.5f * share * last * last));
+            row[r - 1] += more - covered;
+            row[r] += all - more;
+        }
+        x = next;
+    }
+}
+
+void Rasterizer::Impl::SweepSums(uint32_t evenOdd, SpanSink& sink) {
+    const auto coverRow = ActiveKernels().coverRow;
+    const int first = minY, last = maxY;
+    if (first >= last) return;
+    // Paid before a row is handed over; when that cannot be, the sums are cleared for the next sweep.
+    if (budget && (!budget->Poll() || !budget->Take(budget->pixels, static_cast<uint64_t>(last - first) * static_cast<uint64_t>(width), WorkBudget::Stop::Pixels))) {
+        std::fill_n(sums.data() + static_cast<ptrdiff_t>(first) * sumStride, static_cast<size_t>(last - first) * static_cast<size_t>(sumStride), 0);
+        return;
+    }
+    for (int y = first; y < last; ++y) {
+        if (coverRow(sums.data() + static_cast<ptrdiff_t>(y) * sumStride, alpha.data(), static_cast<size_t>(width), evenOdd) != 0) {
+            sink.Span(clip.y0 + y, clip.x0, width, alpha.data());
+        }
+    }
 }
 
 // Sweep for outlines of vertical segments only (rectangles: fills, stroked boxes and lines,
@@ -489,6 +645,7 @@ void Rasterizer::Trim(size_t bytes) {
     TrimVector(r.cells, bytes);    // all zero between sweeps: dropping it keeps that
     TrimVector(r.touched, bytes);  // likewise
     TrimVector(r.alpha, bytes);
+    TrimVector(r.sums, bytes);     // likewise
 }
 
 RectI Rasterizer::Bounds() const {
@@ -503,6 +660,11 @@ RectI Rasterizer::Bounds() const {
 
 void Rasterizer::Sweep(FillRule rule, SpanSink& sink) {
     Impl& r = *impl_;
+    if (r.summed) {
+        r.SweepSums(rule == FillRule::EvenOdd ? 1u : 0u, sink);
+        r.minY = r.maxY = 0;
+        return;
+    }
     if (r.segments.empty() || r.width <= 0) return;
     const size_t w = static_cast<size_t>(r.width);
     if (r.cells.size() < w * 2 * kBandRows) r.cells.resize(w * 2 * kBandRows, 0);

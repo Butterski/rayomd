@@ -130,21 +130,8 @@ void EncodePagePng(const uint32_t* pixels, size_t width, size_t height, const Ra
     }
     const size_t bpp = grey ? 1 : 3;
 
-    png.assign("\x89PNG\r\n\x1A\n", 8);
-    std::string chunk;
-    AppendBe32(chunk, static_cast<uint32_t>(width));
-    AppendBe32(chunk, static_cast<uint32_t>(height));
-    chunk += '\x08';
-    chunk += grey ? '\0' : '\x02';
-    chunk.append(3, '\0');
-    AppendPngChunk(png, "IHDR", chunk);
-    chunk.clear();
-    const uint32_t perMetre = static_cast<uint32_t>((static_cast<uint64_t>(dpi) * 10000 + 127) / 254);
-    AppendBe32(chunk, perMetre);
-    AppendBe32(chunk, perMetre);
-    chunk += '\x01';
-    AppendPngChunk(png, "pHYs", chunk);
-
+    png.clear();
+    StartPng(png, width, height, grey ? '\0' : '\x02', dpi);
     const size_t start = png.size();   // of the IDAT chunk, whose length its end tells
     png.append("\0\0\0\0IDAT", 8);
     PageRows& kept = ThreadRows();

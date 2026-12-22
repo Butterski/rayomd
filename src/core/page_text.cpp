@@ -130,8 +130,7 @@ struct PageFonts::Face {
         bool read = false;
         if (sfnt != nullptr) {
             const double unit = 1.0 / sfnt->UnitsPerEm();
-            read = R::GlyphOutline(*sfnt, glyph, path);
-            if (read) path = path.Transformed(R::Matrix::Scale(unit, unit).Multiply(shape));
+            read = R::GlyphOutline(*sfnt, glyph, path, R::Matrix::Scale(unit, unit).Multiply(shape));
         } else if (cff != nullptr) {
             std::string charstring;
             PathSink sink(path, CharstringToEm(*cff, glyph).Multiply(shape));
@@ -326,7 +325,7 @@ int PageFonts::Number(std::string_view name) {
     return -1;
 }
 
-PageText::PageText(const PageFonts& fonts, const std::atomic<bool>* cancel) : fonts_(fonts), masks_(MaskStore(), cancel) {}
+PageText::PageText(const PageFonts& fonts, const std::atomic<bool>* cancel) : fonts_(fonts), masks_(MaskStore(), cancel, 2048) {}
 
 void PageText::Show(ContentPainter& painter, const std::string& bytes) {
     const ContentState& s = painter.State();
@@ -376,7 +375,7 @@ void PageText::Show(ContentPainter& painter, const std::string& bytes) {
                     if (masked) {
                         if (mask.width == 0) break;
                         const int x0 = static_cast<int>(whole) + mask.left, y0 = baseline + mask.top;
-                        painter.Canvas().DrawMask(mask.alpha.data(), mask.width, { x0, y0, x0 + mask.width, y0 + mask.height }, paint.color);
+                        painter.Canvas().DrawMask(mask.alpha.data(), mask.stride, { x0, y0, x0 + mask.width, y0 + mask.height }, paint.color);
                         continue;
                     }
                 }

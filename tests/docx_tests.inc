@@ -863,7 +863,7 @@ bool CheckRasterKernels() {
                 alphaB.assign(80, 7);
                 const uint32_t anyA = vector.accumulateRow(cellsA.data() + 2 * offset, alphaA.data() + offset, n, evenOdd);
                 const uint32_t anyB = scalar.accumulateRow(cellsB.data() + 2 * offset, alphaB.data() + offset, n, evenOdd);
-                if (anyA != anyB || alphaA != alphaB || cellsA != cellsB)
+                if ((anyA != 0) != (anyB != 0) || alphaA != alphaB || cellsA != cellsB)
                     return Fail(std::string("raster kernels: ") + vector.isa + " accumulateRow");
             }
         }

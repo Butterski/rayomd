@@ -48,11 +48,15 @@
 #include "../src/core/slides.h"
 #include "../src/core/pptx.h"
 #include "../src/core/page_png.h"
+#include "../src/core/indexed_png.h"
 #include "../src/core/png_codec.h"
 #include "../src/raster/glyph_masks.h"
 #include "../src/raster/jpeg.h"
 #include "../src/raster/jpeg_kernels.h"
 #include "../src/raster/kernels.h"
+#include "../src/raster/canvas.h"
+#include "../src/raster/palette.h"
+#include "../src/raster/raster.h"
 #include "docx_checks.h"
 #include "pptx_checks.h"
 #include "html_checks.h"
@@ -4481,6 +4485,7 @@ bool CheckSourceMap() {
 #include "slides_tests.inc"
 #include "pptx_tests.inc"
 #include "png_tests.inc"
+#include "palette_tests.inc"
 
 } // namespace
 
@@ -4576,6 +4581,7 @@ int main() {
     if (!png_tests::CheckPng()) return 147;
     if (!html_export_tests::CheckHtmlExport()) return 148;
     if (!odt_tests::CheckOdt()) return 149;
+    if (!palette_tests::Check()) return 150;
 #ifdef _WIN32
     if (!CheckDirectImageLinks()) return 123;
 #endif

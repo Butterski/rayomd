@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Glyphs as 8-bit coverage masks (from rayomd-gui's text/glyphcache.h), kept by face, glyph, size,
-// horizontal phase and slant: a page's letters are few, and drawing one again is a blend of its mask.
+// horizontal phase, slant and stretch: a page's letters are few, and drawing one again is a blend of its mask.
 #pragma once
 
 #include "geometry.h"
@@ -25,9 +25,12 @@ struct GlyphKey {
     uint8_t phase = 0;     // where the pen stands within its pixel, in quarters
     uint8_t slant = 0;     // how far the glyph leans right, in hundredths of its height
     uint32_t size64 = 0;   // pixels per em, in 1/64
+    uint32_t stretch = kUnstretched;   // of its width
+
+    static constexpr uint32_t kUnstretched = 4096;
 
     bool operator==(const GlyphKey& o) const {
-        return face == o.face && glyph == o.glyph && phase == o.phase && slant == o.slant && size64 == o.size64;
+        return face == o.face && glyph == o.glyph && phase == o.phase && slant == o.slant && size64 == o.size64 && stretch == o.stretch;
     }
 };
 
@@ -35,13 +38,14 @@ struct GlyphKeyHash {
     size_t operator()(const GlyphKey& key) const {
         uint64_t h = static_cast<uint64_t>(key.face) << 32 | static_cast<uint64_t>(key.glyph) << 16 |
                      static_cast<uint64_t>(key.slant) << 8 | key.phase;
-        h ^= static_cast<uint64_t>(key.size64) * 0x9E3779B97F4A7C15ull;
+        h ^= (static_cast<uint64_t>(key.stretch) << 32 | key.size64) * 0x9E3779B97F4A7C15ull;
         h = (h ^ h >> 29) * 0xBF58476D1CE4E5B9ull;
         return static_cast<size_t>(h ^ h >> 32);
     }
 };
 
-// A glyph's coverage: `width` x `height` bytes, the top row first. Its first pixel is at (left, top)
+// A glyph's coverage: `height` rows of `width` bytes, the top one first, each filled up to `stride`, a multiple
+// of 16, with zeros for the kernels' steps. Its first pixel is at (left, top)
 // from the pen, which stands on the baseline, rounded down to whole pixels. An empty glyph has no width;
 // `asPath` one that reaches past 1.5 em and 32 pixels of the pen, which the caller draws as its path.
 struct GlyphMask {
@@ -50,6 +54,7 @@ struct GlyphMask {
     int top = 0;
     int width = 0;
     int height = 0;
+    int stride = 0;
     std::vector<uint8_t> alpha;
 };
 
@@ -81,14 +86,14 @@ private:
 // of their key's hash.
 class GlyphCache {
 public:
-    // `cancel`: the build's; what it cuts short is not kept in the store.
-    GlyphCache(GlyphStore& store, const std::atomic<bool>* cancel) : store_(store), cancel_(cancel), slots_(kSlots) {}
+    // `cancel`: the build's; what it cuts short is not kept in the store. `slots`: a power of two.
+    GlyphCache(GlyphStore& store, const std::atomic<bool>* cancel, size_t slots) : store_(store), cancel_(cancel), slots_(slots) {}
 
     // The mask of `key`, valid until the next call; `outline(path)` draws the glyph when no one has it
     // yet, in units of an em with y up (an empty path for a glyph without an outline).
     template <typename Outline>
     const GlyphMask& Get(const GlyphKey& key, const Outline& outline) {
-        Slot& slot = slots_[GlyphKeyHash()(key) & (kSlots - 1)];
+        Slot& slot = slots_[GlyphKeyHash()(key) & (slots_.size() - 1)];
         if (slot.mask == nullptr || !(slot.key == key)) {
             slot.key = key;
             slot.mask = store_.Find(key);
@@ -104,7 +109,6 @@ public:
     }
 
 private:
-    static constexpr size_t kSlots = 2048;
     struct Slot {
         GlyphKey key;
         std::shared_ptr<const GlyphMask> mask;

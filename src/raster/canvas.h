@@ -4,6 +4,7 @@
 #pragma once
 
 #include "geometry.h"
+#include "palette.h"
 #include "path.h"
 #include "raster.h"
 #include "stroke.h"
@@ -77,6 +78,10 @@ public:
     // a taller surface of which `target` holds rows [top, top + height), so a band of a picture
     // drawn with the same matrices gets the pixels of the same rows of the whole picture.
     void SetTarget(const Surface& target, int top = 0);
+    // The same in the colours of `palette`, which is asked for the entries. What a palette cannot take, an image, a
+    // gradient or one colour too many, fails it (Palette::Failed): nothing more is drawn then, and the surface
+    // means nothing. Coverage takes 32 steps.
+    void SetTarget(const IndexedSurface& target, Palette& palette, int top = 0);
     const Surface& Target() const;
     int TargetTop() const;
 
@@ -105,7 +110,7 @@ public:
     void DrawSamples(const ImageSamples& samples, const Matrix& unitSquareToDevice, uint8_t opacity);
 
     // An 8-bit coverage mask (glyphs, icons) in `color`: alpha row r starts at alpha + r * stride
-    // and covers dst.y0 + r; dst's size is the mask's.
+    // and covers dst.y0 + r; dst's size is the mask's. Bytes of a row past the mask's width are 0.
     void DrawMask(const uint8_t* alpha, int stride, RectI dst, uint32_t color);
 
     // Clips: a rectangle intersects the current clip; a path is rasterized into an 8-bit mask

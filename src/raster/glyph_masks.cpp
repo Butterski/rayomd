@@ -16,7 +16,7 @@ class MaskSink final : public SpanSink {
 public:
     MaskSink(GlyphMask& mask, RectI box) : mask_(mask), box_(box) {}
     void Span(int y, int x0, int width, const uint8_t* alpha) override {
-        std::memcpy(&mask_.alpha[static_cast<size_t>(y - box_.y0) * static_cast<size_t>(box_.Width()) +
+        std::memcpy(&mask_.alpha[static_cast<size_t>(y - box_.y0) * static_cast<size_t>(mask_.stride) +
                                  static_cast<size_t>(x0 - box_.x0)],
                     alpha, static_cast<size_t>(width));
     }
@@ -32,7 +32,7 @@ GlyphMask MakeGlyphMask(const Path& outline, const GlyphKey& key, const std::ato
     GlyphMask mask;
     if (key.size64 == 0 || outline.Empty()) return mask;
     const double size = key.size64 / 64.0;
-    const Matrix m{size, 0, size * key.slant / 100.0, -size, key.phase / 4.0, 0};
+    const Matrix m{size * key.stretch / GlyphKey::kUnstretched, 0, size * key.slant / 100.0, -size, key.phase / 4.0, 0};
     double minX = 0, minY = 0, maxX = 0, maxY = 0;
     bool first = true;
     for (const PointF& point : outline.Points()) {
@@ -58,13 +58,14 @@ GlyphMask MakeGlyphMask(const Path& outline, const GlyphKey& key, const std::ato
     mask.top = box.y0;
     mask.width = box.Width();
     mask.height = box.Height();
-    mask.alpha.assign(static_cast<size_t>(mask.width) * static_cast<size_t>(mask.height), 0);
+    mask.stride = (mask.width + 15) & ~15;
+    mask.alpha.assign(static_cast<size_t>(mask.stride) * static_cast<size_t>(mask.height), 0);
     RAYOMD_THREAD_OBJECT(Rasterizer, rasterizer);   // its buffers kept from glyph to glyph
     WorkBudget budget;
     budget.cancel = cancel;
     budget.geometry = uint64_t(1) << 18;
     rasterizer.SetBudget(&budget);
-    rasterizer.Reset(box);
+    rasterizer.ResetSmall(box);
     rasterizer.AddPath(outline, m);
     MaskSink sink(mask, box);
     rasterizer.Sweep(FillRule::NonZero, sink);
