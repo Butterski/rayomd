@@ -4,6 +4,7 @@
 #include "flate.h"
 #include "flate_block.h"
 #include "png_codec.h"
+#include "../common/crc32.h"
 #include "../common/string_growth.h"
 #include "../common/thread_object.h"
 
@@ -34,8 +35,8 @@ constexpr size_t kMinLiterals = 2;
 constexpr size_t kMinFound = 4;
 constexpr unsigned kHashBits = 13;
 constexpr size_t kBlockTokens = size_t(1) << 14;
-// What a thread keeps of a deflated drawing's room.
-constexpr size_t kKeptStreamBytes = size_t(4) << 20;
+// What may stand before a file's rows: its signature, IHDR, pHYs, PLTE and tRNS of 256 entries, and IDAT's length and name.
+constexpr size_t kHeadBytes = 8 + 25 + 21 + (12 + 768) + (12 + 256) + 8;
 
 // What a row's bytes have in common with those before them, a bit a byte.
 struct RowBits {
@@ -226,11 +227,6 @@ struct Work {
     std::unique_ptr<uint32_t[]> places;   // where four pixels were last, by their hash
     std::unique_ptr<uint16_t[]> none;     // a row without a letter drawn before
     size_t noneRoom = 0;
-    std::string stream;                   // the deflated rows
-
-    void Trim() {
-        if (stream.capacity() > kKeptStreamBytes) std::string().swap(stream);
-    }
 };
 
 Work& ThreadWork() {
@@ -238,10 +234,10 @@ Work& ThreadWork() {
     return work;
 }
 
-// The zlib stream of the rows, in work.stream.
+// The zlib stream of the rows, appended to `out`.
 class RowDeflater {
 public:
-    RowDeflater(size_t rowBytes, Work& work) : rowBytes_(rowBytes), work_(work), out_(work.stream) {
+    RowDeflater(size_t rowBytes, Work& work, std::string& out) : rowBytes_(rowBytes), work_(work), out_(out) {
         const size_t words = (rowBytes + 63) / 64 + 4;
         for (std::vector<uint64_t>* bits : { &work_.bits.left, &work_.bits.above, &work_.bits.start }) bits->assign(words, 0);
         blockTokens_ = std::max(kBlockTokens, RowTokens());
@@ -253,14 +249,17 @@ public:
             work_.none.reset(new uint16_t[rowBytes]());
             work_.noneRoom = rowBytes;
         }
-        if (!work_.places) work_.places.reset(new uint32_t[size_t(1) << kHashBits]);
-        std::memset(work_.places.get(), 0, sizeof(uint32_t) << kHashBits);
         token_ = Tokens();
-        out_.assign("\x78\x01", 2);
+        out_.append("\x78\x01", 2);
     }
 
     // The next `count` rows; those before them are there as far back as the window reaches.
     void Rows(uint8_t* rows, size_t count, const RayoMd::Raster::LetterRepeats* repeats) {
+        if (repeats == nullptr && !searches_) {
+            if (!work_.places) work_.places.reset(new uint32_t[size_t(1) << kHashBits]);
+            std::memset(work_.places.get(), 0, sizeof(uint32_t) << kHashBits);
+            searches_ = true;
+        }
         const ReadRowFunction readRow = ActiveReadRow();
         // The row above as it was drawn: the last one that did not repeat it.
         const size_t back = (next_ - drawn_ + 1) * rowBytes_;
@@ -473,6 +472,7 @@ private:
     const size_t rowBytes_;
     Work& work_;
     std::string& out_;
+    bool searches_ = false;      // letters are looked up: the table of them is ready
     size_t blockTokens_ = 0;     // the most of a block
     uint32_t* token_;            // the block's next
     size_t zeros_ = 0;           // bytes put off
@@ -488,12 +488,14 @@ private:
 } // namespace
 
 struct IndexedPngEncoder::Impl {
-    Impl(size_t columns, size_t rows) : width(columns), height(rows), deflater(columns + 1, ThreadWork()) {}
+    Impl(size_t columns, size_t rows, std::string& file)
+        : width(columns), height(rows), png(file), deflater(columns + 1, ThreadWork(), (png.assign(kHeadBytes, '\0'), png)) {}
     const size_t width, height;
+    std::string& png;   // the rows, behind room for what stands before them
     RowDeflater deflater;
 };
 
-IndexedPngEncoder::IndexedPngEncoder(size_t width, size_t height) : impl_(new Impl(width, height)) {}
+IndexedPngEncoder::IndexedPngEncoder(size_t width, size_t height, std::string& png) : impl_(new Impl(width, height, png)) {}
 IndexedPngEncoder::~IndexedPngEncoder() = default;
 
 size_t IndexedPngEncoder::History() const {
@@ -504,11 +506,11 @@ void IndexedPngEncoder::Encode(uint8_t* rows, size_t count, const RayoMd::Raster
     impl_->deflater.Rows(rows, count, repeats);
 }
 
-void IndexedPngEncoder::Finish(const RayoMd::Raster::Palette& palette, int dpi, std::string& png) {
-    const size_t width = impl_->width, height = impl_->height;
+void IndexedPngEncoder::Finish(const RayoMd::Raster::Palette& palette, int dpi) {
+    std::string& png = impl_->png;
     impl_->deflater.End();
-    png.clear();
-    StartPng(png, width, height, '\x03', dpi);
+    std::string head;
+    StartPng(head, impl_->width, impl_->height, '\x03', dpi);
     std::string colors, alphas;
     size_t clear = 0;   // entries up to the last that is not opaque
     for (size_t entry = 0; entry < palette.Size(); entry++) {
@@ -521,19 +523,20 @@ void IndexedPngEncoder::Finish(const RayoMd::Raster::Palette& palette, int dpi, 
         alphas += static_cast<char>(alpha);
         if (alpha != 255) clear = entry + 1;
     }
-    AppendPngChunk(png, "PLTE", colors);
-    if (clear != 0) AppendPngChunk(png, "tRNS", std::string_view(alphas).substr(0, clear));
-    Work& work = ThreadWork();
-    png.reserve(png.size() + work.stream.size() + 24);
-    AppendPngChunk(png, "IDAT", work.stream);
+    AppendPngChunk(head, "PLTE", colors);
+    if (clear != 0) AppendPngChunk(head, "tRNS", std::string_view(alphas).substr(0, clear));
+    AppendBe32(head, static_cast<uint32_t>(png.size() - kHeadBytes));
+    head += "IDAT";
+    std::memcpy(&png[kHeadBytes - head.size()], head.data(), head.size());
+    AppendBe32(png, RayoMd::Crc32(reinterpret_cast<const uint8_t*>(png.data()) + kHeadBytes - 4, png.size() - kHeadBytes + 4));
     AppendPngChunk(png, "IEND", std::string_view());
-    work.Trim();
+    png.erase(0, kHeadBytes - head.size());
 }
 
 void EncodeIndexedPng(uint8_t* rows, size_t width, size_t height, const RayoMd::Raster::Palette& palette, int dpi, std::string& png) {
-    IndexedPngEncoder encoder(width, height);
+    IndexedPngEncoder encoder(width, height, png);
     encoder.Encode(rows, height);
-    encoder.Finish(palette, dpi, png);
+    encoder.Finish(palette, dpi);
 }
 
 } // namespace TinyPdf::Internal

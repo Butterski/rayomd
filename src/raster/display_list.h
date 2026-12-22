@@ -38,6 +38,9 @@ public:
         pictures_.clear();
         shapeCount_ = 0;
         whole_ = grey_ = true;
+        // A page of text at once: room that is not used costs nothing, growing into it copies.
+        calls_.reserve(256);
+        masks_.reserve(8192);
     }
     // Whether all that was drawn is here: solid fills, strokes, masks, clips and images it can share are kept, a gradient is not.
     bool Whole() const { return whole_; }

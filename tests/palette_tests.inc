@@ -296,7 +296,7 @@ bool CheckWriter() {
         (void)wide;
         // And one given in bands, the rows before each moved in front of it.
         const size_t stride = width + 1;
-        TinyPdf::Internal::IndexedPngEncoder encoder(width, height);
+        TinyPdf::Internal::IndexedPngEncoder encoder(width, height, again);
         const size_t history = encoder.History(), most = history + random(60);
         std::vector<uint8_t> room((history + most) * stride + 2 * kMargin, 0xEE);
         uint8_t* const band = room.data() + kMargin + history * stride;
@@ -308,7 +308,7 @@ bool CheckWriter() {
             std::memmove(band - history * stride, band - history * stride + count * stride, history * stride);
             top += count;
         }
-        encoder.Finish(palette, dpi, again);
+        encoder.Finish(palette, dpi);
         if (again != png) return Fail("a drawing in bands gave another PNG");
     }
     return true;
@@ -463,7 +463,7 @@ bool CheckRepeats() {
         std::vector<uint8_t> drawn;
         R::Palette palette;
         for (const bool repeats : { true, false }) {
-            TinyPdf::Internal::IndexedPngEncoder encoder(static_cast<size_t>(width), static_cast<size_t>(height));
+            TinyPdf::Internal::IndexedPngEncoder encoder(static_cast<size_t>(width), static_cast<size_t>(height), png[repeats]);
             const size_t history = encoder.History();
             const int most = std::max(static_cast<int>(history), 40);
             std::vector<uint8_t> room((history + static_cast<size_t>(most)) * stride + 2 * kMargin, 0);
@@ -482,7 +482,7 @@ bool CheckRepeats() {
                 encoder.Encode(band, static_cast<size_t>(count), repeats ? &letterRepeats : nullptr);
                 std::memmove(band - history * stride, band - history * stride + static_cast<size_t>(count) * stride, history * stride);
             }
-            encoder.Finish(palette, 0, png[repeats]);
+            encoder.Finish(palette, 0);
             R::Image image;
             uint64_t budget = uint64_t(1) << 28;
             if (palette.Failed() || !TinyPdf::Internal::DecodePng(png[repeats], image, budget, 0, true) || image.width != width || image.height != height) {

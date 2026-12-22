@@ -454,7 +454,7 @@ private:
         if (!shown.pictures) {
             const size_t stride = across + 1;   // PNG's filter byte before each row
             const size_t bandRows = kept ? std::min(rowCount, kBandBytes / stride + 1) : rowCount;
-            IndexedPngEncoder encoder(across, rowCount);
+            IndexedPngEncoder encoder(across, rowCount, buffers.png);
             const size_t history = bandRows < rowCount ? encoder.History() : 0;   // rows of the bands before
             uint8_t* const room = buffers.entries.Take(stride * (history + bandRows) + 2 * kIndexedMargin);
             if (room == nullptr) return BuildError::OutputTooLarge;
@@ -479,7 +479,7 @@ private:
                 if (!palette.Failed()) encoder.Encode(band, count, kept ? &buffers.repeats : nullptr);
             }
             if (!palette.Failed()) {
-                encoder.Finish(palette, dpi, buffers.png);
+                encoder.Finish(palette, dpi);
                 return BuildError::None;
             }
         }
