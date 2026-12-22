@@ -1328,7 +1328,7 @@ void SlideWriter::Impl::WriteBreak(const RunProps& props) {
 // A run of `text`; a tab as a space, as the PDF draws one, a line feed as a line break.
 void SlideWriter::Impl::WriteTextRun(std::string_view text, const RunProps& props) {
     for (size_t from = 0; from < text.size();) {
-        const size_t stop = std::min(text.find_first_of("\t\n\r", from), text.size());
+        const size_t stop = std::min(RayoMd::Text::FindAny(text, from, '\t', '\n', '\r'), text.size());
         if (stop > from) {
             Lit(*out, "<a:r>");
             WriteProperties("a:rPr", props);

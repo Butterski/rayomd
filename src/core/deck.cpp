@@ -10,6 +10,7 @@
 #include "vault.h"
 #include "../common/exact_math.h"
 #include "../common/path.h"
+#include "../common/text_utils.h"
 
 #include <algorithm>
 #include <array>
@@ -17,15 +18,12 @@
 #include <string_view>
 #include <utility>
 
-#if defined(__SSE2__)
-#include <emmintrin.h>
-#endif
-
 namespace TinyPdf::Internal {
 
 namespace {
 
 using namespace std::string_view_literals;
+using RayoMd::Text::FindAny;
 
 constexpr size_t kNone = std::string_view::npos;
 
@@ -64,24 +62,6 @@ std::string_view Trim(std::string_view text) {
     while (!text.empty() && IsBlank(text.front())) text.remove_prefix(1);
     while (!text.empty() && IsBlank(text.back())) text.remove_suffix(1);
     return text;
-}
-
-// The first byte of `text` from `at` on that is one of the few of `set`, kNone without one: sixteen a step, where
-// find_first_of calls memchr for each byte of the text.
-size_t FindAny(std::string_view text, size_t at, std::string_view set) {
-#if defined(__SSE2__)
-    for (; at + 16 <= text.size(); at += 16) {
-        const __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i*>(text.data() + at));
-        __m128i found = _mm_setzero_si128();
-        for (const char c : set) found = _mm_or_si128(found, _mm_cmpeq_epi8(bytes, _mm_set1_epi8(c)));
-        const unsigned hits = static_cast<unsigned>(_mm_movemask_epi8(found));
-        if (hits != 0) return at + static_cast<size_t>(__builtin_ctz(hits));
-    }
-#endif
-    for (; at < text.size(); at++) {
-        if (set.find(text[at]) != kNone) return at;
-    }
-    return kNone;
 }
 
 bool StartsWith(std::string_view text, std::string_view prefix) {
@@ -1006,12 +986,16 @@ void FileReader::TextLine() {
     end_ = at_ + line.size();
     imageBudget_ = 16 * line.size() + (size_t(64) << 10);
     const size_t lineEnd = end_;
-    for (size_t at = at_ + indent; (at = FindAny(source_.substr(0, end_), at, markdown ? "<`$\\!]"sv : "<"sv)) < end_;) {
+    const auto next = [this, markdown](size_t at) {
+        const std::string_view text = source_.substr(0, end_);
+        return markdown ? FindAny(text, at, '<', '`', '$', '\\', '!', ']') : text.find('<', at);
+    };
+    for (size_t at = at_ + indent; (at = next(at)) < end_;) {
         const char ch = source_[at];
         if (ch == '<') {
-            const size_t next = source_.compare(at, 4, "<!--"sv) == 0 ? CommentAt(at, at == at_ + indent)
+            const size_t after = source_.compare(at, 4, "<!--"sv) == 0 ? CommentAt(at, at == at_ + indent)
                 : r_.slidev ? TagAt(at) : 0;
-            at = next != 0 ? next : at + 1;
+            at = after != 0 ? after : at + 1;
         } else if (!markdown) {
             at++;
         } else if (ch == '`') {
@@ -1294,13 +1278,13 @@ void FileReader::FindSpans(size_t from, size_t to) {
     spans_.clear();
     span_ = 0;
     const std::string_view text = source_.substr(0, to);
-    marked_ = FindAny(text, from, "`$[]*_~<\\"sv) != kNone;
+    marked_ = FindAny(text, from, '`', '$', '[', ']', '*', '_', '~', '<', '\\') != kNone;
     if (!marked_) return;
     // Where the last run of backticks of each length, "$$" and '$' begin: a search past them finds nothing.
     std::array<size_t, kMaxFence> runs{};
     size_t dollars = 0;
     size_t dollar = 0;
-    for (size_t at = FindAny(text, from, "`$"sv); at != kNone; at = FindAny(text, at, "`$"sv)) {
+    for (size_t at = FindAny(text, from, '`', '$'); at != kNone; at = FindAny(text, at, '`', '$')) {
         const size_t end = std::min(text.find_first_not_of(text[at], at), to);
         if (text[at] == '`') {
             if (end - at < runs.size()) runs[end - at] = at;
@@ -1316,7 +1300,7 @@ void FileReader::FindSpans(size_t from, size_t to) {
     Html::QuoteCache quotes;
     Html::TagToken tag;
     size_t openTarget = 0;     // no ')' ends a target from here on
-    for (size_t at = from; (at = FindAny(text, at, "\\`$]<"sv)) < to;) {
+    for (size_t at = from; (at = FindAny(text, at, '\\', '`', '$', ']', '<')) < to;) {
         const char ch = text[at];
         if (ch == '\\') {
             at += 2;

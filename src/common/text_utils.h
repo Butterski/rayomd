@@ -237,6 +237,32 @@ inline size_t FindByteClass(std::string_view text, size_t from) {
     return at;
 }
 
+// The first byte of `text` from `at` on that is one of `bytes`, npos without one: sixteen a step in
+// SSE2, the last sixteen once more for what is left, where find_first_of calls memchr for each byte
+// of the text.
+template <typename... Bytes>
+inline size_t FindAny(std::string_view text, size_t at, Bytes... bytes) {
+    const size_t size = text.size();
+#if RAYOMD_TEXT_SSE2
+    if (size >= 16) {
+        while (at < size) {
+            const size_t from = at + 16 <= size ? at : size - 16;
+            const __m128i chunk = _mm_loadu_si128(reinterpret_cast<const __m128i*>(text.data() + from));
+            __m128i hit = _mm_setzero_si128();
+            ((hit = _mm_or_si128(hit, _mm_cmpeq_epi8(chunk, _mm_set1_epi8(bytes)))), ...);
+            const unsigned bits = static_cast<unsigned>(_mm_movemask_epi8(hit)) >> (at - from);
+            if (bits != 0) return at + Detail::LowestBit(bits);
+            at = from + 16;
+        }
+        return std::string_view::npos;
+    }
+#endif
+    for (; at < size; at++) {
+        if (((text[at] == bytes) || ...)) return at;
+    }
+    return std::string_view::npos;
+}
+
 std::string Trim(std::string value);
 std::vector<std::string> SplitLines(const std::string& text);
 std::string FormatDouble(double value);

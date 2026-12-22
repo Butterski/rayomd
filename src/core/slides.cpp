@@ -363,6 +363,11 @@ void DeckRenderer::DrawSlide(size_t index) {
     }
     colors_ = ColorsOf(deck_, *slide_, options_);
     frame_ = FrameOf(deck_, *slide_, colors_);
+    if (geometry_ != nullptr) {
+        // Only the places of the blocks are asked for.
+        LayOutColumns();
+        return;
+    }
     FillRect(0.0, 0.0, deck_.width, deck_.height, colors_.background);
     for (size_t at = 0; at < pictures.size(); at++) {
         const SlideImage& image = pictures[at];
@@ -601,6 +606,7 @@ void DeckRenderer::LayBlock(Part& part, uint32_t index, uint32_t last) {
         if (geometry_ != nullptr) geometry_->slides[index_].back().scale = static_cast<float>(fit);
         if (!block.children.empty()) NoteNested(index, from);
     }
+    if (geometry_ != nullptr) h.content.resize(from);   // nothing shows what was drawn
     if (map_ != nullptr && block.sourceLine != kNoSourceLine) {
         SourceBlock entry;
         entry.firstLine = deck_.SourceLine(block.sourceLine);
@@ -1024,11 +1030,13 @@ void DeckRenderer::FinishPart(size_t index, double scale, double x, double y) {
     const auto across = [&](double value) { return x + scale * value; };
     const auto up = [&](double value) { return y + scale * value; };
     const auto down = [&](float value) { return static_cast<float>(deck_.height - up(value)); };
-    char* const content = h.content.data();
-    WritePlace(content + part.place, scale, x, y);
-    const Operands operands(colors_);
-    RecolorContent(content + part.place + kPlaceBytes, content + (next != nullptr ? next->place : h.content.size()), operands.colors,
-        operands.count);
+    if (geometry_ == nullptr) {
+        char* const content = h.content.data();
+        WritePlace(content + part.place, scale, x, y);
+        const Operands operands(colors_);
+        RecolorContent(content + part.place + kPlaceBytes, content + (next != nullptr ? next->place : h.content.size()),
+            operands.colors, operands.count);
+    }
     std::vector<LinkRect>& links = Links();
     for (size_t at = part.links; at < (next != nullptr ? next->links : links.size()); at++) {
         LinkRect& link = links[at];
