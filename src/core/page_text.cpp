@@ -372,7 +372,7 @@ void PageText::Show(ContentPainter& painter, const std::string& bytes) {
                     key.glyph = glyph;
                     key.phase = static_cast<uint8_t>(static_cast<int>((left - whole) * 4.0) & 3);
                     const R::GlyphMask& mask = masks_.Get(key, [&](R::Path& path) { face->Outline(glyph, path); });
-                    masked = !mask.far;
+                    masked = !mask.asPath;
                     if (masked) {
                         if (mask.width == 0) break;
                         const int x0 = static_cast<int>(whole) + mask.left, y0 = baseline + mask.top;

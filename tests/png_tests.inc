@@ -266,7 +266,7 @@ bool CheckPageImages() {
     dash.LineTo(4.0f, 0.3f);
     dash.LineTo(0.0f, 0.3f);
     dash.Close();
-    if (!RayoMd::Raster::MakeGlyphMask(dash, key).far) return Fail("a letter four ems wide as a mask");
+    if (!RayoMd::Raster::MakeGlyphMask(dash, key).asPath) return Fail("a letter four ems wide as a mask");
     dense.MoveTo(0.0f, 0.0f);
     for (int line = 0; line < 300000; line++) dense.LineTo(line % 2 ? 0.0f : 1.0f, static_cast<float>(line % 97) / 97.0f);
     dense.Close();

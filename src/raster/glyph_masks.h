@@ -43,9 +43,9 @@ struct GlyphKeyHash {
 
 // A glyph's coverage: `width` x `height` bytes, the top row first. Its first pixel is at (left, top)
 // from the pen, which stands on the baseline, rounded down to whole pixels. An empty glyph has no width;
-// `far` one that reaches past 1.5 em and 32 pixels of the pen, which the caller draws as a path.
+// `asPath` one that reaches past 1.5 em and 32 pixels of the pen, which the caller draws as its path.
 struct GlyphMask {
-    bool far = false;
+    bool asPath = false;
     int left = 0;
     int top = 0;
     int width = 0;

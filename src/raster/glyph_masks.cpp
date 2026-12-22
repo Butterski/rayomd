@@ -48,7 +48,7 @@ GlyphMask MakeGlyphMask(const Path& outline, const GlyphKey& key, const std::ato
     // Few letters do: a dash of three ems, a malformed one.
     const double limit = 1.5 * size + 32.0;
     if (minX < -limit || minY < -limit || maxX > limit || maxY > limit) {
-        mask.far = true;
+        mask.asPath = true;
         return mask;
     }
     const RectI box{static_cast<int>(ExactMath::Floor(minX)), static_cast<int>(ExactMath::Floor(minY)),
