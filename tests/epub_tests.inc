@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Needs <atomic>, <filesystem>, <set>, <cstdint>, <cstring>, <iostream>, <string>, <vector>, libdeflate.h,
+// Needs <atomic>, <filesystem>, <set>, <cstdint>, <cstring>, <iostream>, <string>, <vector>, libdeflate.h, ../src/core/packed_parts.h,
 // src/common/crc32.h, src/core/zip_writer.h, src/core/xml_check.h, src/core/epub.h, src/common/file_io.h;
 // <chrono>; hardening_tests::Crc32.
 // EPUB output: the CRC-32, the ZIP writer, the XML well-formedness check (core check 139), and
@@ -1205,7 +1205,8 @@ bool CheckEpubCodeReview() {
         return false;
 
     // A document of many formula files has its entries packed on helper threads where the
-    // process may use more than one CPU: the EPUB is the entries zipped one by one on this thread.
+    // process may use more than one CPU: the EPUB is the entries zipped one by one on this thread, those of
+    // every EPUB as they were deflated ahead.
     std::string formulas;
     for (int k = 0; k < 120; k++) formulas += "$x_{" + std::to_string(k) + "} + \\frac{a}{b^" + std::to_string(k) + "}$\n\n";
     std::string epub, zipped;
@@ -1213,7 +1214,11 @@ bool CheckEpubCodeReview() {
         return Fail("the formulas' EPUB");
     ZipWriter zip(zipped);
     for (const PackageEntry& entry : entries) {
-        if (!(entry.deflate ? zip.AddDeflated(entry.name, entry.data) : zip.AddStored(entry.name, entry.data)))
+        const uint32_t crc = RayoMd::Crc32(reinterpret_cast<const uint8_t*>(entry.data.data()), entry.data.size());
+        const std::string_view ahead = entry.shared ? TinyPdf::Internal::FindPackedPart(entry.data, crc) : std::string_view();
+        if (!(!ahead.empty()   ? zip.AddPacked(entry.name, ahead, 8, crc, static_cast<uint32_t>(entry.data.size()))
+              : entry.deflate ? zip.AddDeflated(entry.name, entry.data)
+                              : zip.AddStored(entry.name, entry.data)))
             return Fail("the formulas' entries zipped");
     }
     zip.Finish();

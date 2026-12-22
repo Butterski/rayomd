@@ -9,6 +9,7 @@
 #include "../src/core/image_encoder.h"
 #include "../src/core/inflate.h"
 #include "../src/core/part_deflate.h"
+#include "../src/core/packed_parts.h"
 #include "../src/common/text_utils.h"
 #include "../src/core/export_options.h"
 #include "../src/core/long_page.h"
@@ -4486,6 +4487,7 @@ bool CheckSourceMap() {
 #include "pptx_tests.inc"
 #include "png_tests.inc"
 #include "palette_tests.inc"
+#include "packed_parts_tests.inc"
 
 } // namespace
 
@@ -4582,6 +4584,7 @@ int main() {
     if (!html_export_tests::CheckHtmlExport()) return 148;
     if (!odt_tests::CheckOdt()) return 149;
     if (!palette_tests::Check()) return 150;
+    if (!packed_parts_tests::Check()) return 151;
 #ifdef _WIN32
     if (!CheckDirectImageLinks()) return 123;
 #endif

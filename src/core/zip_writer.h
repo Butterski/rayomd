@@ -37,7 +37,11 @@ public:
     // Stored instead when deflating does not make the entry smaller.
     bool AddDeflated(std::string_view name, std::string_view data);
     // The same bytes as AddDeflated(name, data) for the data `packed` was made of.
-    bool AddPacked(std::string_view name, const ZipPacked& packed);
+    bool AddPacked(std::string_view name, const ZipPacked& packed) {
+        return AddPacked(name, packed.bytes, packed.method, packed.crc, packed.size);
+    }
+    // An entry of `size` bytes with this CRC, `bytes` by `method` (0 stored, 8 deflated).
+    bool AddPacked(std::string_view name, std::string_view bytes, uint16_t method, uint32_t crc, uint32_t size);
     // The central directory and the end record.
     void Finish();
     size_t Entries() const { return entries; }

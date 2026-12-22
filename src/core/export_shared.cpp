@@ -2,6 +2,7 @@
 
 #include "export_shared.h"
 
+#include "packed_parts.h"
 #include "part_deflate.h"
 #include "helper_pool.h"
 #include "rayomd_pdf_source.h"
@@ -616,8 +617,9 @@ const std::string& PackageEntry::StreamBytes() const {
 
 namespace {
 
-// The entries the same in every package of the same options (PackageEntry::shared), kept packed
-// for the thread while their bytes stay the same: a batch or --serve deflates them once.
+// The entries the same in every package of the same options (PackageEntry::shared): those of the default options
+// packed ahead (packed_parts.h), others kept packed for the thread while their bytes stay the same, so that a
+// batch or --serve deflates them once.
 struct SharedEntry {
     std::string name;
     std::string data;
@@ -626,6 +628,10 @@ struct SharedEntry {
 };
 
 bool AddShared(ZipWriter& zip, const PackageEntry& entry) {
+    const std::string& data = entry.Bytes();
+    const uint32_t crc = RayoMd::Crc32(reinterpret_cast<const uint8_t*>(data.data()), data.size());
+    const std::string_view ahead = FindPackedPart(data, crc);
+    if (!ahead.empty()) return zip.AddPacked(entry.name, ahead, 8, crc, static_cast<uint32_t>(data.size()));
     RAYOMD_THREAD_OBJECT(std::vector<SharedEntry>, kept);
     auto slot = std::find_if(kept.begin(), kept.end(), [&](const SharedEntry& e) { return e.name == entry.name; });
     if (slot == kept.end()) slot = kept.insert(kept.end(), SharedEntry{ entry.name, {}, {}, false });
@@ -636,6 +642,34 @@ bool AddShared(ZipWriter& zip, const PackageEntry& entry) {
     }
     return zip.AddPacked(entry.name, slot->packed);
 }
+
+// Entries of up to a kilobyte of which a package has several alike, as the relationships of slides that show no
+// picture: one is deflated, the others take its data.
+constexpr size_t kSmallEntryBytes = 1024;
+
+class SmallEntries {
+public:
+    // Adds the entry; false as ZipWriter's.
+    bool Add(ZipWriter& zip, const std::string& name, const std::string& data) {
+        for (const Known& known : known_) {
+            if (known.data == data) return zip.AddPacked(name, known.packed);
+        }
+        if (known_.size() < kMost) known_.emplace_back();
+        else next_ = (next_ + 1) % kMost;
+        Known& known = known_.size() < kMost ? known_.back() : known_[next_];
+        known.data = data;
+        return ZipWriter::Pack(data, known.packed) && zip.AddPacked(name, known.packed);
+    }
+
+private:
+    static constexpr size_t kMost = 8;
+    struct Known {
+        std::string data;
+        ZipPacked packed;
+    };
+    std::vector<Known> known_;
+    size_t next_ = 0;
+};
 
 // Entries deflated ahead of the ZIP, largest first, each on its own, by the building thread and
 // the process's helpers (helper_pool.h), until the build is cancelled. ZipWriter::AddPacked then
@@ -698,7 +732,7 @@ BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, s
         total += size + entry.name.size() + 76;
         room += ZipWriter::Bound(entry.name.size(), size, entry.deflate);
         anyStream = anyStream || entry.stream;
-        if (entry.deflate && !entry.shared && !entry.stream && size != 0) {
+        if (entry.deflate && !entry.shared && !entry.stream && size > kSmallEntryBytes) {
             order.push_back(index);
             packBytes += size;
             largest = std::max(largest, size);
@@ -729,6 +763,7 @@ BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, s
         bytes.clear();
         return true;
     };
+    SmallEntries small;
     for (size_t index = 0; index < entries.size(); index++) {
         if (stopped()) return { BuildError::Cancelled };
         PackageEntry& entry = entries[index];
@@ -743,6 +778,7 @@ BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, s
         }
         const bool added = packed         ? zip.AddPacked(entry.name, *packed)
                            : entry.shared  ? AddShared(zip, entry)
+                           : entry.deflate && entry.Size() <= kSmallEntryBytes ? small.Add(zip, entry.name, entry.Bytes())
                            : entry.deflate ? zip.AddDeflated(entry.name, entry.Bytes())
                                            : zip.AddStored(entry.name, entry.Bytes());
         if (!added) {

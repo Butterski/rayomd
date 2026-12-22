@@ -110,14 +110,14 @@ bool ZipWriter::AddDeflated(std::string_view name, std::string_view data) {
     return Add(name, data, data.size() <= RayoMd::Flate::kMaxPart);
 }
 
-bool ZipWriter::AddPacked(std::string_view name, const ZipPacked& packed) {
+bool ZipWriter::AddPacked(std::string_view name, std::string_view bytes, uint16_t method, uint32_t crc, uint32_t size) {
     const size_t at = out.size();
     if (entries >= kMaxEntries || name.size() > 0xFFFF ||
-        (uint64_t)at + kLocalHeaderBytes + name.size() + packed.bytes.size() > kMaxOffset)
+        (uint64_t)at + kLocalHeaderBytes + name.size() + bytes.size() > kMaxOffset)
         return false;
     out.resize(at + kLocalHeaderBytes + name.size());
-    out += packed.bytes;
-    Record(name, at, packed.method, packed.crc, packed.bytes.size(), packed.size);
+    out += bytes;
+    Record(name, at, method, crc, bytes.size(), size);
     return true;
 }
 

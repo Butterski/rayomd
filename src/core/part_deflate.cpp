@@ -53,7 +53,7 @@ inline uint32_t MatchLength(const uint8_t* earlier, const uint8_t* here, uint32_
 // place than any, as every match is compared.
 unsigned Prepare(size_t size, PartScratch& scratch) {
     unsigned bits = 8;
-    while (bits < kMaxBits && (size_t(1) << bits) < size) bits++;
+    while (bits < kMaxBits && (size_t(4) << bits) < size) bits++;
     if (!scratch.places) scratch.places.reset(new uint16_t[size_t(2) << kMaxBits]);
     std::memset(scratch.places.get(), 0, sizeof(uint16_t) * (size_t(2) << bits));
     const size_t tokenRoom = kTokenLead + std::min(size, kBlockStart) / 2 + 2 + kTokenSlack;   // two bytes a token, at least

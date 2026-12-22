@@ -430,6 +430,7 @@ set(RAYOMD_PACKAGE_SOURCES
     src/common/crc32.cpp
     src/core/zip_writer.cpp
     src/core/part_deflate.cpp
+    src/core/packed_parts.cpp
     src/core/xml_check.cpp
     src/core/xml_text.cpp
     src/core/export_shared.cpp
