@@ -32,6 +32,9 @@
 #include <string_view>
 #include <vector>
 
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #ifndef _WIN32
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -593,6 +596,19 @@ TinyPdf::PdfOptions PdfOptionsFor(const CliExportOptions& options, const std::st
     return pdfOptions;
 }
 
+// Memory an export frees stays the process's for what it takes next, as a fault a page costs more than keeping it:
+// buffers of up to 4 MiB come from the heap, where glibc maps and unmaps those from 128 KiB on their own, and the
+// heap's end is let go past 32 MiB only. A short document alone never frees that much.
+void KeepFreedMemory() {
+#ifdef __GLIBC__
+    static std::atomic<bool> kept{ false };
+    if (kept.exchange(true)) return;
+    mallopt(M_MMAP_THRESHOLD, 4 << 20);
+    mallopt(M_TRIM_THRESHOLD, 32 << 20);
+#endif
+}
+constexpr size_t kShortDocumentBytes = size_t(16) << 10;
+
 // `markdown` exported to `outputPath` (options.format resolved): 0, `exported`, when given, telling
 // what was made, or the exit code with its error (ReportExportError).
 int BuildNativeMarkdown(const std::string& markdown, const std::string& sourcePath,
@@ -619,6 +635,7 @@ int BuildNativeFile(const Path& inputPath, const Path& outputPath, const CliExpo
     } else if (RayoMd::Cli::IsPdf(markdown)) {
         ReportExportError(deferredError, RayoMd::Cli::PdfGivenAsMarkdown(PathToUtf8(inputPath)));
     } else {
+        if (markdown.size() > kShortDocumentBytes) KeepFreedMemory();
         result = BuildNativeMarkdown(markdown, PathToUtf8(inputPath), outputPath, options,
             outputBuffer, PathToUtf8(inputPath), deferredError, exported, takenPage);
     }
@@ -1206,6 +1223,7 @@ int main(int argc, char** argv) {
     CliExportOptions options;
 
     if (command == "--doctor") return RunDoctor();
+    if (command != "--export") KeepFreedMemory();
 
     if (command == "--inspect-source" || command == "--recover-source") {
 #if RAYOMD_FORMAT_PDF
