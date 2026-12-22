@@ -12,7 +12,10 @@
 #include <array>
 #include <charconv>
 #include <cmath>
+#include <deque>
+#include <initializer_list>
 #include <iterator>
+#include <memory>
 
 // Box layout and PDF emission of the native TeX-subset math module.
 // Contract: docs/development/native_math.md. All lengths are points; "s" is the font size
@@ -1595,24 +1598,93 @@ std::string_view Charstring(const MathGlyphProgram& program) {
     return {reinterpret_cast<const char*>(kMathGlyphBytes) + program.offset, program.length};
 }
 
-// An outline as SVG path data in font units, y up: absolute moves, lines and curves.
+// An outline as SVG path data in font units, y up: each point from the one before it, as the charstrings have
+// them, which takes a fifth fewer bytes than absolute coordinates.
 struct SvgPathData final : Cff::OutlineSink {
-    explicit SvgPathData(std::string& out) : d(out) {}
+    explicit SvgPathData(std::string& out) : data(out) {}
 
-    void Point(char before, double x, double y) {
-        d.Number(x, before);
-        d.Number(y);
+    void Move(double toX, double toY) override {
+        Write('m', { toX, toY });
+        startX = x;
+        startY = y;
     }
-    void Move(double x, double y) override { Point('M', x, y); }
-    void Line(double x, double y) override { Point('L', x, y); }
+    void Line(double toX, double toY) override {
+        const int atX = Units(toX), atY = Units(toY);
+        if (atY == y) {
+            WriteOne('h', atX - x);
+        } else if (atX == x) {
+            WriteOne('v', atY - y);
+        } else {
+            Write('l', { toX, toY });
+        }
+        x = atX;
+        y = atY;
+    }
     void Curve(double x1, double y1, double x2, double y2, double x3, double y3) override {
-        Point('C', x1, y1);
-        Point(' ', x2, y2);
-        Point(' ', x3, y3);
+        Write('c', { x1, y1, x2, y2, x3, y3 });
     }
-    void Close() override { d.Char('Z'); }
+    void Close() override {
+        data += 'z';
+        x = startX;
+        y = startY;
+    }
 
-    OpWriter d;
+private:
+    // Hundredths of a font unit; the fonts' own points, all but a few, are whole units.
+    static int Units(double value) {
+        const int whole = static_cast<int>(value);
+        return static_cast<double>(whole) == value ? whole * 100 : static_cast<int>(RayoMd::ExactMath::LlRound(value * 100.0));
+    }
+
+    // A distance, a space before it unless it follows the command or has its sign.
+    static char* Distance(char* out, int distance, bool first) {
+        *out = distance < 0 ? '-' : ' ';
+        out += (distance < 0) | !first;
+        const unsigned size = static_cast<unsigned>(distance < 0 ? -distance : distance);
+        const unsigned whole = size / 100, fraction = size - whole * 100;
+        if (whole < 10) {
+            *out++ = static_cast<char>('0' + whole);
+        } else if (whole < 100) {
+            out = RayoMd::Text::Detail::WritePair(out, whole);
+        } else if (whole < 1000) {
+            *out++ = static_cast<char>('0' + whole / 100);
+            out = RayoMd::Text::Detail::WritePair(out, whole % 100);
+        } else {
+            out = std::to_chars(out, out + 10, whole).ptr;
+        }
+        if (fraction != 0) {
+            *out++ = '.';
+            *out++ = static_cast<char>('0' + fraction / 10);
+            if (fraction % 10 != 0) *out++ = static_cast<char>('0' + fraction % 10);
+        }
+        return out;
+    }
+    void WriteOne(char command, int distance) {
+        char text[32];
+        text[0] = command;
+        data.append(text, static_cast<size_t>(Distance(text + 1, distance, true) - text));
+    }
+    // The points of a command from where it starts, the last its end.
+    void Write(char command, std::initializer_list<double> points) {
+        char text[6 * 26 + 1];
+        char* out = text;
+        *out++ = command;
+        int endX = x, endY = y;
+        bool across = true;
+        for (const double value : points) {
+            const int at = Units(value);
+            out = Distance(out, at - (across ? x : y), out == text + 1);
+            (across ? endX : endY) = at;
+            across = !across;
+        }
+        data.append(text, static_cast<size_t>(out - text));
+        x = endX;
+        y = endY;
+    }
+
+    std::string& data;
+    int x = 0, y = 0;             // where the path is, in hundredths
+    int startX = 0, startY = 0;   // of its subpath, where a close leads back to
 };
 
 // "0.ddddd": a glyph's scale, font units to points, from its size in points (below 1000).
@@ -1630,23 +1702,22 @@ void WriteGlyphScale(OpWriter& out, double size) {
 // The path data of each glyph program, read once a thread: EmitSvg draws a glyph in font units,
 // so its data is the same wherever and however large it is drawn.
 struct GlyphPaths {
-    std::vector<std::string> data;   // by index in kMathGlyphPrograms
-    std::vector<bool> read;
+    uint16_t place[std::size(kMathGlyphPrograms)] = {};   // by index in kMathGlyphPrograms: 1 + that in data
+    std::deque<std::string> data;
 };
 
 const std::string& GlyphPathData(const MathGlyphProgram& program) {
-    RAYOMD_THREAD_OBJECT(GlyphPaths, paths);
-    if (paths.data.empty()) {
-        paths.data.resize(std::size(kMathGlyphPrograms));
-        paths.read.resize(std::size(kMathGlyphPrograms));
-    }
-    const size_t index = static_cast<size_t>(&program - kMathGlyphPrograms);
-    if (!paths.read[index]) {
-        SvgPathData path(paths.data[index]);
+    RAYOMD_THREAD_OBJECT(std::unique_ptr<GlyphPaths>, kept);
+    if (kept == nullptr) kept.reset(new GlyphPaths);
+    GlyphPaths& paths = *kept;
+    uint16_t& place = paths.place[&program - kMathGlyphPrograms];
+    if (place == 0) {
+        paths.data.emplace_back();
+        place = static_cast<uint16_t>(paths.data.size());
+        SvgPathData path(paths.data.back());
         Cff::ReadOutline(Charstring(program), path);
-        paths.read[index] = true;
     }
-    return paths.data[index];
+    return paths.data[place - 1u];
 }
 
 // One BT ... ET with every glyph: a run is a glyph item plus the joined items that follow it.

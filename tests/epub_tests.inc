@@ -1100,7 +1100,7 @@ bool CheckEpubContract() {
         return Fail("a book of 128 MiB of Markdown at most");
     large.chapters.clear();
     std::string formulas;
-    for (int k = 0; k < 30000; k++) formulas += "$x_{" + std::to_string(k) + "}$\n\n";
+    for (int k = 0; k < 40000; k++) formulas += "$x_{" + std::to_string(k) + "}$\n\n";
     result = Entries(formulas, entries);
     size_t mathFiles = 0, mathBytes = 0;
     for (const PackageEntry& entry : entries) {
@@ -1108,8 +1108,8 @@ bool CheckEpubContract() {
         mathFiles++;
         mathBytes += entry.data.size();
     }
-    if (!result.Ok() || mathFiles >= 30000 || mathBytes > (size_t(64) << 20) ||
-        Find(entries, "OEBPS/c0001.xhtml")->find("<code>$x_{29999}$</code>") == std::string::npos)
+    if (!result.Ok() || mathFiles >= 40000 || mathBytes > (size_t(64) << 20) ||
+        Find(entries, "OEBPS/c0001.xhtml")->find("<code>$x_{39999}$</code>") == std::string::npos)
         return Fail("64 MiB of formula SVGs, then the TeX source");
     return true;
 }
