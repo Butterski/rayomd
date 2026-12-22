@@ -22,7 +22,7 @@ add_library(rayomd_fuzz_targets STATIC EXCLUDE_FROM_ALL
 target_include_directories(rayomd_fuzz_targets PUBLIC
     "${PROJECT_SOURCE_DIR}/include" "${PROJECT_SOURCE_DIR}/src" "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(rayomd_fuzz_targets PUBLIC
-    RAYOMD_VERSION="${PROJECT_VERSION}" RAYOMD_FUZZ_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+    RAYOMD_VERSION="${PROJECT_VERSION}" RAYOMD_FUZZ_SOURCE_DIR="${PROJECT_SOURCE_DIR}" _GLIBCXX_ASSERTIONS)
 target_link_libraries(rayomd_fuzz_targets PUBLIC Threads::Threads)
 rayomd_format_definitions(rayomd_fuzz_targets PUBLIC)
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
