@@ -22,15 +22,19 @@ For each build directory the script relinks rayomd from its objects without -s a
 current hot.ld (CMakeFiles/rayomd.dir/link.txt, or the Ninja rule), with a link map, runs
 `valgrind --tool=callgrind --dump-instr=yes` on a fresh --export of every document in every
 format, and maps each executed instruction to the input section that holds it. Sections are
-ordered by the first format (in --format's order) whose exports ran them, then by how many exports
-ran them, then by their place in the default layout: the PDF's path comes first and stays together,
-and what only EPUB or DOCX runs follows it, where a change to that code moves no PDF code. Archive
+ordered by the first format (in --format's order) whose exports ran them; of a format, what its exports
+of the script's own two notes ran comes first, as page faults are most of what a short export takes;
+then by how many of that format's exports ran them, then by their place in the default layout. So a
+short PDF's path stands together before everything else, and what only another format runs follows
+the PDF's, where a change to that code moves no PDF code. (Ordered by the exports of all seven
+formats, code they share, as diagrams, parted a note's path: 8 page faults and 7 % of its time.) Archive
 members without function sections (glibc's in the static build) and generic section names of
 single objects are named with their file.
 
-Documents: the repository's README.md, tester.md and docs/development/*.md, plus a short ASCII
-note and a short Polish note written by the script, or those given with --doc; formats: PDF, EPUB
-and DOCX, or those given with --format. Exports use the font in RAYOMD_FONT, as usual. Needs
+Documents: the repository's README.md, tester.md, docs/slides_marp.md and docs/development/*.md, plus a
+short ASCII note and a short Polish note written by the script, or those given with --doc; formats: all
+seven, or those given with --format. Exports use the font in RAYOMD_FONT, as usual, and an image cache
+of their own that starts empty, so that images are converted and stored. Needs
 valgrind and the compiler the build directory was configured with; Python 3 standard library only.
 """
 from __future__ import annotations
@@ -40,12 +44,14 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+FORMATS = ("pdf", "epub", "docx", "pptx", "odt", "html", "png")
 
 NOTE = """# Meeting notes
 
@@ -53,10 +59,23 @@ Short notes with a [link](https://example.com), `code`, **bold** and *italic* te
 
 - First item
 - Second item with a longer line of text that wraps once it reaches the margin of the page.
+  - [x] Done
+  - [ ] Not yet
+
+1. One
+2. Two
+
+> A quote, and a note[^1].
+
+| Day | Hours |
+|:----|------:|
+| Monday | 3 |
 
 ```sh
 cmake --build build
 ```
+
+[^1]: The note.
 """
 
 POLISH = """# Notatki ze spotkania
@@ -163,8 +182,8 @@ def main() -> int:
     parser.add_argument("--build-dir", action="append", required=True, type=Path,
                         help="a configured and built Release tree; repeat for the dynamic and the static build")
     parser.add_argument("--doc", action="append", type=Path, help="a Markdown document to export (repeatable)")
-    parser.add_argument("--format", action="append", choices=("pdf", "epub", "docx"),
-                        help="an output format to export in (repeatable; default all three)")
+    parser.add_argument("--format", action="append", choices=FORMATS,
+                        help="an output format to export in (repeatable; default all)")
     parser.add_argument("--out", type=Path, default=ROOT / "src" / "hot.ld")
     parser.add_argument("--valgrind", default="valgrind")
     args = parser.parse_args()
@@ -172,14 +191,16 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="rayomd-hot-") as temp:
         work = Path(temp)
         docs = args.doc
+        notes = [work / "notes.md", work / "polish.md"]
         if not docs:
-            (work / "notes.md").write_text(NOTE, encoding="utf-8")
-            (work / "polish.md").write_text(POLISH, encoding="utf-8")
-            docs = [work / "notes.md", work / "polish.md", ROOT / "README.md", ROOT / "tester.md"]
+            notes[0].write_text(NOTE, encoding="utf-8")
+            notes[1].write_text(POLISH, encoding="utf-8")
+            docs = [*notes, ROOT / "README.md", ROOT / "tester.md", ROOT / "docs" / "slides_marp.md"]
             docs += sorted((ROOT / "docs" / "development").glob("*.md"))
-        formats = args.format or ["pdf", "epub", "docx"]
-        uses: dict[str, int] = {}
+        formats = args.format or list(FORMATS)
+        uses: dict[tuple[str, int], int] = {}
         first_format: dict[str, int] = {}
+        in_notes: set[tuple[str, int]] = set()
         order: dict[str, tuple[int, int]] = {}
         for index, build in enumerate(args.build_dir):
             build = build.resolve()
@@ -189,10 +210,12 @@ def main() -> int:
             main_link = symbol_address(binary, "main")
             for doc, fmt in [(doc, fmt) for doc in docs for fmt in formats]:
                 out = work / "cg.out"
+                shutil.rmtree(work / "cache", ignore_errors=True)
                 subprocess.run([args.valgrind, "--tool=callgrind", "--dump-instr=yes", "--compress-pos=no",
                                 "--compress-strings=no", f"--callgrind-out-file={out}", str(binary), "--export",
-                                str(doc.resolve()), str(work / f"out.{fmt}"), "--no-image-cache"],
-                               cwd=doc.resolve().parent, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                str(doc.resolve()), str(work / f"out.{fmt}")],
+                               cwd=doc.resolve().parent, env={**os.environ, "XDG_CACHE_HOME": str(work / "cache")},
+                               check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 addresses, main_low = executed_addresses(out, binary)
                 if main_low is None:
                     raise SystemExit(f"main not found in the profile of {doc}")
@@ -212,12 +235,19 @@ def main() -> int:
                 for at in hit:
                     name, address, _, file = sections[at]
                     key = pattern(name, file)
-                    uses[key] = uses.get(key, 0) + 1
-                    first_format[key] = min(first_format.get(key, len(formats)), formats.index(fmt))
+                    at_format = formats.index(fmt)
+                    uses[key, at_format] = uses.get((key, at_format), 0) + 1
+                    first_format[key] = min(first_format.get(key, len(formats)), at_format)
+                    if doc in notes:
+                        in_notes.add((key, at_format))
                     order.setdefault(key, (index, address))
                 print(f"{build.name}: {doc.name} ({fmt}): {len(hit)} sections", file=sys.stderr)
 
-    ranked = sorted(uses, key=lambda key: (first_format[key], -uses[key], order[key]))
+    def rank(key: str):
+        first = first_format[key]
+        return (first, (key, first) not in in_notes, -uses[key, first], order[key])
+
+    ranked = sorted(order, key=rank)
     lines = [
         "/* The code fresh exports run, grouped before .text so that they fault in fewer pages.",
         "   Generated by scripts/hot_sections.py; regenerate it with that script, never by hand.",

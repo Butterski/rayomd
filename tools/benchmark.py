@@ -25,6 +25,7 @@ def main() -> int:
         ("competitors", "compare supported Markdown-to-PDF tools"),
         ("competitors-epub", "compare supported Markdown-to-EPUB tools"),
         ("competitors-docx", "compare supported Markdown-to-DOCX tools"),
+        ("competitors-slides", "compare supported slide deck tools: PDF, PPTX and PNG"),
         ("reversible", "benchmark and validate the reversible PDF profile"),
     ):
         command = sub.add_parser(name, help=help_text)
@@ -37,6 +38,7 @@ def main() -> int:
         "competitors": "compare_markdown_pdf_tools.py",
         "competitors-epub": "compare_markdown_epub_tools.py",
         "competitors-docx": "compare_markdown_docx_tools.py",
+        "competitors-slides": "compare_markdown_slides_tools.py",
         "reversible": "reversible_pdf_benchmark.py",
     }
     forwarded = args.arguments
