@@ -184,8 +184,71 @@ bool CheckReviewed() {
     return true;
 }
 
+// The slides deflated while others are written (PackAhead) make the package that is deflated once all are there: with
+// the helpers free, with all of them at another job, and with parts nobody packed when the build ends.
+bool CheckPackAhead() {
+    std::string markdown = "---\nmarp: true\n---\n";
+    for (int slide = 0; slide < 40; slide++) {
+        markdown += "# Slide " + std::to_string(slide) + "\n\n| a | b |\n|---|---|\n";
+        for (int row = 0; row < slide; row++) markdown += "| cell " + std::to_string(row * slide) + " | *b* |\n";
+        markdown += "\n---\n\n";
+    }
+    const TinyPdf::PdfOptions options = slides_tests::SlideOptions();
+    Package deck(markdown);
+    std::string whole, ahead;
+    if (!deck.problem.empty() || !TinyPdf::Internal::ZipPackage(deck.result, deck.entries, whole, nullptr).Ok()) return Fail("a deck of 40 slides");
+    if (!TinyPdf::BuildPptx(markdown, options, ahead).Ok() || ahead != whole) return Fail("slides packed while others are written");
+
+    struct Hold final : TinyPdf::Internal::HelperJob {
+        std::mutex gate;
+        std::condition_variable opened;
+        bool open = false;
+        std::atomic<unsigned> holding{ 0 };
+        void Work() override {
+            holding++;
+            std::unique_lock<std::mutex> lock(gate);
+            opened.wait(lock, [&] { return open; });
+        }
+    } hold;
+    TinyPdf::Internal::RequestHelpers(hold, TinyPdf::Internal::kMaxHelpers);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (hold.holding < TinyPdf::Internal::kMaxHelpers && std::chrono::steady_clock::now() < deadline) std::this_thread::yield();
+    const bool alone = TinyPdf::BuildPptx(markdown, options, ahead).Ok() && ahead == whole;
+    {
+        std::lock_guard<std::mutex> lock(hold.gate);
+        hold.open = true;
+    }
+    hold.opened.notify_all();
+    TinyPdf::Internal::LeaveHelpers(hold);
+    if (!alone) return Fail("slides packed without a helper");
+
+    std::atomic<bool> cancel{ false };
+    std::vector<PackageEntry> entries;
+    {
+        TinyPdf::Internal::PackAhead packing(&cancel);
+        for (int part = 0; part < 100; part++) {
+            entries.emplace_back("part" + std::to_string(part), std::string(5000 + static_cast<size_t>(part), 'x'));
+            packing.Take(entries.back());
+            if (entries.back().ahead == nullptr || entries.back().Size() != 5000 + static_cast<size_t>(part)) return Fail("a part taken");
+        }
+        entries.emplace_back("small", "x");
+        packing.Take(entries.back());
+        if (entries.back().ahead != nullptr || entries.back().data != "x") return Fail("a small part stays");
+    }
+    TinyPdf::Internal::PackAhead packing(&cancel);
+    entries.clear();
+    entries.emplace_back("part", std::string(5000, 'x'));
+    cancel = true;
+    packing.Take(entries.back());
+    ahead = "old";
+    if (TinyPdf::Internal::ZipPackage(TinyPdf::BuildResult(), entries, ahead, &cancel, &packing).error != TinyPdf::BuildError::Cancelled || !ahead.empty()) {
+        return Fail("packing cancelled");
+    }
+    return true;
+}
+
 bool CheckPptx() {
-    return CheckBlocks() && CheckPackages() && CheckOneParse() && CheckReviewed();
+    return CheckBlocks() && CheckPackages() && CheckOneParse() && CheckReviewed() && CheckPackAhead();
 }
 
 } // namespace pptx_tests

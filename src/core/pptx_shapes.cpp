@@ -93,7 +93,7 @@ public:
     void Write(size_t index, SlidePart& slidePart);
     bool Stopped() {
         if (!cancelled && CancelSet(options.cancel)) cancelled = true;
-        if (!tooLarge && written + (part != nullptr ? part->shapes.size() + runsText.size() : 0) + w.pictures.Bytes() > kMaxOutputBytes) {
+        if (!tooLarge && written + (part != nullptr ? part->xml.size() + runsText.size() : 0) + w.pictures.Bytes() > kMaxOutputBytes) {
             tooLarge = true;
         }
         return cancelled || tooLarge;
@@ -247,7 +247,7 @@ private:
 // Shapes
 
 void SlideWriter::Impl::AppendBox(const Box& box) {
-    std::string& o = part->shapes;
+    std::string& o = part->xml;
     Lit(o, "<a:off x=\"");
     AppendEmu(o, box.x);
     Lit(o, "\" y=\"");
@@ -287,7 +287,7 @@ void AppendShapeName(std::string& o, uint32_t id, const char* name) {
 }
 
 void SlideWriter::Impl::WriteRect(const Box& box, uint32_t rgb, int alpha) {
-    std::string& o = part->shapes;
+    std::string& o = part->xml;
     Lit(o, "<p:sp><p:nvSpPr>");
     AppendShapeName(o, Id(), "Shape");
     Lit(o, "/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>");
@@ -304,7 +304,7 @@ void SlideWriter::Impl::WritePicture(uint32_t picture, const Box& box, std::stri
     const uint32_t vector = file.svg != kNoPicture ? part->relationships.Media(file.svg, "../media/", w.pictures.all[file.svg].extension) : 0;
     RunProps props;
     const bool linked = !link.empty() && SetLink(link, props);
-    std::string& o = part->shapes;
+    std::string& o = part->xml;
     Lit(o, "<p:pic><p:nvPicPr>");
     AppendShapeName(o, Id(), "Picture");
     Lit(o, " descr=\"");
@@ -344,7 +344,7 @@ void SlideWriter::Impl::WritePicture(uint32_t picture, const Box& box, std::stri
 // and with the formula's TeX for the others, among them LibreOffice.
 template <typename Shape>
 void SlideWriter::Impl::WriteVariants(const Shape& shape) {
-    std::string& o = part->shapes;
+    std::string& o = part->xml;
     const size_t start = o.size();
     const uint32_t id = nextId;
     const double savedGap = gap;
@@ -373,7 +373,7 @@ void SlideWriter::Impl::WriteText(Kind kind, const Box& box, double insetLeft, d
     const Content& content) {
     if (kind != Kind::Text) part->content = true;
     WriteVariants([&]() {
-        std::string& o = part->shapes;
+        std::string& o = part->xml;
         Lit(o, "<p:sp><p:nvSpPr>");
         AppendShapeName(o, Id(), kind == Kind::Title ? "Title" : kind == Kind::Content ? "Content" : "Text");
         if (kind == Kind::Title) Lit(o, "/><p:cNvSpPr><a:spLocks noGrp=\"1\"/></p:cNvSpPr><p:nvPr><p:ph type=\"title\"/></p:nvPr>");
@@ -429,7 +429,7 @@ void SlideWriter::Impl::Write(size_t index, SlidePart& slidePart) {
     ownColor = look.roles.text;
     textColor = Named(colors.roles.text);
     frame = FrameOf(deck, current, colors);
-    part->background = colors.background;
+    BeginSlide(part->xml, colors.background, part->masterBackground);
     for (size_t at = 0; at < pictures.size(); at++) {
         if (pictures[at] == kNoPicture) continue;
         const Picture& file = w.pictures.all[pictures[at]];
@@ -480,7 +480,7 @@ void SlideWriter::Impl::Write(size_t index, SlidePart& slidePart) {
     WriteEdge(frame.header, false);
     WriteEdge(frame.footer, false);
     WriteEdge(frame.number, true);
-    written += part->shapes.size();
+    written += part->xml.size();
     part = nullptr;
 }
 
@@ -492,7 +492,7 @@ void SlideWriter::Impl::WriteEdge(const SlideText& text, bool number) {
     const double height = text.size * kPitch;
     const double left = text.align == 2 ? text.x - text.width * 0.5 : text.align == 3 ? text.x - text.width : text.x;
     const Box box{ left, text.baseline - text.size * (1.0 + kLineRise), text.width, height };
-    std::string& o = part->shapes;
+    std::string& o = part->xml;
     Lit(o, "<p:sp><p:nvSpPr>");
     AppendShapeName(o, Id(), number ? "Slide Number" : "Text");
     if (field) Lit(o, "/><p:cNvSpPr><a:spLocks noGrp=\"1\"/></p:cNvSpPr><p:nvPr><p:ph type=\"sldNum\" sz=\"quarter\" idx=\"12\"/></p:nvPr>");
@@ -790,7 +790,7 @@ void SlideWriter::Impl::WriteTable(const Block& block, const PlacedBlock& place)
     }
     const double stretch = std::max(1.0, height / (total * scale));
     WriteVariants([&]() {
-        std::string& o = part->shapes;
+        std::string& o = part->xml;
         Lit(o, "<p:graphicFrame><p:nvGraphicFramePr>");
         AppendShapeName(o, Id(), "Table");
         Lit(o, "/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp=\"1\"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm>");
@@ -883,7 +883,7 @@ void SlideWriter::Impl::WriteFormulaBlock(const Block& block, const PlacedBlock&
         source();
         return;
     }
-    std::string& o = part->shapes;
+    std::string& o = part->xml;
     const uint32_t id = nextId;
     Lit(o, "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\">"
            "<mc:Choice xmlns:a14=\"http://schemas.microsoft.com/office/drawing/2010/main\" Requires=\"a14\">");
@@ -1221,7 +1221,7 @@ void SlideWriter::Impl::Begin(const Para& p) {
 
 // Writes the paragraph Begin began: its properties, which depend on what it holds, and its runs.
 void SlideWriter::Impl::End() {
-    XmlTail o(part->shapes);
+    XmlTail o(part->xml);
     o.Lit("<a:p><a:pPr");
     const auto emu = [&o](double points) { o.Int(RayoMd::ExactMath::LlRound(points * kEmuPerPoint)); };
     if (para.left != 0.0 || para.hanging != 0.0 || para.bullet != nullptr || para.number != 0) {

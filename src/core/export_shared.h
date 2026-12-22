@@ -14,6 +14,7 @@
 #include "markdown_parser.h"
 #include "style_colors.h"
 #include "xml_text.h"
+#include "zip_writer.h"
 
 #include <atomic>
 #include <cstddef>
@@ -183,8 +184,6 @@ std::string NameBasedUuid(std::string_view source, const std::atomic<bool>* canc
 constexpr size_t kMaxFontBytes = size_t(32) << 20;
 
 // ---- the ZIP ----------------------------------------------------------------------------------
-struct ZipPacked;
-
 // An entry deflated on a helper thread while its builder still writes it (a DOCX's document.xml,
 // its largest): the builder hands over what it has written as it goes, the helper puts the pieces
 // together and compresses each DEFLATE block once its bytes have come (RayoMd::Flate::
@@ -222,10 +221,18 @@ public:
     static constexpr size_t kKeepBytes = 16;
 };
 
+// An entry's bytes on their way into the package (PackAhead): their packed form in the end.
+struct AheadPart {
+    std::string bytes;
+    ZipPacked packed;
+    size_t size = 0;
+    bool valid = false;
+};
+
 // A file of a package, before the ZIP: its bytes in `data`, or in `held` where something else keeps
 // them too (a DOCX picture the process keeps, FormRasterizer::DrawSvg), which Bytes() reads alike,
 // or in `stream`, which deflated them while they were written and gives the package their packed
-// form (Bytes() waits for them there).
+// form (Bytes() waits for them there), or, for the package alone, with a PackAhead in `ahead`.
 struct PackageEntry {
     PackageEntry() = default;
     PackageEntry(std::string entryName, std::string entryData, bool deflated = true, bool sharedAlike = false)
@@ -237,20 +244,44 @@ struct PackageEntry {
     bool shared = false;   // the same in every package of these options: deflated once a thread
     std::shared_ptr<const std::string> held;
     std::unique_ptr<EntryStream> stream;
+    const AheadPart* ahead = nullptr;
 
     const std::string& Bytes() const { return held ? *held : stream ? StreamBytes() : data; }
-    size_t Size() const { return stream ? stream->Size() : Bytes().size(); }
+    size_t Size() const { return stream ? stream->Size() : ahead ? ahead->size : Bytes().size(); }
 
 private:
     const std::string& StreamBytes() const;   // out of line: the usual entry's Bytes() stays small
+};
+
+// Deflates the parts of a package that are whole while the builder writes the others: on the process's
+// helpers where it has a CPU to spare, else at once, while the bytes are in the cache. A part's buffer
+// takes the bytes of a later one, so a package of many parts touches the memory of a few. The package's
+// bytes are those it has without this, on any number of CPUs. Lives until the package is zipped.
+class PackAhead {
+public:
+    explicit PackAhead(const std::atomic<bool>* cancel);
+    ~PackAhead();
+    PackAhead(const PackAhead&) = delete;
+    PackAhead& operator=(const PackAhead&) = delete;
+
+    // An empty buffer for a part's bytes, one that a part before had when one is free.
+    std::string Buffer();
+    // Takes the bytes of `entry`, which are final; those of small entries stay (ZipPackage knows equal ones).
+    void Take(PackageEntry& entry);
+    // Packs what no helper has begun and waits for the rest; false once the build was cancelled.
+    bool Finish();
+
+private:
+    class Job;
+    std::unique_ptr<Job> job_;
 };
 
 // `entries` zipped into `bytes`, in their order, when `result` is Ok: those to deflate deflated
 // where that is smaller, on the helper threads (helper_pool.h) when there is enough of them, the
 // shared ones taken packed from the thread's last build that had them, until `cancel` is set
 // (Cancelled, no bytes). The bytes are the same on any number of CPUs. Each entry's data is let go
-// once it is in. OutputTooLarge past kMaxOutputBytes.
+// once it is in. OutputTooLarge past kMaxOutputBytes. `ahead` has the parts it took.
 BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, std::string& bytes,
-    const std::atomic<bool>* cancel);
+    const std::atomic<bool>* cancel, PackAhead* ahead = nullptr);
 
 } // namespace TinyPdf::Internal

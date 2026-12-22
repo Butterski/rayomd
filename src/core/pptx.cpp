@@ -308,22 +308,6 @@ std::string NotesSlide(const std::string& notes) {
     return s;
 }
 
-std::string SlideXml(const SlidePart& part, uint32_t masterBackground) {
-    std::string s;
-    s.reserve(part.shapes.size() + 1024);
-    s += kXmlHead;
-    Lit(s, "<p:sld");
-    s += kNamespaces;
-    Lit(s, "<p:cSld>");
-    if (part.background != masterBackground) AppendBackground(s, part.background);
-    s += kTreeStart;
-    s += part.shapes;
-    Lit(s, "</p:spTree></p:cSld>");
-    s += kMasterColors;
-    Lit(s, "</p:sld>");
-    return s;
-}
-
 std::string Presentation(const Deck& deck, size_t looks, bool notes, const std::string& lang) {
     std::string s = kXmlHead;
     Lit(s, "<p:presentation");
@@ -415,7 +399,17 @@ std::string ContentTypes(const Deck& deck, const std::vector<Picture>& pictures,
 
 } // namespace
 
-BuildResult BuildPptxEntries(const std::string& markdown, const PdfOptions& options, std::vector<PackageEntry>& entries) {
+void Pptx::BeginSlide(std::string& xml, uint32_t background, uint32_t masterBackground) {
+    xml = kXmlHead;
+    Lit(xml, "<p:sld");
+    xml += kNamespaces;
+    Lit(xml, "<p:cSld>");
+    if (background != masterBackground) AppendBackground(xml, background);
+    xml += kTreeStart;
+}
+
+BuildResult BuildPptxEntries(const std::string& markdown, const PdfOptions& options, std::vector<PackageEntry>& entries,
+    PackAhead* ahead) {
     entries.clear();
     if (markdown.size() > (size_t(128) << 20)) return { BuildError::SourceTooLarge };
     const auto own = std::make_unique<PdfOptions>(options);
@@ -451,12 +445,18 @@ BuildResult BuildPptxEntries(const std::string& markdown, const PdfOptions& opti
     std::vector<PackageEntry> slides;
     slides.reserve(deck->slides.size() * (anyNotes ? 4 : 2));
     for (size_t index = 0; index < deck->slides.size(); index++) {
+        const size_t look = lookOf[index];
         SlidePart part;
+        part.masterBackground = looks[look].colors.background;
+        if (ahead != nullptr) part.xml = ahead->Buffer();
         writer.Write(index, part);
         if (writer.Cancelled() || CancelSet(options.cancel)) return { BuildError::Cancelled };
         if (writer.TooLarge()) return { BuildError::OutputTooLarge };
-        const size_t look = lookOf[index];
-        slides.push_back({ Numbered("ppt/slides/slide", index + 1, ".xml"), SlideXml(part, looks[look].colors.background), true });
+        Lit(part.xml, "</p:spTree></p:cSld>");
+        part.xml += kMasterColors;
+        Lit(part.xml, "</p:sld>");
+        slides.push_back({ Numbered("ppt/slides/slide", index + 1, ".xml"), std::move(part.xml), true });
+        if (ahead != nullptr) ahead->Take(slides.back());
         std::string& relationships = part.relationships.xml;
         AppendRelationship(relationships, "rIdLayout", "slideLayout",
             Numbered("../slideLayouts/slideLayout", look * 2 + (part.content ? 1 : 2), ".xml").c_str());
@@ -544,12 +544,13 @@ BuildResult BuildPptxEntries(const std::string& markdown, const PdfOptions& opti
 namespace TinyPdf {
 
 BuildResult BuildPptx(const std::string& markdown, const PdfOptions& options, std::string& pptxBytes) {
-    std::vector<Internal::PackageEntry> entries;
     if (&markdown == &pptxBytes) {
         const std::string source = markdown;
-        return Internal::ZipPackage(Internal::BuildPptxEntries(source, options, entries), entries, pptxBytes, options.cancel);
+        return BuildPptx(source, options, pptxBytes);
     }
-    return Internal::ZipPackage(Internal::BuildPptxEntries(markdown, options, entries), entries, pptxBytes, options.cancel);
+    std::vector<Internal::PackageEntry> entries;
+    Internal::PackAhead ahead(options.cancel);
+    return Internal::ZipPackage(Internal::BuildPptxEntries(markdown, options, entries, &ahead), entries, pptxBytes, options.cancel, &ahead);
 }
 
 } // namespace TinyPdf

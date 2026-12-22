@@ -30,7 +30,7 @@ protected:
     ~HelperJob() = default;
 };
 
-// Queues `job` for `helpers` helpers (at most kMaxHelpers), starting threads up to that many.
+// Queues `job` for `helpers` helpers (at most kMaxHelpers), starting threads when none waits for it.
 void RequestHelpers(HelperJob& job, unsigned helpers);
 // No helper takes `job` from now on; returns once those that took it have left its Work.
 void LeaveHelpers(HelperJob& job);

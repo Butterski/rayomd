@@ -25,11 +25,15 @@ namespace TinyPdf::Internal::Pptx {
 int TextSize(double points);
 void AppendEmu(std::string& out, double points);
 
+// The start of a slide's part, up to its shapes, in `xml`: with a background of its own when that is not its
+// master's (pptx.cpp).
+void BeginSlide(std::string& xml, uint32_t background, uint32_t masterBackground);
+
 // A slide as the package has it.
 struct SlidePart {
-    std::string shapes;           // the elements of its p:spTree after the group's properties
+    std::string xml;              // the part, up to its last shape
     Relationships relationships;  // rId1, ...: links, slides, media; its layout's is the package's
-    uint32_t background = 0xFFFFFF;
+    uint32_t masterBackground = 0xFFFFFF;   // given
     bool content = false;         // it has a title or a text placeholder: the layout "Title and Content"
 };
 

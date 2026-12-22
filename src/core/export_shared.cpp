@@ -7,7 +7,6 @@
 #include "helper_pool.h"
 #include "rayomd_pdf_source.h"
 #include "xml_check.h"
-#include "zip_writer.h"
 #include "../common/crc32.h"
 #include "../common/exact_math.h"
 #include "../common/thread_object.h"
@@ -15,6 +14,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <memory>
 
 namespace TinyPdf::Internal {
@@ -717,10 +717,127 @@ unsigned PackHelpers(size_t entries, size_t sharedBytes, size_t largest, unsigne
 
 } // namespace
 
+// The parts taken wait in `parts_`, in order. A helper is asked for once enough bytes wait for one, up to as many
+// as there are CPUs besides the building threads; it packs what waits and leaves.
+class PackAhead::Job final : public HelperJob {
+public:
+    explicit Job(const std::atomic<bool>* cancel) : cancel_(cancel) {
+        static const unsigned cpus = RayoMd::Thread::UsableCpus();
+        const unsigned builds = ++building_;
+        helpers_ = cpus > builds ? std::min(cpus - builds, kMaxHelpers / builds) : 0;
+    }
+    ~Job() {
+        {
+            std::lock_guard<std::mutex> lock(state_);
+            next_ = parts_.size();
+        }
+        LeaveHelpers(*this);
+        building_--;
+    }
+
+    std::string Buffer() {
+        std::lock_guard<std::mutex> lock(state_);
+        if (free_.empty()) return std::string();
+        std::string buffer = std::move(free_.back());
+        free_.pop_back();
+        return buffer;
+    }
+
+    const AheadPart* Take(std::string&& bytes) {
+        bool ask = false;
+        AheadPart* part = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(state_);
+            part = &parts_.emplace_back();
+            part->size = bytes.size();
+            part->bytes = std::move(bytes);
+            if (helpers_ == 0) {
+                next_ = parts_.size();
+            } else {
+                waiting_ += part->size;
+                ask = waiting_ >= step_ && asked_ < helpers_;
+                if (ask) {
+                    step_ = kSharedPackBytes;
+                    waiting_ = 0;
+                    asked_++;
+                }
+            }
+        }
+        if (helpers_ == 0) Pack(*part);
+        else if (ask) RequestHelpers(*this, 1);
+        return part;
+    }
+
+    void Work() override { PackWaiting(true); }
+
+    bool Finish() {
+        PackWaiting(false);
+        LeaveHelpers(*this);
+        return std::all_of(parts_.begin(), parts_.end(), [](const AheadPart& part) { return part.valid; });
+    }
+
+private:
+    void PackWaiting(bool helper) {
+        for (;;) {
+            AheadPart* part = nullptr;
+            {
+                std::lock_guard<std::mutex> lock(state_);
+                if (next_ < parts_.size() && !CancelSet(cancel_)) {
+                    part = &parts_[next_++];
+                } else {
+                    if (helper) asked_--;   // what comes from here on asks anew
+                    return;
+                }
+            }
+            Pack(*part);
+        }
+    }
+    void Pack(AheadPart& part) {
+        RAYOMD_THREAD_OBJECT(ZipPacked, packed);   // its buffer has room for a whole part; the part gets what it needs
+        if (!ZipWriter::Pack(part.bytes, packed, cancel_)) return;
+        part.packed = packed;
+        part.valid = true;
+        part.bytes.clear();
+        std::lock_guard<std::mutex> lock(state_);
+        if (free_.size() <= kMaxHelpers) free_.push_back(std::move(part.bytes));
+        else std::string().swap(part.bytes);
+    }
+
+    static std::atomic<unsigned> building_;   // packages of the process being built with one
+
+    const std::atomic<bool>* const cancel_;
+    unsigned helpers_ = 0;           // asked for at once at most; 0: packed as they come
+    std::mutex state_;
+    std::deque<AheadPart> parts_;    // stay where they are
+    size_t next_ = 0;                // the first that no thread has begun
+    size_t waiting_ = 0;             // the bytes taken since a helper was asked for
+    size_t step_ = 2 * kSharedPackBytes;   // and those to ask for one at; the first may be a thread to start
+    unsigned asked_ = 0;             // helpers asked for that have not left
+    std::vector<std::string> free_;
+};
+
+std::atomic<unsigned> PackAhead::Job::building_{ 0 };
+
+PackAhead::PackAhead(const std::atomic<bool>* cancel) : job_(new Job(cancel)) {}
+PackAhead::~PackAhead() = default;
+
+std::string PackAhead::Buffer() {
+    return job_->Buffer();
+}
+
+void PackAhead::Take(PackageEntry& entry) {
+    if (entry.data.size() > kSmallEntryBytes) entry.ahead = job_->Take(std::move(entry.data));
+}
+
+bool PackAhead::Finish() {
+    return job_->Finish();
+}
+
 BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, std::string& bytes,
-    const std::atomic<bool>* cancel) {
+    const std::atomic<bool>* cancel, PackAhead* ahead) {
     bytes.clear();
     if (!result.Ok()) return result;
+    if (ahead != nullptr && !ahead->Finish()) return { BuildError::Cancelled };
     size_t total = 0;
     size_t room = ZipWriter::kEndBytes;
     std::vector<size_t> order;
@@ -730,9 +847,10 @@ BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, s
         const PackageEntry& entry = entries[index];
         const size_t size = entry.Size();   // a streamed entry's without waiting for its helper
         total += size + entry.name.size() + 76;
-        room += ZipWriter::Bound(entry.name.size(), size, entry.deflate);
+        room += entry.ahead ? ZipWriter::Bound(entry.name.size(), entry.ahead->packed.bytes.size(), false)
+                            : ZipWriter::Bound(entry.name.size(), size, entry.deflate);
         anyStream = anyStream || entry.stream;
-        if (entry.deflate && !entry.shared && !entry.stream && size > kSmallEntryBytes) {
+        if (entry.deflate && !entry.shared && !entry.stream && !entry.ahead && size > kSmallEntryBytes) {
             order.push_back(index);
             packBytes += size;
             largest = std::max(largest, size);
@@ -767,7 +885,7 @@ BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, s
     for (size_t index = 0; index < entries.size(); index++) {
         if (stopped()) return { BuildError::Cancelled };
         PackageEntry& entry = entries[index];
-        const ZipPacked* packed = job ? job->Packed(index) : nullptr;
+        const ZipPacked* packed = entry.ahead ? &entry.ahead->packed : job ? job->Packed(index) : nullptr;
         ZipPacked streamed;
         if (entry.stream) {
             if (!entry.stream->Packed(streamed)) {
@@ -786,7 +904,7 @@ BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, s
             bytes.clear();
             return { cancelled ? BuildError::Cancelled : BuildError::OutputTooLarge };
         }
-        if (packed && !entry.stream) job->Release(index);
+        if (packed && !entry.stream && !entry.ahead) job->Release(index);
         std::string().swap(entry.data);
         entry.held.reset();
         entry.stream.reset();

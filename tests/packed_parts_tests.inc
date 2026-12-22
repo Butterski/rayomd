@@ -20,12 +20,15 @@ bool Inflates(std::string_view packed, const std::string& data) {
 
 bool Check() {
     using Build = TinyPdf::BuildResult (*)(const std::string&, const TinyPdf::PdfOptions&, std::vector<PackageEntry>&);
+    const Build pptx = [](const std::string& markdown, const TinyPdf::PdfOptions& options, std::vector<PackageEntry>& entries) {
+        return TinyPdf::Internal::BuildPptxEntries(markdown, options, entries);
+    };
     const struct {
         const char* format;
         Build build;
         size_t parts;   // at least so many ahead
     } formats[] = { { "EPUB", TinyPdf::Internal::BuildEpubEntries, 2 }, { "DOCX", TinyPdf::Internal::BuildDocxEntries, 2 },
-                    { "ODT", TinyPdf::Internal::BuildOdtEntries, 2 }, { "PPTX", TinyPdf::Internal::BuildPptxEntries, 12 } };
+                    { "ODT", TinyPdf::Internal::BuildOdtEntries, 2 }, { "PPTX", pptx, 12 } };
     for (const auto& format : formats) {
         std::vector<PackageEntry> entries;
         if (!format.build("# A\n\nText.\n\n---\n\n# B\n\n<!-- a note -->\n", TinyPdf::PdfOptions(), entries).Ok()) return false;
