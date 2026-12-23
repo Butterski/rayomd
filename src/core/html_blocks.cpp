@@ -773,11 +773,13 @@ private:
             paragraphAlign = 2;
             Map(caption);
         }
-        for (auto& row : rows) row.resize(columns);
         aligns.resize(columns, -1);
         Block& table = Append(BlockType::Table);
-        table.rows = std::move(rows);
-        table.aligns = std::move(aligns);
+        table.rows = TableRows(columns, std::move(aligns));
+        for (const std::vector<std::string>& row : rows) {
+            for (const std::string& cell : row) table.rows.AddCell(cell);
+            for (size_t column = row.size(); column < columns; column++) table.rows.AddCell({});
+        }
         table.align = tableAlign != 0 ? tableAlign : state.Align();
     }
 

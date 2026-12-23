@@ -254,7 +254,7 @@ bool CheckTables() {
     // 2^23 cells with a backslash 2^23 strings.
     const std::vector<Block> excess = ParseMarkdown("| a | b |\n|---|---|\n| 1 | 2 | 3 \\| 4 | 5 |\n| x \\| y | z | w |\n");
     if (excess.size() != 1 || excess[0].type != BlockType::Table || excess[0].rows.size() != 3 ||
-        excess[0].rows[1] != std::vector<std::string>{ "1", "2" } || excess[0].rows[2] != std::vector<std::string>{ "x | y", "z" }) {
+        Cells(excess[0].rows)[1] != std::vector<std::string>{ "1", "2" } || Cells(excess[0].rows)[2] != std::vector<std::string>{ "x | y", "z" }) {
         std::cerr << "the cells past a table's header are not dropped" << std::endl;
         return false;
     }
@@ -264,11 +264,11 @@ bool CheckTables() {
     return Bounded("a row of 2^25 pipes under two columns", 10.0, 128, [&]() {
         const std::vector<Block> parsed = ParseMarkdown(pipes);
         return parsed.size() == 1 && parsed[0].type == BlockType::Table && parsed[0].rows.size() == 2 &&
-            parsed[0].rows[1] == std::vector<std::string>{ "", "" };
+            Cells(parsed[0].rows)[1] == std::vector<std::string>{ "", "" };
     }) && Bounded("a row of 2^24 cells and a backslash under two columns", 10.0, 128, [&]() {
         const std::vector<Block> parsed = ParseMarkdown(escapedPipes);
         return parsed.size() == 1 && parsed[0].type == BlockType::Table && parsed[0].rows.size() == 2 &&
-            parsed[0].rows[1] == std::vector<std::string>{ "a", "a" };
+            Cells(parsed[0].rows)[1] == std::vector<std::string>{ "a", "a" };
     }) && Bounded("a separator of 2^23 cells and a backslash", 10.0, 160, [&]() {
         const std::vector<Block> parsed = ParseMarkdown(separator);
         return parsed.size() == 1 && parsed[0].type == BlockType::Paragraph;

@@ -155,6 +155,22 @@ of those 60 to 67.
   and the write makes a ZIP that says it is broken.
 - **A helper for every worker's document** cost a batch 4 to 6 % of its CPU time where each CPU had a worker already.
 
+### Reading Markdown (2026-12-23)
+
+The parse every format begins with, and how the writers read it: fresh exports before and after, user
+instructions (cycles within 2 % of them), 33 to 60 page faults fewer on the two large documents.
+
+| Document | HTML | DOCX | PDF |
+|---|---:|---:|---:|
+| Short note | -1.4 % | -1.1 % | -1.4 % |
+| Essay | -1.5 % | -5.0 % | -0.5 % |
+| README.md | -3.7 % | -0.8 % | -0.1 % |
+| 95 KB of code | -0.8 % | -4.1 % | -0.4 % |
+| 160 KB of tables | -20.6 % | -11.4 % | -10.0 % |
+| 300 KB of mixed text | -17.0 % | -10.2 % | -7.1 % |
+- **A table is one string.** Cells were a `std::string` each in a vector a row; now their lines are copied into one text
+  and a cell is a place in it (`TableRows`), split 16 bytes a step where a row took a `memchr` a cell.
+
 ## Slides, PPTX, PNG, HTML and ODT (2026-12-22)
 
 6.1.0's four outputs and slide decks, measured against 6.0.0: g++ 13.3, Docker, Ryzen 5 PRO 4650GE, both

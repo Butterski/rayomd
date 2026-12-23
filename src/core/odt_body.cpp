@@ -985,9 +985,7 @@ public:
     // cell alignment by column.
     void WriteTable(const Block& block) {
         if (block.rows.empty()) return;
-        size_t columns = 0;
-        for (const auto& row : block.rows) columns = std::max(columns, row.size());
-        if (columns == 0) return;
+        const size_t columns = block.rows.Columns();
         if (ctx.note) {
             WriteNoteTable(block, columns);
             return;
@@ -1015,13 +1013,13 @@ public:
         }
         const Container cells(*this);
         const auto paragraph = [&](size_t column, Style style) {
-            const int align = column < block.aligns.size() ? block.aligns[column] : -1;
+            const int align = block.rows.Align(column);
             Para p;
             p.style = style;
             p.align = align == 0 ? 2 : align == 1 ? 3 : 0;
             return p;
         };
-        const std::vector<std::string>& titles = block.rows[0];
+        const TableRows::Row titles = block.rows[0];
         Lit(*out, "<table:table-header-rows><table:table-row>");
         for (size_t c = 0; c < columns; c++) {
             Lit(*out, "<table:table-cell table:style-name=\"HeaderCell\">");
@@ -1040,7 +1038,7 @@ public:
             ParagraphTag(starts[c], paragraph(c, Style::Cell), Break::None);
         }
         for (size_t row = 1; row < block.rows.size() && !Stopped(); row++) {
-            const std::vector<std::string>& texts = block.rows[row];
+            const TableRows::Row texts = block.rows[row];
             Lit(*out, "<table:table-row>");
             for (size_t c = 0; c < columns; c++) {
                 XmlTail(*out).Bytes(starts[c]);
@@ -1055,7 +1053,7 @@ public:
         Lit(*out, "</table:table>");
     }
 
-    void WriteCellText(const Block& block, const std::string& text, const RunProps& base) {
+    void WriteCellText(const Block& block, std::string_view text, const RunProps& base) {
         if (block.hasMath) WriteMathText(text, base);
         else WriteInlineText(text, base);
     }
@@ -1074,7 +1072,7 @@ public:
             StartParagraph(p);
             RunProps props;
             props.bold = row == 0;
-            const std::vector<std::string>& texts = block.rows[row];
+            const TableRows::Row texts = block.rows[row];
             for (size_t c = 0; c < texts.size(); c++) {
                 if (c > 0) {
                     Lit(*out, "<text:tab/>");

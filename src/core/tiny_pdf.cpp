@@ -5459,11 +5459,9 @@ struct PageNoteLayout;
 // cell.
 template <typename RendererType>
 RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& block) {
-    const std::vector<std::vector<std::string>>& rows = block.rows;
+    const Internal::TableRows& rows = block.rows;
     if (rows.empty()) return;
-    size_t columns = 0;
-    for (const auto& row : rows) columns = std::max(columns, row.size());
-    if (columns == 0) return;
+    const size_t columns = rows.Columns();
 
     double tableWidth = renderer.pageW - renderer.margin * 2.0;
     double colWidth = tableWidth / columns;
@@ -5472,7 +5470,6 @@ RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& b
     double lh = size * 1.32;
     double pad = 5.0;
     double cellTextWidth = std::max(16.0, colWidth - pad * 2.0);
-    static const std::string emptyCell;
     // Grows to the widest table; each row wraps its cells into these again.
     auto& cells = renderer.mathTableCells;
     if (cells.size() < columns) cells.resize(columns);
@@ -5510,8 +5507,7 @@ RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& b
         renderer.math.Clear();
         double contentHeight = lh;
         for (size_t c = 0; c < columns; c++) {
-            const std::string& cell = c < rows[r].size() ? rows[r][c] : emptyCell;
-            renderer.WrapMathCell(cell, cellTextWidth, size, r == 0, cells[c]);
+            renderer.WrapMathCell(rows[r][c], cellTextWidth, size, r == 0, cells[c]);
             double height = 0.0;
             for (size_t li = 0; li < cells[c].Count(); li++) {
                 MathLineExtent extent = extentOf(cells[c], li);
@@ -5561,7 +5557,7 @@ RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& b
                 for (size_t c = 0; c < columns; c++) {
                     double cellX = renderer.margin + c * colWidth;
                     renderer.TableStroke(cellX, border);
-                    int align = c < block.aligns.size() ? block.aligns[c] : -1;
+                    int align = rows.Align(c);
                     renderer.TagCell(c, true);
                     paintLines(cells[c], next[c], end[c], cellX, top, align, r == 0);
                     renderer.TagCell(c, false);
@@ -5603,7 +5599,7 @@ RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& b
         for (size_t c = 0; c < columns; c++) {
             double cellX = renderer.margin + c * colWidth;
             renderer.TableStroke(cellX, border);
-            int align = c < block.aligns.size() ? block.aligns[c] : -1;
+            int align = rows.Align(c);
             renderer.TagCell(c, true);
             paintLines(cells[c], 0, cells[c].Count(), cellX, top, align, r == 0);
             renderer.TagCell(c, false);
@@ -5790,7 +5786,7 @@ static void RenderBlockRange(RendererType& renderer, const Block* first, const B
         case BlockType::MathBlock: renderer.RenderMath(block.text); break;
         case BlockType::Table:
             if (block.hasMath) RenderMathTable(renderer, block);
-            else renderer.RenderTable(block.rows, block.aligns);
+            else renderer.RenderTable(block.rows);
             break;
         case BlockType::Rule: renderer.RenderRule(); break;
         case BlockType::PageBreak: break;
@@ -7087,10 +7083,10 @@ private:
 
     // A table cell inside a table with formulas. A cell without a formula wraps
     // exactly as RenderTable wraps it. Not cold: it runs for every cell of such a table.
-    RAYOMD_SHARED void WrapMathCell(const std::string& cell, double width, double size, bool bold, MathCell& out) {
+    RAYOMD_SHARED void WrapMathCell(std::string_view cell, double width, double size, bool bold, MathCell& out) {
         out.formula = memchr(cell.data(), Internal::kMathTextOpen, cell.size()) != nullptr;
         if (out.formula) {
-            out.formulaLines = WrapMathText(cell, width, size, bold);
+            out.formulaLines = WrapMathText(std::string(cell), width, size, bold);
             return;
         }
         WideLines& plain = out.plain;
@@ -8678,7 +8674,7 @@ private:
                 Indent(14.0);
                 if (child.type == BlockType::Code) RenderCode(child);
                 else if (child.type == BlockType::Table && child.hasMath) RenderMathTable(*this, child);
-                else if (child.type == BlockType::Table) RenderTable(child.rows, child.aligns);
+                else if (child.type == BlockType::Table) RenderTable(child.rows);
                 else if (child.type == BlockType::Rule) RenderRule();
                 else RenderImage(child);
                 RestoreMargin(savedMargin);
@@ -9176,12 +9172,10 @@ private:
         y -= 12.0;
     }
 
-    void RenderTable(const std::vector<std::vector<std::string>>& rows, const std::vector<int>& aligns) {
+    void RenderTable(const Internal::TableRows& rows) {
         if (rows.empty()) return;
 
-        size_t columns = 0;
-        for (const auto& row : rows) columns = std::max(columns, row.size());
-        if (columns == 0) return;
+        const size_t columns = rows.Columns();
 
         double tableWidth = pageW - margin * 2.0;
         double colWidth = tableWidth / columns;
@@ -9192,7 +9186,6 @@ private:
         double cellTextWidth = std::max(16.0, colWidth - pad * 2.0);
         // Grows rarely (to the widest table); a new vector keeps resize code out of the binary.
         if (tableCells.size() < columns) tableCells = std::vector<StyledRuns>(columns);
-        static const std::string emptyCell;
 
         y -= 3.0;
         TagTableBegin(rows.size());
@@ -9205,7 +9198,7 @@ private:
             size_t maxLines = 1;
             wrapBold = multiFace && r == 0;     // a theme's bold face draws the header row
             for (size_t c = 0; c < columns; c++) {
-                WrapStyledInline(c < rows[r].size() ? rows[r][c] : emptyCell, cellTextWidth, size, tableCells[c]);
+                WrapStyledInline(rows[r][c], cellTextWidth, size, tableCells[c]);
                 maxLines = std::max(maxLines, tableCells[c].lineEnds.size());
             }
             wrapBold = false;
@@ -9239,7 +9232,7 @@ private:
                     TableStroke(cellX, border);
 
                     TagCell(c, true);
-                    int align = c < aligns.size() ? aligns[c] : -1;
+                    int align = rows.Align(c);
                     const StyledRuns& cellRuns = tableCells[c];
                     const size_t end = std::min(cellRuns.lineEnds.size(), first + count);
                     for (size_t lineIdx = first; lineIdx < end; lineIdx++) {
@@ -10190,12 +10183,12 @@ static void ForEachWrappedAsciiLine(const std::string& raw, double maxWidth, dou
 }
 
 // The lines ForEachWrappedAsciiLine gives, into `out`.
-static void WrapAsciiText(const std::string& raw, double maxWidth, double size, StandardTextFont font, AsciiLines& out) {
+static void WrapAsciiText(std::string_view raw, double maxWidth, double size, StandardTextFont font, AsciiLines& out) {
     out.text.clear();
     out.lines.clear();
     const std::string_view source =
         RayoMd::Text::ContainsByteClass(raw, RayoMd::Text::kByteInlineSyntax | RayoMd::Text::kByteSymbolLead)
-            ? Internal::StripInlineMarkdownView(raw, out.parsed, false) : std::string_view(raw);
+            ? Internal::StripInlineMarkdownView(raw, out.parsed, false) : raw;
     WrapAsciiWords(source, maxWidth, size, font, [&](std::string_view line, double width) {
         out.text.append(line.data(), line.size());
         out.lines.push_back({static_cast<uint32_t>(out.text.size()), width});
@@ -10203,7 +10196,7 @@ static void WrapAsciiText(const std::string& raw, double maxWidth, double size, 
 }
 
 // WrapAsciiText for the rare callers, which so add no caller to the table loop's helpers.
-RAYOMD_COLD static void WrapAsciiTextCold(const std::string& raw, double maxWidth, double size, StandardTextFont font,
+RAYOMD_COLD static void WrapAsciiTextCold(std::string_view raw, double maxWidth, double size, StandardTextFont font,
                                           AsciiLines& out) {
     WrapAsciiText(raw, maxWidth, size, font, out);
 }
@@ -10999,9 +10992,9 @@ private:
 
     // A table cell inside a table with formulas. A cell without a formula wraps
     // exactly as RenderTable wraps it.
-    RAYOMD_MATH_COLD void WrapMathCell(const std::string& cell, double width, double size, bool bold, MathCell& out) {
+    RAYOMD_MATH_COLD void WrapMathCell(std::string_view cell, double width, double size, bool bold, MathCell& out) {
         out.formula = memchr(cell.data(), Internal::kMathTextOpen, cell.size()) != nullptr;
-        if (out.formula) out.formulaLines = WrapMathText(cell, width, size, bold);
+        if (out.formula) out.formulaLines = WrapMathText(std::string(cell), width, size, bold);
         else WrapAsciiTextCold(cell, width, size, bold ? StandardTextFont::Bold : StandardTextFont::Regular, out.plain);
     }
 
@@ -12019,7 +12012,7 @@ private:
                 Indent(14.0);
                 if (child.type == BlockType::Code) RenderCode(child);
                 else if (child.type == BlockType::Table && child.hasMath) RenderMathTable(*this, child);
-                else if (child.type == BlockType::Table) RenderTable(child.rows, child.aligns);
+                else if (child.type == BlockType::Table) RenderTable(child.rows);
                 else if (child.type == BlockType::Rule) RenderRule();
                 else RenderImage(child);
                 RestoreMargin(savedMargin);
@@ -12421,11 +12414,9 @@ private:
         y -= 12.0;
     }
 
-    void RenderTable(const std::vector<std::vector<std::string>>& rows, const std::vector<int>& aligns) {
+    void RenderTable(const Internal::TableRows& rows) {
         if (rows.empty()) return;
-        size_t columns = 0;
-        for (const auto& row : rows) columns = std::max(columns, row.size());
-        if (columns == 0) return;
+        const size_t columns = rows.Columns();
 
         double tableWidth = pageW - margin * 2.0;
         double colWidth = tableWidth / columns;
@@ -12441,7 +12432,6 @@ private:
         if (tableCells.size() < columns) tableCells = std::vector<AsciiRuns>(columns);
         if (tableLines.size() < columns) tableLines = std::vector<AsciiLines>(columns);
         const double cellWidth = std::max(16.0, colWidth - pad * 2.0);
-        static const std::string emptyCell;
         // A table that goes on to a new page repeats its header row there, unless it and the row
         // that moved do not fit a page together: the loop draws row 0 again, then that row.
         double headerHeight = 0.0;  // the header row's height; 0 when it was cut into slices
@@ -12450,7 +12440,7 @@ private:
             if (BuildCancelled()) break;
             size_t maxLines = 1;
             for (size_t c = 0; c < columns; c++) {
-                const std::string& cell = c < rows[r].size() ? rows[r][c] : emptyCell;
+                const std::string_view cell = rows[r][c];
                 styled[c] = Internal::NeedsInlineParse(cell) &&
                     WrapAsciiInline(cell, cellWidth, size, r == 0 ? kStyleBold : 0, tableCells[c]);
                 if (!styled[c]) {
@@ -12486,7 +12476,7 @@ private:
                 for (size_t c = 0; c < columns; c++) {
                     double cellX = margin + c * colWidth;
                     TableStroke(cellX, border);
-                    int align = c < aligns.size() ? aligns[c] : -1;
+                    int align = rows.Align(c);
                     if (styled[c]) {
                         const AsciiRuns& cellRuns = tableCells[c];
                         const size_t end = std::min(cellRuns.lineEnds.size(), first + count);

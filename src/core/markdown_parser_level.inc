@@ -253,9 +253,10 @@
 
         std::vector<int> aligns;
         if (IsTableStart(lines, i, &aligns)) {
-            std::vector<std::vector<std::string>> rows;
-            std::vector<TableMathCell> mathCells;
-            rows.reserve(8);
+            // The rows go into the table in place: nothing else is appended to `blocks` meanwhile.
+            TableRows& rows = AppendBlock(blocks, BlockType::Table).rows;
+            rows = TableRows(lines[i], std::move(aligns));
+            std::vector<TableRows::Special> special;
             // A table that may refer to a footnote, one with a "[^" in a line it takes, keeps its
             // cells as Markdown, formulas included, until all footnotes are known; its formulas are
             // then found once its rows are read. (A look for "[^" up to the next block, past the
@@ -263,18 +264,18 @@
             const size_t start = i;
             bool notesPending = notesPossible && (LineMayReferToNote(lines[i]) || LineMayReferToNote(lines[i + 1]));
             // Reference links resolve cell by cell, so a link target cannot split a row.
-            auto addRow = [&](std::string_view rowLine, std::vector<std::string> row) {
-                if (!definitions.empty()) {
-                    for (std::string& cell : row) {
-                        if (cell.find('[') != std::string::npos) cell = ResolveReferenceLinks(cell, definitions);
+            const auto finishRow = [&](std::string_view rowLine) {
+                const size_t row = rows.size() - 1;
+                if (!definitions.empty() && rowLine.find('[') != std::string_view::npos) {
+                    for (size_t column = 0; column < rows.Columns(); column++) {
+                        const std::string_view cell = rows[row][column];
+                        if (cell.find('[') != std::string_view::npos) rows.Set(row, column, ResolveReferenceLinks(cell, definitions));
                     }
                 }
-                if (!notesPossible) FindTableMath(rowLine, rows.size(), row, mathCells);
+                if (!notesPossible) FindTableMath(rowLine, row, rows, special);
                 else if (!notesPending) notesPending = LineMayReferToNote(rowLine);
-                rows.push_back(std::move(row));
             };
-            addRow(lines[i], SplitTableCells(lines[i]));
-            const size_t columns = rows[0].size();
+            finishRow(lines[i]);
             i += 2;
 
             // As in GFM, the rows go on up to a blank line or the start of another block, and
@@ -285,39 +286,20 @@
             size_t ownCells = ParseBudget::kPaddedCells;
             size_t& cellsLeft = budget != nullptr ? budget->paddedCells : ownCells;
             while (i < lines.size() && infos[i].kind == LineKind::Plain && !isSuppressed(i)) {
-                std::vector<std::string> row = SplitTableCells(lines[i], columns);
-                if (row.size() < columns) {
-                    if (columns - row.size() > cellsLeft) break;
-                    cellsLeft -= columns - row.size();
-                }
-                row.resize(columns);
-                addRow(lines[i], std::move(row));
+                if (!rows.AddLine(lines[i], cellsLeft)) break;
+                finishRow(lines[i]);
                 i++;
             }
-            if (notesPossible && !notesPending) FindTableMathAfterRows(lines, start, rows, mathCells);
+            if (notesPossible && !notesPending) FindTableMathAfterRows(lines, start, rows, special);
 
-            Block table;
-            table.type = BlockType::Table;
-            table.rows = std::move(rows);
-            table.aligns = std::move(aligns);
             if (notesPending) {
-                table.notesPending = 1;
+                blocks.back().notesPending = 1;
                 notes->pending = true;
-            } else if (!mathCells.empty()) {
-                // A table with formulas shows its other cells as plain text. Literal control
-                // bytes leave every cell first, so the only kMathText* bytes in this table
-                // are the ones written below.
-                constexpr unsigned char kSyntax = RayoMd::Text::kByteInlineSyntax | RayoMd::Text::kByteSymbolLead;
-                for (auto& row : table.rows) {
-                    for (auto& cell : row) {
-                        if (RayoMd::Text::ContainsByteClass(cell, kSyntax)) cell = StripInlineMarkdown(cell);
-                        EraseMathTextBytes(cell);
-                    }
-                }
-                for (TableMathCell& cell : mathCells) table.rows[cell.row][cell.column] = std::move(cell.text);
-                table.hasMath = true;
+            } else if (!special.empty()) {
+                // A table with formulas shows its other cells as plain text.
+                rows.ShowPlain(special);
+                blocks.back().hasMath = true;
             }
-            blocks.push_back(std::move(table));
             continue;
         }
 

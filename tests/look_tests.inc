@@ -53,7 +53,7 @@ bool CheckTableColumns() {
     using TinyPdf::Internal::TableColumns;
     using Rows = std::vector<std::vector<std::string>>;
     const auto widths = [](const Rows& rows, size_t columns, int total) {
-        std::vector<int> ends = TableColumns(rows, 0, columns).Ends(total, 10.0, 5.0);
+        std::vector<int> ends = TableColumns(TableOf(rows), 0, columns).Ends(total, 10.0, 5.0);
         for (size_t k = ends.size(); k-- > 1;) ends[k] -= ends[k - 1];
         return ends;
     };
@@ -69,7 +69,7 @@ bool CheckTableColumns() {
     made = widths(files, 6, 400);
     for (size_t c = 1; c < 6; c++) if (made[c] < 52 || made[c] > made[0]) return Fail("a file's name beside sizes");
     // A few columns of a wide table, as a DOCX cuts it, are as wide as they are alone.
-    std::vector<int> some = TableColumns(files, 1, 2).Ends(400, 10.0, 5.0);
+    std::vector<int> some = TableColumns(TableOf(files), 1, 2).Ends(400, 10.0, 5.0);
     if (some.size() != 2 || some[0] != 200 || some[1] != 400) return Fail("some columns of a table");
     // However many rows there are, the one long cell and the one long word among them count.
     Rows many(500, { "ab cd ef", "x" });

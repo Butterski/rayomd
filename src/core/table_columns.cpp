@@ -51,7 +51,7 @@ void Embolden(Extent& extent) {
 }
 
 // The longest word, part of one and line of a cell as it shows, near enough to share a table's width by.
-Extent Measure(const std::string& cell) {
+Extent Measure(std::string_view cell) {
     Extent longest;
     uint32_t word = 0, line = 0, part = 0;   // `part`: where the word's last one began
     bool code = false, bold = false;
@@ -113,7 +113,7 @@ Extent Measure(const std::string& cell) {
         case ']':
             if (!code && at + 1 < size && cell[at + 1] == '(') {
                 const size_t close = cell.find(')', at + 2);   // a link's target does not show
-                at = close == std::string::npos ? size : close;
+                at = close == std::string_view::npos ? size : close;
             } else {
                 word += code ? kMono : 278;
             }
@@ -121,8 +121,8 @@ Extent Measure(const std::string& cell) {
         case '<': {
             const char next = at + 1 < size ? cell[at + 1] : ' ';
             const bool tag = next == '/' || static_cast<unsigned char>((next | 0x20) - 'a') < 26;
-            const size_t close = code || !tag ? std::string::npos : cell.find('>', at + 1);
-            if (close == std::string::npos) {
+            const size_t close = code || !tag ? std::string_view::npos : cell.find('>', at + 1);
+            if (close == std::string_view::npos) {
                 word += code ? kMono : 584;
                 break;
             }
@@ -156,7 +156,7 @@ Extent Measure(const std::string& cell) {
 // Makes `word` and `part` those of the cell's words, where they are longer; false when one that may be has syntax
 // in it. Looks at one byte in so many and from there back to the blank before it, so at a few in a cell of short
 // words.
-bool FindLonger(const std::string& cell, uint32_t& word, uint32_t& part) {
+bool FindLonger(std::string_view cell, uint32_t& word, uint32_t& part) {
     size_t size = part / kWide + 1;
     for (size_t start = 0; start + size <= cell.size();) {
         size_t at = start + size - 1;
@@ -181,17 +181,17 @@ bool FindLonger(const std::string& cell, uint32_t& word, uint32_t& part) {
 
 } // namespace
 
-TableColumns::TableColumns(const std::vector<std::vector<std::string>>& rows, size_t first, size_t count) : columns_(count) {
+TableColumns::TableColumns(const TableRows& rows, size_t first, size_t count) : columns_(count) {
     for (size_t row = 0; row < rows.size(); row++) {
-        const std::vector<std::string>& cells = rows[row];
+        const TableRows::Row cells = rows[row];
         for (size_t c = 0; c < count && first + c < cells.size(); c++) {
             Column& column = columns_[c];
-            const std::string& cell = cells[first + c];
+            const std::string_view cell = cells[first + c];
             // Most cells are shorter than what is known and have no longer word. Of a sentence the count of its
             // bytes is near enough, but for a link's target and the like, which do not show.
             const bool sentence = cell.size() >= kSentence;
             if (sentence && cell.size() * kLetter > column.line &&
-                RayoMd::Text::FindAny(cell, 0, ']', '<', kMathTextOpen) == std::string::npos) {
+                RayoMd::Text::FindAny(cell, 0, ']', '<', kMathTextOpen) == std::string_view::npos) {
                 column.line = static_cast<uint32_t>(std::min<size_t>(cell.size(), 1u << 20)) * kLetter;
             }
             if (cell.size() * (sentence ? kLetter : kWide) <= column.line && FindLonger(cell, column.word, column.part)) continue;

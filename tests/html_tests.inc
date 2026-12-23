@@ -275,8 +275,8 @@ bool CheckHtmlBlocks() {
     }
     blocks = ParseMarkdown("<table>\n<tr><th align=\"center\">A</th><th>B</th></tr>\n<tr><td><b>1</b></td></tr>\n</table>\n");
     if (blocks.size() != 1 || blocks[0].type != BlockType::Table || blocks[0].rows.size() != 2 ||
-        blocks[0].rows[0] != std::vector<std::string>{ "A", "B" } || blocks[0].rows[1] != std::vector<std::string>{ "<b>1</b>", "" } ||
-        blocks[0].aligns != std::vector<int>{ 0, -1 }) {
+        Cells(blocks[0].rows) != std::vector<std::vector<std::string>>{ { "A", "B" }, { "<b>1</b>", "" } } ||
+        blocks[0].rows.Align(0) != 0 || blocks[0].rows.Align(1) != -1) {
         return fail("table");
     }
     blocks = ParseMarkdown("<table><tr><td><p>a</p><p>b</p></td></tr></table>\n");

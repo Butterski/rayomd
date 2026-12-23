@@ -145,8 +145,8 @@ void AddLinks(const std::string& text, int depth, bool firstOnly, Summary& summa
 }
 
 // The link targets of inline text, in order, each link once (its spans share its target).
-void AddUrls(const std::string& text, std::vector<std::string>& urls) {
-    if (text.find('(') == std::string::npos && text.find('<') == std::string::npos && text.find(':') == std::string::npos) return;
+void AddUrls(std::string_view text, std::vector<std::string>& urls) {
+    if (text.find('(') == std::string_view::npos && text.find('<') == std::string_view::npos && text.find(':') == std::string_view::npos) return;
     const std::vector<TinyPdf::Internal::InlineSpan> spans = TinyPdf::Internal::ParseInlineSpans(text, false);
     std::string_view previous;
     for (const TinyPdf::Internal::InlineSpan& span : spans) {
@@ -170,8 +170,8 @@ void AddBlockUrls(const std::vector<Block>& blocks, std::vector<std::string>& ur
             break;
         case BlockType::Table:
             if (block.hasMath) break;
-            for (const std::vector<std::string>& row : block.rows) {
-                for (const std::string& cell : row) AddUrls(cell, urls);
+            for (const TinyPdf::Internal::TableRows::Row row : block.rows) {
+                for (const std::string_view cell : row) AddUrls(cell, urls);
             }
             break;
         case BlockType::Image:

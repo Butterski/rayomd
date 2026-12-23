@@ -1066,6 +1066,25 @@ size_t PeakRssBytes() {
     return 0;
 }
 
+// A table's cells as strings, a vector a row.
+std::vector<std::vector<std::string>> Cells(const TinyPdf::Internal::TableRows& rows) {
+    std::vector<std::vector<std::string>> cells;
+    for (const TinyPdf::Internal::TableRows::Row row : rows) {
+        cells.emplace_back();
+        for (const std::string_view cell : row) cells.back().emplace_back(cell);
+    }
+    return cells;
+}
+
+// The table of these cells, whose rows are as long as the first.
+TinyPdf::Internal::TableRows TableOf(const std::vector<std::vector<std::string>>& cells) {
+    TinyPdf::Internal::TableRows rows(cells[0].size(), {});
+    for (const std::vector<std::string>& row : cells) {
+        for (const std::string& cell : row) rows.AddCell(cell);
+    }
+    return rows;
+}
+
 #include "parse_limits_tests.inc"
 #include "html_tests.inc"
 #include "hardening_tests.inc"
@@ -4074,6 +4093,61 @@ bool CheckCffSubset() {
     return true;
 }
 
+// The cells of a row as the parser read them before TableRows, a byte at a time: the reference.
+std::vector<std::string> RowCells(std::string line) {
+    const auto trim = [](std::string& text) {
+        text.erase(text.find_last_not_of(" \t\r\n") + 1);
+        text.erase(0, text.find_first_not_of(" \t\r\n"));
+    };
+    trim(line);
+    if (!line.empty() && line.front() == '|') line.erase(0, 1);
+    if (!line.empty() && line.back() == '|') line.pop_back();
+    std::vector<std::string> cells(1);
+    for (size_t at = 0; at < line.size(); at++) {
+        if (line[at] == '|') {
+            cells.emplace_back();
+        } else if (line[at] != '\\') {
+            cells.back() += line[at];
+        } else if (++at < line.size()) {
+            if (line[at] != '|') cells.back() += '\\';
+            cells.back() += line[at];
+        }
+    }
+    for (std::string& cell : cells) trim(cell);
+    return cells;
+}
+
+// TableRows splits rows of every length and place of pipes, blanks and backslashes as RowCells
+// does, cuts or fills them to the header's columns, and leaves out one past the budget.
+bool CheckRowSplit() {
+    uint32_t seed = 7;
+    const auto next = [&seed](uint32_t below) {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 16) % below;
+    };
+    for (size_t size = 0; size < 4000; size++) {
+        std::string line;
+        const bool escapes = next(3) == 0;
+        for (uint32_t left = next(90); left > 0; left--) {
+            const uint32_t pick = next(12);
+            line += pick < 2 ? '|' : pick < 4 ? ' ' : pick == 4 && escapes ? '\\' : static_cast<char>('a' + pick);
+        }
+        TinyPdf::Internal::TableRows rows("a | b | c", {});
+        const std::vector<std::string> cells = RowCells(line);
+        std::vector<std::string> expected = cells;
+        expected.resize(3);
+        size_t budget = 1;
+        const bool fits = cells.size() >= 2;
+        if (rows.AddLine(line, budget) != fits || budget != (cells.size() == 2 ? 0u : 1u) || rows.size() != (fits ? 2u : 1u) ||
+            !rows.AddLine("x|y|z", budget) || Cells(rows).back() != std::vector<std::string>{ "x", "y", "z" } ||
+            (fits && Cells(rows)[1] != expected) || Cells(TinyPdf::Internal::TableRows(line, {}))[0] != cells) {
+            std::cerr << "table row split mismatch: " << line << std::endl;
+            return false;
+        }
+    }
+    return true;
+}
+
 // GFM table rows: a table goes on up to a blank line or the start of another block, a line
 // without pipes is a row too, and every row has the header's number of cells.
 bool CheckTableRows() {
@@ -4083,13 +4157,13 @@ bool CheckTableRows() {
         "| c | d |\n|---|---|\n| x | y |\n\nafter\n");
     const std::vector<std::vector<std::string>> first = {{"a", "b"}, {"one", ""}, {"bare text", ""}, {"1", "2"}};
     const std::vector<std::vector<std::string>> second = {{"c", "d"}, {"x", "y"}};
-    if (blocks.size() != 4 || blocks[0].type != BlockType::Table || blocks[0].rows != first ||
+    if (blocks.size() != 4 || blocks[0].type != BlockType::Table || Cells(blocks[0].rows) != first ||
         blocks[1].type != BlockType::Bullet || blocks[1].text != "item" || blocks[2].type != BlockType::Table ||
-        blocks[2].rows != second || blocks[3].type != BlockType::Paragraph || blocks[3].text != "after") {
+        Cells(blocks[2].rows) != second || blocks[3].type != BlockType::Paragraph || blocks[3].text != "after") {
         std::cerr << "GFM table rows mismatch" << std::endl;
         return false;
     }
-    return true;
+    return CheckRowSplit();
 }
 
 // Table cells show their inline Markdown in both renderers: emphasis in its face, code in

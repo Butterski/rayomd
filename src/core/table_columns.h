@@ -6,9 +6,10 @@
 // or ODT whose program does not lay columns out itself (LibreOffice, Google Docs). Built at -O2: it
 // reads every table's text.
 
+#include "table_rows.h"
+
 #include <cstddef>
 #include <cstdint>
-#include <string>
 #include <vector>
 
 namespace TinyPdf::Internal {
@@ -17,7 +18,7 @@ class TableColumns {
 public:
     // Reads the cells of `count` columns of a table from column `first` on, inline Markdown in UTF-8, the
     // first row's bold.
-    TableColumns(const std::vector<std::vector<std::string>>& rows, size_t first, size_t count);
+    TableColumns(const TableRows& rows, size_t first, size_t count);
 
     // Where each column ends in a table `total` wide, for text of `size` and `padding` at each side of
     // it, all in one unit; the last is `total`, at least the count of columns. No column is narrower

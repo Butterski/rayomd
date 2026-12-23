@@ -747,14 +747,14 @@ public:
     }
 
     void WriteRow(const Block& block, size_t row, bool header) {
-        const std::vector<std::string>& cells = block.rows[row];
+        const TableRows::Row cells = block.rows[row];
         for (size_t column = 0; column < cells.size(); column++) {
-            const int align = column < block.aligns.size() ? block.aligns[column] : -1;
+            const int align = block.rows.Align(column);
             const char kind = header ? 'h' : 'd';
             out->Lit("<t");
             out->Byte(kind);
             // w: one with a word its column must not be as wide as; p: one of more text than a narrow column should hold.
-            const std::string& cell = cells[column];
+            const std::string_view cell = cells[column];
             const bool longWord = cell.size() >= kLongWord && LongestWord(cell, kLongWord - 1, kLongWord) == kLongWord;
             const bool prose = Html() && cell.size() >= kProseCell;
             if (longWord || prose || align == 0 || align == 1) {
@@ -804,7 +804,7 @@ public:
         }
         return most;
     }
-    static bool WideWords(const std::vector<std::vector<std::string>>& rows) {
+    static bool WideWords(const TableRows& rows) {
         const size_t columns = rows[0].size();
         size_t together = 0;
         for (size_t column = 0; column < columns && together <= kNarrowPage; column++) {

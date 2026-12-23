@@ -528,7 +528,7 @@ void SourceText::Table(const Block& block) {
         Starts(content, starts_);
         for (const uint32_t start : starts_) {
             SplitRow(content, start, cells);
-            if (cells.size() != block.rows[0].size()) continue;
+            if (cells.size() != block.rows.Columns()) continue;
             tableLine_ = line;
             cursor_ = std::min(end_, line + 1 + block.rows.size());
             return;

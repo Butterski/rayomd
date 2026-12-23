@@ -2,6 +2,8 @@
 
 #pragma once
 
+#include "table_rows.h"
+
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -70,9 +72,8 @@ struct Block {
     std::unique_ptr<ImageSource> image;
     // Table cells. Inline Markdown that the renderers parse like paragraph text, except
     // in a table with hasMath, whose cells are plain text with formulas.
-    std::vector<std::vector<std::string>> rows;
+    TableRows rows;
     std::vector<Block> children;
-    std::vector<int> aligns;
     // Heading and Table only. Set by the parser when the heading text, or at least
     // one table cell, carries formulas as kMathTextOpen + TeX + kMathTextClose.
     // The renderers look for those bytes only when this flag is set, so control
@@ -88,7 +89,7 @@ struct Block {
     uint16_t sourceLines = 0;
     uint32_t sourceLine = kNoSourceLine;
 };
-static_assert(sizeof(Block) <= 136, "Block keeps its size: align lives in the padding");
+static_assert(sizeof(Block) <= 96, "Block keeps its size: align lives in the padding");
 
 // The titles of GitHub's alerts and Obsidian's callouts by Block::alert (1 to 5 GitHub's, 6 and
 // 7 the callouts' tip and quote), as every output format writes them. Arrays, not pointers: no

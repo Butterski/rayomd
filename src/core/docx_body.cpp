@@ -1313,8 +1313,7 @@ public:
     // row is cut by one; cell alignment by column. The layout is fixed, so w:tblGrid alone gives the
     // widths: a cell that repeated its column's (w:tcW) was a quarter of a table's markup.
     void WriteTable(const Block& block) {
-        size_t columns = 0;
-        for (const auto& row : block.rows) columns = std::max(columns, row.size());
+        const size_t columns = block.rows.Columns();
         for (size_t first = 0; first < columns && !Stopped(); first += kMaxTableColumns) {
             WriteTableColumns(block, first, std::min(columns - first, kMaxTableColumns));
         }
@@ -1363,9 +1362,9 @@ public:
             // LibreOffice takes w:cantSplit from the rows alone, not from their table's style.
             if (header) Lit(*out, "<w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>");
             else Lit(*out, "<w:tr><w:trPr><w:cantSplit/></w:trPr>");
-            const std::vector<std::string>& cells = block.rows[row];
+            const TableRows::Row cells = block.rows[row];
             for (size_t c = first; c < first + columns; c++) {
-                const int align = c < block.aligns.size() ? block.aligns[c] : -1;
+                const int align = block.rows.Align(c);
                 RAYOMD_SOURCE(if (b.source != nullptr && c < cells.size()) b.source->Cell(row, c, cells[c], block.hasMath);)
                 if (header) {
                     {
@@ -1394,7 +1393,7 @@ public:
     }
 
     // A cell below the header row and its paragraph: markup of three kinds, by the column's alignment
-    // (Block::aligns). The header row before it took the bookmarks and the page break that waited.
+    // (TableRows::Align). The header row before it took the bookmarks and the page break that waited.
     void StartCell(int align) {
 #ifdef RAYOMD_VIEWER
         if (b.source != nullptr) {

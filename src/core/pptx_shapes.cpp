@@ -1216,7 +1216,7 @@ void SlideWriter::Impl::WriteTable(const Block& block, const PlacedBlock& place)
             for (size_t column = 0; column < columns; column++) {
                 Lit(o, "<a:tc><a:txBody><a:bodyPr/>");
                 Para p;
-                const int align = column < block.aligns.size() ? block.aligns[column] : -1;
+                const int align = block.rows.Align(column);
                 const bool middle = align == 0 || (align != 1 && (head ? style.middleHead : style.middleCells));
                 p.align = middle ? 2 : align == 1 ? 3 : 0;
                 p.pitch = pitch;

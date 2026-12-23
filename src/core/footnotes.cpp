@@ -151,36 +151,18 @@ private:
         }
         // A table with a formula or a footnote reference shows its other cells as plain text,
         // as the parser makes a table with formulas.
-        struct SpecialCell {
-            size_t row, column;
-            std::string text;
-        };
-        std::vector<SpecialCell> special;
+        std::vector<TableRows::Special> special;
         for (size_t row = 0; row < block.rows.size(); row++) {
-            for (size_t column = 0; column < block.rows[row].size(); column++) {
-                const std::string& cell = block.rows[row][column];
-                if (!MayBeSpecial(cell)) continue;
+            for (size_t column = 0; column < block.rows.Columns(); column++) {
+                const std::string_view cell = block.rows[row][column];
+                if (RayoMd::Text::FindAny(cell, 0, '$', '\\', '^') == std::string_view::npos || !MayBeSpecial(cell)) continue;
                 bool cellSpecial = false;
                 std::string text = Visible(cell, cellSpecial);
                 if (cellSpecial) special.push_back({ row, column, std::move(text) });
             }
         }
         if (special.empty()) return;
-        constexpr unsigned char kSyntax = RayoMd::Text::kByteInlineSyntax | RayoMd::Text::kByteSymbolLead;
-        auto next = special.begin();
-        for (size_t row = 0; row < block.rows.size(); row++) {
-            for (size_t column = 0; column < block.rows[row].size(); column++) {
-                std::string& cell = block.rows[row][column];
-                if (next != special.end() && next->row == row && next->column == column) {
-                    cell = std::move(next->text);
-                    ++next;
-                    continue;
-                }
-                if (RayoMd::Text::ContainsByteClass(cell, kSyntax)) cell = StripInlineMarkdown(cell);
-                cell.erase(std::remove_if(cell.begin(), cell.end(),
-                    [](char ch) { return ch == kMathTextOpen || ch == kMathTextClose; }), cell.end());
-            }
-        }
+        block.rows.ShowPlain(special);
         block.hasMath = true;
     }
 

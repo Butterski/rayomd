@@ -322,7 +322,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     # RayoMD's streams at half the code; the inflater, 1.5 % slower than -O3 at 8.9 KB of code
     # against 17.7. The highlighter's lexers read every byte of a code block: 1.5 times as fast at
     # -O2 as at -Os. The HTML scanner reads every byte of the tags in a document, and Obsidian's
-    # rewrite every byte of a note on every build of a preview. --black-text's scan reads every page.
+    # rewrite every byte of a note on every build of a preview. Tables are split 16 bytes a step.
+    # --black-text's scan reads every page.
     # The PNG filters are vector code of their own: -O3 only vectorized their scalar ends (36 KB).
     # The XML check reads every byte of each diagram and SVG image an EPUB stores: README.md's EPUB
     # 6.2 % faster (8.6 % fewer instructions) for 3.8 KB; at -Os its comparisons with literals
@@ -333,7 +334,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     # An HTML page has its images as base64: every byte of them. PNG pages paint their operators, blend
     # their letters' masks and decode their JPEGs a pixel at a time.
     set_source_files_properties(src/core/flate.cpp src/core/flate_block.cpp src/core/part_deflate.cpp src/core/inflate.cpp src/core/highlight.cpp
-        src/core/html.cpp
+        src/core/html.cpp src/core/table_rows.cpp
         src/core/dialect_rewrite.cpp src/core/print_colors.cpp src/core/png_filter.cpp src/common/crc32.cpp
         src/core/xml_check.cpp src/raster/kernels.cpp src/core/form_raster.cpp src/core/png_codec.cpp src/raster/raster.cpp
         src/raster/canvas.cpp src/raster/display_list.cpp src/raster/palette.cpp src/common/base64.cpp src/core/content_painter.cpp src/core/page_text.cpp
@@ -375,6 +376,7 @@ set(RAYOMD_CORE_SOURCES
     src/core/export_options.cpp
     src/core/inline_markdown.cpp
     src/core/markdown_parser.cpp
+    src/core/table_rows.cpp
     src/core/footnotes.cpp
     src/core/highlight.cpp
     src/core/html.cpp

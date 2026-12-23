@@ -286,7 +286,7 @@ static void ForEachEscapedTableCell(std::string_view body, Fn fn) {
     fn(TrimView(cell));
 }
 
-// Number of cells SplitTableCells returns for this line without a limit.
+// The number of cells of this line as a table's row, without a limit (TableRows::AddLine).
 static size_t CountTableCells(std::string_view line) {
     std::string_view s = TableRowBody(line);
     size_t cells = 1;
@@ -296,41 +296,6 @@ static size_t CountTableCells(std::string_view line) {
         else if (c == '\\') escaped = true;
         else if (c == '|') cells++;
     }
-    return cells;
-}
-
-// The cells of a row with a backslash in it: split at every pipe that is not escaped, keeping
-// every backslash except the one that escapes a pipe, so "\*" and "\alpha" reach the inline
-// parser as written. At most `maxCells` cells, the first ones of the row.
-static std::vector<std::string> SplitTableRowRaw(std::string_view line, size_t maxCells) {
-    std::string_view s = TableRowBody(line);
-
-    std::vector<std::string> cells;
-    cells.reserve(4);
-    std::string cell;
-    bool escaped = false;
-    for (char c : s) {
-        if (escaped) {
-            if (c != '|') cell.push_back('\\');
-            cell.push_back(c);
-            escaped = false;
-            continue;
-        }
-        if (c == '\\') {
-            escaped = true;
-            continue;
-        }
-        if (c == '|') {
-            std::string_view v = TrimView(cell);
-            cells.emplace_back(v.data(), v.size());
-            if (cells.size() == maxCells) return cells;
-            cell.clear();
-        } else {
-            cell.push_back(c);
-        }
-    }
-    std::string_view v = TrimView(cell);
-    cells.emplace_back(v.data(), v.size());
     return cells;
 }
 
@@ -384,6 +349,7 @@ static bool IsTableStart(const std::vector<std::string_view>& lines, size_t i, s
         lines[i].find('|') == std::string_view::npos) {
         return false;
     }
+    if (lines[i].size() > TableRows::kMaxTextBytes) return false;
     const size_t cells = CountTableCells(lines[i]);
     if (cells < 2 || cells > kMaxTableColumns) return false;
     std::vector<int> parsed;
@@ -469,16 +435,6 @@ static void AppendWithoutMathTextBytes(std::string& out, std::string_view text) 
     for (char ch : text) {
         if (ch != kMathTextOpen && ch != kMathTextClose) out.push_back(ch);
     }
-}
-
-static void EraseMathTextBytes(std::string& text) {
-    if (memchr(text.data(), kMathTextOpen, text.size()) == nullptr && memchr(text.data(), kMathTextClose, text.size()) == nullptr) {
-        return;   // memchr itself: std::string::find is a call of its own that calls it
-    }
-    std::string cleaned;
-    cleaned.reserve(text.size());
-    AppendWithoutMathTextBytes(cleaned, text);
-    text.swap(cleaned);
 }
 
 std::string StripInlineMarkdownKeepMath(std::string_view input, bool& hasMath) {
@@ -1090,36 +1046,15 @@ static std::string JoinTrimmedLines(const std::vector<LineInfo>& infos, size_t f
     return text;
 }
 
-struct TableMathCell {
-    size_t row = 0;
-    size_t column = 0;
-    std::string text;
-};
-
-// The cells of a table row as inline Markdown: split at every pipe that is not escaped,
-// with the backslash of an escaped pipe removed, as GFM does also inside code spans.
-// Every other backslash stays for the inline parser. At most `maxCells` cells, the first ones:
-// a data row stops at its header's count, so a line of pipes makes no more cells than that.
-static std::vector<std::string> SplitTableCells(std::string_view line, size_t maxCells = SIZE_MAX) {
-    if (line.find('\\') != std::string_view::npos) return SplitTableRowRaw(line, maxCells);
-    std::vector<std::string> cells;
-    cells.reserve(4);
-    ForEachPlainTableCell(TableRowBody(line), [&](std::string_view cell) { cells.emplace_back(cell.data(), cell.size()); },
-        maxCells);
-    return cells;
-}
-
-// Parks the formula cells of a row (as split by SplitTableCells) in mathCells, as visible
-// text with their formulas, and empties them. Only a row with '$' or "\(" can hold one.
-static void FindTableMath(std::string_view line, size_t rowIndex, std::vector<std::string>& row,
-    std::vector<TableMathCell>& mathCells) {
+// Parks the formula cells of a table's row `row`, its Markdown `line`, in `special`, as visible text
+// with their formulas. Only a line with '$' or "\(" can hold one.
+static void FindTableMath(std::string_view line, size_t row, const TableRows& rows, std::vector<TableRows::Special>& special) {
     if (!MayContainMath(line)) return;
-    for (size_t column = 0; column < row.size(); column++) {
+    const TableRows::Row cells = rows[row];
+    for (size_t column = 0; column < cells.size(); column++) {
         bool hasMath = false;
-        std::string text = StripInlineMarkdownKeepMath(row[column], hasMath);
-        if (!hasMath) continue;
-        mathCells.push_back({ rowIndex, column, std::move(text) });
-        row[column].clear();
+        std::string text = StripInlineMarkdownKeepMath(cells[column], hasMath);
+        if (hasMath) special.push_back({ row, column, std::move(text) });
     }
 }
 
@@ -1136,9 +1071,9 @@ static RAYOMD_NOINLINE bool LineMayReferToNote(std::string_view line) {
 // FindTableMath for each row of the table at lines[start] once all are read: its header there,
 // its separator on the next line and its data rows on the lines after that.
 static RAYOMD_NOINLINE void FindTableMathAfterRows(const std::vector<std::string_view>& lines, size_t start,
-    std::vector<std::vector<std::string>>& rows, std::vector<TableMathCell>& mathCells) {
+    const TableRows& rows, std::vector<TableRows::Special>& special) {
     for (size_t row = 0; row < rows.size(); row++) {
-        FindTableMath(lines[row == 0 ? start : start + 1 + row], row, rows[row], mathCells);
+        FindTableMath(lines[row == 0 ? start : start + 1 + row], row, rows, special);
     }
 }
 

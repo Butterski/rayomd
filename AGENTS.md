@@ -653,6 +653,12 @@ Important image/link details:
 - `src/core/markdown_parser.cpp`
   Internal Markdown block model and parser; keep renderer-independent document cleanup here.
 
+- `src/core/table_rows.h` and `src/core/table_rows.cpp`
+  A table's cells (`Block::rows`): one string with the text of all, each cell a range of it, read as
+  views; the split of a pipe table's lines (`AddLine`, 16 bytes a step) and the plain cells of a table
+  with formulas or note references (`ShowPlain`). `Block` holds a pointer, so every other block is 40
+  bytes smaller. Built at `-O2`; `CheckRowSplit` holds the split to a byte-at-a-time reference.
+
 - `src/core/footnotes.h` and `src/core/footnotes.cpp`
   Footnotes in the parser: reading a definition's lines, the numbering by first
   reference once the document is read, and the plain text with reference markers of

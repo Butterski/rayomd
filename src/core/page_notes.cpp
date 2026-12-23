@@ -243,8 +243,8 @@ bool MayReferText(std::string_view text) {
 // the parser made plain (kNoteMark, in heading and cell text).
 bool MayRefer(const Internal::Block& block) {
     if (MayReferText(block.text)) return true;
-    for (const std::vector<std::string>& row : block.rows) {
-        for (const std::string& cell : row) {
+    for (const Internal::TableRows::Row row : block.rows) {
+        for (const std::string_view cell : row) {
             if (MayReferText(cell)) return true;
         }
     }

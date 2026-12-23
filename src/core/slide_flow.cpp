@@ -1025,8 +1025,7 @@ std::vector<double> ColumnWidths(const std::vector<double>& least, const std::ve
 
 void SlideFlow::Table(const Block& block, const FlowBox& box) {
     const DeckStyle& style = *style_;
-    size_t count = 0;
-    for (const auto& row : block.rows) count = std::max(count, row.size());
+    const size_t count = block.rows.Columns();
     table.columns.clear();
     table.rows.clear();
     if (count == 0) return;
@@ -1082,7 +1081,7 @@ void SlideFlow::Table(const Block& block, const FlowBox& box) {
         look.face = head && style.boldHead ? kFaceBold : 0;
         look.rgb = head ? colors_->headText : box.rgb;
         for (size_t column = 0; column < block.rows[row].size(); column++, cell++) {
-            const int align = column < block.aligns.size() ? block.aligns[column] : -1;
+            const int align = block.rows.Align(column);
             look.align = align == 0 ? 2 : align == 1 ? 3 : (head ? style.middleHead : style.middleCells) ? 2 : 1;
             y = rowTop + padY + (style.grid == DeckStyle::Grid::All ? rule * 0.5 : 0.0);
             // Lines may add pieces of words after the others, which go again.

@@ -42,13 +42,13 @@ static bool SameImage(const ImageSource& a, const ImageSource& b) {
 // whether it has a place there, which gives it an entry of the map or none (a table of contents
 // inserted by --toc has none, one at a "[TOC]" paragraph the paragraph's lines).
 #if defined(__GLIBCXX__) && defined(__x86_64__)
-static_assert(sizeof(Block) == 136, "a new field of Block: compare it in SameBlock");
+static_assert(sizeof(Block) == 96, "a new field of Block: compare it in SameBlock");
 #endif
 bool SameBlock(const Block& a, const Block& b) {
     if (a.type != b.type || a.level != b.level || a.number != b.number || a.task != b.task || a.alert != b.alert ||
         a.notesPending != b.notesPending || a.codeLanguage != b.codeLanguage || a.hasMath != b.hasMath ||
         a.align != b.align || (a.sourceLine == kNoSourceLine) != (b.sourceLine == kNoSourceLine) || a.text != b.text ||
-        a.aligns != b.aligns || a.rows != b.rows ||
+        a.rows != b.rows ||
         (a.image == nullptr) != (b.image == nullptr) || (a.image != nullptr && !SameImage(*a.image, *b.image)) ||
         a.children.size() != b.children.size()) {
         return false;
