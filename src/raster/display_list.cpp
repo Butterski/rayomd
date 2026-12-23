@@ -73,6 +73,9 @@ void LetterRepeats::Reset(size_t stride) {
     stride_ = stride;
     letters_.assign(std::max<size_t>(letters_.size(), 512), Letter());
     letterCount_ = 0;
+    lines_.clear();
+    rows_.clear();
+    y0_ = 0;
 }
 
 LetterRepeats::Letter& LetterRepeats::Find(uint64_t key) {
@@ -96,11 +99,19 @@ LetterRepeats::Letter& LetterRepeats::Find(uint64_t key) {
 
 void LetterRepeats::Read(const DisplayList& list, int y0, int y1) {
     constexpr size_t kFar = 32768;   // DEFLATE's window
+    // The lines that go on from the rows read before are known: read again, their letters would find themselves.
+    const bool goesOn = y0 != 0 && y0 == y0_ + static_cast<int>(rows_.size());
+    size_t kept = 0;
+    for (size_t index = 0; goesOn && index < lines_.size(); index++) {
+        if (lines_[index].y1 <= y0) continue;
+        std::swap(room_[kept], room_[index]);
+        lines_[kept++] = lines_[index];
+    }
+    lines_.resize(kept);
     y0_ = y0;
     rows_.assign(static_cast<size_t>(y1 - y0), nullptr);
-    lines_.clear();
     list.ForEach(y0, y1, [&](const DisplayList::Call& call) {
-        if (call.kind != DisplayList::Kind::Masks) return;
+        if (call.kind != DisplayList::Kind::Masks || (goesOn && call.y0 < y0)) return;
         auto line = std::find_if(lines_.begin(), lines_.end(), [&](const Line& other) { return call.Touches(other.y0, other.y1); });
         if (line == lines_.end()) {
             if (lines_.size() == room_.size()) room_.emplace_back(new uint16_t[stride_]);
