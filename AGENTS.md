@@ -357,7 +357,7 @@ a style sheet of other options (`PackageEntry::shared`, which only an entry that
 set) is deflated once a thread and added again while its bytes stay the same (`ZipWriter::Pack`, `AddPacked`,
 through `ZipPackage` in `export_shared.cpp`, which the package formats share).
 Every output but PDF and PNG keeps the status symbols U+2705, U+26A0 and U+274C (`KeepSymbolsScope`, read by
-`ParseInlineRuns` only for text with a 0xE2), which the PDF turns into `[OK]`, `[!]` and `[X]`. EPUB and HTML
+`ParseInlineRuns` only for text with a 0xE2), which the PDF turns into `[OK]`, `[!]` and `[X]`. EPUB, HTML, DOCX and ODT
 keep images among text (`KeepPicturesScope`: a run `InlineMath::Picture`, its text the alt text, its link
 `PictureTarget`'s bytes); a writer that takes them up must handle that run before it reads a run's link.
 Which way text runs is `text_way.cpp`'s: a block's by its first letter, `ExportParse::fromRight` the document's; only

@@ -115,6 +115,7 @@ void InlineTrace::Nested(std::string_view label) {
 void TraceInlineRuns(std::string_view input, InlineRuns& out, std::vector<InlinePiece>& pieces,
     const std::unordered_map<std::string, int>* notes) {
     const TracedKeepSymbolsScope symbols(true);
+    const TracedKeepPicturesScope pictures(true);
     std::unique_ptr<TracedFootnoteLabels> labels;
     if (notes != nullptr && input.find("[^") != std::string_view::npos) labels.reset(new TracedFootnoteLabels(*notes));
     TracedParseInlineRuns(input, out);

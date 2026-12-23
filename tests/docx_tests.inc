@@ -336,9 +336,25 @@ bool CheckDocxPictures() {
                              "[![linked](dot.png)](https://example.com)\n\n![u](https://example.com/u.png)\n",
                              pictures, "pictures", local);
     const TinyPdf::BuildResult counted = Entries("![A dot](dot.png)\n\n![w](pic.webp)\n\n![gone](missing.png)\n", entries, local);
+    // Among text too: in a sentence, linked, in a heading its words, in a cell no wider than that.
+    std::string wide = epub_tests::DotPng();
+    wide.replace(16, 8, std::string("\0\0\x10\0\0\0\x01\0", 8));   // 4096 by 256 pixels, by its header
+    RayoMd::File::WriteAll(RayoMd::File::PathFromUtf8((folder / "wide.png").string()), wide);
+    std::vector<PackageEntry> among;
+    const bool inText = Built("## Dot ![icon](dot.png)\n\nSee ![a](dot.png), [![l](dot.png)](https://e.org) and ![gone](missing.png).\n\n- ![](dot.png) b\n\n"
+                              "| a | b |\n|---|---|\n| ![w](wide.png) | ![<c>](dot.png) d |\n", among, "pictures among text", local);
     std::error_code ignored;
     fs::remove_all(folder, ignored);
     if (!built || !counted.Ok() || counted.failedImages != 2) return Fail("pictures: failures counted");
+    const std::string& line = Part(among, "word/document.xml");
+    // Half of the A4 page's text less the cell's padding: 241.89 points.
+    const size_t cell = line.find("descr=\"w\"");
+    const size_t extent = line.rfind("<wp:extent cx=\"", cell);
+    if (!inText || epub_tests::Occurrences(line, "<w:drawing>") != 5 || !Has(line, "<w:t xml:space=\"preserve\">See </w:t></w:r><w:r><w:drawing>") ||
+        !Has(line, "<w:hyperlink r:id=\"") || !Has(line, "<w:t>gone</w:t>") || !Has(line, "descr=\"&lt;c&gt;\"") ||
+        cell == std::string::npos || std::abs(std::atof(line.c_str() + extent + 15) / 12700.0 - 230.0) > 12.0) {
+        return Fail("pictures among text");
+    }
     const std::string& document = Part(pictures, "word/document.xml");
     // 1 pixel is 0.75 points, 9,525 EMU; a JPEG 3 by 2 pixels; width="40" 30 points.
     if (Part(pictures, "word/media/image1.png") != png || Part(pictures, "word/media/image2.jpg") != jpeg ||

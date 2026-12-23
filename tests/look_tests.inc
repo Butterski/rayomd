@@ -89,9 +89,9 @@ bool CheckTableColumns() {
         const TinyPdf::Internal::TableRows table = TableOf(rows);
         const TableColumns::Fitted fit = TableColumns(table, 0, columns).Fit(9740);
         look = fit.look;
-        std::vector<int> made = fit.ends;
-        for (size_t k = made.size(); k-- > 1;) made[k] -= made[k - 1];
-        return made;
+        std::vector<int> columnWidths = fit.ends;
+        for (size_t k = columnWidths.size(); k-- > 1;) columnWidths[k] -= columnWidths[k - 1];
+        return columnWidths;
     };
     // What a cell of `units` thousandths of an em takes in a look, in twips.
     const auto takes = [](int units, size_t look) { return units * kTableLooks[look].size / 50.0 + kTableLooks[look].padding * 40.0; };

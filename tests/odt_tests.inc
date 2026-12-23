@@ -398,6 +398,16 @@ bool CheckPictures() {
     local.sourcePath = (folder / "doc.md").string();
     const TinyPdf::BuildResult result = TinyPdf::Internal::BuildOdtEntries("![A \"dot\"](dot.png)\n\n![](./dot.png)\n\n[![svg](pic.svg)]"
         "(https://example.com)\n\n![gone](missing.png)\n\n```mermaid\nflowchart LR\n  A --> B\n```\n", local, entries);
+    // Among text too, linked, in a cell; one that is missing is its words.
+    std::vector<PackageEntry> among;
+    const TinyPdf::BuildResult inText = TinyPdf::Internal::BuildOdtEntries("See ![a](dot.png), x [![l](dot.png)](https://e.org) and ![gone](missing.png).\n\n"
+        "| a |\n|---|\n| ![<c>](dot.png) d |\n", local, among);
+    const std::string line = File(among, "content.xml");
+    if (!inText.Ok() || inText.failedImages != 1 || !OdtChecks::Problems(among).empty() || epub_tests::Occurrences(line, "<draw:frame ") != 3 ||
+        !Has(line, ">See <draw:frame ") || !Has(line, "x <draw:a xlink:type=\"simple\" xlink:href=\"https://e.org\"><draw:frame ") || !Has(line, "</draw:a> and gone.") ||
+        !Has(line, "<svg:title>&lt;c&gt;</svg:title></draw:frame> d</text:p>")) {
+        return Fail("pictures among text");
+    }
     std::error_code ignored;
     fs::remove_all(folder, ignored);
     const std::string problems = OdtChecks::Problems(entries);

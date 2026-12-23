@@ -5,6 +5,7 @@
 #include "book.h"
 #include "export_options.h"
 #include "highlight.h"
+#include "html.h"
 #include "inline_markdown.h"
 #include "math_parser.h"
 #include "omml.h"
@@ -1211,7 +1212,7 @@ public:
         RAYOMD_SOURCE(if (b.source != nullptr) b.source->Whole(BlockType::Code);)
         StartParagraph(p);
         RAYOMD_SOURCE(if (wholeSource) SourceMark(wholeBegin, wholeEnd);)
-        const double maxW = std::max(36.0, std::min(layout.fitWidth, (layout.textWidth - ctx.inset - Indent()) / 20.0));
+        const double maxW = PictureRoom();
         WriteDrawing(picture, ImageSource(), std::string(source), maxW);
         EndParagraph();
         return true;
@@ -1409,6 +1410,11 @@ public:
         ctx.shift = 0;
         ctx.listLevel = -1;
         ctx.cell = true;
+        // What the other columns and the padding beside a cell take of the text's width.
+        std::vector<int> insets(columns);
+        for (size_t k = 0; k < columns; k++) {
+            insets[k] = layout.textWidth - (ends[k] - (k == 0 ? 0 : ends[k - 1])) + static_cast<int>(40.0 * kTableLooks[fitted.look].padding);
+        }
         for (size_t row = 0; row < block.rows.size() && !Stopped(); row++) {
             const bool header = row == 0;
             // LibreOffice takes w:cantSplit from the rows alone, not from their table's style.
@@ -1428,6 +1434,7 @@ public:
                     StartCell(align, kCellStyles[fitted.look]);
                 }
                 if (c < cells.size()) {
+                    ctx.inset = insets[c - first];
                     if (block.hasMath) WriteMathText(cells[c], RunProps());
                     else WriteInlineText(cells[c], RunProps());
                 }
@@ -1566,7 +1573,7 @@ public:
         Contain(p);
         RAYOMD_SOURCE(if (b.source != nullptr) b.source->Whole(BlockType::Image);)
         StartParagraph(p);
-        const double maxW = std::max(36.0, std::min(layout.fitWidth, (layout.textWidth - ctx.inset - Indent()) / 20.0));
+        const double maxW = PictureRoom();
         bool firstItem = true;
         for (const Shown& item : items) {
             if (!firstItem) WriteTextRun(" ", RunProps());
@@ -1718,6 +1725,12 @@ public:
                 while (k + 1 < runs.runs.size() && SameFormat(run, runs.runs[k + 1])) run.end = runs.runs[++k].end;
             }
             const std::string_view url = runs.Url(run);
+            if (run.math == InlineMath::Picture) {
+                if (linked) Lit(*out, "</w:hyperlink>");
+                linked = asked = false;
+                WritePicture(runs.Text(run), PictureTarget(url), base);
+                continue;
+            }
             const bool note = run.math == InlineMath::Note;
             const bool same = asked && run.urlBegin == openBegin && run.urlEnd == openEnd;
             if (linked && (note || (!same && url != open))) {
@@ -1739,6 +1752,34 @@ public:
             WriteRun(run, base, linked);
         }
         if (linked) Lit(*out, "</w:hyperlink>");
+    }
+
+    // An image among text, in the link around it; one that cannot be shown is its alt text and counts in failedImages.
+    void WritePicture(std::string_view alt, const PictureTarget& target, const RunProps& base) {
+        RAYOMD_SOURCE(step.own = true;)
+        ImageSource image;
+        image.src = target.source;
+        Html::SetImageSize(image, target.width, target.height);
+        const std::string name(alt);
+        const uint32_t picture = ShowImage(image);
+        if (Stopped()) return;
+        if (picture != kNone && afterDisplay) ContinueSentence();
+        const bool linked = !target.link.empty() && OpenLink(target.link);
+        if (picture == kNone) {
+            RunProps props = base;
+            if (linked) props.style = "Hyperlink";
+            WriteTextRun(ImageFallbackText(image, name), props);
+        } else {
+            RAYOMD_SOURCE(SourceMark(alt);)
+            WriteDrawing(picture, image, name, PictureRoom());
+            blank = false;
+            paragraphText = true;
+        }
+        if (linked) Lit(*out, "</w:hyperlink>");
+    }
+    // The points a picture in the current paragraph may be wide.
+    double PictureRoom() const {
+        return std::max(ctx.cell ? 6.0 : 36.0, std::min(layout.fitWidth, (layout.textWidth - ctx.inset - Indent()) / 20.0));
     }
 
     // `next` continues `run`'s text in its format and link.

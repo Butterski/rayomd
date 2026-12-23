@@ -1243,7 +1243,7 @@ BuildResult Write(ExportParse& parse, std::vector<PackageEntry>& entries, Entrie
 template <typename Source>
 BuildResult ReadAndWrite(const Source& source, const PdfOptions& options, std::vector<PackageEntry>& entries, EntriesFor use) {
     entries.clear();
-    ExportParse parse(options);
+    ExportParse parse(options, false, true);
     const BuildError error = parse.Read(source);
     return error == BuildError::None ? Write(parse, entries, use) : BuildResult{ error };
 }

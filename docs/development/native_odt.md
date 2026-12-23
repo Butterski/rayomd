@@ -197,7 +197,7 @@ link to their pages.
 
 What is read, its size and limits are the DOCX's (`PictureStore`, `FitPicture`). A picture is a
 `draw:frame` that stands in the line as a character, its alt text the `svg:title`, a linked one inside
-`draw:a`. An SVG (an SVG file, a Mermaid diagram) has two `draw:image`, the SVG and the PNG that
+`draw:a`; one in a sentence, a list item or a cell stands there. An SVG (an SVG file, a Mermaid diagram) has two `draw:image`, the SVG and the PNG that
 `FormRasterizer` draws of it; a reader takes the first it can show.
 
 ## Page layout and themes
@@ -219,8 +219,7 @@ PDF only, ignored for ODT: `--compress`, `--fast-images`, `--pdfa`, `--pdfua`, `
 
 ## What it leaves
 
-Pictures in a sentence or a cell are their alt text, task boxes are characters without a click, and `--number-headings` writes text,
-not Writer's outline numbering, all as in the DOCX.
+Task boxes are characters without a click, and `--number-headings` writes text, not Writer's outline numbering, both as in the DOCX.
 
 ## Limits
 

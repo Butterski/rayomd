@@ -198,9 +198,11 @@ page, as the PDF does.
   from their headers (`ImagePixelSize`); pixels are never decoded. A picture is sized as the PDF
   sizes it: 96 pixels to the inch (the file's resolution and EXIF orientation are not read, as in
   the PDF), an `<img>`'s width and height (`ApplySizeHints`), then fitted to the text width and
-  the the page's height. It is an inline `wp:inline` drawing (no floating objects), its alt text the
+  the page's height. It is an inline `wp:inline` drawing (no floating objects), its alt text the
   `descr`, centred (`Figure`); a linked image inside `w:hyperlink`; image rows side by side in one
-  paragraph, at the left as in the PDF.
+  paragraph, at the left as in the PDF. One among text, in a sentence, a list item or a cell, stands there
+  (`KeepPicturesScope`, `InlineMath::Picture`; the PDF has `image: ALT`), in a cell no wider than its column; in a
+  heading, whose text the contents repeat, it is its alt text.
 - An SVG file, as the PDF takes one (`LooksLikeSvg`), is a picture at its own size in points (see
   [SVG pictures](#svg-pictures)). WebP files, a picture that cannot be read, decoded or reached, an
   SVG the converter refuses, and one past the limits show their alt text, as the PDF does, and count
@@ -325,8 +327,6 @@ PDF only, ignored for DOCX (so one set of batch flags serves all formats): `--co
 
 - LibreOffice sets every formula of a DOCX at 12 points, also in a heading, a cell or a note; Word at the size of the text around
   it. Nothing in the file changes that (`w:sz` in the formula's runs does not).
-- A picture in a sentence or in a table's cell is its alt text ("image: a"), as in the PDF; one in a paragraph of its own, or in
-  a row of pictures, is shown.
 - The table of contents has no page numbers until Word updates it, and never in LibreOffice.
 - Task boxes are characters (☐, ☑), not content controls (`w14:checkbox`): a click changes nothing.
 - `--number-headings` writes the numbers as text, not as Word's outline numbering: a heading put in later renumbers nothing.

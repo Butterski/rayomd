@@ -5,6 +5,7 @@
 #include "book.h"
 #include "export_options.h"
 #include "highlight.h"
+#include "html.h"
 #include "inline_markdown.h"
 #include "math_parser.h"
 #include "mathml.h"
@@ -1566,6 +1567,12 @@ public:
                 while (k + 1 < all.runs.size() && SameFormat(run, all.runs[k + 1])) run.end = all.runs[++k].end;
             }
             const std::string_view url = all.Url(run);
+            if (run.math == InlineMath::Picture) {
+                if (linked) Lit(*out, "</text:a>");
+                linked = asked = false;
+                WritePicture(all.Text(run), PictureTarget(url), base);
+                continue;
+            }
             const bool note = run.math == InlineMath::Note;
             const bool same = asked && run.urlBegin == openBegin && run.urlEnd == openEnd;
             if (linked && (note || (!same && url != open))) {
@@ -1587,6 +1594,31 @@ public:
             WriteRun(all, run, base, linked);
         }
         if (linked) Lit(*out, "</text:a>");
+    }
+
+    // An image among text, in the link around it; one that cannot be shown is its alt text and counts in failedImages.
+    void WritePicture(std::string_view alt, const PictureTarget& target, const RunProps& base) {
+        ImageSource image;
+        image.src = target.source;
+        Html::SetImageSize(image, target.width, target.height);
+        const std::string name(alt);
+        const uint32_t picture = ShowImage(image);
+        if (Stopped()) return;
+        if (picture != kNone) GoOn();
+        const bool linked = !target.link.empty() && OpenLink(target.link, picture != kNone);
+        if (picture == kNone) {
+            RunProps props = base;
+            props.linked = linked;
+            WriteTextRun(ImageFallbackText(image, name), props);
+            if (linked) Lit(*out, "</text:a>");
+            return;
+        }
+        double width = 0, height = 0;
+        FitPicture(b.pictures.all[picture], image, AvailableWidth(), layout.textHeight, width, height);
+        WriteDrawing(*out, picture, width, height, name);
+        blank = gap = false;
+        shown = true;
+        if (linked) Lit(*out, "</draw:a>");
     }
 
     // `next` continues `run`'s text in its format and link.

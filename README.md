@@ -566,8 +566,8 @@ $$
 ```
 
 - PNG and JPEG, sized to the page; a missing or unreadable image shows its alt text. An image
-  inside a sentence, a list item or a table cell stands there in HTML and EPUB; the other formats
-  read `image: alt`. A warning on standard error counts the images
+  inside a sentence, a list item or a table cell stands there in HTML, EPUB, DOCX and ODT; a PDF,
+  its PNG pages and slides read `image: alt`. A warning on standard error counts the images
   that could not be shown and names the flags that would admit them.
 - An EPUB stores PNG, JPEG, GIF, WebP and SVG files as they are, and an HTML page holds them in
   itself; a DOCX, PPTX or ODT stores PNG, JPEG and GIF as they are, and an SVG with a PNG that
