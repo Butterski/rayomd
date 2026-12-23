@@ -307,9 +307,9 @@ RayoMD 6.2.0 alone on 2026-12-23, each document in every format: a fresh process
 | In a running process (`--bench`, `tester.md`) | 0.16 ms | 0.27 ms | 0.16 ms | 0.25 ms | 0.13 ms | 0.75 ms | 1.7 ms |
 
 6.1.0, measured beside it, takes 1.2 to 1.8 times as long for an EPUB, a DOCX, an ODT or a PPTX, 1.7
-to 4 times for PNG pages, up to 1.2 times for HTML, and as long for a PDF. A PDF converts the PNG,
-which the others store as it is; an EPUB writes each formula as an SVG into its text, and a DOCX also
-draws a PNG of each diagram for Word before 2019.
+to 4 times for PNG pages, up to 1.2 times for HTML, and as long for a PDF. A PDF converts the PNG and
+PNG pages draw it, the others store it as it is; an EPUB writes each formula as an SVG into its text,
+and a DOCX also draws a PNG of each diagram for Word before 2019.
 
 Pandoc 3.15 writes the HTML of `tester.md` without images in 79 ms and the ODT in 71 ms, in 129 to
 134 MiB of memory; RayoMD needs 2.6.
