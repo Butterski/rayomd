@@ -3417,9 +3417,9 @@ RAYOMD_COLD static void EmbeddedSourceKey(std::string& key, uint32_t base) {
     key = "embed:" + std::to_string(base) + ':';
 }
 
-// What a build makes of its raster images: streams of a PDF (Decoded), or their files' bytes and their
-// size alone (PdfImage::filter "raw"), for a layout that no PDF is made of: any image whose header tells
-// its size (Sized: a PPTX, which stores the files), or one that page_raster.cpp draws (Drawable: IsDrawable).
+// What a build makes of its raster images: streams of a PDF (Decoded), or for a layout that no PDF is made of
+// (PdfImage::filter "raw") the size alone of any image whose header tells it (Sized: a PPTX, whose writer stores
+// the files), or the files' bytes of one that page_raster.cpp draws (Drawable: IsDrawable).
 enum class ImageBytes : uint8_t { Decoded, Sized, Drawable };
 
 class ImageRegistry {
@@ -3656,7 +3656,8 @@ private:
         SharedPdfImage sharedImage = LoadDecodedImageFromCache(CacheKey(key, keyStorage), stamp);
         if (sharedImage && !budget.Take(sharedImage->decodedPixels)) return false;
         if (!sharedImage && IsKnownFailure(FailureKey(key), stamp)) return FailSource(std::move(sourceKey));
-        if (!sharedImage && !TakeConvertedSvg(key, stamp, sharedImage)) {
+        if (!sharedImage && !TakeConvertedSvg(key, stamp, sharedImage) &&
+            !(bytesOf == ImageBytes::Sized && SizeLocalImage(key, stamp, isUrl, localPathUtf8, sharedImage))) {
             std::vector<uint8_t> bytes;
             budget.refused = false;
             bool loaded = false;
@@ -3744,16 +3745,40 @@ private:
     RAYOMD_COLD bool KeepBytes(std::string_view bytes, PdfImage& image) {
         uint32_t width = 0;
         uint32_t height = 0;
-        if (!Internal::ImagePixelSize(bytes, width, height) || width > INT_MAX || height > INT_MAX) return false;
-        if (bytesOf == ImageBytes::Drawable && !IsDrawable(bytes)) return false;
+        if (!Internal::ImagePixelSize(bytes, width, height) || (bytesOf == ImageBytes::Drawable && !IsDrawable(bytes)) ||
+            !KeepSize(width, height, image)) {
+            return false;
+        }
+        if (bytesOf == ImageBytes::Drawable) image.stream.assign(bytes);
+        return true;
+    }
+    RAYOMD_COLD bool KeepSize(uint32_t width, uint32_t height, PdfImage& image) {
+        if (width > INT_MAX || height > INT_MAX) return false;
         const uint64_t pixels = static_cast<uint64_t>(width) * height;
         budget.refused = false;
         if (pixels > UINT32_MAX || !budget.Take(pixels)) return false;
         image.width = static_cast<int>(width);
         image.height = static_cast<int>(height);
         image.filter = "raw";
-        image.stream.assign(bytes);
         image.decodedPixels = static_cast<uint32_t>(pixels);
+        return true;
+    }
+    // The size of a local image file from its header, the rest of it unread: the writer stores the file. False when
+    // that does not tell, or as Decode, which then says why.
+    RAYOMD_COLD bool SizeLocalImage(const std::string& key, const RayoMd::File::Stamp& stamp, bool isUrl,
+        const std::string& pathUtf8, SharedPdfImage& shared) {
+        Internal::ResolvedImage file;
+        file.url = isUrl;
+        file.pathUtf8 = pathUtf8;
+        uint32_t width = 0;
+        uint32_t height = 0;
+        PdfImage image;
+        if (Internal::KeepResolvedImage(file, options, [&](std::string_view head) {
+                return Internal::ImagePixelSize(head, width, height);
+            }) == nullptr || !KeepSize(width, height, image)) {
+            return false;
+        }
+        shared = StoreDecodedImageInCache(RawKey(key), stamp, std::move(image));
         return true;
     }
 
