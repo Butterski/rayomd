@@ -160,6 +160,11 @@ void FindLongerNumber(std::string_view cell, uint32_t& longest) {
     bool begins = true;   // a word does at `start`
     for (size_t start = 0, size; size = longest / kWide + 1, start + size <= cell.size();) {
         size_t at = start + size - 1;
+        if (static_cast<unsigned char>((cell[at] | 0x20) - 'a') < 26) {   // most of a cell: the word here is no number
+            start = at + 1;
+            begins = false;
+            continue;
+        }
         while (at > start && !blank(at)) at--;
         if (blank(at)) {
             start = at + 1;
