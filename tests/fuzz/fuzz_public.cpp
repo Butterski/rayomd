@@ -518,6 +518,7 @@ int Mermaid(const uint8_t* data, size_t size) {
         if (!svg.empty()) Fail("a refused Mermaid diagram left an SVG");
         return 0;
     }
+    if (!TinyPdf::Internal::XmlWellFormed(svg)) Fail("the SVG of a Mermaid diagram is not well-formed XML");
     TinyPdf::Internal::SvgForm form;
     if (!TinyPdf::Internal::ConvertSvg(svg, host, form) || form.content.empty()) Fail("the SVG of a Mermaid diagram does not convert");
     return 0;

@@ -9,7 +9,6 @@
 #include "image_info.h"
 #include "mermaid.h"
 #include "svg.h"
-#include "xml_check.h"
 #include "../common/file_io.h"
 
 #include <algorithm>
@@ -170,8 +169,8 @@ uint32_t PictureStore::Logo() {
     return logo_;
 }
 
-// A diagram's SVG as the body draws it: Mermaid's, in the Helvetica of its layout, grey for
-// --black-text, and well-formed XML (else none).
+// A diagram's SVG as the body draws it: Mermaid's, which is well-formed XML (the fuzz target `mermaid` holds it to
+// that), in the Helvetica of its layout, grey for --black-text.
 bool PictureStore::DiagramSvg(std::string_view source, std::string& svg) {
     if (!Mermaid::ToSvg(source, Raster().Host(), Mermaid::PaletteFor(options_.theme, options_.blackText), svg) ||
         svg.compare(0, 4, "<svg") != 0) {
@@ -179,7 +178,7 @@ bool PictureStore::DiagramSvg(std::string_view source, std::string& svg) {
     }
     svg.insert(4, " font-family=\"Helvetica, Arial, sans-serif\"");
     if (options_.blackText) svg = GreySvgColors(svg);
-    return XmlWellFormed(svg);
+    return true;
 }
 
 uint32_t PictureStore::Diagram(std::string_view source) {
