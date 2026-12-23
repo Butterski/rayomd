@@ -1037,7 +1037,8 @@ void SlideFlow::Formula(const Block& block, const FlowBox& box) {
 namespace {
 
 // Widths for columns that need `least` and would take `most`, in `room`: what they would take where that fits,
-// all of the room with `wide`; else what they need, and of what is left as much more as they lack.
+// all of the room with `wide`; else what they need, and of what is left as much more as they lack. Where not even that
+// fits, the widest give way down to one width, so that short words stay whole.
 std::vector<double> ColumnWidths(const std::vector<double>& least, const std::vector<double>& most, double room, bool wide) {
     double needed = 0.0;
     double wished = 0.0;
@@ -1050,9 +1051,21 @@ std::vector<double> ColumnWidths(const std::vector<double>& least, const std::ve
         }
         return widths;
     }
+    if (needed >= room) {
+        std::vector<double> sorted(least);
+        std::sort(sorted.begin(), sorted.end());
+        double cap = 0.0;
+        double left = room;
+        for (size_t column = 0; column < sorted.size(); column++) {
+            cap = left / static_cast<double>(sorted.size() - column);
+            if (sorted[column] >= cap) break;
+            left -= sorted[column];
+        }
+        for (size_t column = 0; column < widths.size(); column++) widths[column] = std::min(least[column], cap);
+        return widths;
+    }
     for (size_t column = 0; column < widths.size(); column++) {
-        widths[column] = needed >= room ? least[column] * room / needed
-            : least[column] + (most[column] - least[column]) * (room - needed) / (wished - needed);
+        widths[column] = least[column] + (most[column] - least[column]) * (room - needed) / (wished - needed);
     }
     return widths;
 }

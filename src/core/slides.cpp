@@ -60,6 +60,7 @@ private:
     void DrawBackground(SlidePainter& painter, const std::vector<SlideImage>& pictures);
     void DrawLink(SlidePainter& painter);
     void DrawThemeEdges(SlidePainter& painter);
+    void BreakEdge(const SlideText& text, std::vector<std::string>& lines);
     int Vector(const std::string& svg);
 
     void LayOut();
@@ -89,6 +90,7 @@ private:
     size_t index_ = 0;
     DeckColors colors_;
     SlideFrame frame_;
+    SlideEdges edges_;
     PdfTheme::Palette palette_;          // its diagrams'
     std::vector<Part> parts_;
     std::vector<PlacedBlock> placed_;
@@ -107,7 +109,10 @@ private:
 
 bool DeckRenderer::Render() {
     if (h.sourceMap != nullptr) h.sourceMap->clear();
-    if (geometry_ != nullptr) geometry_->slides.assign(deck_.slides.size(), {});
+    if (geometry_ != nullptr) {
+        geometry_->slides.assign(deck_.slides.size(), {});
+        geometry_->edges.assign(deck_.slides.size(), {});
+    }
     noted_.assign(h.footnotes.notes.size(), false);
     for (size_t index = 0; index < deck_.slides.size(); index++) {
         if (options_.cancel != nullptr && options_.cancel->load(std::memory_order_relaxed)) break;
@@ -171,11 +176,22 @@ void DeckRenderer::DrawSlide(size_t index) {
     }
     colors_ = ColorsOf(deck_, *slide_, options_);
     frame_ = FrameOf(deck_, *slide_, colors_);
+    edges_ = SlideEdges();
+    BreakEdge(frame_.header, edges_.header);
+    BreakEdge(frame_.footer, edges_.footer);
+    // Between uncover's header and footer, both ways alike, so that what fits stays in the middle.
+    const size_t more = std::max<size_t>(std::max(edges_.header.size(), edges_.footer.size()), 1) - 1;
+    if (deck_.theme == DeckTheme::MarpUncover && more > 0) {
+        const double less = std::min(static_cast<double>(more) * frame_.header.pitch, frame_.main.height * 0.25);
+        frame_.main.top += less;
+        frame_.main.height -= 2.0 * less;
+    }
     palette_ = options_.theme.palette;
     DiagramPalette(colors_, palette_);
     LayOut();
     if (geometry_ != nullptr) {
         geometry_->slides[index] = std::move(placed_);
+        geometry_->edges[index] = std::move(edges_);
         placed_ = {};
         return;
     }
@@ -197,11 +213,33 @@ void DeckRenderer::DrawSlide(size_t index) {
         painter.Line(end);
     }
     if (frame_.corner > 0.0) painter.Triangle(frame_.corner, deck_.width, colors_.corner);
-    painter.Line(frame_.header);
-    painter.Line(frame_.footer);
+    for (size_t line = 0; line < edges_.header.size(); line++) painter.Line(EdgeLine(frame_.header, edges_.header, line, false));
+    for (size_t line = 0; line < edges_.footer.size(); line++) painter.Line(EdgeLine(frame_.footer, edges_.footer, line, true));
     painter.Line(frame_.number);
     DrawThemeEdges(painter);
     formulas_ = formulas_ || painter.formulas;
+}
+
+// The header or footer `text` in as many lines as it takes and may have, broken at blanks; the last is cut short by
+// what draws it where it has no room.
+void DeckRenderer::BreakEdge(const SlideText& text, std::vector<std::string>& lines) {
+    if (text.text.empty() || text.width <= 0.0) return;
+    const auto widthOf = [&](std::string_view shown) {
+        const auto letters = std::count_if(shown.begin(), shown.end(), [](char ch) { return (static_cast<unsigned char>(ch) & 0xC0) != 0x80; });
+        return h.fonts.Width(shown, 0) * text.size + text.letters * static_cast<double>(letters);
+    };
+    std::string_view rest = text.text;
+    while (static_cast<int>(lines.size()) + 1 < (text.pitch > 0.0 ? kEdgeLines : 1) && widthOf(rest) > text.width) {
+        size_t end = 0;
+        for (size_t blank = rest.find(' '); blank != std::string_view::npos; blank = rest.find(' ', blank + 1)) {
+            if (widthOf(rest.substr(0, blank)) > text.width) break;
+            end = blank;
+        }
+        if (end == 0) break;
+        lines.emplace_back(rest.substr(0, end));
+        rest.remove_prefix(end + 1);
+    }
+    lines.emplace_back(rest);
 }
 
 std::string Fixed(double value) {
@@ -525,8 +563,8 @@ uint32_t DeckRenderer::LayItems(uint32_t first, uint32_t last, const FlowBox& bo
         LayBlock(index, nullptr, inner);
         chunks.back().bottom = flow_.y;
     }
-    // Text in the middle has its lists there too; gaia's `lead` leaves them at the left.
-    const bool middle = box.align == 2 && !frame_.wrap && deck_.theme != DeckTheme::MarpGaia;
+    // Slidev's text in the middle has its lists there too; Marp's themes leave them at the left.
+    const bool middle = box.align == 2 && !frame_.wrap && deck_.syntax == SlideSyntax::Slidev;
     if (columns == 1 && !middle) {
         flow_.wrapped = flow_.wrapped || wrapped;
         return last;

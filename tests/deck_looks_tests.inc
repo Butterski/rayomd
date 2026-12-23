@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Needs <cmath>, <map>, <string>, <vector>, ../src/core/deck_looks.h, slides.h, serif_files.h; uses
+// Needs <cmath>, <map>, <string>, <vector>, ../src/core/deck_looks.h, slides.h, font_families.h; uses
 // slides_tests::Pages and SlideOptions, pptx_tests::Package, CountOccurrences.
 // Decks look like the themes they name: type, spaces, tables, quotes and lists measured from the operators of
 // the PDF against the tools' own style sheets, in CSS pixels of the slide, and the PPTX that says the same.
@@ -290,7 +290,7 @@ bool CheckSerif() {
     if (!Near(slides.Find(0, "it").x - slides.Find(0, "text").x, (0.278 + 0.444 + 0.5 + 0.278 + 0.25) * 17.6, 0.1)) return Fail("Times' widths");
     if (pptx_tests::Package(deck, options).Entry("ppt/theme/theme1.xml").find("<a:latin typeface=\"Times New Roman\"/>") == std::string::npos) return Fail("a serif in the PPTX");
     std::string paths[TinyPdf::Internal::kFaceStyles];
-    if (!TinyPdf::Internal::FindSystemSerif(paths)) return true;
+    if (!TinyPdf::Internal::FindSystemFamily(TinyPdf::Internal::FontKind::Serif, paths)) return true;
     std::string pdf;
     if (!TinyPdf::BuildPdf("---\ntheme: seriph\n---\n# Za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87\n", options, pdf).Ok()) return Fail("a serif deck in Polish");
     return pdf.find("Serif") != std::string::npos || pdf.find("Times") != std::string::npos ? true : Fail("a serif of the system's");
@@ -349,7 +349,7 @@ bool CheckPptxLooks() {
     const std::string first = deck.Slide(1), second = deck.Slide(2), master = deck.Entry("ppt/slideMasters/slideMaster1.xml");
     if (master.find(" spc=\"225\"") == std::string::npos) return Fail("uncover's letters in a PPTX");
     const std::string fallback = first.substr(first.find("<mc:Fallback>"));
-    if (fallback.find("ax\xC2\xB2 + bx + c = 0") == std::string::npos || fallback.find('$') != std::string::npos || fallback.find("Courier") != std::string::npos) return Fail("a formula as text");
+    if (pptx_tests::Text(fallback).find("ax2 + bx + c = 0") == std::string::npos || fallback.find(" baseline=\"30000\"") == std::string::npos || fallback.find("Courier") != std::string::npos) return Fail("a formula as text");
     // The list's box is wider than its widest line, and stands on the slide.
     const size_t item = first.find("<a:buAutoNum");
     const size_t shape = first.rfind("<p:sp>", item);
@@ -368,8 +368,110 @@ bool CheckPptxLooks() {
     return true;
 }
 
-bool CheckLooks() {
+// Whether the page shows text in the font it names `font`.
+bool ShownIn(const Slides& slides, size_t page, const char* font) {
+    return slides.pages[page].content.find(std::string("BT ") + font + " ") != std::string::npos;
+}
+
+// Headings and tables with formulas show the marks their text has, and links that work; a heading's name shows none.
+bool CheckMarks() {
+    const std::string deck = "# A `code` *it* [link](https://example.com/h) ~~gone~~ $x^2$[^n]\n\n| a | b |\n|---|---|\n| $y$ | **bold** `mono` [cell](https://example.com/c) |\n\n"
+        "- ### In *an* item\n\n[to it](#a-code-it-link-gone-x2)\n\n[^n]: Note.\n";
+    const Slides slides(Marp("default", deck), 0.75);
+    if (slides.Find(0, "code").font != "F3" || slides.Find(0, "it").font != "F5" || slides.Find(0, "an").font != "F5" || slides.Find(0, "link").color == slides.Find(0, "A").color) return Fail("a heading's marks");
+    if (!Near(slides.Find(0, "code").size, slides.Find(0, "A").size, 0.05)) return Fail("the size of a heading's code");
+    if (slides.Find(0, "bold").font != "F2" || slides.Find(0, "mono").font != "F3") return Fail("the marks of a table with a formula");
+    for (const char* url : { "/URI (https://example.com/h)", "/URI (https://example.com/c)" }) {
+        if (slides.pdf.find(url) == std::string::npos) return Fail(std::string("no ") + url);
+    }
+    if (slides.pdf.find("/Title (A code it link gone") == std::string::npos) return Fail("a heading's bookmark");
+    const pptx_tests::Package package(Marp("default", deck));
+    if (!package.problem.empty()) return Fail(package.problem);
+    const std::string slide = package.Slide(1), title = slide.substr(0, slide.find("</p:sp>"));
+    if (title.find(" strike=\"sngStrike\"") == std::string::npos || title.find(" i=\"1\"") == std::string::npos || title.find("<a:hlinkClick") == std::string::npos || title.find("Courier New") == std::string::npos) return Fail("a title's marks in a PPTX");
+    const std::string table = slide.substr(slide.find("<a:tbl>"));
+    return table.find("<a:hlinkClick") != std::string::npos && table.find("Courier New") != std::string::npos ? true : Fail("a cell's marks in a PPTX");
+}
+
+// Text the standard fonts lack takes a family's own faces and a monospaced one, whatever one character needs.
+bool CheckFaces() {
+    std::string paths[TinyPdf::Internal::kFaceStyles], mono[TinyPdf::Internal::kFaceStyles];
+    if (std::getenv("RAYOMD_FONT") != nullptr || !TinyPdf::Internal::FindSystemFamily(TinyPdf::Internal::FontKind::Sans, paths) ||
+        !TinyPdf::Internal::FindSystemFamily(TinyPdf::Internal::FontKind::Mono, mono)) {
+        return true;
+    }
+    const std::string text = "# Za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87\n\ntext `code`";
+    const Slides slides(Marp("default", text + "\n"), 0.75);
+    if (!ShownIn(slides, 0, "/F1") || !ShownIn(slides, 0, "/F3") || ShownIn(slides, 0, "/F4")) return Fail("the faces of a Polish deck");
+    if (!paths[TinyPdf::Internal::kBoldFace].empty() && !ShownIn(slides, 0, "/F2")) return Fail("the bold face of a Polish deck");
+    if (CountOccurrences(slides.pdf, "/FontFile2") != 3) return Fail("fonts of a Polish deck: " + std::to_string(CountOccurrences(slides.pdf, "/FontFile2")));
+    // Code of narrow and wide letters is as wide.
+    const Slides code(Marp("default", "\xC5\xBC `iiii`x `WWWW`x\n"), 0.75);
+    if (code.pages.size() != 1 || code.pdf.find("/FlateDecode") != std::string::npos) return Fail("a deck of code");
+    // PNG pages draw the same fonts.
+    struct Pages final : TinyPdf::PngPages {
+        bool Page(size_t, size_t, const std::string& png) override { return !(bytes = png).empty(); }
+        std::string bytes;
+    } pages;
+    return TinyPdf::BuildPng(Marp("default", text + "\n"), SlideOptions(), pages).Ok() && !pages.bytes.empty() ? true : Fail("a Polish deck as a PNG");
+}
+
+// What a deck's front matter tells of its syntax.
+bool CheckSyntax() {
+    using TinyPdf::SlideSyntax;
+    const std::pair<const char*, SlideSyntax> heads[] = {
+        { "theme: seriph", SlideSyntax::Slidev }, { "theme: '@slidev/theme-default'", SlideSyntax::Slidev }, { "theme: default\nclass: text-center", SlideSyntax::Slidev },
+        { "background: a.png", SlideSyntax::Slidev }, { "info: |\n  A deck", SlideSyntax::Slidev }, { "highlighter: shiki", SlideSyntax::Slidev },
+        { "theme: default", SlideSyntax::Marp }, { "theme: gaia\nclass: lead", SlideSyntax::Marp }, { "class: invert", SlideSyntax::Marp }, { "marp: true\ntheme: seriph", SlideSyntax::Marp },
+        { "paginate: true\nbackground: x", SlideSyntax::Marp }, { "title: x", SlideSyntax::Marp },
+    };
+    for (const auto& [head, syntax] : heads) {
+        TinyPdf::Internal::Deck deck;
+        TinyPdf::Internal::ReadDeck(std::string("---\n") + head + "\n---\n\n# T\n", SlideOptions(), deck);
+        if (deck.syntax != syntax) return Fail(std::string("the syntax of ") + head);
+    }
+    return true;
+}
+
+// Code, quotes, tables and formulas in items and quotes stand on their tiles and with their marks in a PPTX too.
+bool CheckInlays() {
+    const pptx_tests::Package deck(Marp("gaia", "- item\n\n  ```js\n  let a = 1;\n  ```\n\n  > quoted\n\n  | a | b |\n  |---|---|\n  | c | d |\n\n  $$x^2$$\n\n> Outer\n>\n> > Inner\n> >\n> > ```\n> > deep\n> > ```\n"));
+    if (!deck.problem.empty()) return Fail(deck.problem);
+    const std::string slide = deck.Slide(1);
+    const size_t code = slide.find("let"), tile = slide.rfind("<p:sp>", code);
+    if (code == std::string::npos || slide.substr(tile, code - tile).find("<a:srgbClr val=\"455A64\"/></a:solidFill></p:spPr>") == std::string::npos) return Fail("the tile of an item's code");
+    if (CountOccurrences(slide, "<a:custGeom>") != 6 || CountOccurrences(slide, "<a:tbl>") != 1 || CountOccurrences(slide, "<m:oMathPara>") != 1) return Fail("quotes, a table and a formula in an item");
+    for (const char* text : { "let", "quoted", "Outer", "Inner", "deep" }) {
+        if (CountOccurrences(slide, text) != 1) return Fail(std::string("written twice or not: ") + text);
+    }
+    return true;
+}
+
+// Columns: the widest gives way alone, a list of uncover's stands at the left, its header between its margins.
+bool CheckRoom() {
+    const Slides table(Marp("uncover", "| One | Two | Three | Four |\n|---|---|---|---|\n| some | words | here | averyveryveryverylongwordthatcannotbreakanywhere |\n"), 0.75);
+    for (const char* word : { "Three", "words", "some" }) {
+        bool whole = false;
+        for (const Run& run : Runs(table.pages[0].content, 0.75)) whole = whole || run.text == word;
+        if (!whole) return Fail(std::string("a short word cut: ") + word);
+    }
+    const Slides list(Marp("uncover", "# T\n\n- one\n", "header: " + std::string("long words ") + std::string(12, 'x') + " of a header that goes on and on, well past the end of its first line, to a second and a third one, and even then it is not done\n"), 0.75);
+    if (!Near(list.Find(0, "one").x, 110.0, 0.5)) return Fail("where a list of uncover's stands");
+    size_t lines = 0;
+    for (const Run& run : Runs(list.pages[0].content, 0.75)) {
+        if (!Near(run.size, 18.0, 0.05)) continue;
+        lines++;
+        if (run.x < 69.5) return Fail("a header past its margin");
+    }
+    return lines == 2 ? true : Fail("a header's lines: " + std::to_string(lines));
+}
+
+bool CheckLooksOfThemes() {
     return CheckType() && CheckTables() && CheckQuotes() && CheckSizes() && CheckEdges() && CheckSerif() && CheckColors() && CheckPptxLooks();
+}
+
+bool CheckLooks() {
+    return CheckMarks() && CheckFaces() && CheckSyntax() && CheckInlays() && CheckRoom() && CheckLooksOfThemes();
 }
 
 } // namespace deck_looks_tests

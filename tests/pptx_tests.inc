@@ -73,7 +73,7 @@ bool CheckBlocks() {
     const std::string rest = Text(second);
     if (!Has(rest, "let a = 'b' // &lt;c&gt;\n") || !Has(rest, "quoted\n") || !Has(rest, "Warning\ncareful\n") || !Has(second, "<a:tbl>") || !Has(second, "Requires=\"a14\"")) return Fail("the second slide:\n" + rest);
     if (deck.Entry("ppt/notesSlides/notesSlide3.xml").find("say &lt;this&gt; &amp; that") == std::string::npos) return Fail("the notes");
-    if (!Has(third, "<m:oMathPara>") || !Has(third, "<p:pic>") || !Has(third, "asvg:svgBlip") || !Has(Text(third), "Inline y\xC2\xB2 here") || !Has(third, "descr=\"logo\"")) return Fail("formulas and pictures");
+    if (!Has(third, "<m:oMathPara>") || !Has(third, "<p:pic>") || !Has(third, "asvg:svgBlip") || !Has(Text(third), "Inline y2 here") || !Has(third, " baseline=\"30000\"") || !Has(third, "descr=\"logo\"")) return Fail("formulas and pictures");
     // The last: its own background, the dark master, numbers that go on after a paragraph.
     if (!Has(fourth, "<p:bg><p:bgPr><a:solidFill><a:srgbClr val=\"102030\"/>") || !Has(deck.Entry("ppt/slides/_rels/slide4.xml.rels"), "slideLayout3.xml")) return Fail("a slide of another look");
     if (!Has(fourth, "startAt=\"4\"") || !Has(fourth, "startAt=\"5\"") || !Has(fourth, "startAt=\"6\"")) return Fail("numbers of lists that begin elsewhere");
@@ -141,12 +141,12 @@ bool CheckOneParse() {
 }
 
 bool CheckReviewed() {
-    // A list in centred text is as wide as its widest item and its text begins at the left of it.
+    // The items of a list in centred text begin at the left, also in a box with that text.
     const Package centred("---\nmarp: true\ntheme: uncover\n---\n# Title\n\ntext\n\n- one\n- a longer item\n\n![](nope.png)\n");
     const std::string list = centred.Slide(1);
     const size_t item = list.find("<a:buChar");
     if (!centred.problem.empty() || item == std::string::npos || list.rfind(" algn=\"l\"", item) < list.rfind("<a:pPr", item)) return Fail("a list in centred text");
-    if (centred.result.failedImages != 1 || list.rfind("<a:lvl1pPr algn=\"ctr\">") == std::string::npos || list.rfind("<a:lvl1pPr algn=\"ctr\">") < item) return Fail("an image that cannot be shown");
+    if (centred.result.failedImages != 1 || list.find("nope.png") < item || list.find("nope.png") == std::string::npos) return Fail("an image that cannot be shown");
     // Pictures inside of an item and a quote, with room for them in the text.
     const Package inside("1. Open\n\n   ![logo](assets/branding/rayomd.png)\n\n   then ![x](assets/branding/rayomd.png)\n\n2. next\n\n"
         "> see\n>\n> ```mermaid\n> graph TD; A-->B\n> ```\n>\n> after[^1]\n\n[^1]: a\n\n    ![note](assets/branding/rayomd.png)\n");

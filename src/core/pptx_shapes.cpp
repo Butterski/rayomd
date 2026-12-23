@@ -718,8 +718,9 @@ void SlideWriter::Impl::Write(size_t index, SlidePart& slidePart) {
         WriteEdge(end, false);
     }
     if (frame.corner > 0.0) WriteCorner();
-    WriteEdge(frame.header, false);
-    WriteEdge(frame.footer, false);
+    const SlideEdges& edges = geometry.edges[index];
+    for (size_t line = 0; line < edges.header.size(); line++) WriteEdge(EdgeLine(frame.header, edges.header, line, false), false);
+    for (size_t line = 0; line < edges.footer.size(); line++) WriteEdge(EdgeLine(frame.footer, edges.footer, line, true), false);
     WriteEdge(frame.number, true);
     WriteThemeEdges();
     written += part->xml.size();

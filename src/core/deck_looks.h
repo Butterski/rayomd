@@ -97,7 +97,12 @@ struct SlideText {
     double letters = 0.0;      // the space added to each letter
     uint8_t align = 1;
     uint32_t rgb = 0;
+    double pitch = 0.0;        // how far below one another its lines stand, where it may have two (the first line's
+                               // `baseline`), as the header and footer of Marp's default and uncover do
 };
+constexpr int kEdgeLines = 2;
+// Line `line` of the `lines` that the header or footer `text` takes; a footer's go up from its place.
+SlideText EdgeLine(const SlideText& text, const std::vector<std::string>& lines, size_t line, bool footer);
 
 // The paragraph after a title of Slidev's, which its themes set apart.
 struct SlideLead {

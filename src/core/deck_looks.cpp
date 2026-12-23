@@ -91,7 +91,7 @@ struct Edges {
 constexpr Edges kEdges[] = {
     { 78.5f, 78.5f, 30.0f, 21.0f, 27.0f, 18.0f, 0.0f, 30.0f, 36.0f, 24.0f, 0.0f },
     { 70.0f, 70.0f, 25.0f, 10.0f, 50.0f, 23.1f, 1.25f, 25.0f, 50.0f, 28.0f, 1.25f },
-    { 70.0f, 30.0f, 0.0f, 30.0f, 25.2f, 18.0f, 1.0f, 30.0f, 33.6f, 24.0f, 3.0f },
+    { 70.0f, 30.0f, 70.0f, 30.0f, 25.2f, 18.0f, 1.0f, 30.0f, 33.6f, 24.0f, 3.0f },
     { 56.0f, 40.0f, 30.0f, 21.0f, 16.0f, 12.0f, 0.0f, 30.0f, 16.0f, 12.0f, 0.0f },
 };
 
@@ -361,6 +361,8 @@ SlideFrame FrameOf(const Deck& deck, const Slide& slide, const DeckColors& color
         text.align = deck.theme == DeckTheme::MarpUncover ? 2 : 1;
         text.x = text.align == 2 ? rest.x + rest.width * 0.5 : rest.x + text.x;
         text.rgb = colors.roles.muted;
+        // gaia cuts its edges off below one line.
+        if (!slidev && deck.theme != DeckTheme::MarpGaia) text.pitch = edges.edgeLine * pixel;
     }
     if (slide.number > 0 && slide.number <= deck.names.size()) {
         SlideText& number = frame.number;
@@ -391,6 +393,13 @@ SlideFrame FrameOf(const Deck& deck, const Slide& slide, const DeckColors& color
         }
     }
     return frame;
+}
+
+SlideText EdgeLine(const SlideText& text, const std::vector<std::string>& lines, size_t line, bool footer) {
+    SlideText one = text;
+    one.text = lines[line];
+    one.baseline += text.pitch * (static_cast<double>(line) - (footer ? static_cast<double>(lines.size() - 1) : 0.0));
+    return one;
 }
 
 SlideRect PlacePicture(const DeckPicture& picture, const SlideRect& area, double width, double height, double pixel) {
