@@ -998,8 +998,8 @@ bool CheckEpubContract() {
         return Fail("blocks");
     const std::string& blocks = *Find(entries, "OEBPS/c0001.xhtml");
     for (const char* markup :
-         { "<p class=\"c\">Centred</p>", "<ol start=\"3\">\n<li>three</li>", "<ul>\n<li class=\"task\"><span class=\"box\">\xE2\x98\x90</span> open</li>\n"
-           "<li class=\"task\"><span class=\"box\">\xE2\x98\x91</span> done</li>", "<blockquote>\n<p>quoted</p>\n<ul>\n<li>in a list</li>\n</ul>\n</blockquote>",
+         { "<p class=\"c\">Centred</p>", "<ol start=\"3\">\n<li>three</li>", "<ul>\n<li class=\"task\"><span class=\"box\">\xE2\x98\x90 </span>open</li>\n"
+           "<li class=\"task\"><span class=\"box\">\xE2\x98\x91 </span>done</li>", "<blockquote>\n<p>quoted</p>\n<ul>\n<li>in a list</li>\n</ul>\n</blockquote>",
            "<thead><tr><th>L</th><th class=\"c\">C</th><th class=\"r\">R</th></tr></thead>",
            "<td>a<sup>2</sup></td><td class=\"c\">H<sub>2</sub>O</td>", "<hr/>", "<span id=\"a0\"></span>",
            "<strong>b</strong> <em>i</em> <del>s</del> <u>u</u> <mark>m</mark> <code>c</code> line<br/>break "
@@ -1024,9 +1024,17 @@ bool CheckEpubContract() {
         !CheckEntries(entries, "tables"))
         return Fail("tables");
     const std::string& tables = *Find(entries, "OEBPS/c0001.xhtml");
-    if (Occurrences(tables, "<table class=\"wide\">") != 1 || tables.find("<table class=\"wide\">") > tables.find("<table>") ||
+    // Three columns of a digest each, and one beside a link, are too wide too.
+    if (Occurrences(tables, "<table class=\"wide\" style=\"--n:8\">") != 1 || Occurrences(tables, "<table class=\"wide\" style=\"--n:3\">") != 1 ||
+        Occurrences(tables, "<table>") != 2 || tables.find("--n:8") > tables.find("<table>") ||
         Occurrences(tables, "<td class=\"w\">") != 3 || Occurrences(tables, "<td class=\"w c\">") != 1 || Occurrences(tables, "<td class=\"r\">") != 1)
         return Fail("the classes of tables and cells");
+    // A list's numbers stand in its indent, which grows with them; a formula wider than a phone's page has a class.
+    if (!Entries("98. a\n99. b\n\ntext\n\n1996. a\n1997. b\n\n$x + y$ $" + std::string(80, 'x') + "$\n", entries).Ok()) return Fail("large numbers");
+    const std::string& numbers = *Find(entries, "OEBPS/c0001.xhtml");
+    if (numbers.find("<ol start=\"98\">") == std::string::npos || numbers.find("<ol start=\"1996\" style=\"padding-inline-start:3.14em\">") == std::string::npos ||
+        Occurrences(numbers, "<svg class=\"mi\"") != 1 || Occurrences(numbers, "<svg class=\"mi w\"") != 1)
+        return Fail("the indent of large numbers, a wide formula");
     // A night theme gives text without a colour of its own one: no black in the style sheet, a theme's colour there.
     const std::string& sheet = *Find(entries, "OEBPS/style.css");
     TinyPdf::PdfOptions coloured;

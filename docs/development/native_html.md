@@ -103,20 +103,26 @@ The EPUB's style sheet (`AppendStyleSheet`: the style preset, a theme's colours 
 `--black-text`'s greys) and after it the page's own rules (`kPageRules`): a column of at most 42 em,
 which holds 80 characters of code, white behind it. Code, tables and display formulas wider than the
 column scroll on their own, with a shadow at the edge they go on past (gradients of the element's
-background, no script). Images narrow to the column and to 80 % of the window's height, a diagram to 0.7
-of its size (`KeepReadable`, a `min-width`), where its labels are 11 pixels high; from there on it scrolls.
+background, no script), and so does a line with a formula of more than 20 em. Images narrow to the column
+and to 80 % of the window's height, a diagram to 0.85 of its size (`KeepReadable`, a `min-width`), where its
+labels are 10 to 12 pixels high; from there on it scrolls. One wider than the text uses a wide window's
+margins, up to 72 em.
 
 - **Space**: half a line (0.75 em) between blocks of text and lists, two thirds (1 em) around code, tables,
   quotes, images and diagrams; nothing above a page's first block; the same above and below the text of a
   quote. On a window narrower than 40 em headings are smaller.
 - **Tables**: heads stand over their columns' left edge as in the PDF, unless the column is aligned.
   Words stay whole, as the table scrolls. A cell with a word of 28 bytes or more, a path or a digest, takes at
-  most 24 em (class `w`) and is broken inside; one of 60 bytes or more takes at least 10 (class `p`).
+  most 24 em (class `w`) and is broken inside; one of 60 bytes or more takes at least 10 (class `p`), and a
+  shorter one of a right-aligned column stays on one line, a number with its unit.
+- **Text from the right**: `dir="auto"` on the body, so a page whose first letter is Arabic or Hebrew runs from
+  the right, its bullets and quote bars with it.
 - **Formulas** stay on their line with what touches them (`<span class="k">`), short code with a `-` or `/`
   is not broken (`<code class="k">`).
 
-Printed (`@media print`), a page takes the paper's width less margins of 19 mm, code and tables wrap, page
-breaks and a book's files begin new pages, quotes, figures and table rows stay whole, and a site's links
+Printed (`@media print`), a page takes the paper's width less margins of 19 mm; code and tables wrap, a
+table's words too where it is wider than the paper (the browser would shrink the whole document for it),
+each column keeping the room of a short word; page breaks and a book's files begin new pages, quotes, figures and table rows stay whole, and a site's links
 between pages are left out; colours print as they are. There is no dark variant: the page says so
 (`color-scheme: light`).
 

@@ -49,7 +49,7 @@ void AppendXhtmlStart(std::string& out, const Package& package) {
     AppendXmlText(out, package.language, true);
     Lit(out, "\">\n<head><meta charset=\"UTF-8\"/><title>");
     AppendXmlText(out, package.title);
-    Lit(out, "</title><link rel=\"stylesheet\" type=\"text/css\" href=\"style.css\"/></head>\n<body>\n");
+    Lit(out, "</title><link rel=\"stylesheet\" type=\"text/css\" href=\"style.css\"/></head>\n<body dir=\"auto\">\n");   // from the right in Arabic and Hebrew
 }
 
 constexpr char kXhtmlEnd[] = "</body>\n</html>\n";
@@ -227,7 +227,8 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Packa
     const bool titlePage = !cover && parse.book != nullptr && !parse.book->title.empty();
     std::string style = "@charset \"UTF-8\";\n";
     AppendStyleSheet(style, colors, EmbedFonts(options, builder), true);
-    Lit(style, "svg.mi { max-width: 100%; }\n");   // as `img`
+    // On a night theme's black: a diagram's lines are dark.
+    Lit(style, "svg.mi { max-width: 100%; } figure.diagram img { background: #fff; }\n");
     entries.clear();
     entries.reserve(8 + builder.chapters.size() + builder.media.size());
     entries.push_back({ "mimetype", "application/epub+zip", false });
@@ -301,7 +302,9 @@ BuildResult Write(const ExportParse& parse, const std::string& identifier, std::
     package.language = parse.front.lang.empty() ? "und" : parse.front.lang;   // well-formed (IsLanguageTag)
     package.title = HasText(parse.title) ? parse.title : "Untitled";
     package.modified = PackageDate(parse.front);
-    const Colors colors = MakeColors(options);
+    Colors colors = MakeColors(options);
+    // A blue that reads on white and on a night theme's black (4.6 to 1), where the PDF's has 2.7 on the latter.
+    if (options.theme.linkColor < 0 && !options.blackText) colors.link = 0x2376D1;
     Builder builder(options, parse);
     builder.ahead = ahead;
     AppendXhtmlStart(builder.chapterStart, package);

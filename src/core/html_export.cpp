@@ -25,9 +25,9 @@ using namespace Epub;
 
 namespace {
 
-// What a page has beside the EPUB's style sheet: a column of text at most 46 em wide, code, tables
-// and display formulas that scroll on their own instead of the page, and for print pages that break
-// and fit.
+// What a page has beside the EPUB's style sheet: a column of text at most 42 em wide, code, tables and
+// formulas that scroll on their own instead of the page, wide diagrams that use the window, and for
+// print pages that break and fit.
 constexpr char kPageRules[] =
     "html { background: #fff; color-scheme: light; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }\n"
     "body { max-width: 42em; margin: 0 auto; padding: 2em 1.25em 4em; line-height: 1.5; "
@@ -36,10 +36,14 @@ constexpr char kPageRules[] =
     "a:hover, nav a:hover, section.toc a:hover { text-decoration: underline; text-decoration-thickness: 0.12em; }\n"
     "pre.code, pre.math-source { white-space: pre; overflow-wrap: normal; overflow-x: auto; }\n"
     "pre > code { display: inline-block; min-width: 100%; }\n"
-    "table { display: block; width: max-content; max-width: 100%; overflow-x: auto; } .p { min-width: 10em; }\n"
-    "img, svg.mi { max-width: 100%; } img { height: auto; } img:not([style]) { max-height: 80vh; }\n"
-    "p.math, span.md { overflow-x: auto; overflow-y: hidden; } p.math svg.mi, span.md svg.mi { max-width: none; }\n"
-    "figure.diagram { overflow-x: auto; } figure.diagram svg { max-width: 100%; height: auto; }\n"
+    "table { display: block; width: max-content; max-width: 100%; overflow-x: auto; } .p { min-width: 10em; } "
+    "td.r:not(.p) { white-space: nowrap; }\n"
+    "svg.mi { max-width: 100%; } img:not([style]) { max-height: 80vh; }\n"
+    "p.math, span.md, :has(> svg.w), p:has(> .k > svg.w) { overflow-x: auto; overflow-y: hidden; } "
+    "p.math svg.mi, span.md svg.mi, svg.mi.w { max-width: none; }\n"
+    "figure.diagram { overflow-x: auto; } figure.diagram svg { max-width: 100%; height: auto; } "
+    "figure:has(> .wide) { margin-inline: min(0px, 50% - min(50vw - 2em, 36em)); }\n"
+    "blockquote:dir(rtl), .alert:dir(rtl) { border-width: 0 0.26em 0 0; }\n"
     "sup a { padding: 0.4em 0.3em; margin: -0.4em -0.3em; } aside:target { background: #fff8c5; }\n"
     "header.cover { margin: 18vh 0; } header.cover img { max-height: 10em; }\n"
     "h1.title { margin-bottom: 1.5em; }\n"
@@ -51,7 +55,8 @@ constexpr char kPageRules[] =
     "radial-gradient(farthest-side at 100% 50%, #0004, transparent) 100% 0 / 1em 100%, "
     "var(--tile); background-repeat: no-repeat; } table { --tile: #fff; }\n"
     "nav.pages { display: flex; justify-content: space-between; gap: 1em; margin: 0 0 2em; font-size: 0.9em; }\n"
-    "main + nav.pages { margin: 3em 0 0; } nav.pages span { flex: 1; } nav.pages span + span { text-align: center; }\n"
+    "main + nav.pages { margin: 3em 0 0; } nav.pages span { flex: 1; min-width: 0; overflow-wrap: anywhere; } "
+    "nav.pages span + span { text-align: center; }\n"
     "nav.pages span + span + span { text-align: right; }\n"
     "section.file + section.file { margin-top: 4em; }\n"
     "@page { margin: 19mm; }\n"
@@ -63,8 +68,11 @@ constexpr char kPageRules[] =
     "header.cover + nav.toc { page-break-before: always; break-before: page; }\n"
     "pre.code, pre.math-source { white-space: pre-wrap; overflow-wrap: anywhere; overflow: visible; }\n"
     "pre > code { display: inline; } pre.code, pre.math-source, table { background-image: none; }\n"
-    "table { display: table; width: auto; } .p { min-width: 0; } table:has(td:nth-child(6)) :is(th, td) { overflow-wrap: anywhere; }\n"
-    "p.math svg.mi, span.md svg.mi { max-width: 100%; }\n"
+    // A table that is wider than the paper would have the browser shrink the whole document.
+    "table { display: table; width: auto; } td .k, th .k, td.r:not(.p) { white-space: normal; } "
+    "th, td { overflow-wrap: anywhere; min-width: 5em; } table:not(:has(td:nth-child(4))) :is(th, td) { min-width: 0; } "
+    "table:has(td:nth-child(8)) :is(th, td) { min-width: 2.5em; } table:has(td:nth-child(13)) :is(th, td) { min-width: 0; }\n"
+    "p.math svg.mi, span.md svg.mi, svg.mi.w { max-width: 100%; } figure:has(> .wide) { margin-inline: 0; }\n"
     "tr, img, figure, p.math, blockquote, .alert { page-break-inside: avoid; break-inside: avoid; }\n"
     "img:not([style]), figure.diagram svg { max-height: 95vh; } figure.diagram svg { min-width: 0 !important; }\n"
     "}\n";
@@ -227,7 +235,7 @@ void AppendDocumentStart(std::string& out, const ExportParse& parse, std::string
         out += style;
         Lit(out, "</style>\n");
     }
-    Lit(out, "</head>\n<body>\n");
+    Lit(out, "</head>\n<body dir=\"auto\">\n");   // the way of its first letter: Arabic and Hebrew from the right
 }
 
 // The outlines the formulas of a page take their glyphs from; none without a formula.
@@ -270,6 +278,8 @@ std::string PageStyle(const ExportParse& parse, const Colors& colors, Builder& b
     AppendColor(style, colors.codeTile);
     Lit(style, "; } pre.math-source { --tile: ");
     AppendColor(style, colors.mathTile);
+    Lit(style, "; } blockquote table, .alert table { --tile: ");
+    AppendColor(style, colors.quoteFill);
     Lit(style, "; }\n");
     return style;
 }

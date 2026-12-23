@@ -151,7 +151,7 @@ bool CheckBody() {
     // A wide diagram is not narrowed until its labels cannot be read; a small one has no floor.
     std::string wide = "```mermaid\nflowchart LR\n";
     for (int k = 0; k < 9; k++) wide += "n" + std::to_string(k) + "[A label of some words] --> n" + std::to_string(k + 1) + "\n";
-    if (!Page(wide + "```\n", html) || !Has(html, "<svg style=\"min-width:") || !Page(diagram, html) || Has(html, "min-width:4") || Has(html, "<svg style=")) {
+    if (!Page(wide + "```\n", html) || !Has(html, "<svg class=\"wide\" style=\"min-width:") || !Page(diagram, html) || Has(html, "min-width:4") || Has(html, "<svg style=") || Has(html, "<svg class=\"wide")) {
         return Fail("the least width of a diagram");
     }
     // Cells of sentences have a least width in a table that scrolls; the browser needs no class for wide tables.

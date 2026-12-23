@@ -90,7 +90,7 @@ tableOfContents, readingOrder (and alternativeText with the visual mode),
 | code | `<pre><code>`, tabs kept (`tab-size: 4`); highlighted code as one `<span class="tN">` a token run, with GitHub light colours in the style sheet; `--no-highlight` and unknown languages plain |
 | Mermaid | `<img src="img/dN.svg" alt="SOURCE">`, one file a source; a diagram `ToSvg` refuses, one past the diagram limits, or `--no-diagrams`, is code |
 | math | see [Math](#math) |
-| tables | `<table>` with `<thead>`; column alignment as classes; `<sup>`/`<sub>` in cells stay markup. Words stay whole; a cell with one of 28 bytes or more, a path or a digest, is of class `w` (24 em wide at most, broken anywhere), and a table of more than three columns whose words do not fit a phone side by side of class `wide`, whose words may all be broken rather than run off the page |
+| tables | `<table>` with `<thead>`; column alignment as classes; `<sup>`/`<sub>` in cells stay markup. Words stay whole; a cell with one of 28 bytes or more, a path or a digest, is of class `w` (24 em wide at most, broken anywhere), and a table whose longest words do not fit a phone side by side of class `wide` with its count of columns (`--n`): there words may be broken rather than run off the page, but each column keeps the room of a short word, up to its share of the page |
 | rules | `<hr/>` |
 | images | `<img>` (in `<a>` when linked); size hints as CSS; image rows side by side, an image of a row that cannot be shown as its alt text among them (the PDF shows the row's alt texts) |
 | HTML anchors | `<span id>` where the next block starts |
@@ -162,9 +162,13 @@ in all, and none when the regular face cannot be (a TrueType collection, a file 
 read): the family would set all text in another face. A theme's `cover` makes `cover.xhtml`. For WCAG 2.1 AA, which DAISY Ace checks: links in
 text are underlined (the navigation's and tables of contents' are not), and alert titles take
 their bars' colours darkened where those have less than 4.5:1 on the quote's fill. A word wider
-than the line is cut, as in the PDF, and table cells may break anywhere, so a table of many
-columns fits a narrow screen; code is sized from the text, not from browsers' smaller default
-for monospace.
+than the line is cut, as in the PDF; what tables do is [above](#blocks); code is sized from the text, not
+from browsers' smaller default for monospace.
+
+A reading system's night theme must find nothing dark on its black: text and headings in a black have no
+colour of their own (a theme's colours stay), whatever has a fill (table heads, marks, quotes, code) has its
+text colour with it, links are #2376D1, 4.6:1 on white and on black, formulas `currentColor`, and a diagram's
+image has a white ground.
 
 PDF only, ignored for EPUB (so one set of batch flags serves both): `--page-size`, the margins,
 `--page-numbers`, `--style` (PDF styles differ only in body size, which readers control),

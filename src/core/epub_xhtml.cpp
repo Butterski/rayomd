@@ -51,14 +51,15 @@ constexpr size_t kPageHeadBytes = size_t(12) << 10;       // an HTML page's head
 constexpr size_t kKeptCode = 24;            // bytes of code in a line that is not broken at its '-' and '/'
 constexpr size_t kJoinedBytes = 12;         // the longest text on each side of a formula that a line keeps with it
 constexpr double kSmallPage = 340.0;        // pixels between the margins of a phone's page
+constexpr double kTextColumn = 700.0;       // and, about, between those of a window's
+constexpr double kWideFormula = 20.0;       // em of a formula that has no room there
 // Cells of a table: the letters of a word that may be broken anywhere, and the bytes of one of sentences.
 constexpr size_t kLongWord = 28;
 constexpr size_t kProseCell = 60;
-// A table of more columns than kWholeWordColumns whose longest words, each counted as at most kWholeWord letters,
-// have more than kNarrowPage together does not fit a phone: 350 pixels at 0.9 of 16, less the cells' padding.
-constexpr size_t kWholeWordColumns = 3;
-constexpr size_t kWholeWord = 14;
-constexpr size_t kNarrowPage = 35;
+// A table whose longest words, each counted as at most kWholeWord letters, have more than kNarrowPage together does
+// not fit a phone's page: 350 pixels at 0.9 of 16 to 18, less the cells' padding.
+constexpr size_t kWholeWord = 20;
+constexpr size_t kNarrowPage = 30;
 
 // Characters the formula fonts lack: measured roughly; a formula's <svg> has them as text of that width in the
 // font of the text around it.
@@ -569,6 +570,14 @@ public:
                 out->Int(first.number);
                 out->Byte('"');
             }
+            // The numbers stand in the indent: four digits and more need a larger one.
+            int digits = 1;
+            for (long long number = std::max(first.number, blocks[end - 1].number); number >= 10; number /= 10) digits++;
+            if (digits > 3) {
+                out->Lit(" style=\"padding-inline-start:");
+                AppendDecimal3(*out, 0.9 + 0.56 * digits);
+                out->Lit("em\"");
+            }
             out->Lit(">\n");
         }
         long long expected = first.number;
@@ -585,8 +594,8 @@ public:
             out->Byte('>');
             expected = static_cast<long long>(item.number) + 1;
             // The box hangs where a bullet stands.
-            if (item.task == 2) out->Lit("<span class=\"box\">\xE2\x98\x91</span> ");
-            else if (item.task != 0) out->Lit("<span class=\"box\">\xE2\x98\x90</span> ");
+            if (item.task == 2) out->Lit("<span class=\"box\">\xE2\x98\x91 </span>");
+            else if (item.task != 0) out->Lit("<span class=\"box\">\xE2\x98\x90 </span>");
             WriteInlineText(item.text);
             if (!item.children.empty()) {
                 out->Byte('\n');
@@ -687,17 +696,17 @@ public:
         return true;
     }
 
-    // A page narrows a diagram to itself, but not below 0.7 of its size, where its labels are 11 pixels high: from
-    // there on it scrolls.
+    // A page narrows a diagram to itself, but not below 0.85 of its size, where its labels are 10 to 12 pixels high:
+    // from there on it scrolls.
     static void KeepReadable(std::string& svg) {
         const size_t at = svg.find(" width=\"");
         double width = 0.0;
         for (size_t digit = at == std::string::npos ? svg.size() : at + 8; digit < svg.size() && svg[digit] >= '0' && svg[digit] <= '9'; digit++) {
             width = width * 10.0 + (svg[digit] - '0');
         }
-        if (width * 0.7 <= kSmallPage) return;
-        std::string style = " style=\"min-width:";
-        style += std::to_string(static_cast<int>(width * 0.7));
+        if (width * 0.85 <= kSmallPage) return;
+        std::string style = width > kTextColumn ? " class=\"wide\" style=\"min-width:" : " style=\"min-width:";   // wide: wider than the text where the window is
+        style += std::to_string(static_cast<int>(width * 0.85));
         style += "px\"";
         svg.insert(4, style);
     }
@@ -714,10 +723,15 @@ public:
 
     void WriteTable(const Block& block) {
         if (block.rows.empty()) return;
-        // Words stay whole while they fit a small screen side by side, of three columns always; in a table with too
-        // many, which a reading system would cut at the page's edge, they may break. A browser scrolls it instead.
-        if (!Html() && WideWords(block.rows)) out->Lit("<table class=\"wide\">\n<thead><tr>");
-        else out->Lit("<table>\n<thead><tr>");
+        // Words stay whole while they fit a small page side by side; in a table with too many, which a reading system
+        // would cut at the page's edge, long ones may break. A browser scrolls it instead.
+        if (!Html() && WideWords(block.rows)) {
+            out->Lit("<table class=\"wide\" style=\"--n:");
+            out->Unsigned(block.rows[0].size());
+            out->Lit("\">\n<thead><tr>");
+        } else {
+            out->Lit("<table>\n<thead><tr>");
+        }
         WriteRow(block, 0, true);
         out->Lit("</tr></thead>\n");
         if (block.rows.size() > 1) {
@@ -792,7 +806,6 @@ public:
     }
     static bool WideWords(const std::vector<std::vector<std::string>>& rows) {
         const size_t columns = rows[0].size();
-        if (columns <= kWholeWordColumns) return false;
         size_t together = 0;
         for (size_t column = 0; column < columns && together <= kNarrowPage; column++) {
             size_t most = 1;
@@ -876,6 +889,7 @@ public:
         }
         b.visual = true;
         out->Lit("<div class=\"img");
+        if (items.size() > 1) out->Lit(" row");
         out->Bytes(block.align == 1 ? " l" : block.align == 3 ? " r" : "");
         out->Lit("\">");
         for (const Shown& item : items) {
@@ -897,8 +911,8 @@ public:
     }
 
     // An <img>'s width and height attributes as the PDF reads them (points, pixels times 0.75), in
-    // CSS pixels; a width in percent of the text's. In an HTML page an image narrowed to the page
-    // keeps the shape it was given.
+    // CSS pixels; a width in percent of the text's. An image narrowed to the page keeps the shape it was
+    // given.
     void AppendSizeStyle(const ImageSource& source) {
         if (source.widthHint <= 0.0f && source.heightHint <= 0.0f) return;
         out->Lit(" style=\"");
@@ -915,7 +929,7 @@ public:
         }
         if (source.heightHint > 0.0f && !source.widthPercent) {
             const double height = static_cast<double>(source.heightHint) / 0.75;
-            if (Html() && source.widthHint > 0.0f) {
+            if (source.widthHint > 0.0f) {
                 out->Lit("aspect-ratio:");
                 AppendDecimal3(*out, static_cast<double>(source.widthHint) / 0.75);
                 out->Byte('/');
@@ -924,8 +938,7 @@ public:
             } else {
                 out->Lit("height:");
                 AppendDecimal3(*out, height);
-                out->Lit("px;");
-                if (Html()) out->Lit("object-fit:contain;");
+                out->Lit("px;object-fit:contain;");
             }
         }
         out->Byte('"');
@@ -1251,10 +1264,13 @@ public:
         const double pad = formula.SvgPad(), overhang = formula.SvgOverhang();
         to.reserve(svg.size() + 2 * tex.size() + 120);
         XmlTail element(to);
-        element.Lit("<svg class=\"mi\" role=\"img\" aria-label=\"");
+        const double width = (formula.Width() + 2.0 * overhang) / kBodySize;
+        element.Lit("<svg class=\"mi");
+        if (width > kWideFormula) element.Lit(" w");
+        element.Lit("\" role=\"img\" aria-label=\"");
         element.Text(tex, true);
         element.Lit("\" style=\"width:");
-        AppendDecimal3(element, (formula.Width() + 2.0 * overhang) / kBodySize);
+        AppendDecimal3(element, width);
         element.Lit("em;height:");
         AppendDecimal3(element, (formula.Ascent() + formula.Descent() + 2.0 * pad) / kBodySize);
         element.Lit("em;vertical-align:");
@@ -1533,10 +1549,10 @@ void AppendStyleSheet(std::string& css, const Colors& c, const std::string& font
            "h5 { font-size: 1.13em; } h6 { font-size: 1.04em; }\n"
            "@media (max-width: 40em) { h1 { font-size: 1.8em; } h2 { font-size: 1.55em; } h3 { font-size: 1.35em; } "
            "h4 { font-size: 1.2em; } }\n"
-           "p, ul, ol { margin: 0 0 0.75em; } li + li { margin-top: 0.2em; }\n"
+           "p, ul, ol { margin: 0 0 0.75em; } ul, ol { padding-inline-start: 2.5em; } li + li { margin-top: 0.2em; }\n"
            "li > ul, li > ol { margin: 0.2em 0 0; } li > p { margin: 0.5em 0; }\n"
-           "th { text-align: left; } .c { text-align: center; } .r { text-align: right; }\n"
-           "sup, sub { font-size: 0.7em; line-height: 0; }\n";
+           "th { text-align: start; } .c { text-align: center; } .r { text-align: right; }\n"
+           "sup, sub { font-size: 0.7em; line-height: 0; } sup + sup { margin-inline-start: 0.25em; }\n";
     // Links are underlined in text, where colour alone would not tell them (WCAG 1.4.1); the
     // navigation and tables of contents are lists of links only.
     color("a { color: ", c.link, "; }\nsection.toc a, nav a { text-decoration: none; }\n");
@@ -1546,7 +1562,7 @@ void AppendStyleSheet(std::string& css, const Colors& c, const std::string& font
     color("background: ", c.codeFill, "; padding: 0 0.15em; font-size: 0.9em; line-height: 1; } .k { white-space: nowrap; }\n");
     color("pre.code, pre.math-source { font-family: monospace, monospace; background: ", c.codeTile,
           "; margin: 1.2em 0; padding: 0.6em 0.8em; white-space: pre-wrap; overflow-wrap: break-word; tab-size: 4; "
-          "font-size: 0.83em; line-height: 1.35; }\n");
+          "font-size: 0.83em; line-height: 1.35; }\na code { color: inherit; }\n");
     color("pre.math-source { background: ", c.mathTile, "; }\n");
     color("pre code { background: none; padding: 0; font-size: 1em; line-height: inherit; color: ", c.plainCode, "; }\n");
     for (int index = 1; index <= 9; index++) {
@@ -1557,7 +1573,7 @@ void AppendStyleSheet(std::string& css, const Colors& c, const std::string& font
     Lit(css, ".li, .ld { display: block; margin: 0 -0.8em; padding: 0 0.8em; }");
     color(" .li { background: ", c.inserted, "; }");
     color(" .ld { background: ", c.deleted, "; }\n");
-    color("blockquote, .alert { margin: 1em 0; padding: 0.6em 0.9em; border-left: 0.26em solid ", c.quoteBar, "; ");
+    color("blockquote, .alert { margin: 1em 0; padding: 0.6em 0.9em; border: 0 solid ", c.quoteBar, "; border-left-width: 0.26em; ");
     color("background: ", c.quoteFill, "; ");
     color("color: ", c.quoteText, "; }\n");
     css += "blockquote > :first-child, .alert > :first-child { margin-top: 0; } "
@@ -1567,7 +1583,7 @@ void AppendStyleSheet(std::string& css, const Colors& c, const std::string& font
         const char digit = static_cast<char>('0' + index);
         Lit(css, ".a");
         css += digit;
-        color(" { border-left-color: ", c.alerts[index], "; }");
+        color(" { border-color: ", c.alerts[index], "; }");
         Lit(css, " .a");
         css += digit;
         color(" .alert-title { color: ", c.alertTitles[index], "; }\n");
@@ -1575,22 +1591,34 @@ void AppendStyleSheet(std::string& css, const Colors& c, const std::string& font
     Lit(css, "table { border-collapse: collapse; margin: 1.1em 0; font-size: 0.9em; }\n");
     color("th, td { border: 0.04em solid ", c.border,
           "; padding: 0.3em 0.55em; vertical-align: top; overflow-wrap: break-word; }\n"
-          ".w { max-width: 24em; overflow-wrap: anywhere; } .wide th, .wide td { overflow-wrap: anywhere; }\n");
-    color("th { background: ", c.tableFill, "; font-weight: bold; }\n");
-    color("hr { border: none; border-top: 0.07em solid ", c.rule, "; margin: 1.5em 0; }\n");
-    Lit(css, "li.task { list-style: none; } .box { display: inline-block; width: 1.3em; margin-left: -1.3em; }\n");
-    color("mark { background: ", c.mark, "; color: inherit; }\n");
-    css += "img { max-width: 100%; } img:not([style]) { max-height: 95vh; }\n"
-           ".img { text-align: center; margin: 1em 0; } .img.l { text-align: left; } .img.r { text-align: right; }\n"
-           ".img img { vertical-align: bottom; } .img > * + * { margin-left: 0.5em; }\n"
+          ".w { max-width: 24em; overflow-wrap: anywhere; }\n");
+    // In a table too wide for a small page a column keeps the room of a short word, up to its share of the page.
+    if (reader) {
+        Lit(css, ".wide th, .wide td { overflow-wrap: anywhere; min-width: min(5em, calc(88vw / var(--n) - 1.3em)); } td .k, th .k { "
+                 "white-space: normal; }\n");
+    }
+    // A colour with each fill: a night theme changes the text around them.
+    color("th { background: ", c.tableFill, "; ");
+    color("color: ", c.text, "; font-weight: bold; }\n");
+    color("hr { border: none; border-top: 0.07em solid ", c.rule, "; margin: 1.5em 0; } hr + h1, hr + h2, hr + h3, hr + h4, hr + h5, "
+          "hr + h6 { margin-top: 0; }\n");
+    Lit(css, "li.task { list-style: none; } .box { display: inline-block; width: 1.3em; margin-inline-start: -1.3em; }\n");
+    color("mark { background: ", c.mark, "; ");
+    color("color: ", c.text, "; }\n");
+    css += "img { max-width: 100%; height: auto; } img:not([style]) { max-height: 95vh; }\n"
+           ".img { text-align: center; margin: 1em 0; } .img.l { text-align: left; } .img.r { text-align: right; } "
+           ".img img { vertical-align: bottom; }\n"
+           ".row { display: flex; flex-wrap: wrap; gap: 0.5em; justify-content: center; align-items: flex-end; } "
+           ".row.l { justify-content: flex-start; } .row.r { justify-content: flex-end; } .row > * { max-width: 100%; }\n"
            "figure.diagram { margin: 1em 0; text-align: center; }\n"
            "p.math { text-align: center; margin: 0.9em 0; }\n"
            "span.md { display: block; text-align: center; margin: 0.6em 0; }\n"
            ".num { font-weight: bold; }\n";
     color("section.footnotes { font-size: 0.85em; border-top: 0.04em solid ", c.rule,
-          "; margin-top: 1.5em; padding-top: 0.5em; }\n");
+          "; margin-top: 1.5em; padding-top: 0.5em; } aside + aside { margin-top: 0.5em; }\n");
     css += "section.toc ol, nav ol { list-style: none; padding-left: 0; } "
-           "section.toc ol ol, nav ol ol { padding-left: 1.5em; }\n"
+           "section.toc ol ol, nav ol ol { padding-left: 1.5em; } "
+           "section.toc li, nav li { padding-left: 1.2em; text-indent: -1.2em; }\n"
            ".cover, h1.title { text-align: center; } .cover { margin-top: 30%; }\n";
 }
 
