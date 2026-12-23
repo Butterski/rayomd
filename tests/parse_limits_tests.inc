@@ -86,7 +86,8 @@ bool CheckStatusSymbols() {
 }
 
 // The PDF of `markdown` must have the size and SHA-256 it had before the limits: ordinary input
-// keeps its bytes. Standard fonts only, so the digests hold on every platform.
+// keeps its bytes. Standard fonts only, so the digests hold on every platform. Pinned anew since for quotes in one
+// panel, the edges of lists and table columns by content.
 bool SameBytes(const char* name, const std::string& markdown, size_t size, const char* sha256) {
     std::string pdf;
     if (!Build(markdown, pdf) || pdf.size() != size || RayoMd::PdfSource::Sha256Hex(pdf) != sha256) {
@@ -117,7 +118,7 @@ bool CheckReferenceLinks() {
         "[img]: docs/assets/branding/rayomd.png\n"
         "[titled]: https://example.com/t\n"
         "    'A title'\n";
-    if (!SameBytes("reference links", ordinary, 7638, "9bb8bd3a19c5467f1b3d1185235c9f6bf5141ca3c58d53ab8950bccc69b55736")) {
+    if (!SameBytes("reference links", ordinary, 7661, "144c1407ab641e432f3d5ed78f3d533780fd6e5eecf32b9cd2fa68f7f158a149")) {
         return false;
     }
 
@@ -188,7 +189,7 @@ bool CheckTables() {
         "| h1 | h2 | h3 |\n|---|---|\n| short |\n|  |\n\n"
         "> | q | r |\n> |---|---|\n> | only |\n\n"
         "- item\n\n  | s | t | u | v |\n  |---|---|---|---|\n  | 1 |\n";
-    if (!SameBytes("ragged tables", ragged, 5453, "8b33129b35063f93778912d25d639b812ef71c0f75b1a8170683df9f5e28333d")) {
+    if (!SameBytes("ragged tables", ragged, 5572, "74af4734138afa2c39202f56ab4cd2d876f2e1be99e9b3e44d9f357f3c87c603")) {
         return false;
     }
 

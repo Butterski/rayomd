@@ -419,7 +419,10 @@ set(RAYOMD_CORE_SOURCES
     src/core/slides.cpp
     src/core/slide_flow.cpp
     src/core/font_families.cpp
-    src/common/file_pieces.cpp)
+    src/common/file_pieces.cpp
+    src/core/math_text.cpp
+    src/core/math_plain.cpp
+    src/core/table_columns.cpp)
 # The page layout and what only it needs: the core is compiled whole for the formats made of pages
 # (PDF, PPTX, PNG) and without these for the others. A unit EPUB calls stays shared.
 set(RAYOMD_PDF_ONLY_SOURCES
@@ -443,7 +446,10 @@ set(RAYOMD_PDF_ONLY_SOURCES
     src/core/deck_looks.cpp
     src/core/slides.cpp
     src/core/slide_flow.cpp
-    src/core/font_families.cpp)
+    src/core/font_families.cpp
+    src/core/math_text.cpp
+    src/core/math_plain.cpp
+    src/core/table_columns.cpp)
 # What the outputs without a layout of their own share (the parse, XML and ZIP), then what some of
 # them do, then each format's own, after the shared sources: the PDF build's link order stays as it
 # was. A unit in several lists is compiled once (REMOVE_DUPLICATES, below).

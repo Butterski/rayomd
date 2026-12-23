@@ -158,17 +158,17 @@ constexpr double kNoBottom = 1e15;
 class FootScope {
 public:
     FootScope(PageNoteBase& notes, double top)
-        : s(notes), h(notes.host), y(h.y), margin(h.margin), bottom(h.textBottom), bodySize(h.bodySize),
-          lineHeight(h.lineHeight), listDepth(h.listDepth), quoteBar(h.quoteBar), sourceMap(h.sourceMap) {
+        : s(notes), h(notes.host), y(h.y), margin(h.margin), textWidth(h.textWidth), bottom(h.textBottom), bodySize(h.bodySize),
+          lineHeight(h.lineHeight), listDepth(h.listDepth), sourceMap(h.sourceMap) {
         h.call(h.renderer, NoteCall::Swap, 0, nullptr);
         s.footMode = true;
         h.textBottom = -kNoBottom;
         h.margin = s.margin;
+        h.textWidth = h.pageW - s.margin * 2.0;
         h.y = top;
         h.bodySize = s.bodySize * kNoteTextFactor;
         h.lineHeight = h.bodySize * 1.35;
         h.listDepth = 0;
-        h.quoteBar = h.plainQuoteBar;
         h.sourceMap = nullptr;
     }
     ~FootScope() {
@@ -176,11 +176,11 @@ public:
         s.footMode = false;
         h.y = y;
         h.margin = margin;
+        h.textWidth = textWidth;
         h.textBottom = bottom;
         h.bodySize = bodySize;
         h.lineHeight = lineHeight;
         h.listDepth = listDepth;
-        h.quoteBar = quoteBar;
         h.sourceMap = sourceMap;
     }
     FootScope(const FootScope&) = delete;
@@ -189,9 +189,8 @@ public:
 private:
     PageNoteBase& s;
     const NoteHost& h;
-    const double y, margin, bottom, bodySize, lineHeight;
+    const double y, margin, textWidth, bottom, bodySize, lineHeight;
     const int listDepth;
-    const std::string_view quoteBar;
     std::vector<SourceBlock>* const sourceMap;
 };
 
@@ -292,7 +291,7 @@ bool MayCut(const Internal::Block& note) {
 void Measure(PageNoteBase& notes) {
     const NoteHost& h = notes.host;
     FootStash& stash = notes.stash;
-    const double room = h.fullH - h.margin * 2.0 - h.lineHeight;
+    const double room = h.fullH - notes.margin * 2.0 - h.lineHeight;
     const bool tagged = h.measure(notes, true);
     const std::atomic<bool>* const cancel = h.cancel;
     stash.Trade(h.content, notes.content, h.pageLinks.back(), h.headings, h.ids);
@@ -362,7 +361,7 @@ void Paint(PageNoteBase& notes) {
     if (!notes.Pending().empty()) {
         notes.SetTextEnd(h.pageStarts.size() - 1, h.content.size());
         const bool longPage = h.pageBottoms != nullptr;
-        const double top = longPage ? h.y : notes.margin + (h.textBottom - h.margin);
+        const double top = longPage ? h.y : h.textBottom;
         bool layout = false;
         for (const int note : notes.Pending()) layout = layout || !notes.Replayed(note);
         double end = 0.0;
@@ -375,7 +374,7 @@ void Paint(PageNoteBase& notes) {
         if (longPage) h.y = end;
         notes.ClearPending();
     }
-    h.textBottom = h.margin + (h.pageH - h.fullH);
+    h.textBottom = notes.margin + (h.pageH - h.fullH);
 }
 
 // The renderer's Ensure.
@@ -425,13 +424,13 @@ void PageNoteCore::Reserve(PageNoteBase& notes, double needed) {
         Ensure(h, needed);
         return;
     }
-    Ensure(h, needed + notes.Collect(h.fullH - h.margin * 2.0 - needed));
+    Ensure(h, needed + notes.Collect(h.fullH - notes.margin * 2.0 - needed));
     h.textBottom += notes.Place(h.y - needed - h.textBottom);
 }
 
 double PageNoteCore::RowNeed(PageNoteBase& notes, double needed) {
     if (notes.LineEmpty()) return 0.0;
-    return notes.Collect(notes.host.fullH - notes.host.margin * 2.0 - needed);
+    return notes.Collect(notes.host.fullH - notes.margin * 2.0 - needed);
 }
 
 void PageNoteCore::PlaceRow(PageNoteBase& notes, double needed) {

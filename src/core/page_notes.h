@@ -239,6 +239,7 @@ struct NoteHost {
     void* renderer;
     double& y;
     double& margin;
+    double& textWidth;
     double& textBottom;
     double& bodySize;
     double& lineHeight;
@@ -246,8 +247,6 @@ struct NoteHost {
     double& pageH;
     double& fullH;
     int& listDepth;
-    std::string_view& quoteBar;
-    std::string_view plainQuoteBar;
     std::string_view ruleColor;
     std::vector<SourceBlock>*& sourceMap;
     std::string& content;

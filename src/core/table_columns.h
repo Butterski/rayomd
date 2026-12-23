@@ -2,8 +2,8 @@
 
 #pragma once
 
-// The widths of a table's columns by what their cells hold, for outputs that must fix them: a DOCX
-// or ODT whose program does not lay columns out itself (LibreOffice, Google Docs). Built at -O2: it
+// The widths of a table's columns by what their cells hold, for outputs that must fix them: a PDF's pages, a
+// DOCX or ODT whose program does not lay columns out itself (LibreOffice, Google Docs). Built at -O2: it
 // reads every table's text.
 
 #include "table_rows.h"
@@ -26,9 +26,9 @@ constexpr char kTableSizes[][9] = { "", "Small", "Smallest" };   // what their s
 
 class TableColumns {
 public:
-    // Reads the cells of `count` columns of a table from column `first` on, inline Markdown in UTF-8, the
-    // first row's bold. `rows` must outlive it.
-    TableColumns(const TableRows& rows, size_t first, size_t count);
+    // Reads the cells of `count` columns of a table from column `first` on, inline Markdown in UTF-8 or, with
+    // `winAnsi`, in WinAnsiEncoding, the first row's bold. `rows` must outlive it.
+    TableColumns(const TableRows& rows, size_t first, size_t count, bool winAnsi = false);
 
     struct Fitted {
         std::vector<int> ends;   // where each column ends; the last is `total`

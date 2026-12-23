@@ -13,10 +13,10 @@
 
 namespace TinyPdf::Internal {
 
-// A heading the table lists: its level below the table's top (1 for the top), its text as it shows,
-// without the markers of formulas and footnotes, and the text of the heading's block, by whose
-// address the renderers' heading marks find it. With `math` the block's text has such markers
-// (Block::hasMath); a formula's TeX is in `text` as it is.
+// A heading the table lists: its level below the table's top (1 for the top), its text
+// without footnote references, and the text of the heading's block, by whose address the renderers'
+// heading marks find it. With `math` the block's text has marks of formulas or references
+// (Block::hasMath); the formulas' are in `text` too.
 struct ContentsEntry {
     int level = 1;
     std::string text;

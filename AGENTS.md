@@ -39,8 +39,14 @@ Treat the native renderer as a fast Markdown subset, not a full Pandoc clone.
 
 Native PDF mode supports the core document features listed in `README.md`,
 including headings, paragraphs, lists (with GitHub task lists; bullets are drawn as paths by
-depth, `AppendBulletMarker`, except in quotes), block quotes and
-GitHub alerts, fenced code blocks, pipe tables (whose header row repeats on every
+depth, `AppendBulletMarker`; an item's text and its other blocks stand on one edge, `RenderItem`, its
+bullet, number or checkbox before it, drawn with the first line, `DrawItemMarker`), block quotes and
+GitHub alerts (one panel a page behind their blocks, `QuotePanel`: `RenderQuote` draws it before them
+and fills in its bottom afterwards; its blocks take the paths of any others with the quote's
+`textColors`; `NewPageInQuote`, which `NewPage` reaches through the panel, ends it and goes on), fenced
+code blocks (tabs to stops of four characters, `ExpandCodeTabs`; long lines cut at blanks,
+`RenderLongCodeLine`), pipe tables (columns by content, `MeasureTableColumns`, or equal where every
+cell has one line in equal ones, which only the cells' sizes tell; whose header row repeats on every
 page), rule lines, natively typeset math for a TeX subset, inline emphasis
 cleanup, clickable Markdown links (also bare URLs, email addresses and shortcut
 references), bookmarks and `#anchor` links from headings, HTML comments, `<br>`
@@ -102,8 +108,8 @@ the notes it refers to; the cold paths that paint references (`RenderMathLines`,
 `RenderMathTextLines` with `EnsureNotes`, `RenderMathTable` rows) keep room below the line for its
 notes not placed yet (and the 18-point rule), which then wait at the foot (`textBottom`, what
 `Ensure` and the tables' bottom tests compare with: `margin` bit for bit outside this mode on fixed
-sizes, a margin above a long page's bottom; nested
-blocks move both with `Indent`/`RestoreMargin`, so `Ensure` keeps its size); `NewPage` (through the
+sizes, a margin above a long page's bottom; nested blocks change only `margin` and `textW`,
+`Indent`/`RestoreColumn`, so a page has the same top and bottom in them); `NewPage` (through the
 `PageNotes::pageEnds` pointer: a direct call put it in a cycle with the paint paths and moved GCC's
 inlining of `MarkHeading`), the end of
 a document and of each book file paint them (`Paint`). The measuring layout writes into the
@@ -159,6 +165,8 @@ lay out its entries in the flow and link them to the headings; the builder adds 
 numbers and the dot leaders afterwards as a content stream of each table page's own,
 beside a theme's header and footer, so one layout pass suffices. A TOC entry finds its
 heading by the address of the heading's text, which `HeadingMark::text` keeps.
+Formulas in an entry are typeset as in the heading (`RenderContentsFormulas`; as text under PDF/UA),
+the bookmarks and the title show them as text (`PlainHeading`, `math_plain.h`).
 `--number-headings[=N]` (`PdfOptions::numberHeadings`) numbers the headings of the top level as
 the table would list them (`NumberHeadings`, `NumberBookHeadings` in `contents.cpp`: a side table
 of numbers by the heading's text address, never written into `Block::text`); the renderers draw
@@ -632,7 +640,9 @@ Important image/link details:
   (`MarkHeading`, next to that line's `Ensure`): keep them together when
   changing heading layout. A heading keeps room for what follows it on its page
   (`HeadingKeep`; its sum over a run of headings stops past the page height, where the page
-  breaks anyway, so a run is linear), and a table's header row repeats after a page break (the row
+  breaks anyway, so a run is linear): two lines, or what cannot be parted (`LeadRoom`: a picture, a
+  table's first two rows, a formula, a quote's first blocks), measured only where the page may be too
+  short, and a table's header row repeats after a page break (the row
   loop goes back to row 0): keep link rectangles on the page they are drawn on.
 
 ## Architecture Map
@@ -1285,7 +1295,7 @@ Important image/link details:
   Parts of up to a kilobyte that are alike are deflated once a package (`SmallEntries`). Built at `-Os`.
 
 - `src/core/table_columns.h`, `src/core/table_columns.cpp`
-  The widths of a table's columns by their content, for DOCX and ODT, whose readers do not all lay columns out.
+  The widths of a table's columns by their content, for a PDF's pages, and for DOCX and ODT, whose readers do not all lay columns out.
   It reads every table's text: a cell shorter than what its column has is only asked, at a few bytes, for
   a longer word (`FindLonger`), and a sentence counts by its bytes. A table of 4,500 cells: 3 % of its DOCX. A table
   whose words do not fit side by side takes a smaller look (`kTableLooks`) before a word is cut, and numbers are looked
@@ -1491,6 +1501,8 @@ Important image/link details:
   pages of `--page-size=WIDTHxauto` (boxes, fits, page numbers and bands, books, the source map),
   `tests/page_notes_tests.inc` footnotes at the foot of the page in both renderers (each note
   on its reference's page, by the links' destinations; tables, books, PDF/UA, the source map),
+  `tests/page_look_tests.inc` how code, quotes, lists, tables and headings stand on the pages (places
+  and colours read from the operators),
   and `tests/print_tests.inc` print output (`--black-text` against the default PDF in both
   renderers, `--hide-tags`); `tests/epub_tests.inc` and `tests/docx_tests.inc` the EPUB and DOCX
   writers, `tests/deck_tests.inc` how a deck is read (syntaxes, directives, limits), `tests/slides_tests.inc`
@@ -1812,7 +1824,8 @@ GitHub CI entry points:
   wrapping, painting, or page splitting.
 - A word is the text between two white spaces of the source, also across emphasis,
   code, and link boundaries. Never insert a space or break a line inside it; only a
-  word wider than the line is cut by character.
+  word wider than the line is cut, behind a '/' or '-' in the last third of the line, else by character
+  (`WordPartEnd`; long lines of code at blanks first, `CodeRowEnd`).
 - Standard-font text is measured with the exact AFM advances of the font that shows
   it (`kStandardWordAdvances`); keep wrapping, painting, and link rectangles on them.
 - A performance change must not change PDF bytes unless that is its stated

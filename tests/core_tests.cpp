@@ -1337,14 +1337,15 @@ bool CheckMathPdf() {
 // PDF outline, code backgrounds started at the first glyph of the code, the standard-font
 // renderer started to show bold, italic and strike-through, exact AFM widths,
 // WinAnsiEncoding, CommonMark list nesting, source-faithful word spacing, code tiles that
-// no longer cover the descenders and underscores of the line above, and (4.5.0) bullets
-// drawn as markers. That renderer does not depend on the platform or on installed fonts, so
+// no longer cover the descenders and underscores of the line above, (4.5.0) bullets
+// drawn as markers, and code without an empty last line, quotes in one panel, list items with one
+// left edge and their numbers apart, and table columns by content. That renderer does not depend on the platform or on installed fonts, so
 // they hold on Windows and Linux.
 bool CheckNoMathGolden() {
     struct Golden { TinyPdf::PdfStyle style; size_t size; const char* sha256; };
     const Golden goldens[] = {
-        {TinyPdf::PdfStyle::Modern, 7889, "ca942b8cacb67658811796f74839f60643e9f1150978b387828d9261ff074e75"},
-        {TinyPdf::PdfStyle::Tech, 7917, "c1e6d39288241f01dd3f44e25c3832b9874f2455c2f6aefe3d66a4b5ac1ff3c1"},
+        {TinyPdf::PdfStyle::Modern, 7742, "6a40c91d21cc9416e45b8ca5a67812fc75c50133e76e3c39f9988904ddba6c59"},
+        {TinyPdf::PdfStyle::Tech, 7768, "45f02ebb9cb9f57b5257a54373d86276c0bfc4fd7a439d5ec4bddf196a66d1fc"},
     };
     bool ok = true;
     for (const Golden& golden : goldens) {
@@ -3097,8 +3098,7 @@ bool CheckCodeTiles() {
                 at = line + 4;
             }
         }
-        // Three lines and the empty one after them.
-        if (tiles != 4 || covers || gap) {
+        if (tiles != 3 || covers || gap) {
             std::cerr << "code tiles mismatch: " << tiles << " tiles" << (covers ? ", one covers the line above" : "")
                 << (gap ? ", a gap between two" : "") << std::endl;
             return false;
@@ -3754,8 +3754,8 @@ bool CheckTaggedPdf() {
 }
 
 // A list item that starts with "[ ]" or "[x]" shows a checkbox, with a check mark when done,
-// where its bullet or number would be, and its text without the marker. "[ ]" elsewhere, and
-// a task item in a quote, keep it as text. A bullet is drawn, not written: a disc, a circle one
+// where its bullet or number would be, and its text without the marker. "[ ]" elsewhere
+// stays text. A bullet is drawn, not written: a disc, a circle one
 // level deeper, then a square. In both renderers.
 bool CheckTaskLists() {
     const std::string document = "- [ ] open\n- [x] done\n1. [X] numbered\n- normal\n  - nested\n    - deeper\n\n"
@@ -3763,12 +3763,12 @@ bool CheckTaskLists() {
     for (const std::string& text : { document, "Za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87\n\n" + document }) {
         std::string pdf;
         const bool unicode = text != document;
-        if (!Build(text, pdf) || CountOccurrences(pdf, "0.42 0.47 0.53 RG") != 3 || CountOccurrences(pdf, " 1 J 1 j ") != 2 ||
+        if (!Build(text, pdf) || CountOccurrences(pdf, "0.42 0.47 0.53 RG") != 4 || CountOccurrences(pdf, " 1 J 1 j ") != 2 ||
             CountOccurrences(pdf, " h f Q\n") != 1 || CountOccurrences(pdf, " h S Q\n") != 1 ||
             CountOccurrences(pdf, " cm 0.08 g ") != 2 || CountOccurrences(pdf, " cm 0.08 G ") != 1 ||
             (!unicode && (pdf.find("(open) Tj") == std::string::npos || pdf.find("(normal) Tj") == std::string::npos ||
                 pdf.find("(deeper) Tj") == std::string::npos || pdf.find("(- normal) Tj") != std::string::npos ||
-                pdf.find("(Text [ ] literal.) Tj") == std::string::npos || pdf.find("(- [ ] quoted) Tj") == std::string::npos))) {
+                pdf.find("(Text [ ] literal.) Tj") == std::string::npos || pdf.find("(quoted) Tj") == std::string::npos))) {
             std::cerr << "task lists mismatch (" << (unicode ? "Unicode" : "standard") << " renderer)" << std::endl;
             return false;
         }
@@ -4798,6 +4798,7 @@ bool CheckSourceMap() {
 #include "packed_parts_tests.inc"
 #include "pieces_tests.inc"
 #include "look_tests.inc"
+#include "page_look_tests.inc"
 
 } // namespace
 
@@ -4900,6 +4901,7 @@ int main(int argc, char** argv) {
     if (!CheckFindAny()) return 152;
     if (!pieces_tests::Check()) return 155;
     if (!look_tests::Check()) return 154;
+    if (!page_look_tests::Check()) return 160;
 #ifdef _WIN32
     if (!CheckDirectImageLinks()) return 123;
 #endif
