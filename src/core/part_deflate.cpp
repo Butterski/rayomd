@@ -103,11 +103,11 @@ inline uint32_t Better(uint32_t a, uint32_t b) { return a > b ? a : b; }
 
 // The block of in[0, size) from `at`, `size` being the part's or, for a stream, as much of it as came, at
 // least kPartBlock + kBlockLookahead past `at`: the block then comes out as with the whole part. Returns
-// where the next one starts.
+// where the next one starts. With `more`, a part follows this one: no block is the last.
 //
 // Two positions a step, two places each, all four rated without a branch: which is the best, and how long up to
 // 16 bytes, a predictor cannot learn. Branches ask whether there is a match, and whether it goes on.
-size_t Block(const PartScratch& scratch, unsigned bits, const uint8_t* in, size_t size, size_t at, BitWriter& writer) {
+size_t Block(const PartScratch& scratch, unsigned bits, const uint8_t* in, size_t size, size_t at, BitWriter& writer, bool more = false) {
     const Places places{ scratch.places.get(), 64 - bits };
     uint32_t* const tokens = scratch.tokens.get() + kTokenLead;
     uint32_t* token = tokens;
@@ -183,8 +183,9 @@ size_t Block(const PartScratch& scratch, unsigned bits, const uint8_t* in, size_
         misses = 0;
     }
     token = PutLiterals(token, in, literals, at, size);
-    if (start == 0 && size <= kFixedBytes && at >= size) EmitFixedBlock(writer, tokens, (size_t)(token - tokens), true);
-    else EmitBlock(writer, in + start, at - start, tokens, (size_t)(token - tokens), at >= size);
+    const bool last = at >= size && !more;
+    if (start == 0 && size <= kFixedBytes) EmitFixedBlock(writer, tokens, (size_t)(token - tokens), last);
+    else EmitBlock(writer, in + start, at - start, tokens, (size_t)(token - tokens), last);
     return at;
 }
 
@@ -207,6 +208,26 @@ size_t DeflatePart(std::string_view input, uint8_t* out, PartScratch& scratch) {
     do at = Block(scratch, bits, in, input.size(), at, writer);
     while (at < input.size());
     return (size_t)(Close(writer) - out);
+}
+
+size_t DeflateBefore(std::string_view input, uint8_t* out, PartScratch& scratch) {
+    const auto* const in = reinterpret_cast<const uint8_t*>(input.data());
+    const unsigned bits = Prepare(input.size(), scratch);
+    BitWriter writer{ out };
+    for (size_t at = 0; at < input.size();) at = Block(scratch, bits, in, input.size(), at, writer, true);
+    writer.Put(0, 3);   // a stored block, not the last
+    writer.Flush();
+    uint8_t* const end = Close(writer);
+    std::memcpy(end, "\x00\x00\xFF\xFF", 4);
+    return (size_t)(end + 4 - out);
+}
+
+size_t PartStream::Drop() {
+    // The table has the low 16 bits of the positions, which steps of 64 KiB leave as they are; as many bytes stay
+    // behind the next block, as a place may read as any distance of 16 bits before it is found too far.
+    const size_t dropped = at_ < 0x10000 ? 0 : (at_ - 0x10000) & ~size_t(0xFFFF);
+    at_ -= dropped;
+    return dropped;
 }
 
 size_t PartStream::Take(const uint8_t* in, size_t available) {

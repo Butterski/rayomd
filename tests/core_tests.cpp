@@ -2227,6 +2227,15 @@ bool CheckCompression() {
             std::cerr << "a part of " << input.size() << " bytes does not inflate" << std::endl;
             return false;
         }
+        // What comes before a part, deflated after it.
+        const std::string head = input.substr(0, input.size() / 3), rest = input.substr(head.size());
+        std::string pieces(RayoMd::Flate::PartBound(head.size()) + 5 + RayoMd::Flate::PartBound(rest.size()), '\0');
+        size_t written = RayoMd::Flate::DeflateBefore(head, reinterpret_cast<uint8_t*>(&pieces[0]), partScratch);
+        written += RayoMd::Flate::DeflatePart(rest, reinterpret_cast<uint8_t*>(&pieces[written]), partScratch);
+        if (!Inflates("\x78\x01" + pieces.substr(0, written) + framed.substr(framed.size() - 4), input)) {
+            std::cerr << "a part of " << input.size() << " bytes in two does not inflate" << std::endl;
+            return false;
+        }
         for (int trial = 0; trial < 3; trial++) {
             // One left before its end (a cancelled build's) first: what it put into the table must not be
             // found by the next.
@@ -2248,6 +2257,21 @@ bool CheckCompression() {
             stream.Finish(reinterpret_cast<const uint8_t*>(came.data()), came.size());
             if (stream.Bytes() != raw) {
                 std::cerr << "PartStream differs from DeflatePart for " << input.size() << " bytes" << std::endl;
+                return false;
+            }
+            // The same with the input let go as soon as no block looks back at it.
+            RayoMd::Flate::PartStream sliding(streamScratch);
+            std::string held;
+            for (size_t at = 0; at < input.size();) {
+                const size_t step = 1 + next() % 100000;
+                held.append(input, at, step);
+                at += std::min(step, input.size() - at);
+                while (sliding.Take(reinterpret_cast<const uint8_t*>(held.data()), held.size()) <= held.size()) {}
+                std::string(held, sliding.Drop()).swap(held);
+            }
+            sliding.Finish(reinterpret_cast<const uint8_t*>(held.data()), held.size());
+            if (sliding.Bytes() != raw || (input.size() > 200000 && held.size() > 200000)) {
+                std::cerr << "PartStream without its past differs for " << input.size() << " bytes" << std::endl;
                 return false;
             }
         }

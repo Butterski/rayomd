@@ -106,6 +106,8 @@ bool CheckCrc32() {
             const size_t part = size / 3;
             if (RayoMd::Crc32(data + part, size - part, RayoMd::Crc32(data, part)) != expected)
                 return Fail("CRC-32 in pieces");
+            if (RayoMd::Crc32Combine(RayoMd::Crc32(data, part), RayoMd::Crc32(data + part, size - part), size - part) != expected)
+                return Fail("CRC-32 of two pieces combined");
         }
     }
     return RayoMd::Crc32(reinterpret_cast<const uint8_t*>("123456789"), 9) == 0xCBF43926u || Fail("CRC-32 check value");

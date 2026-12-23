@@ -13,6 +13,9 @@ namespace RayoMd {
 // tables are made on first use.
 uint32_t Crc32(const uint8_t* data, size_t size, uint32_t crc = 0);
 
+// The CRC-32 of two pieces in a row from each one's, the second of `secondSize` bytes: 40 multiplications.
+uint32_t Crc32Combine(uint32_t first, uint32_t second, uint64_t secondSize);
+
 // Slice-by-8 alone: the reference the core tests hold the folding to.
 uint32_t Crc32Portable(const uint8_t* data, size_t size, uint32_t crc = 0);
 

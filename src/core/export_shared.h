@@ -196,19 +196,27 @@ class EntryStream {
 public:
     // A stream of about `expectedBytes`, when the process has a CPU to spare (one besides the
     // building thread for each stream, within the helper pool); else nullptr, and the entry is
-    // packed with the others. The helper takes room for the expected bytes at once.
+    // packed with the others, or in a stream of this thread. The helper takes room for the expected bytes at once.
     static std::unique_ptr<EntryStream> Start(size_t expectedBytes, const std::atomic<bool>* cancel);
+    // A stream that compresses each block on the building thread as its bytes come and then forgets
+    // them, so that the entry takes some 450 KB of memory, whatever its size. With `whole` it
+    // keeps them for Whole. No other part may be packed on the thread before Complete.
+    static std::unique_ptr<EntryStream> Here(const std::atomic<bool>* cancel, bool whole);
     virtual ~EntryStream() = default;
 
     // Takes what `written` holds but its last kKeepBytes, which stay for the builder to read back:
-    // those taken are final. Swaps the buffer out: nothing is copied but the bytes kept.
-    virtual void Offer(std::string& written) = 0;
-    // The rest of the entry, all of `rest`, which is left empty. Returns at once; the helper goes on.
-    virtual void Complete(std::string& rest) = 0;
+    // those taken are final. Swaps the buffer out: nothing is copied but the bytes kept. One of this thread
+    // (Here) reads them where they are and leaves, besides, what the next block looks back at. Returns
+    // the size `written` is to have at the next offer.
+    virtual size_t Offer(std::string& written) = 0;
+    // The rest of the entry, all of `rest`, which is left empty. Returns at once; the helper goes on. `head`: what
+    // stands before all that was offered, where that is known only now (an ODT's automatic styles): DEFLATE blocks
+    // of its own.
+    virtual void Complete(std::string& rest, std::string&& head = std::string()) = 0;
     // The bytes handed over: the builder's count, without waiting.
     virtual size_t Size() const = 0;
     // The whole entry once complete: waits until it is put together (puts it together here if no
-    // helper took the stream).
+    // helper took the stream). Not of a stream that forgets it (Here).
     virtual const std::string& Whole() = 0;
     // The entry packed, compressed here if no helper took it; waits for the helper. False once
     // the build was cancelled.
@@ -220,6 +228,9 @@ public:
     static constexpr size_t kStreamFromBytes = size_t(128) << 10;
     // What a builder writes between offers.
     static constexpr size_t kOfferStep = size_t(32) << 10;
+    // What a builder writes between offers to a stream of its own thread (Here), several blocks: each turn from writing to
+    // deflating and back finds the caches cold, which with every block took 3 % more cycles than the memory saved.
+    static constexpr size_t kHereStep = size_t(256) << 10;
     // What an offer leaves the builder: the end of a paragraph or a table it may still test.
     static constexpr size_t kKeepBytes = 16;
 };

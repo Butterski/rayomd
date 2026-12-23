@@ -8,6 +8,7 @@
 #include "inline_markdown.h"
 #include "math_parser.h"
 #include "mathml.h"
+#include "../common/compiler.h"
 #include "../common/exact_math.h"
 #include "../common/path.h"
 
@@ -27,7 +28,11 @@
 namespace TinyPdf::Internal::Odt {
 namespace {
 
-constexpr size_t kReserveFromBytes = size_t(256) << 10;   // Write: the body's room taken once
+// Write takes the body's room at once, so that it never moves: what is not written costs nothing. The markup is up
+// to eight times its Markdown, and past what a stream begins with it is handed on.
+constexpr size_t kMarkupFactor = 8;
+constexpr size_t kMinBodyRoom = size_t(16) << 10;
+constexpr size_t kMaxBodyRoom = EntryStream::kHereStep + (size_t(224) << 10);
 // What a build's formulas may take as MathML; past it they show their TeX.
 constexpr size_t kMaxFormulaBytes = size_t(64) << 20;
 // A formula wider than its line is made smaller to this part of its size, as the PDF's; past it,
@@ -174,7 +179,8 @@ public:
     Break pendingBreak = Break::None; // how the next paragraph or table of the text begins
     std::vector<uint32_t> pending;    // bookmarks for the start of the next paragraph
     bool contentsWritten = false;
-    size_t filledEnd = 0;             // where the last quote or code block of paragraphs ended
+    size_t filledEnd = 0;             // where in `body` the last quote or code block of paragraphs ended
+    size_t nextOffer = EntryStream::kStreamFromBytes;   // the body's size at which OfferBody runs next
 
     // The automatic styles written so far, by what they are (AutoStyle).
     std::unordered_map<uint64_t, uint32_t> styles;
@@ -230,7 +236,7 @@ public:
     // Whether writing ends: the build was cancelled, or what was written passed kMaxOutputBytes.
     bool Stopped() {
         if (!b.cancelled && CancelSet(options.cancel)) b.cancelled = true;
-        if (!b.tooLarge && b.pictures.Bytes() + b.formulaBytes + b.body.size() > kMaxOutputBytes) b.tooLarge = true;
+        if (!b.tooLarge && b.pictures.Bytes() + b.formulaBytes + b.streamedBytes + b.body.size() > kMaxOutputBytes) b.tooLarge = true;
         return b.cancelled || b.tooLarge;
     }
 
@@ -282,8 +288,7 @@ public:
         written.assign(notesInFile, 0);
         std::unique_ptr<FootnoteLabels> footnoteLabels;
         if (notesInFile != 0) footnoteLabels.reset(new FootnoteLabels(f.notes->numbers));
-        // The markup is several times its Markdown: from 256 KiB of it room is taken once.
-        if (f.sourceBytes >= kReserveFromBytes) out->reserve(out->size() + f.sourceBytes * 4);
+        if (!b.stream) out->reserve(std::min(out->size() + kMinBodyRoom + f.sourceBytes * kMarkupFactor, kMaxBodyRoom));
         if (anyContent) pendingBreak = Break::Page;   // a book's file begins a page
         pending.push_back(f.top);
         const std::vector<Block>& blocks = *f.blocks;
@@ -688,6 +693,32 @@ public:
     void EndParagraph(bool heading = false) {
         if (heading) Lit(*out, "</text:h>");
         else Lit(*out, "</text:p>");
+        if (out->size() >= nextOffer) OfferBody();
+    }
+
+    // The body from kStreamFromBytes on goes to a stream a step at a time: its DEFLATE blocks are made on a
+    // helper while the rest is written, or here while the bytes are in the cache.
+    RAYOMD_COLD void OfferBody() {
+        b.apart = true;
+        if (!b.stream) {
+            if (out->size() < EntryStream::kHereStep) b.stream = EntryStream::Start(kMarkupFactor * SourceBytes(), options.cancel);
+            else b.stream = EntryStream::Here(options.cancel, b.whole);
+        }
+        if (!b.stream) {   // no CPU to spare
+            nextOffer = EntryStream::kHereStep;
+            return;
+        }
+        const size_t before = out->size();
+        nextOffer = b.stream->Offer(*out);   // leaves the body its last bytes
+        const size_t taken = before - out->size();
+        b.streamedBytes += taken;
+        filledEnd -= std::min(filledEnd, taken);
+    }
+
+    size_t SourceBytes() const {
+        size_t bytes = 0;
+        for (const SourceFile& f : b.files) bytes += f.sourceBytes;
+        return bytes;
     }
 
     void WriteParagraph(std::string_view text, uint8_t align) {
@@ -1567,8 +1598,8 @@ public:
     }
 };
 
-Builder::Builder(const PdfOptions& options, const Colors& colors, const Layout& layout, const ExportParse& parse)
-    : pictures(options), footnotes(options.footnotes == FootnotePlacement::Page), impl(new Impl(*this, options, colors, layout, parse)) {
+Builder::Builder(const PdfOptions& options, const Colors& colors, const Layout& layout, const ExportParse& parse, bool keepWhole)
+    : pictures(options), footnotes(options.footnotes == FootnotePlacement::Page), whole(keepWhole), impl(new Impl(*this, options, colors, layout, parse)) {
     files.reserve(parse.files.size());
     for (const ParsedFile& file : parse.files) {
         files.emplace_back(file);
@@ -1599,6 +1630,7 @@ void Builder::WriteContentsPage() {
 
 void Builder::BeginText() {
     impl->pendingBreak = Break::Text;
+    impl->nextOffer = SIZE_MAX;   // MarkEnd writes into the body
 }
 
 void Builder::MarkEnd() {

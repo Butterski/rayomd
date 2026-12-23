@@ -48,8 +48,10 @@ META-INF/manifest.xml
 `styles.xml` and `settings.xml` are shared entries (`PackageEntry::shared`): deflated once a thread
 while their bytes stay the same, those of the default options ahead (`packed_parts.inc`). Pictures are stored, the rest deflated on the helper threads
 (`ZipPackage`). The automatic styles stand before the text that names them and are known only after
-it, so `content.xml` is put together once the text is written and is not streamed as a DOCX's body
-is.
+it, so a text of 128 KiB or more is deflated first, as it is written (`EntryStream`, on a helper thread or in turns with
+the writer, which then holds some 350 KB of it at most), and what stands before it goes before its data as DEFLATE
+blocks of its own (`DeflateBefore`, `Crc32Combine`). A shorter one is put together and deflated whole. Which of the two
+depends on the text alone.
 
 `settings.xml` says what LibreOffice would otherwise take for a document of its early versions: the
 space between two paragraphs is that after the one and before the next (as in the PDF), also at a

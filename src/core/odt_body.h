@@ -73,7 +73,8 @@ enum class Break : uint8_t { None, Page, Text };
 // (Write), after a page break.
 class Builder {
 public:
-    Builder(const PdfOptions& options, const Colors& colors, const Layout& layout, const ExportParse& parse);
+    // `whole`: the text is read back (a stream keeps it).
+    Builder(const PdfOptions& options, const Colors& colors, const Layout& layout, const ExportParse& parse, bool whole);
     ~Builder();
     Builder(const Builder&) = delete;
     Builder& operator=(const Builder&) = delete;
@@ -93,7 +94,12 @@ public:
     void WritePicture(std::string& out, uint32_t picture, double width, double height, std::string_view alt);
 
     // What the build made.
-    std::string body;                   // the content of <office:text>
+    // The content of <office:text>, or, once `stream` has it, what that has not taken yet: a long text is
+    // deflated as it is written, what stands before it (the automatic styles among it) after it.
+    std::string body;
+    std::unique_ptr<EntryStream> stream;
+    size_t streamedBytes = 0;
+    bool apart = false;                 // the text is long enough for that, stream or not
     std::string automatic;              // the automatic styles `body` names
     std::vector<std::string> formulas;  // Formula1/content.xml, ...
     size_t formulaBytes = 0;
@@ -108,6 +114,7 @@ public:
     bool tableOfContents = false;
     int contentsTop = 1;
     const bool footnotes;               // --footnotes=page: notes at the foot of the page, else endnotes
+    const bool whole;
 
 private:
     class Impl;

@@ -57,19 +57,13 @@ void PutCommon(char* at, uint16_t method, uint32_t crc, uint32_t packed, uint32_
     Put16(at + 22, (uint32_t)nameBytes);
 }
 
-// The encoder's working memory of this thread.
-RayoMd::Flate::PartScratch& Scratch() {
-    RAYOMD_THREAD_OBJECT(RayoMd::Flate::PartScratch, scratch);
-    return scratch;
-}
-
 // The entry's bytes of `data` at `body` in `target`, which ends after them: deflated where that is
 // smaller, else stored. Sets `method` and `packed`, their length; false once `cancel` is set.
 bool PackBody(std::string& target, size_t body, std::string_view data, bool deflate, const std::atomic<bool>* cancel,
     uint16_t& method, size_t& packed) {
     method = 0;
     packed = data.size();
-    RayoMd::Flate::PartScratch& scratch = Scratch();
+    RayoMd::Flate::PartScratch& scratch = ZipWriter::ThreadScratch();
     if (deflate && cancel != nullptr && data.size() >= kPolledBytes) {
         // The blocks DeflatePart makes, one by one.
         const auto* const in = reinterpret_cast<const uint8_t*>(data.data());
@@ -104,6 +98,11 @@ uint32_t CrcOf(std::string_view data) {
 
 } // namespace
 
+RayoMd::Flate::PartScratch& ZipWriter::ThreadScratch() {
+    RAYOMD_THREAD_OBJECT(RayoMd::Flate::PartScratch, scratch);
+    return scratch;
+}
+
 ZipWriter::ZipWriter(std::string& target, const std::atomic<bool>* flag) : out(target), cancel(flag) {
     out.clear();
 }
@@ -137,7 +136,7 @@ bool ZipWriter::AddContinued(std::string_view name, std::string_view packed, uin
     ResizeForOverwrite(out, body + packed.size() + RayoMd::Flate::PartBound(rest.size()));
     std::memcpy(&out[body], packed.data(), packed.size());
     const size_t written = packed.size() +
-        RayoMd::Flate::DeflatePart(rest, reinterpret_cast<uint8_t*>(&out[body + packed.size()]), Scratch());
+        RayoMd::Flate::DeflatePart(rest, reinterpret_cast<uint8_t*>(&out[body + packed.size()]), ThreadScratch());
     ResizeForOverwrite(out, body + written);
     Record(name, at, 8, RayoMd::Crc32(reinterpret_cast<const uint8_t*>(rest.data()), rest.size(), headCrc), written, data.size());
     return true;

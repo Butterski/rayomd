@@ -138,6 +138,24 @@ uint32_t Crc32(const uint8_t* data, size_t size, uint32_t crc) {
     return ~Slice8(data, size, crc);
 }
 
+uint32_t Crc32Combine(uint32_t first, uint32_t second, uint64_t secondSize) {
+    // The bytes after the first piece multiply its register by x^8 each, modulo the polynomial; the
+    // coefficient of x^0 is the top bit.
+    const auto times = [](uint32_t a, uint32_t b) {
+        uint32_t product = 0;
+        for (; a != 0; a <<= 1) {
+            product ^= b & (0u - (a >> 31));
+            b = b >> 1 ^ (0xEDB88320u & (0u - (b & 1u)));
+        }
+        return product;
+    };
+    for (uint32_t power = uint32_t(1) << 23; secondSize != 0; secondSize >>= 1) {   // x^8, then its squares
+        if (secondSize & 1) first = times(power, first);
+        power = times(power, power);
+    }
+    return first ^ second;
+}
+
 uint32_t Crc32Portable(const uint8_t* data, size_t size, uint32_t crc) {
     return ~Slice8(data, size, ~crc);
 }

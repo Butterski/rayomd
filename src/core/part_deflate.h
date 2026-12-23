@@ -42,6 +42,10 @@ inline size_t PartBound(size_t size) { return size + 5 * (size / kPartBlock + 1)
 // number of bytes written.
 size_t DeflatePart(std::string_view input, uint8_t* out, PartScratch& scratch);
 
+// The same for an input that comes before a part deflated already, whose data follows the data written
+// here: no block is the last, and an empty stored one ends it on a whole byte. Needs 5 bytes more.
+size_t DeflateBefore(std::string_view input, uint8_t* out, PartScratch& scratch);
+
 // The same data made while another thread still writes the input: Take compresses each block once
 // its bytes and those a block looks at past its end have come, so it comes out as in the call on
 // the whole input; Finish compresses the rest. The first block waits for 64 KiB and more, past the
@@ -55,6 +59,9 @@ public:
     // The next block, if in[0, available) holds all it reads; `in` may move between calls, its
     // first `available` bytes the same. Returns how many bytes the block after needs.
     size_t Take(const uint8_t* in, size_t available);
+    // Lets the caller forget the start of the input, which no later block reads: returns how many bytes, whole
+    // steps of 64 KiB. `in`, `available`, `size` and what Take returns count from there on.
+    size_t Drop();
     // The rest: `in` is whole, `size` bytes (at most kMaxPart, at least the last Take's).
     void Finish(const uint8_t* in, size_t size);
     // The DEFLATE data, whole once Finish returned.

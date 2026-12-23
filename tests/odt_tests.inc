@@ -540,6 +540,35 @@ bool CheckLimits() {
         entries.size() != 49999 + 6 || !Has(File(entries, "content.xml"), "Preformatted_20_Text\">pie</text:p>"))
         return Fail("50,000 media files with the formulas");
     if (!Built(brackets, entries, "open brackets")) return false;
+    // A long text is deflated as it is written, on a helper or here, to the same data, and what stands before it after it.
+    std::string text;
+    for (int k = 0; text.size() < 700000; k++) {
+        text += "Paragraph " + std::to_string(k * 7919) + " with *emphasis* and\n\n```\ncode " + std::to_string(k) + "\n```\n\n> quote\n\n";
+        if (k % 500 == 0) text += "|a|b|\n|:-:|-|\n|c|d|\n\n";
+    }
+    std::string zip;
+    std::vector<epub_tests::ZipEntry> files;
+    if (!Built(text, entries, "a long text")) return false;
+    if (!TinyPdf::BuildOdt(text, TinyPdf::PdfOptions(), zip).Ok() || !epub_tests::ReadZip(zip, files) || files.size() < 2 ||
+        files[1].name != "content.xml" || files[1].data != File(entries, "content.xml"))
+        return Fail("a long text's content.xml");
+    using TinyPdf::Internal::EntryStream;
+    TinyPdf::Internal::ZipPacked packed[3];
+    for (int way = 0; way < 3; way++) {
+        std::unique_ptr<EntryStream> stream = way == 0 ? EntryStream::Start(1000, nullptr) : EntryStream::Here(nullptr, way == 1);
+        if (stream == nullptr) stream = EntryStream::Here(nullptr, false);
+        std::string piece;
+        for (size_t at = 0, step = 50000; at < text.size(); at += step, step = step * 3 % 90001) {
+            piece.append(text, at, step);
+            stream->Offer(piece);
+            if (way == 2 && piece.size() > 260000) return Fail("a stream that keeps what it need not");
+        }
+        stream->Complete(piece, "<head/>");
+        if (way == 1 && stream->Whole() != "<head/>" + text) return Fail("a stream's whole");
+        if (stream->Size() != text.size() + 7 || !stream->Packed(packed[way])) return Fail("a stream's size");
+        if (packed[way].bytes != packed[0].bytes || packed[way].crc != packed[0].crc || packed[way].size != packed[0].size)
+            return Fail("streams on a helper and here differ");
+    }
     // A warm thread's bytes are a fresh one's.
     const std::string sample = "# A\n\n- x\n\nText[^1] ![i](none.png) $x$\n\n| a |b|\n|---|---|\n| b |c|\n\n[^1]: N.\n";
     std::string warm, fresh;

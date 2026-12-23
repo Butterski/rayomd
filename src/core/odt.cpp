@@ -928,13 +928,17 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Layou
     head += builder.automatic;
     Lit(head, "</office:automatic-styles><office:body><office:text>");
     std::string content = std::move(builder.body);
-    content.insert(0, head);
     Lit(content, "</office:text></office:body></office:document-content>");
+    // A long text's data stand apart from the head's, also where no stream took it: the same bytes on any number of CPUs.
+    if (builder.apart && !builder.stream) builder.stream = EntryStream::Here(options.cancel, builder.whole);
+    if (builder.stream) builder.stream->Complete(content, std::move(head));
+    else content.insert(0, head);
     std::vector<Picture>& pictures = builder.pictures.all;
     entries.clear();
     entries.reserve(8 + builder.formulas.size() + pictures.size() + theme.faces.size());
     entries.push_back({ "mimetype", kMimeType, false });
     entries.push_back({ "content.xml", std::move(content), true });
+    entries.back().stream = std::move(builder.stream);
     entries.push_back({ "styles.xml", StylesFile(colors, layout, parse, builder, theme), true, true });
     entries.push_back({ "meta.xml", MetaFile(parse), true });
     entries.push_back({ "settings.xml", SettingsFile(theme), true, true });
@@ -965,12 +969,12 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Layou
     return result;
 }
 
-// The ODT of what `parse` read.
-BuildResult Write(const ExportParse& parse, std::vector<PackageEntry>& entries) {
+// The ODT of what `parse` read, `whole` where the entries' bytes are read, not just packed.
+BuildResult Write(const ExportParse& parse, std::vector<PackageEntry>& entries, bool whole) {
     const PdfOptions& options = parse.Options();
     const Colors colors = MakeColors(options);
     const Layout layout = MakeLayout(options);
-    Builder builder(options, colors, layout, parse);
+    Builder builder(options, colors, layout, parse, whole);
     Theme theme = MakeTheme(options, builder);
     // A book's title on a page of its own (a cover holds it instead), then its table of contents
     // with --toc, as the PDF has them.
@@ -982,21 +986,21 @@ BuildResult Write(const ExportParse& parse, std::vector<PackageEntry>& entries) 
 }
 
 template <typename Source>
-BuildResult ReadAndWrite(const Source& source, const PdfOptions& options, std::vector<PackageEntry>& entries) {
+BuildResult ReadAndWrite(const Source& source, const PdfOptions& options, std::vector<PackageEntry>& entries, bool whole) {
     entries.clear();
     ExportParse parse(options);
     const BuildError error = parse.Read(source);
-    return error == BuildError::None ? Write(parse, entries) : BuildResult{ error };
+    return error == BuildError::None ? Write(parse, entries, whole) : BuildResult{ error };
 }
 
 } // namespace
 
 BuildResult BuildOdtEntries(const std::string& markdown, const PdfOptions& options, std::vector<PackageEntry>& entries) {
-    return ReadAndWrite(markdown, options, entries);
+    return ReadAndWrite(markdown, options, entries, true);
 }
 
 BuildResult BuildBookOdtEntries(const Book& book, const PdfOptions& options, std::vector<PackageEntry>& entries) {
-    return ReadAndWrite(book, options, entries);
+    return ReadAndWrite(book, options, entries, true);
 }
 
 } // namespace TinyPdf::Internal
@@ -1007,14 +1011,14 @@ BuildResult BuildOdt(const std::string& markdown, const PdfOptions& options, std
     std::vector<Internal::PackageEntry> entries;
     if (&markdown == &odtBytes) {
         const std::string source = markdown;
-        return Internal::ZipPackage(Internal::BuildOdtEntries(source, options, entries), entries, odtBytes, options.cancel);
+        return Internal::ZipPackage(Internal::ReadAndWrite(source, options, entries, false), entries, odtBytes, options.cancel);
     }
-    return Internal::ZipPackage(Internal::BuildOdtEntries(markdown, options, entries), entries, odtBytes, options.cancel);
+    return Internal::ZipPackage(Internal::ReadAndWrite(markdown, options, entries, false), entries, odtBytes, options.cancel);
 }
 
 BuildResult BuildBookOdt(const Book& book, const PdfOptions& options, std::string& odtBytes) {
     std::vector<Internal::PackageEntry> entries;
-    return Internal::ZipPackage(Internal::BuildBookOdtEntries(book, options, entries), entries, odtBytes, options.cancel);
+    return Internal::ZipPackage(Internal::ReadAndWrite(book, options, entries, false), entries, odtBytes, options.cancel);
 }
 
 } // namespace TinyPdf

@@ -12,6 +12,10 @@
 #include <string>
 #include <string_view>
 
+namespace RayoMd::Flate {
+struct PartScratch;
+}
+
 namespace TinyPdf::Internal {
 
 // An entry's bytes after its local header, with its CRC and sizes: what AddDeflated would write
@@ -54,6 +58,8 @@ public:
     // The most an entry adds to the ZIP, its record in the central directory included, and the
     // room it takes while it is written: reserved once, the output never moves.
     static size_t Bound(size_t nameBytes, size_t dataBytes, bool deflate);
+    // The encoder's working memory of this thread, which Pack uses too.
+    static RayoMd::Flate::PartScratch& ThreadScratch();
 
 private:
     bool Add(std::string_view name, std::string_view data, bool deflate);

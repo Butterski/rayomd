@@ -9,6 +9,7 @@
 #include "xml_check.h"
 #include "../common/crc32.h"
 #include "../common/exact_math.h"
+#include "../common/string_growth.h"
 #include "../common/text_utils.h"
 #include "../common/thread_object.h"
 
@@ -449,6 +450,86 @@ std::string NameBasedUuid(std::string_view source, const std::atomic<bool>* canc
 // ---- the ZIP ----------------------------------------------------------------------------------
 namespace {
 
+// What came last, `head`, put before the `packed` data of what follows it; a head and an entry of the size that
+// is streamed are always smaller deflated.
+void PackHead(const std::string& head, RayoMd::Flate::PartScratch& scratch, ZipPacked& packed) {
+    std::string bytes;
+    ResizeForOverwrite(bytes, RayoMd::Flate::PartBound(head.size()) + 5 + packed.bytes.size());
+    const size_t size = RayoMd::Flate::DeflateBefore(head, reinterpret_cast<uint8_t*>(&bytes[0]), scratch);
+    std::memcpy(&bytes[size], packed.bytes.data(), packed.bytes.size());
+    ResizeForOverwrite(bytes, size + packed.bytes.size());
+    packed.bytes.swap(bytes);
+    packed.crc = RayoMd::Crc32Combine(RayoMd::Crc32(reinterpret_cast<const uint8_t*>(head.data()), head.size()), packed.crc, packed.size);
+    packed.size += static_cast<uint32_t>(head.size());
+    packed.method = 8;
+}
+
+// EntryStream on the building thread: the builder's buffer is the encoder's input too.
+class EntryStreamHere final : public EntryStream {
+public:
+    EntryStreamHere(const std::atomic<bool>* cancel, bool whole)
+        : cancel_(cancel), keeps_(whole), scratch_(ZipWriter::ThreadScratch()), deflate_(scratch_) {}
+
+    size_t Offer(std::string& written) override {
+        if (written.size() <= kKeepBytes) return kHereStep;
+        const size_t available = written.size() - kKeepBytes;
+        Sum(written, available);
+        while (available >= needed_ && !CancelSet(cancel_)) needed_ = deflate_.Take(BytesOf(written), available);
+        if (const size_t dropped = keeps_ ? 0 : deflate_.Drop()) {
+            written.erase(0, dropped);
+            needed_ -= dropped;
+            summed_ -= dropped;
+            size_ += dropped;
+        }
+        return written.size() + kHereStep;
+    }
+
+    void Complete(std::string& rest, std::string&& head) override {
+        std::string input = std::move(rest);
+        rest.clear();
+        size_ += input.size();
+        Sum(input, input.size());
+        while (input.size() >= needed_ && !CancelSet(cancel_)) needed_ = deflate_.Take(BytesOf(input), input.size());
+        if (CancelSet(cancel_)) return;
+        deflate_.Finish(BytesOf(input), input.size());
+        deflate_.Release(packed_.bytes);
+        packed_.method = 8;
+        packed_.crc = crc_;
+        packed_.size = static_cast<uint32_t>(size_);
+        if (!head.empty()) PackHead(head, scratch_, packed_);
+        size_ += head.size();
+        if (keeps_) whole_ = std::move(head) + input;
+        done_ = true;
+    }
+
+    size_t Size() const override { return size_; }
+    const std::string& Whole() override { return whole_; }
+    bool Packed(ZipPacked& packed) override {
+        if (!done_ || CancelSet(cancel_)) return false;
+        packed = std::move(packed_);
+        return true;
+    }
+
+private:
+    static const uint8_t* BytesOf(const std::string& bytes) { return reinterpret_cast<const uint8_t*>(bytes.data()); }
+    void Sum(const std::string& bytes, size_t to) {
+        crc_ = RayoMd::Crc32(BytesOf(bytes) + summed_, to - summed_, crc_);
+        summed_ = to;
+    }
+
+    const std::atomic<bool>* const cancel_;
+    const bool keeps_;
+    RayoMd::Flate::PartScratch& scratch_;
+    RayoMd::Flate::PartStream deflate_;
+    size_t needed_ = 0;   // of the builder's buffer, by the next block
+    size_t summed_ = 0;   // of it, in crc_
+    size_t size_ = 0;     // of the entry, let go or complete
+    uint32_t crc_ = 0;
+    std::string whole_;
+    ZipPacked packed_;
+    bool done_ = false;
+};
+
 // EntryStream on the process's helpers. The builder hands over its buffer (Offer swaps it out,
 // keeping a few bytes it may read back), so it copies nothing; the helper puts the pieces
 // together in `input_`, compresses each block once its bytes are there, keeps the CRC of what
@@ -467,17 +548,22 @@ public:
         live--;
     }
 
-    void Offer(std::string& written) override {
-        if (written.size() <= kKeepBytes) return;
+    size_t Offer(std::string& written) override {
+        if (written.size() <= kKeepBytes) return kOfferStep;
         std::string next;
         next.reserve(2 * kOfferStep);
         next.append(written, written.size() - kKeepBytes, kKeepBytes);
         written.resize(written.size() - kKeepBytes);
         Queue(std::move(written), false);
         written = std::move(next);
+        return written.size() + kOfferStep;
     }
 
-    void Complete(std::string& rest) override { Queue(std::move(rest), true); }
+    void Complete(std::string& rest, std::string&& head) override {
+        size_ += head.size();
+        head_ = std::move(head);
+        Queue(std::move(rest), true);
+    }
 
     size_t Size() const override { return size_; }
 
@@ -487,7 +573,7 @@ public:
             return input_;
         }
         std::unique_lock<std::mutex> lock(state_);
-        moved_.wait(lock, [&] { return drained_ || ended_; });
+        moved_.wait(lock, [&] { return head_.empty() ? drained_ || ended_ : ended_; });
         return input_;
     }
 
@@ -548,6 +634,7 @@ private:
     std::atomic<bool> stop_{ false };   // abandoned, for the compressing thread between blocks
     bool claimed_ = false;           // a thread runs Pack
     std::string input_;              // the entry put together: the claiming thread's alone
+    std::string head_;               // what stands before it, there once complete_ is
     bool packedOk_ = false;
     ZipPacked packed_;
 };
@@ -555,7 +642,7 @@ private:
 std::atomic<unsigned> EntryStreamJob::live{ 0 };
 
 void EntryStreamJob::PackPieces() {
-    RAYOMD_THREAD_OBJECT(RayoMd::Flate::PartScratch, scratch);
+    RayoMd::Flate::PartScratch& scratch = ZipWriter::ThreadScratch();
     input_.reserve(expected_);   // untouched room costs nothing; each growth would copy it all
     RayoMd::Flate::PartStream deflate(scratch);
     std::vector<std::string> taken;
@@ -598,17 +685,25 @@ void EntryStreamJob::PackPieces() {
     // below what the encoder takes).
     packed_.crc = crc;
     packed_.size = static_cast<uint32_t>(input_.size());
-    if (deflate.Bytes().size() < input_.size()) {
+    if (deflate.Bytes().size() < input_.size() || !head_.empty()) {
         packed_.method = 8;
         deflate.Release(packed_.bytes);
     } else {
         packed_.method = 0;
         packed_.bytes = input_;
     }
+    if (!head_.empty()) {
+        PackHead(head_, scratch, packed_);
+        input_.insert(0, head_);   // for Whole
+    }
     packedOk_ = true;
 }
 
 } // namespace
+
+std::unique_ptr<EntryStream> EntryStream::Here(const std::atomic<bool>* cancel, bool whole) {
+    return std::unique_ptr<EntryStream>(new EntryStreamHere(cancel, whole));
+}
 
 std::unique_ptr<EntryStream> EntryStream::Start(size_t expectedBytes, const std::atomic<bool>* cancel) {
     static const unsigned cpus = RayoMd::Thread::UsableCpus();
