@@ -147,6 +147,7 @@ class SparseDeflater {
 public:
     // Matches start and end at multiples of `step` bytes from where a piece begins: a pixel's bytes.
     SparseDeflater(Scratch& scratch, std::string& out, unsigned step);
+    ~SparseDeflater();
     SparseDeflater(const SparseDeflater&) = delete;
     SparseDeflater& operator=(const SparseDeflater&) = delete;
 

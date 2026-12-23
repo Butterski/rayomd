@@ -527,6 +527,9 @@ SparseDeflater::SparseDeflater(Scratch& scratch, std::string& out, unsigned step
     out_ += '\x5E';
 }
 
+// The next stream's positions are past every one the tables hold, whether this one was finished or given up.
+SparseDeflater::~SparseDeflater() { scratch_.base = base_ + (uint32_t)at_ + kWindow; }
+
 inline void SparseDeflater::Literal(uint8_t value) { scratch_.Tokens()[count_++] = LiteralToken(value); }
 
 inline void SparseDeflater::Match(uint32_t length, uint32_t distance) {
@@ -692,7 +695,6 @@ void SparseDeflater::Finish() {
     uint8_t tail[4];
     PutAdler(tail, adler_);
     out_.append(reinterpret_cast<const char*>(tail), 4);
-    scratch_.base = base_ + (uint32_t)at_ + kWindow;   // past every position the tables hold
 }
 
 uint32_t Adler32Combine(uint32_t first, uint32_t second, size_t secondSize) {

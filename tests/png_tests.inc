@@ -236,6 +236,25 @@ bool CheckPageWriter() {
         deflater.Finish();
     }
     if (streams[0] != streams[1]) return Fail("a stream depends on what was written before it");
+    // Nor what a page given up half-way, as a cancelled build's is, left in them.
+    for (int round = 0; round < 6; round++) {
+        const size_t width = 1200, height = 400;
+        std::vector<RowSpan> whole(height);
+        for (RowSpan& row : whole) row.Add(0, static_cast<int>(width));
+        std::vector<uint32_t> pages[2];
+        for (std::vector<uint32_t>& page : pages) {   // rare colours among two, so that places left behind look like matches
+            for (size_t k = 0; k < width * height; k++) page.push_back(0xFF000000u | (random(4) != 0 ? random(2) * 0x090909u : random() & 0xFFFFFFu));
+        }
+        std::string first, again;
+        TinyPdf::Internal::EncodePagePng(pages[0].data(), width, height, whole.data(), 0xFFFFFFFFu, 0, first);
+        {
+            std::string left;
+            TinyPdf::Internal::PagePngEncoder encoder(width, height, false, 0, left);
+            encoder.Encode(pages[1].data(), 250, whole.data());
+        }
+        TinyPdf::Internal::EncodePagePng(pages[0].data(), width, height, whole.data(), 0xFFFFFFFFu, 0, again);
+        if (first != again) return Fail("a page depends on one given up before it");
+    }
     return true;
 }
 
