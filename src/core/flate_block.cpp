@@ -28,13 +28,13 @@ constexpr uint8_t kPrecodeExtra[kPrecodeSymbols] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 
 // measured as it is written (EmitTokensImpl).
 constexpr unsigned kMaxCode = 15, kMaxPrecode = 7;
 constexpr unsigned kMaxLengthExtra = 5, kMaxDistanceExtra = 13, kMaxPrecodeExtra = 7;
-constexpr unsigned kPrecodeLengthsAtOnce = 8;
+constexpr unsigned kPrecodeLengthsAtOnce = 8, kItemsAtOnce = 3;
 static_assert(kMaxCode + kMaxLengthExtra + kMaxCode + kMaxDistanceExtra <= kPutBits, "a match");
 static_assert(2 * kMaxCode <= kPutBits, "two literals; the end of the block is one code");
 static_assert(3 + 8 + kMaxLengthExtra + 5 + kMaxDistanceExtra <= kPutBits, "a fixed block's header and a match");
 static_assert(3 + 5 + 5 + 4 <= kPutBits, "a dynamic block's header");
 static_assert(kPrecodeLengthsAtOnce * 3 <= kPutBits, "lengths of the code of code lengths");
-static_assert((kMaxPrecode + kMaxPrecodeExtra) <= kPutBits, "code lengths");
+static_assert(kItemsAtOnce * (kMaxPrecode + kMaxPrecodeExtra) <= kPutBits, "code lengths");
 static_assert(3 + 7 + 2 * 16 <= kPutBits, "a stored block's header: its kind, up to a byte's end, its size twice");
 
 constexpr unsigned DistanceExtra(unsigned symbol) { return symbol < 4 ? 0 : symbol / 2 - 1; }
@@ -52,44 +52,70 @@ constexpr std::array<uint8_t, 256> MakeReversedBytes() {
 }
 constexpr std::array<uint8_t, 256> kReversedByte = MakeReversedBytes();
 
-// The symbols a block uses of an alphabet, in order, and how often.
-struct Used {
-    unsigned count = 0;
-    uint16_t symbols[288 + 1];   // room for one past the last
+// The entries as they are counted: a multiple of 16.
+constexpr unsigned kCountedEntries = (kEntries + 15) / 16 * 16;
 
-    Used(const uint32_t* freq, unsigned symbolCount) {
-        for (unsigned symbol = 0; symbol < symbolCount; symbol++) {
-            symbols[count] = (uint16_t)symbol;
-            count += freq[symbol] != 0;
-        }
+// The code of an alphabet's symbols that a block uses, in order: how often, and how they are written. What a block
+// does not use costs nothing: most parts of a package use 60 of 286 symbols.
+struct Code {
+    unsigned count = 0;
+    uint16_t symbols[kLitLenSymbols];
+    uint32_t freq[kLitLenSymbols];
+    uint8_t lengths[kLitLenSymbols];
+    uint16_t bits[kLitLenSymbols];
+
+    void Add(unsigned symbol, uint32_t often) {
+        symbols[count] = (uint16_t)symbol;
+        freq[count++] = often;
     }
 };
 
-// Code lengths of at most `maxLength` bits for the used symbols of `freq`, 0 for the others in
-// lengths[0, symbolCount): a complete prefix code with at least two codes, which zlib's inflate
+// The places of those of counts[from, to) that are not 0, a multiple of 16, put at `list`; returns how many.
+unsigned ListUsed(const uint32_t* counts, unsigned from, unsigned to, uint16_t* list) {
+    unsigned used = 0;
+#if RAYOMD_FLATE_SSE2 && (defined(__GNUC__) || defined(__clang__))
+    const __m128i zero = _mm_setzero_si128();
+    for (unsigned at = from; at < to; at += 16) {
+        const auto unused = [&](unsigned k) {
+            return _mm_cmpeq_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(counts + at + k)), zero);
+        };
+        const __m128i words = _mm_packs_epi16(_mm_packs_epi32(unused(0), unused(4)), _mm_packs_epi32(unused(8), unused(12)));
+        for (unsigned mask = ~(unsigned)_mm_movemask_epi8(words) & 0xFFFF; mask != 0; mask &= mask - 1) {
+            list[used++] = (uint16_t)(at + (unsigned)__builtin_ctz(mask));
+        }
+    }
+#else
+    for (unsigned at = from; at < to; at++) {
+        if (counts[at] != 0) list[used++] = (uint16_t)at;
+    }
+#endif
+    return used;
+}
+
+// Code lengths of at most `maxLength` bits: a complete prefix code with at least two codes, which zlib's inflate
 // requires. Huffman's tree, its levels limited as libdeflate does, then the shortest codes to the
 // most frequent symbols.
-void BuildLengths(const uint32_t* freq, Used& used, unsigned symbolCount, unsigned maxLength, uint8_t* lengths) {
-    memset(lengths, 0, symbolCount);
-    const unsigned leafCount = used.count;
+void BuildLengths(Code& code, unsigned maxLength) {
+    const unsigned leafCount = code.count;
     if (leafCount < 2) {   // a second symbol, unused, to complete the code
-        const uint16_t only = leafCount == 1 ? used.symbols[0] : (uint16_t)0;
-        const uint16_t other = only == 0 ? 1 : 0;
-        used.symbols[0] = std::min(only, other);
-        used.symbols[1] = std::max(only, other);
-        used.count = 2;
-        lengths[only] = lengths[other] = 1;
+        const uint16_t only = leafCount == 1 ? code.symbols[0] : (uint16_t)0;
+        const uint32_t often = leafCount == 1 ? code.freq[0] : 0;
+        code.count = 0;
+        if (only == 0) code.Add(0, often);
+        else code.Add(0, 0);
+        if (only == 0) code.Add(1, 0);
+        else code.Add(only, often);
+        code.lengths[0] = code.lengths[1] = 1;
         return;
     }
 
     // The leaves by frequency, equal ones by symbol: a counting sort by the low byte of the
     // frequency and, where one takes more, by the next (a block has fewer than 2^16 symbols).
-    uint32_t sorted[2][kLitLenSymbols];   // frequency << 9 | symbol
+    uint32_t sorted[2][kLitLenSymbols];   // frequency << 9 | leaf
     uint32_t most = 0;
     for (unsigned leaf = 0; leaf < leafCount; leaf++) {
-        const uint32_t symbol = used.symbols[leaf];
-        sorted[0][leaf] = freq[symbol] << 9 | symbol;
-        most |= freq[symbol];
+        sorted[0][leaf] = code.freq[leaf] << 9 | leaf;
+        most |= code.freq[leaf];
     }
     unsigned from = 0;
     for (unsigned shift = 9; shift == 9 || most >> (shift - 9) != 0; shift += 8, from ^= 1) {
@@ -147,60 +173,46 @@ void BuildLengths(const uint32_t* freq, Used& used, unsigned symbolCount, unsign
     }
     const uint32_t* next = leaves;
     for (unsigned bits = maxLength; bits >= 1; bits--) {
-        for (unsigned k = lengthCount[bits]; k > 0; k--) lengths[*next++ & 511] = (uint8_t)bits;
+        for (unsigned k = lengthCount[bits]; k > 0; k--) code.lengths[*next++ & 511] = (uint8_t)bits;
     }
 }
 
-// Canonical codes (RFC 1951 3.2.2) of the used symbols, bit-reversed for the least-significant-first
-// writer.
-void CanonicalCodes(const uint8_t* lengths, const Used& used, uint16_t* codes) {
+// Canonical codes (RFC 1951 3.2.2), bit-reversed for the least-significant-first writer.
+uint16_t Reversed(unsigned value, unsigned bits) {
+    return (uint16_t)(((unsigned)kReversedByte[value & 0xFF] << 8 | kReversedByte[value >> 8]) >> (16 - bits));
+}
+
+void CanonicalCodes(Code& code) {
     unsigned lengthCount[16] = {};
-    for (unsigned k = 0; k < used.count; k++) lengthCount[lengths[used.symbols[k]]]++;
+    for (unsigned k = 0; k < code.count; k++) lengthCount[code.lengths[k]]++;
     unsigned next[16];
-    unsigned code = 0;
+    unsigned value = 0;
     next[0] = 0;
     for (unsigned bits = 1; bits < 16; bits++) {
-        next[bits] = code;
-        code = (code + lengthCount[bits]) << 1;
+        next[bits] = value;
+        value = (value + lengthCount[bits]) << 1;
     }
-    for (unsigned k = 0; k < used.count; k++) {
-        const unsigned symbol = used.symbols[k];
-        const unsigned bits = lengths[symbol];
-        const unsigned value = next[bits]++;
-        const unsigned reversed = (unsigned)kReversedByte[value & 0xFF] << 8 | kReversedByte[value >> 8];
-        codes[symbol] = (uint16_t)(reversed >> (16 - bits));
-    }
+    for (unsigned k = 0; k < code.count; k++) code.bits[k] = Reversed(next[code.lengths[k]]++, code.lengths[k]);
 }
+
+// The lengths of the fixed code (RFC 1951 3.2.6).
+constexpr unsigned FixedLength(unsigned symbol) { return symbol < 144 ? 8 : symbol < 256 ? 9 : symbol < 280 ? 7 : 8; }
+
+// The length symbol, less 257, of an entry of a token's first look-up from 256 on: a match of 3 to 258 bytes.
+constexpr std::array<uint8_t, 256> MakeLengthSymbols() {
+    std::array<uint8_t, 256> symbols{};
+    for (unsigned symbol = 0; symbol < kLengthSymbols; symbol++) {
+        for (unsigned match = kLengthBase[symbol]; match < LengthEnd(symbol); match++) symbols[match - 3] = (uint8_t)symbol;
+    }
+    return symbols;
+}
+constexpr std::array<uint8_t, 256> kLengthSymbol = MakeLengthSymbols();
 
 // What a token's symbol writes: its code and, for a match's length, that one's extra bits in the low half,
 // how many bits those are from bit 32 on, and how many extra bits the token has after a distance
 // symbol from bit 40 on.
 inline uint64_t Entry(uint32_t bits, unsigned width, unsigned distanceExtra = 0) {
     return bits | (uint64_t)width << 32 | (uint64_t)distanceExtra << 40;
-}
-
-// The entries of the used symbols (RFC 1951 3.2.5); a token has no others.
-void FillEntries(const Used& literals, const uint8_t* litLength, const uint16_t* litCode, const Used& distances,
-    const uint8_t* distanceLength, const uint16_t* distanceCode, uint64_t* entries) {
-    unsigned k = 0;
-    for (; k < literals.count && literals.symbols[k] < 256; k++) {
-        const unsigned symbol = literals.symbols[k];
-        entries[symbol] = Entry(litCode[symbol], litLength[symbol]);
-    }
-    for (; k < literals.count; k++) {
-        const unsigned symbol = literals.symbols[k];
-        if (symbol == 256) continue;   // the end of the block
-        const unsigned length = symbol - 257;
-        const unsigned width = litLength[symbol];
-        for (unsigned match = kLengthBase[length]; match < LengthEnd(length); match++) {
-            entries[match + 253] = Entry(litCode[symbol] | (match - kLengthBase[length]) << width, width + kLengthExtra[length]);
-        }
-    }
-    for (k = 0; k < distances.count; k++) {
-        const unsigned symbol = distances.symbols[k];
-        entries[kDistanceEntry + symbol] = Entry(distanceCode[symbol], distanceLength[symbol], DistanceExtra(symbol));
-    }
-    entries[kNoEntry] = 0;
 }
 
 // A token's bits: at most 20 of a length, 15 of a distance's code and 13 extra.
@@ -261,18 +273,6 @@ void EmitTokens(BitWriter& target, const uint32_t* tokens, size_t count, const u
 #endif
 }
 
-// The lengths of the fixed code (RFC 1951 3.2.6).
-constexpr unsigned FixedLength(unsigned symbol) { return symbol < 144 ? 8 : symbol < 256 ? 9 : symbol < 280 ? 7 : 8; }
-
-// The index of a match's length symbol from 257 on.
-unsigned LengthSymbol(unsigned length) {
-    const unsigned over = length - 3;
-    if (over < 8) return over;
-    if (length == kMaxMatch) return kLengthSymbols - 1;
-    const unsigned high = HighestBit(over);   // four symbols for each power of two
-    return 4 * (high - 1) + (over >> (high - 2) & 3);
-}
-
 } // namespace
 
 // Its codes come from the symbols, without a table: such blocks are short.
@@ -289,7 +289,7 @@ void EmitFixedBlock(BitWriter& writer, const uint32_t* tokens, size_t count, boo
         if (first < 256) {
             literal(first);
         } else {
-            const unsigned length = LengthSymbol(first - 253);
+            const unsigned length = kLengthSymbol[first - 256];
             if (length < 23) writer.Put(kReversedByte[length + 1] >> 1, 7);
             else writer.Put(kReversedByte[0xC0 + length - 23], 8);
             writer.Put(first - 253 - kLengthBase[length], kLengthExtra[length]);
@@ -307,101 +307,113 @@ void EmitFixedBlock(BitWriter& writer, const uint32_t* tokens, size_t count, boo
 }
 
 void EmitBlock(BitWriter& writer, const uint8_t* data, size_t size, const uint32_t* tokens, size_t count, bool last) {
-    // How often each entry is used.
-    uint32_t counts[kEntries] = {};
-    for (size_t index = 0; index < count; index++) {
-        counts[tokens[index] & 511]++;
-        counts[tokens[index] >> 9 & 1023]++;
+    // How often each entry is used, every other token's in a table of its own: one symbol often follows itself, and
+    // an addition waits for the one before it to the same place.
+    uint32_t counts[2][kCountedEntries] = {};
+    size_t index = 0;
+    for (; index + 2 <= count; index += 2) {
+        const uint32_t token = tokens[index], next = tokens[index + 1];
+        counts[0][token & 511]++;
+        counts[0][token >> 9 & 1023]++;
+        counts[1][next & 511]++;
+        counts[1][next >> 9 & 1023]++;
     }
-    uint32_t litFreq[kLitLenSymbols];
-    memcpy(litFreq, counts, 256 * sizeof(uint32_t));
-    litFreq[256] = 1;   // end of block
-    uint64_t extraBits = 0;   // the same for the fixed and the dynamic code
-    for (unsigned length = 0; length < kLengthSymbols; length++) {
-        uint32_t sum = 0;
-        for (unsigned match = kLengthBase[length]; match < LengthEnd(length); match++) sum += counts[match + 253];
-        litFreq[257 + length] = sum;
-        extraBits += (uint64_t)sum * kLengthExtra[length];
+    if (index < count) {
+        counts[0][tokens[index] & 511]++;
+        counts[0][tokens[index] >> 9 & 1023]++;
     }
-    const uint32_t* const distanceFreq = counts + kDistanceEntry;
-    for (unsigned symbol = 0; symbol < kDistanceSymbols; symbol++) extraBits += (uint64_t)distanceFreq[symbol] * DistanceExtra(symbol);
+    for (unsigned entry = 0; entry < kCountedEntries; entry++) counts[0][entry] += counts[1][entry];
+    const uint32_t* const often = counts[0];
 
-    Used literals(litFreq, kLitLenSymbols);
-    Used distances(distanceFreq, kDistanceSymbols);
+    // The symbols used, with their extra bits, which are the same in the fixed and the dynamic code.
+    uint16_t used[256];
+    Code literals, distances;
+    unsigned usedCount = ListUsed(often, 0, 256, used);
+    for (unsigned k = 0; k < usedCount; k++) literals.Add(used[k], often[used[k]]);
+    literals.Add(256, 1);   // end of block
+    uint64_t extraBits = 0;
+    const unsigned lengthCount = ListUsed(often, 256, 512, used);   // `used` keeps them: the matches' lengths
+    for (unsigned k = 0; k < lengthCount; k++) {
+        const unsigned length = kLengthSymbol[used[k] - 256];
+        if (literals.symbols[literals.count - 1] != 257 + length) literals.Add(257 + length, 0);
+        literals.freq[literals.count - 1] += often[used[k]];
+        extraBits += (uint64_t)often[used[k]] * kLengthExtra[length];
+    }
+    for (unsigned symbol = 0; symbol < kDistanceSymbols; symbol++) {
+        const uint32_t times = often[kDistanceEntry + symbol];
+        if (times == 0) continue;
+        distances.Add(symbol, times);
+        extraBits += (uint64_t)times * DistanceExtra(symbol);
+    }
     uint64_t fixedBits = 3 + extraBits;
-    for (unsigned k = 0; k < literals.count; k++) fixedBits += (uint64_t)litFreq[literals.symbols[k]] * FixedLength(literals.symbols[k]);
-    for (unsigned k = 0; k < distances.count; k++) fixedBits += (uint64_t)distanceFreq[distances.symbols[k]] * 5;
+    for (unsigned k = 0; k < literals.count; k++) fixedBits += (uint64_t)literals.freq[k] * FixedLength(literals.symbols[k]);
+    for (unsigned k = 0; k < distances.count; k++) fixedBits += (uint64_t)distances.freq[k] * 5;
 
-    uint8_t litLength[kLitLenSymbols];
-    uint8_t distanceLength[kDistanceSymbols];
-    BuildLengths(litFreq, literals, kLitLenSymbols, kMaxCode, litLength);
-    BuildLengths(distanceFreq, distances, kDistanceSymbols, kMaxCode, distanceLength);
+    BuildLengths(literals, kMaxCode);
+    BuildLengths(distances, kMaxCode);
     const unsigned litCount = literals.symbols[literals.count - 1] + 1u;   // 257 at least: the end of the block's
     const unsigned distanceCount = distances.symbols[distances.count - 1] + 1u;
 
     // Both length lists as one sequence, run-length coded with symbols 16, 17 and 18: from used symbol to used
     // symbol, zeros between.
-    uint8_t items[kLitLenSymbols + kDistanceSymbols];
-    uint8_t itemExtra[kLitLenSymbols + kDistanceSymbols];
+    uint16_t items[kLitLenSymbols + kDistanceSymbols];   // symbol | extra bits << 5
     unsigned itemCount = 0;
     uint32_t precodeFreq[kPrecodeSymbols] = {};
     const auto item = [&](unsigned symbol, unsigned extra) {
-        items[itemCount] = (uint8_t)symbol;
-        itemExtra[itemCount++] = (uint8_t)extra;
+        items[itemCount++] = (uint16_t)(symbol | extra << 5);
         precodeFreq[symbol]++;
     };
-    unsigned value = 0, run = 0;   // the run of one length that goes on
-    const auto endRun = [&]() {
-        if (run == 0) return;
-        item(value, 0);
-        run--;
-        while (run >= 3) {
-            const unsigned take = std::min(run, 6u);
-            item(16, take - 3);
+    uint16_t place[kLitLenSymbols + kDistanceSymbols + 1];
+    uint8_t lengthAt[kLitLenSymbols + kDistanceSymbols + 1];
+    unsigned places = 0;
+    for (unsigned k = 0; k < literals.count; k++, places++) {
+        place[places] = literals.symbols[k];
+        lengthAt[places] = literals.lengths[k];
+    }
+    for (unsigned k = 0; k < distances.count; k++, places++) {
+        place[places] = (uint16_t)(litCount + distances.symbols[k]);
+        lengthAt[places] = distances.lengths[k];
+    }
+    lengthAt[places] = 0;   // ends the last run
+    for (unsigned k = 0, next = 0; k < places;) {
+        for (unsigned zeros = place[k] - next; zeros > 0;) {
+            const unsigned take = std::min(zeros, 138u);
+            if (take >= 11) item(18, take - 11);
+            else if (take >= 3) item(17, take - 3);
+            else for (unsigned zero = 0; zero < take; zero++) item(0, 0);
+            zeros -= take;
+        }
+        const unsigned length = lengthAt[k], first = place[k];
+        item(length, 0);
+        for (next = first + 1, k++; lengthAt[k] == length && place[k] == next; k++) next++;
+        for (unsigned run = next - first - 1; run > 0;) {
+            const unsigned take = run < 3 ? 1 : std::min(run, 6u);
+            if (run < 3) item(length, 0);
+            else item(16, take - 3);
             run -= take;
         }
-        for (; run > 0; run--) item(value, 0);
-    };
-    unsigned next = 0;   // the place in the sequence after the last used symbol
-    const auto used = [&](const Used& symbols, const uint8_t* lengths, unsigned offset) {
-        for (unsigned k = 0; k < symbols.count; k++) {
-            const unsigned at = offset + symbols.symbols[k];
-            const unsigned length = lengths[symbols.symbols[k]];
-            if (at != next || length != value) {
-                endRun();
-                for (unsigned zeros = at - next; zeros > 0;) {
-                    const unsigned take = std::min(zeros, 138u);
-                    if (take >= 11) item(18, take - 11);
-                    else if (take >= 3) item(17, take - 3);
-                    else for (unsigned zero = 0; zero < take; zero++) item(0, 0);
-                    zeros -= take;
-                }
-                value = length;
-            }
-            run++;
-            next = at + 1;
-        }
-    };
-    used(literals, litLength, 0);
-    used(distances, distanceLength, litCount);
-    endRun();
-    uint8_t precodeLength[kPrecodeSymbols];
-    Used precodes(precodeFreq, kPrecodeSymbols);
-    BuildLengths(precodeFreq, precodes, kPrecodeSymbols, kMaxPrecode, precodeLength);
+    }
+    Code precode;
+    for (unsigned symbol = 0; symbol < kPrecodeSymbols; symbol++) {
+        if (precodeFreq[symbol] != 0) precode.Add(symbol, precodeFreq[symbol]);
+    }
+    BuildLengths(precode, kMaxPrecode);
+    CanonicalCodes(precode);
+    uint8_t precodeLength[kPrecodeSymbols] = {};
+    uint16_t precodeBits[kPrecodeSymbols];
+    for (unsigned k = 0; k < precode.count; k++) {
+        precodeLength[precode.symbols[k]] = precode.lengths[k];
+        precodeBits[precode.symbols[k]] = precode.bits[k];
+    }
     unsigned precodeCount = kPrecodeSymbols;
     while (precodeCount > 4 && precodeLength[kPrecodeOrder[precodeCount - 1]] == 0) precodeCount--;
     uint64_t dynamicBits = 3 + 5 + 5 + 4 + 3 * (uint64_t)precodeCount + extraBits;
-    for (unsigned symbol = 0; symbol < kPrecodeSymbols; symbol++) {
-        dynamicBits += (uint64_t)precodeFreq[symbol] * (precodeLength[symbol] + kPrecodeExtra[symbol]);
-    }
-    for (unsigned k = 0; k < literals.count; k++) dynamicBits += (uint64_t)litFreq[literals.symbols[k]] * litLength[literals.symbols[k]];
-    for (unsigned k = 0; k < distances.count; k++) {
-        dynamicBits += (uint64_t)distanceFreq[distances.symbols[k]] * distanceLength[distances.symbols[k]];
-    }
+    for (unsigned k = 0; k < precode.count; k++) dynamicBits += (uint64_t)precode.freq[k] * (precode.lengths[k] + kPrecodeExtra[precode.symbols[k]]);
+    for (unsigned k = 0; k < literals.count; k++) dynamicBits += (uint64_t)literals.freq[k] * literals.lengths[k];
+    for (unsigned k = 0; k < distances.count; k++) dynamicBits += (uint64_t)distances.freq[k] * distances.lengths[k];
 
     const unsigned pad = (8 - ((writer.count + 3) & 7)) & 7;
     const uint64_t storedBits = data == nullptr ? ~uint64_t(0) : 3 + pad + 32 + 8 * (uint64_t)size;
-
     if (storedBits <= fixedBits && storedBits <= dynamicBits) {
         writer.Put(last ? 1 : 0, 3);
         writer.Put(0, pad);
@@ -416,30 +428,43 @@ void EmitBlock(BitWriter& writer, const uint8_t* data, size_t size, const uint32
         EmitFixedBlock(writer, tokens, count, last);
         return;
     }
-    uint16_t litCode[kLitLenSymbols], distanceCode[kDistanceSymbols], precodeCode[kPrecodeSymbols];
-    CanonicalCodes(litLength, literals, litCode);
-    CanonicalCodes(distanceLength, distances, distanceCode);
-    CanonicalCodes(precodeLength, precodes, precodeCode);
+    CanonicalCodes(literals);
+    CanonicalCodes(distances);
     writer.Put((last ? 1 : 0) | 2 << 1, 3);
     writer.Put(litCount - 257, 5);
     writer.Put(distanceCount - 1, 5);
     writer.Put(precodeCount - 4, 4);
     writer.Flush();
-    for (unsigned index = 0; index < precodeCount; index++) {
-        writer.Put(precodeLength[kPrecodeOrder[index]], 3);
-        if (index % kPrecodeLengthsAtOnce == kPrecodeLengthsAtOnce - 1) writer.Flush();
+    for (unsigned at = 0; at < precodeCount; at++) {
+        writer.Put(precodeLength[kPrecodeOrder[at]], 3);
+        if (at % kPrecodeLengthsAtOnce == kPrecodeLengthsAtOnce - 1) writer.Flush();
     }
     writer.Flush();
-    for (unsigned index = 0; index < itemCount; index++) {
-        const unsigned symbol = items[index];
-        writer.Put(precodeCode[symbol], precodeLength[symbol]);
-        writer.Put(itemExtra[index], kPrecodeExtra[symbol]);
-        writer.Flush();
+    for (unsigned at = 0; at < itemCount; at++) {
+        const unsigned symbol = items[at] & 31;
+        writer.Put(precodeBits[symbol] | (uint64_t)(items[at] >> 5) << precodeLength[symbol], precodeLength[symbol] + kPrecodeExtra[symbol]);
+        if (at % kItemsAtOnce == kItemsAtOnce - 1) writer.Flush();
     }
+    writer.Flush();
+
+    // The entries of the symbols used; a token has no others.
     uint64_t entries[kEntries];
-    FillEntries(literals, litLength, litCode, distances, distanceLength, distanceCode, entries);
+    unsigned k = 0;
+    for (; literals.symbols[k] < 256; k++) entries[literals.symbols[k]] = Entry(literals.bits[k], literals.lengths[k]);
+    const unsigned end = k;
+    for (unsigned at = 0; at < lengthCount; at++) {
+        const unsigned length = kLengthSymbol[used[at] - 256];
+        k += literals.symbols[k] != 257 + length;
+        const unsigned width = literals.lengths[k];
+        entries[used[at]] = Entry(literals.bits[k] | (used[at] - 253u - kLengthBase[length]) << width, width + kLengthExtra[length]);
+    }
+    for (k = 0; k < distances.count; k++) {
+        const unsigned symbol = distances.symbols[k];
+        entries[kDistanceEntry + symbol] = Entry(distances.bits[k], distances.lengths[k], DistanceExtra(symbol));
+    }
+    entries[kNoEntry] = 0;
     EmitTokens(writer, tokens, count, entries);
-    writer.Put(litCode[256], litLength[256]);
+    writer.Put(literals.bits[end], literals.lengths[end]);
     writer.Flush();
 }
 
