@@ -125,7 +125,7 @@ Deliberate deviations and degradations:
   or deepest formula leaves the normal line box by more than 0.10 × the text size; lines
   without formulas keep the old metrics exactly.
 - Source whitespace decides spacing around a formula: `($x$)` and `$n$-th` stay tight.
-- A display formula is centred in the available width (body, list item, quote strip).
+- A display formula is centred in the available width (body, list item, quote).
 - Fit: a formula wider or taller than the available space is re-laid out smaller (to
   75 %) and then scaled uniformly, never below **50 % of its nominal size**. If it still
   does not fit, the complete TeX source is shown instead (code style inline, a tinted box

@@ -39,8 +39,13 @@ Treat the native renderer as a fast Markdown subset, not a full Pandoc clone.
 
 Native PDF mode supports the core document features listed in `README.md`,
 including headings, paragraphs, lists (with GitHub task lists; bullets are drawn as paths by
-depth, `AppendBulletMarker`, except in quotes), block quotes and
-GitHub alerts, fenced code blocks, pipe tables (whose header row repeats on every
+depth, `AppendBulletMarker`; an item's text and its other blocks stand on one edge, `RenderItem`, its
+bullet, number or checkbox before it, drawn with the first line, `DrawItemMarker`), block quotes and
+GitHub alerts (one panel a page behind their blocks, `QuotePanel`: `RenderQuote` draws it before them
+and fills in its bottom afterwards; its blocks take the paths of any others with the quote's
+`textColors`; `NewPageInQuote`, which `NewPage` reaches through the panel, ends it and goes on), fenced
+code blocks (tabs to stops of four characters, `ExpandCodeTabs`; long lines cut at blanks,
+`RenderLongCodeLine`), pipe tables (whose header row repeats on every
 page), rule lines, natively typeset math for a TeX subset, inline emphasis
 cleanup, clickable Markdown links (also bare URLs, email addresses and shortcut
 references), bookmarks and `#anchor` links from headings, HTML comments, `<br>`
@@ -102,8 +107,8 @@ the notes it refers to; the cold paths that paint references (`RenderMathLines`,
 `RenderMathTextLines` with `EnsureNotes`, `RenderMathTable` rows) keep room below the line for its
 notes not placed yet (and the 18-point rule), which then wait at the foot (`textBottom`, what
 `Ensure` and the tables' bottom tests compare with: `margin` bit for bit outside this mode on fixed
-sizes, a margin above a long page's bottom; nested
-blocks move both with `Indent`/`RestoreMargin`, so `Ensure` keeps its size); `NewPage` (through the
+sizes, a margin above a long page's bottom; nested blocks change only `margin` and `textW`,
+`Indent`/`RestoreColumn`, so a page has the same top and bottom in them); `NewPage` (through the
 `PageNotes::pageEnds` pointer: a direct call put it in a cycle with the paint paths and moved GCC's
 inlining of `MarkHeading`), the end of
 a document and of each book file paint them (`Paint`). The measuring layout writes into the
@@ -632,7 +637,9 @@ Important image/link details:
   (`MarkHeading`, next to that line's `Ensure`): keep them together when
   changing heading layout. A heading keeps room for what follows it on its page
   (`HeadingKeep`; its sum over a run of headings stops past the page height, where the page
-  breaks anyway, so a run is linear), and a table's header row repeats after a page break (the row
+  breaks anyway, so a run is linear): two lines, or what cannot be parted (`LeadRoom`: a picture, a
+  table's first two rows, a formula, a quote's first blocks), measured only where the page may be too
+  short, and a table's header row repeats after a page break (the row
   loop goes back to row 0): keep link rectangles on the page they are drawn on.
 
 ## Architecture Map
@@ -1491,6 +1498,8 @@ Important image/link details:
   pages of `--page-size=WIDTHxauto` (boxes, fits, page numbers and bands, books, the source map),
   `tests/page_notes_tests.inc` footnotes at the foot of the page in both renderers (each note
   on its reference's page, by the links' destinations; tables, books, PDF/UA, the source map),
+  `tests/page_look_tests.inc` how code, quotes, lists, tables and headings stand on the pages (places
+  and colours read from the operators),
   and `tests/print_tests.inc` print output (`--black-text` against the default PDF in both
   renderers, `--hide-tags`); `tests/epub_tests.inc` and `tests/docx_tests.inc` the EPUB and DOCX
   writers, `tests/deck_tests.inc` how a deck is read (syntaxes, directives, limits), `tests/slides_tests.inc`

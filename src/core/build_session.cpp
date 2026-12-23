@@ -839,7 +839,7 @@ size_t SessionLayout::Replayable(size_t index, const LayoutTarget& target) {
         return index;
     }
     // A heading keeps room for the blocks after it (HeadingKeep): the headings and anchors right after
-    // it and whether a block follows them. A run ends after another block, or with both documents.
+    // it and the block that follows them. A run ends after another block, or with both documents.
     size_t end = runEnd[index] == kUnknown ? RunFrom(index) : runEnd[index];
     if (end <= index) return index;
     if (!(end == blockCount && OldIndex(end - 1) + 1 == oldCount)) {

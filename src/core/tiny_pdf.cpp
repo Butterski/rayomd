@@ -1596,7 +1596,7 @@ constexpr char kCellStroke[32] = "q 0.72 0.72 0.72 RG 0.45 w ";
 // a table): their bottom, width and height, and the stroke that starts each (kCellStroke, or the
 // theme's: 32 bytes readable). A cell then formats only its left edge.
 struct CellBorderText {
-    CellBorderText(double top, const RayoMd::Text::Fixed2Text& columnWidth, double h, std::string_view strokeText)
+    RAYOMD_HOT_INLINE CellBorderText(double top, const RayoMd::Text::Fixed2Text& columnWidth, double h, std::string_view strokeText)
         : bottom(top - h), width(columnWidth), height(h), stroke(strokeText) {}
     RayoMd::Text::Fixed2Text bottom, width, height;
     std::string_view stroke;
@@ -3685,6 +3685,8 @@ public:
         return resolved;
     }
     uint32_t FailedImages() const { return failed; }
+    // Images looked at ahead of their place, which are counted there.
+    void ForgetFailures(uint32_t count) { failed = count; }
     // What a layout that is thrown away (the measuring of page footnotes, SetNotesAside) changed:
     // its images, failures and decode budget go back to a snapshot, so the layout that is kept
     // finds them as if the other had not run.
@@ -3711,6 +3713,21 @@ public:
     // a limit is not supported, and the block shows its source. In `colors` instead of the theme's, where
     // given (a slide's). Defined after the hosts.
     RAYOMD_COLD bool AddDiagram(std::string_view source, int& index, const PdfTheme::Palette* colors = nullptr);
+
+    // The same for a block of a document, once for each source: a heading before it asks for its height
+    // (PictureHeight) before it is drawn.
+    RAYOMD_COLD bool DocumentDiagram(const std::string& source, int& index) {
+        std::string key = "diagram:";
+        key += source;
+        const auto known = indexByKey.find(key);
+        if (known != indexByKey.end()) {
+            index = known->second;
+            return index >= 0;
+        }
+        if (!AddDiagram(source, index)) index = -1;
+        indexByKey.emplace(std::move(key), index);
+        return index >= 0;
+    }
 
     // An SVG of the build's own (slides.h) as a form among the document's images, once for each text.
     RAYOMD_COLD bool AddVector(std::string_view svg, int& index) {
@@ -5332,7 +5349,6 @@ constexpr double kMathFallbackDescent = 0.21;
 constexpr double kDisplayMathAbove = 5.0;    // block display math: space above the formula
 constexpr double kDisplayMathBelow = 9.0;    // and below it
 constexpr double kDisplayMathLinePad = 3.0;  // $$...$$ inside a paragraph: extra room above and below
-constexpr double kQuoteMathPad = 4.0;        // display math inside a block quote strip
 
 // Extra room a line needs beyond today's fixed line box. Zero for every line
 // without a formula and for formulas that fit the normal line box.
@@ -5657,6 +5673,37 @@ RAYOMD_MATH_COLD static void AppendMathFontResources(std::string& page, const st
 template <typename RendererType>
 struct PageNoteLayout;
 
+// The room blocks need where they begin (HeadingKeep), and a quote drawn; defined with the colours.
+template <typename RendererType>
+struct LeadRoom;
+template <typename RendererType>
+static void RenderQuote(RendererType& renderer, const Block& block);
+
+// Text in tables: its size, the pitch of its lines and the room at each side of it.
+constexpr double kCellSize = 9.6;
+constexpr double kCellLine = kCellSize * 1.32;
+constexpr double kCellPad = 5.0;
+
+// The height of a row of a table with formulas whose cells are `width` wide (RenderMathTable).
+template <typename RendererType>
+RAYOMD_COLD static double MathTableRowHeight(RendererType& renderer, const Internal::TableRows& rows, size_t row, size_t columns,
+    double width) {
+    renderer.math.Clear();
+    double tallest = kCellLine;
+    decltype(renderer.mathTableCells) cells(1);
+    for (size_t c = 0; c < columns; c++) {
+        renderer.WrapMathCell(rows[row][c], width, kCellSize, row == 0, cells[0]);
+        double height = static_cast<double>(cells[0].Count()) * kCellLine;
+        for (size_t line = 0; cells[0].formula && line < cells[0].Count(); line++) {
+            const MathLineExtent extent = MeasureMathLine(renderer.math, cells[0].formulaLines[line], kCellSize, kCellLine);
+            height += extent.above + extent.below;
+        }
+        tallest = std::max(tallest, height);
+    }
+    renderer.math.Clear();
+    return tallest + kCellPad * 2.0;
+}
+
 // A table that contains formulas. Rows are as tall as their tallest cell; cells
 // without a formula wrap exactly as they do in RenderTable. Not cold: its loops run for every
 // cell.
@@ -5666,12 +5713,10 @@ RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& b
     if (rows.empty()) return;
     const size_t columns = rows.Columns();
 
-    double tableWidth = renderer.pageW - renderer.margin * 2.0;
+    double tableWidth = renderer.textW;
     double colWidth = tableWidth / columns;
     const RayoMd::Text::Fixed2Text columnWidth(colWidth);
-    double size = 9.6;
-    double lh = size * 1.32;
-    double pad = 5.0;
+    constexpr double size = kCellSize, lh = kCellLine, pad = kCellPad;
     double cellTextWidth = std::max(16.0, colWidth - pad * 2.0);
     // Grows to the widest table; each row wraps its cells into these again.
     auto& cells = renderer.mathTableCells;
@@ -5685,7 +5730,7 @@ RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& b
     const std::string_view headerColor = renderer.TableTextColor(true);
     const std::string_view cellColor = renderer.TableTextColor(false);
     // Paints lines [from, to) of one cell into the cell box whose top is `top`.
-    auto paintLines = [&](const auto& cell, size_t from, size_t to, double cellX, double top, int align, bool header) {
+    auto paintLines = [&](const auto& cell, size_t from, size_t to, double cellX, double top, int align, bool header) RAYOMD_HOT_LAMBDA {
         double lineTop = top - pad;
         for (size_t li = from; li < to; li++) {
             MathLineExtent extent = extentOf(cell, li);
@@ -5699,6 +5744,7 @@ RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& b
         }
     };
 
+    renderer.Ensure(LeadRoom<RendererType>::Table(renderer, block));
     renderer.y -= 3.0;
     renderer.TagTableBegin(rows.size());
     // A table that goes on to a new page repeats its header row there, unless it and the row
@@ -5721,7 +5767,7 @@ RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& b
         }
 
         double rowHeight = contentHeight + pad * 2.0;
-        if (rowHeight + 5.0 > renderer.fullH - renderer.margin * 2.0) {
+        if (rowHeight + 5.0 > renderer.pageRoom) {
             // Taller than a page: every page gets as many lines of each cell as fit, inside
             // cell borders of its own. A fresh page takes at least one line of every cell. Page
             // footnotes go to the foot of the page the row starts on.
@@ -5789,8 +5835,7 @@ RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& b
             if (renderer.y - rowHeight - 5.0 - rowNotes < renderer.textBottom) {
                 renderer.NewPage();
                 const double notes = rowNotes > 0.0 ? renderer.pageNotes->Need() : 0.0;
-                if (headerHeight > 0.0 && repeatedFor != r &&
-                    headerHeight + rowHeight + 5.0 + notes <= renderer.fullH - renderer.margin * 2.0) {
+                if (headerHeight > 0.0 && repeatedFor != r && headerHeight + rowHeight + 5.0 + notes <= renderer.pageRoom) {
                     resumeRow = repeatedFor = r;
                     r = static_cast<size_t>(-1);
                     continue;
@@ -5823,23 +5868,37 @@ RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& b
 
 // The point sizes of the heading levels 1 to 6.
 constexpr double kHeadingSizes[] = { 0, 26, 22, 18, 15, 13, 12 };
+// Those of a heading in a quote, which is no section of the document, and its colour.
+constexpr double kQuoteHeadingSizes[] = { 0, 18, 16, 14, 13, 12, 11.5 };
+constexpr std::string_view kQuoteHeadingColor = "0.10 0.15 0.18";
+
+// How far in a list item's text stands, less 0.75 em: an item of the outermost lists, and one in an item.
+constexpr double kItemIndent = 16.0;
+constexpr double kNestedItemIndent = 9.0;
 
 // The room a heading keeps under its first line, so that it never ends a page: the space after
 // it, the headings right after it (each with its space before and after and its first line)
-// and two lines of what follows them, unless nothing or a page break does. Anchors draw nothing.
+// and the start of what follows them, unless nothing or a page break does: two lines, or what
+// cannot be parted (LeadRoom: an image, a table's first two rows). Anchors draw nothing.
 // The sum stops once it passes `fullH`, the height a page lays out on: then the heading breaks the
 // page (Ensure: y never starts more than fullH - margin * 2 above the bottom limit, margin > 0)
 // however much more follows, so the result decides the same, and a run of n headings no longer
 // costs n * n steps (200,000 of them took over a minute).
-static double HeadingKeep(const Block& heading, const Block* next, const Block* end, double lineHeight, double fullH) {
-    double keep = std::max(1, std::min(6, heading.level)) <= 2 ? 8.0 : 5.0;
+template <typename RendererType>
+static double HeadingKeep(RendererType& renderer, const Block& heading, const Block* next, const Block* end) {
+    const double fullH = renderer.fullH;
+    const int own = std::max(1, std::min(6, heading.level));
+    double keep = own <= 2 ? 8.0 : 5.0;
     for (; next != end && keep <= fullH && (next->type == BlockType::Heading || next->type == BlockType::Anchor); next++) {
         if (next->type == BlockType::Anchor) continue;
         const int level = std::max(1, std::min(6, next->level));
         keep += (level <= 2 ? 20.0 : 13.0) + kHeadingSizes[level] * 1.35;
     }
-    if (next != end && next->type != BlockType::PageBreak) keep += lineHeight * 2.0;
-    return keep;
+    if (next == end || next->type == BlockType::PageBreak || keep > fullH) return keep;
+    if (next->type == BlockType::Paragraph || next->type == BlockType::Bullet || next->type == BlockType::Numbered) {
+        return keep + renderer.lineHeight * 2.0;
+    }
+    return keep + LeadRoom<RendererType>::After(renderer, next, end, kHeadingSizes[own] * 1.35 + keep);
 }
 
 // How far an HTML element's alignment (Block::align: 2 centred, 3 right) moves a line `used`
@@ -5864,6 +5923,24 @@ static void ApplySizeHints(const Internal::ImageSource& source, double maxW, dou
         w *= wantH / h;
         h = wantH;
     }
+}
+
+// An image fitted to the column and to `maxH`, `w` by `h` points and the registry's `index`; false when
+// it cannot be shown.
+template <typename RendererType>
+static bool FitImage(RendererType& renderer, const Internal::ImageSource& source, const std::string& alt, double maxH, int& index,
+    double& w, double& h) {
+    std::string utf8;
+    if (renderer.images == nullptr || !renderer.images->Resolve(renderer.ImagePath(source.src, utf8), alt, index, source)) return false;
+    const PdfImage& image = renderer.images->Get(index);
+    w = (double)image.width * 72.0 / 96.0;
+    h = (double)image.height * 72.0 / 96.0;
+    if (w <= 0.0 || h <= 0.0) return false;
+    ApplySizeHints(source, renderer.textW, w, h);
+    const double scale = std::min(1.0, std::min(renderer.textW / w, maxH / h));
+    w *= scale;
+    h *= scale;
+    return true;
 }
 
 // Where an image `w` wide stands in a text width `maxW` wide from `margin`: centred, as images
@@ -5919,23 +5996,26 @@ static std::string_view CodeLines(std::string_view text) {
 
 // Code with tabs as it is drawn: each tab goes to the next stop of four characters, as in DOCX and
 // ODT. Every byte is a character with `bytes` (WinAnsi text), else those that begin one in UTF-8.
-RAYOMD_COLD static std::string ExpandCodeTabs(std::string_view text, bool bytes) {
+RAYOMD_SHARED static std::string ExpandCodeTabs(std::string_view text, bool bytes) {
     constexpr size_t kTabStop = 4;
     std::string out;
-    out.reserve(text.size() + text.size() / 4);
+    out.reserve(text.size() + text.size() / 4 + kTabStop);
     size_t column = 0;
-    for (const char ch : text) {
-        if (ch == '\t') {
-            const size_t blanks = kTabStop - column % kTabStop;
-            out.append(blanks, ' ');
-            column += blanks;
-            continue;
+    for (size_t from = 0;;) {
+        const size_t tab = std::min(text.find('\t', from), text.size());
+        const std::string_view run = text.substr(from, tab - from);
+        out.append(run.data(), run.size());
+        if (tab == text.size()) return out;
+        const size_t line = run.rfind('\n');
+        if (line != std::string_view::npos) column = 0;
+        for (size_t at = line == std::string_view::npos ? 0 : line + 1; at < run.size(); at++) {
+            column += bytes || ((unsigned char)run[at] & 0xC0) != 0x80;
         }
-        out.push_back(ch);
-        if (ch == '\n') column = 0;
-        else if (bytes || ((unsigned char)ch & 0xC0) != 0x80) column++;
+        const size_t blanks = kTabStop - column % kTabStop;
+        out.append("    ", blanks);
+        column += blanks;
+        from = tab + 1;
     }
-    return out;
 }
 
 // A run of a line of highlighted code: where it ends, and the colour index of its characters
@@ -5975,7 +6055,7 @@ static size_t CodeRowEnd(const Char* text, size_t from, size_t to, size_t size) 
 // A line of code wider than its block, in rows (CodeRowEnd): those after the first begin where the
 // line's text does, unless that is past half of the block. `classes` is null for code in one colour.
 template <typename RendererType, typename Char>
-RAYOMD_COLD static void RenderLongCodeLine(RendererType& renderer, std::basic_string_view<Char> line, const uint8_t* classes,
+RAYOMD_SHARED static void RenderLongCodeLine(RendererType& renderer, std::basic_string_view<Char> line, const uint8_t* classes,
     std::string_view tile, bool& first, const CodeBlockText& block, double size, double lh, double width) {
     const double blank = renderer.CodeAdvance(Char(' '), size);
     size_t indent = 0;
@@ -5983,7 +6063,8 @@ RAYOMD_COLD static void RenderLongCodeLine(RendererType& renderer, std::basic_st
     if (static_cast<double>(indent) * blank > width * 0.5) indent = 0;
     std::basic_string<Char> row;
     std::vector<uint8_t> rowClasses;
-    std::vector<CodeRun> runs(1);
+    std::vector<CodeRun>& runs = renderer.codeRuns;
+    if (runs.empty()) runs.resize(1);
     for (size_t from = 0; from < line.size() && !BuildCancelled();) {
         const size_t before = from == 0 ? 0 : indent;
         double used = static_cast<double>(before) * blank;
@@ -6065,8 +6146,8 @@ static void RenderBlockRange(RendererType& renderer, const Block* first, const B
         if (mapped) start = { renderer.pageStarts.size() - 1, renderer.y, renderer.content.size() };
         switch (block.type) {
         case BlockType::Heading: {
-            const double keep = HeadingKeep(block, &block + 1, end, renderer.lineHeight, renderer.fullH);
-            if (block.align >= 2 || renderer.numbers != nullptr) renderer.RenderAlignedHeading(block, keep, renderer.NumberOf(block));
+            const double keep = HeadingKeep(renderer, block, &block + 1, end);
+            if (block.align >= 2 || renderer.numbers != nullptr || renderer.panel != nullptr) renderer.RenderAlignedHeading(block, keep, renderer.NumberOf(block));
             else renderer.RenderHeading(block, keep);
             break;
         }
@@ -6074,14 +6155,14 @@ static void RenderBlockRange(RendererType& renderer, const Block* first, const B
             if (block.align >= 2) renderer.RenderAlignedParagraph(block.text, block.align);
             else renderer.RenderParagraph(block.text);
             break;
-        case BlockType::Bullet: renderer.RenderBullet(block); break;
-        case BlockType::Numbered: renderer.RenderNumbered(block); break;
-        case BlockType::Quote: renderer.RenderQuote(block); break;
+        case BlockType::Bullet:
+        case BlockType::Numbered: renderer.RenderItem(block); break;
+        case BlockType::Quote: RenderQuote(renderer, block); break;
         case BlockType::Code: renderer.RenderCode(block); break;
         case BlockType::MathBlock: renderer.RenderMath(block.text); break;
         case BlockType::Table:
             if (block.hasMath) RenderMathTable(renderer, block);
-            else renderer.RenderTable(block.rows);
+            else renderer.RenderTable(block);
             break;
         case BlockType::Rule: renderer.RenderRule(); break;
         case BlockType::PageBreak: break;
@@ -6119,7 +6200,7 @@ RAYOMD_COLD static void RenderFootnoteSection(RendererType& renderer, const Inte
     renderer.y -= 8.0;
     renderer.TagArtifact();
     AppendFootnoteRule(renderer.content, renderer.ruleColor, renderer.margin, renderer.y,
-        (renderer.pageW - renderer.margin * 2.0) / 3.0);
+        renderer.textW / 3.0);
     renderer.y -= 10.0;
     const double bodySize = renderer.bodySize;
     const double lineHeight = renderer.lineHeight;
@@ -6134,10 +6215,9 @@ RAYOMD_COLD static void RenderFootnoteSection(RendererType& renderer, const Inte
         const int tagged = renderer.TagBeginNote();
         renderer.RenderParagraph(note.text);
         if (!note.children.empty()) {
-            const double margin = renderer.margin;
-            renderer.Indent(kNoteIndent);
+            const auto column = renderer.Indent(kNoteIndent);
             RenderBlocks(renderer, note.children);
-            renderer.RestoreMargin(margin);
+            renderer.RestoreColumn(column);
         }
         renderer.TagEnd(tagged);
     }
@@ -6251,10 +6331,9 @@ struct PageNoteLayout {
             const int tagged = r.TagBeginFootNote();
             r.RenderParagraph(note.text);
             if (!note.children.empty()) {
-                const double margin = r.margin;
-                r.Indent(kNoteIndent);
+                const auto column = r.Indent(kNoteIndent);
                 RenderBlocks(r, note.children);
-                r.RestoreMargin(margin);
+                r.RestoreColumn(column);
             }
             r.TagEndFootNote(tagged);
             break;
@@ -6320,8 +6399,8 @@ struct PageNoteLayout {
 
     // The blocks with their notes at the foot of the pages, those too tall for a page after them.
     RAYOMD_COLD static void Render(RendererType& r, const std::vector<Block>& blocks, const Internal::Footnotes& footnotes) {
-        const NoteHost host{ &r, r.y, r.margin, r.textBottom, r.bodySize, r.lineHeight, r.pageW, r.pageH, r.fullH, r.listDepth,
-            r.quoteBar, r.plainQuoteBar, r.ruleColor, r.sourceMap, r.content, r.pageLinks, r.headings, r.ids, r.noteMarks,
+        const NoteHost host{ &r, r.y, r.margin, r.textW, r.textBottom, r.bodySize, r.lineHeight, r.pageW, r.pageH, r.fullH, r.listDepth,
+            r.ruleColor, r.sourceMap, r.content, r.pageLinks, r.headings, r.ids, r.noteMarks,
             r.pageStarts, r.pageBottoms, RendererType::kTagged, &Call, &SetNotesAside, &NoteImageMark, &AppendFootnoteRule,
             g_cancel, r.footnotes->notes };
         decltype(r.mathTableCells) mathTableCells;
@@ -6586,6 +6665,251 @@ constexpr DocumentColors kStyleDocumentColors = {
     "0.95 0.95 0.93", "0.97 0.97 0.95", "0.91 0.93 0.95", "0.45 0.45 0.45",
     std::string_view(kCellStroke, sizeof("q 0.72 0.72 0.72 RG 0.45 w ") - 1), {} };
 
+// The colours of the text in a quote.
+constexpr RunColors kQuoteRunColors{ "0.18 0.22 0.25", "0.16 0.16 0.15", "0.88 0.89 0.88" };
+
+// A quote being drawn (RenderQuote): behind its blocks lies one tinted panel a page with a bar at its
+// left, drawn before them, whose bottom and height are filled in once they are known. A quote in it
+// has a bar of its own on the same tint.
+struct QuotePanel {
+    QuotePanel* outer = nullptr;
+    void (*newPage)(void* renderer) = nullptr;   // NewPageInQuote, which the renderers' NewPage takes
+    double left = 0.0;
+    double width = 0.0;
+    std::string_view bar;
+    double textTop = 0.0;    // where its text begins on this page
+    double top = 0.0;        // of the panel, and where its operators lie in the content
+    size_t begin = 0;
+    size_t end = 0;
+    size_t operands[4] = {}; // from `begin`: the bottoms and heights
+    size_t operandCount = 0;
+};
+
+// A coordinate of a page, from -4500.00 to 14400.00, in as many bytes for any.
+constexpr size_t kPanelOperand = 8;
+
+RAYOMD_COLD static void BeginQuotePanel(std::string& content, QuotePanel& panel, double top) {
+    panel.top = top;
+    panel.begin = content.size();
+    panel.operandCount = 0;
+    const auto rectangle = [&](std::string_view color, double width) {
+        content += color;
+        content += " rg ";
+        AppendF(content, panel.left);
+        content += ' ';
+        panel.operands[panel.operandCount++] = content.size() - panel.begin;
+        content.append(kPanelOperand + 1, ' ');
+        AppendF(content, width);
+        content += ' ';
+        panel.operands[panel.operandCount++] = content.size() - panel.begin;
+        content.append(kPanelOperand, ' ');
+        content += " re f ";
+    };
+    content += "q ";
+    if (panel.outer == nullptr) rectangle("0.94 0.95 0.96", panel.width);
+    rectangle(panel.bar, 3.0);
+    content += "Q\n";
+    panel.end = content.size();
+}
+
+RAYOMD_COLD static void EndQuotePanel(std::string& content, const QuotePanel& panel, double bottom) {
+    for (size_t index = 0; index < panel.operandCount; index++) {
+        char operand[RayoMd::Text::kFixed2MaxChars];
+        const char* const end = RayoMd::Text::WriteFixed2(operand, index % 2 == 0 ? bottom : panel.top - bottom);
+        memcpy(&content[panel.begin + panel.operands[index]], operand, std::min<size_t>(kPanelOperand, end - operand));
+    }
+}
+
+// The panels of a quote and those it is in, the outermost first, at the top of a page.
+template <typename RendererType>
+RAYOMD_COLD static void ContinueQuotePanels(RendererType& renderer, QuotePanel& panel) {
+    if (panel.outer != nullptr) ContinueQuotePanels(renderer, *panel.outer);
+    renderer.TagArtifact();
+    BeginQuotePanel(renderer.content, panel, renderer.y + 4.0);
+    panel.textTop = renderer.y;
+}
+
+// The page ends inside a quote: its panels, one in the other, end with it and go on at the top of the
+// next. One with nothing in it yet goes: out of the content, or, where it is tagged and marks lie
+// around it, to blanks. What NewPage draws, the page's footnotes, is not quoted.
+template <typename RendererType>
+RAYOMD_COLD static void NewPageInQuote(void* self) {
+    RendererType& renderer = *static_cast<RendererType*>(self);
+    std::string& content = renderer.content;
+    QuotePanel* const panel = std::exchange(renderer.panel, nullptr);
+    const RunColors* const colors = std::exchange(renderer.textColors, &renderer.documentColors.body);
+    // Where page footnotes are measured no page ends.
+    if (renderer.pageNotes == nullptr || !renderer.pageNotes->footMode) {
+        const double bottom = std::max(renderer.textBottom - 2.0, renderer.y - 4.0);
+        size_t end = content.size();
+        for (const QuotePanel* open = panel; open != nullptr; open = open->outer) {
+            if (open->end != end) {
+                EndQuotePanel(content, *open, bottom);
+                continue;
+            }
+            end = open->begin;
+            if (renderer.Tagged()) std::fill(&content[open->begin], &content[open->end - 1], ' ');
+            else content.resize(open->begin);
+        }
+    }
+    const size_t pages = renderer.pageStarts.size();
+    renderer.NewPage();
+    renderer.panel = panel;
+    renderer.textColors = colors;
+    if (renderer.pageStarts.size() != pages) ContinueQuotePanels(renderer, *panel);
+}
+
+// How far above the end of a block, where the next begins, a panel ends that has it last: 5 to 6 points
+// below what the block draws, less below text, whose line has room of its own.
+RAYOMD_COLD static double PanelRest(const std::vector<Block>& blocks) {
+    const Block* last = nullptr;
+    for (const Block& block : blocks) {
+        if (block.type != BlockType::Anchor && block.type != BlockType::PageBreak && block.type != BlockType::Contents) last = &block;
+    }
+    if (last == nullptr) return -1.0;
+    switch (last->type) {
+    case BlockType::Bullet:
+    case BlockType::Numbered: return last->children.empty() ? 6.0 : PanelRest(last->children);
+    case BlockType::Heading: return last->level <= 2 ? 7.0 : 4.0;
+    case BlockType::Code: return 1.0;
+    case BlockType::Quote:
+    case BlockType::Table: return 3.0;
+    case BlockType::MathBlock: return 5.0;
+    case BlockType::Rule: return 6.0;
+    default: return 4.0;
+    }
+}
+
+// How much lower than a line of text a panel's first block begins: one with a tile or an image, which has no
+// room of its own above it.
+static double PanelInset(const Block& block) {
+    return block.type == BlockType::Code ? 6.0 : block.type == BlockType::Image ? 3.0 : 0.0;
+}
+
+// The room a quote's first blocks need, which begin on its page (LeadRoom).
+template <typename RendererType>
+RAYOMD_COLD static double QuoteLead(RendererType& renderer, const Block& block) {
+    const std::vector<Block>& children = block.children;
+    double room = (block.alert != 0 ? renderer.lineHeight : 0.0) + 2.0;
+    if (children.empty()) return block.alert != 0 ? room : room + renderer.lineHeight;
+    const auto column = renderer.Indent(14.0, renderer.panel == nullptr ? 8.0 : 0.0);
+    const double lead = LeadRoom<RendererType>::Of(renderer, children.data(), children.data() + children.size());
+    renderer.RestoreColumn(column);
+    room += block.alert == 0 ? PanelInset(children[0]) : 0.0;
+    return room + lead;
+}
+
+// A block quote: its blocks as anywhere else, in the quote's colours, on its panel (QuotePanel). A quote is a
+// BlockQuote; an alert (a quote whose bar takes the alert's colour, under the alert's bold title in that
+// colour), whose title tells what it is, a Div, as on GitHub. A quote in an alert has a plain quote's bar.
+template <typename RendererType>
+RAYOMD_COLD static void RenderQuote(RendererType& renderer, const Block& block) {
+    const bool alert = block.alert != 0;
+    const std::vector<Block>& children = block.children;
+    renderer.Ensure(std::min(QuoteLead(renderer, block), renderer.pageRoom - 1.0));
+    const int tagged = renderer.TagBegin(alert ? Internal::StructType::Div : Internal::StructType::BlockQuote);
+    QuotePanel panel;
+    panel.outer = renderer.panel;
+    panel.newPage = &NewPageInQuote<RendererType>;
+    panel.left = renderer.margin;
+    panel.width = renderer.textW;
+    panel.bar = alert ? QuoteBar(block.alert) : renderer.quoteBar;
+    renderer.TagArtifact();
+    BeginQuotePanel(renderer.content, panel, renderer.y + 2.0);
+    const auto column = renderer.Indent(14.0, panel.outer == nullptr ? 8.0 : 0.0);
+    const RunColors* const colors = std::exchange(renderer.textColors, &kQuoteRunColors);
+    renderer.panel = &panel;
+    if (!alert && !children.empty()) renderer.y -= PanelInset(children[0]);
+    panel.textTop = renderer.y;
+    double rest = -1.0;
+    if (alert) renderer.RenderAlertTitle(block);
+    if (!alert && children.empty()) {
+        renderer.RenderParagraph(block.text);
+        rest = 4.0;
+    } else if (!children.empty() && (block.text.empty() || CalloutHasBody(block))) {
+        if (alert) renderer.y -= PanelInset(children[0]);
+        RenderBlocks(renderer, children);
+        rest = PanelRest(children);
+    }
+    const double bottom = renderer.y + rest;
+    EndQuotePanel(renderer.content, panel, bottom);
+    renderer.panel = panel.outer;
+    renderer.textColors = colors;
+    renderer.RestoreColumn(column);
+    renderer.y = bottom - 6.0;
+    renderer.TagEnd(tagged);
+}
+
+// What a block needs where it begins: what may not be parted from a heading before it, or from the start of
+// a quote it stands in.
+template <typename RendererType>
+struct LeadRoom {
+    // Of the first of blocks [at, end) that draws something. Laid out for it are only what decides it and only
+    // where the page may be too short: a diagram or image, which the registry keeps, a formula and two rows.
+    RAYOMD_COLD static double Of(RendererType& r, const Block* at, const Block* end) {
+        while (at != end && at->type == BlockType::Anchor) at++;
+        if (at == end) return 0.0;
+        const Block& block = *at;
+        const double text = r.lineHeight * 2.0;
+        switch (block.type) {
+        case BlockType::PageBreak: return 0.0;
+        case BlockType::Rule: return 18.0;
+        case BlockType::Heading: return kHeadingSizes[std::max(1, std::min(6, block.level))] * 1.35 + HeadingKeep(r, block, at + 1, end);
+        case BlockType::Contents: return 12.0 + kHeadingSizes[1] * 1.35 + text;
+        case BlockType::Quote: return QuoteLead(r, block);
+        case BlockType::Table: return Table(r, block);
+        case BlockType::Image:
+        case BlockType::Code: {
+            const double height = r.PictureHeight(block);
+            return height > 0.0 ? height + 10.0 : text;
+        }
+        case BlockType::MathBlock:
+            return r.y - r.textBottom > r.fitH * 0.6 ? text : std::max(text, r.FormulaHeight(block.text) + kDisplayMathAbove + 2.0);
+        default: return text;
+        }
+    }
+
+    // The same for blocks after a heading that takes `used` points of the page with what lies between them. What
+    // does not fit one page with it is left to the next, but for an image, which is made up to a half smaller.
+    RAYOMD_COLD static double After(RendererType& r, const Block* at, const Block* end, double used) {
+        const double most = r.pageRoom - used - 1.0;
+        const double needed = Of(r, at, end);
+        if (needed <= most) return needed;
+        if ((at->type == BlockType::Image || at->type == BlockType::Code) && most - 10.0 > (needed - 10.0) * 0.5) {
+            r.fitted = at;
+            r.fittedHeight = most - 10.0;
+            return most;
+        }
+        return r.lineHeight * 2.0;
+    }
+
+    // A table's head and first row, as high as they are drawn: wrapped only where the page has no room for as many
+    // lines as the bytes of their cells can fill at most, and else as high as that.
+    RAYOMD_COLD static double Table(RendererType& r, const Block& block) {
+        const Internal::TableRows& rows = block.rows;
+        if (rows.empty()) return 0.0;
+        const size_t columns = rows.Columns();
+        const double width = std::max(16.0, r.textW / static_cast<double>(columns) - kCellPad * 2.0);
+        const size_t count = std::min<size_t>(rows.size(), 2);
+        double most = 3.0 + 5.0;
+        bool wraps = block.hasMath;
+        for (size_t row = 0; row < count; row++) {
+            size_t longest = 0;
+            for (const std::string_view cell : rows[row]) longest = std::max(longest, cell.size());
+            most += kCellLine + kCellPad * 2.0;
+            // No byte is wider than an em, most are much less, and lines are more than half full.
+            const double filled = static_cast<double>(longest) * kCellSize / width;
+            if (filled <= 1.0) continue;
+            wraps = true;
+            most += filled * 1.4 * kCellLine;
+        }
+        if (!wraps || (!block.hasMath && r.y - r.textBottom > most + 80.0)) return most;
+        double height = 3.0 + 5.0;
+        for (size_t row = 0; row < count; row++) height += r.TableRowHeight(block, row, width);
+        return std::min(height, r.pageRoom - 1.0);
+    }
+};
+
 // The document colours a theme's palette sets, with the operands they view.
 struct ThemedDocumentColors {
     DocumentColors colors;
@@ -6680,8 +7004,8 @@ public:
     Renderer(std::string& output, const TtfFont& f, int fontObject, PdfStyle styleValue, const PdfMargin& marginValue,
         const PdfPageSize& pageSize, ImageRegistry* imageRegistry, const ThemePalette& palette)
         : font(f), fontId(fontObject), images(imageRegistry), style(styleValue), content(output),
-          headingColor(palette.heading), linkColor(palette.link), ruleColor(palette.rule), plainQuoteBar(palette.quoteBar),
-          quoteBar(palette.quoteBar), documentColors(palette.document) {
+          headingColor(palette.heading), linkColor(palette.link), ruleColor(palette.rule), quoteBar(palette.quoteBar),
+          documentColors(palette.document) {
         const PdfPageSize page = ResolvePageSize(pageSize);
         pageW = page.width;
         pageH = page.height;
@@ -6689,6 +7013,10 @@ public:
         fullH = page.height;
         margin = ResolveMarginPoints(marginValue, page);
         textBottom = margin;
+        textW = pageW - margin * 2.0;
+        pageMargin = margin;
+        pageTop = pageH - margin;
+        pageRoom = fullH - margin * 2.0;
         bodySize = style == PdfStyle::Tech ? 10.5 : 11.5;
         lineHeight = bodySize * 1.35;
         mathFallback = { this, &Renderer::MeasureMathFallback, &Renderer::EmitMathFallback,
@@ -6833,6 +7161,22 @@ private:
     friend struct SessionAccess;
     template <typename RendererType>
     friend void RenderMathTable(RendererType&, const Block&);
+    template <typename RendererType>
+    friend void RenderQuote(RendererType&, const Block&);
+    template <typename RendererType>
+    friend void ContinueQuotePanels(RendererType&, QuotePanel&);
+    template <typename RendererType>
+    friend double QuoteLead(RendererType&, const Block&);
+    template <typename RendererType>
+    friend double HeadingKeep(RendererType&, const Block&, const Block*, const Block*);
+    template <typename RendererType>
+    friend bool FitImage(RendererType&, const Internal::ImageSource&, const std::string&, double, int&, double&, double&);
+    template <typename RendererType>
+    friend void NewPageInQuote(void*);
+    template <typename RendererType>
+    friend struct LeadRoom;
+    template <typename RendererType>
+    friend double MathTableRowHeight(RendererType&, const Internal::TableRows&, size_t, size_t, double);
     template <typename RendererType, typename Char>
     friend void RenderLongCodeLine(RendererType&, std::basic_string_view<Char>, const uint8_t*, std::string_view, bool&,
         const CodeBlockText&, double, double, double);
@@ -6850,12 +7194,16 @@ private:
     int fontId = 0;
     ImageRegistry* images = nullptr;
     PdfStyle style = PdfStyle::Elegant;
-    double margin = 62.0;
+    double margin = 62.0;       // the left edge of the text, nested blocks' further in, and its width
+    double textW = 471.0;
     double bodySize = 11.5;
     double lineHeight = 15.5;
     double y = 0.0;
     double pageW = 595.0;
     double pageH = 842.0;
+    double pageMargin = 0.0;    // the page's own margin, the top of its text and the height that has
+    double pageTop = 0.0;
+    double pageRoom = 0.0;
     int listDepth = 0;   // the list items the blocks being drawn are nested in
     // The page being rendered is the tail of `content`, so painting is a plain append.
     std::string& content;
@@ -6866,14 +7214,14 @@ private:
     std::vector<HeadingMark> headings;
     std::vector<SourceBlock>* sourceMap = nullptr;   // PdfOptions::sourceMap (SetSourceMap)
     std::vector<HeadingMark> ids;   // where the HTML ids (Block::Anchor) are, for "#id" links
-    // The theme's colours, and that of the bar beside quoted text: a plain quote's, or that of
-    // the alert it is in.
+    // The theme's colours, `quoteBar` that of the bar beside a plain quote.
     const std::string_view headingColor;
     const std::string_view linkColor;
     const std::string_view ruleColor;
-    const std::string_view plainQuoteBar;
-    std::string_view quoteBar;
+    const std::string_view quoteBar;
     const DocumentColors& documentColors;   // the theme palette's, or the style's own
+    const RunColors* textColors = &documentColors.body;   // of paragraphs: the document's, or a quote's
+    QuotePanel* panel = nullptr;            // of the innermost quote being drawn (RenderQuote)
 
     // Notes where a heading's first line is drawn, for its outline entry and the links to it.
     // A line `firstLine` high that does not fit moves to the next page first, as drawing it
@@ -6971,72 +7319,72 @@ private:
     }
 
     double MaxMathHeight() const {
-        return (fitH - margin * 2.0) * 0.5;
+        return (fitH - pageMargin * 2.0) * 0.5;
     }
 
-    // A bullet list item: its marker, by nesting depth, and its text indented after it.
-    void RenderBullet(const Block& block) {
-        if (block.task != 0) {
-            RenderTaskItem(block);
+    // A list item: its text, and under it its other blocks, from one edge; its bullet, number or
+    // checkbox before that, drawn with the text's first line (DrawItemMarker).
+    void RenderItem(const Block& block) {
+        double edge = (listDepth == 0 ? kItemIndent : kNestedItemIndent) + block.level * 18.0 + bodySize * 0.75;
+        // Numbers end at the edge, longer ones further left, but not far out of the column.
+        if (block.type == BlockType::Numbered && block.number > 99) edge = std::max(edge, ItemNumberWidth(block) - 8.0);
+        RenderParagraph(block.text, margin + edge, textW - edge, &block);
+        y -= 2.0;
+        if (!block.children.empty()) RenderIndentedBlocks(block.children, edge);
+    }
+
+    // What stands before an item's first line, whose text starts at x and whose top is y: a task's
+    // checkbox, a bullet by nesting depth, or its number.
+    void DrawItemMarker(const Block& item, double x) {
+        if (item.task == 0 && item.type == BlockType::Bullet) {
+            const int depth = listDepth + item.level;
+            if (tags != nullptr) tags->LabelContent(depth == 0 ? u"\u2022" : depth == 1 ? u"\u25E6" : u"\u25AA");
+            AppendBulletMarker(content, x - bodySize * 0.75, y - bodySize, bodySize, depth, documentColors.bullet);
+        } else {
+            DrawNumberOrCheckbox(item, x);
+        }
+    }
+    RAYOMD_COLD void DrawNumberOrCheckbox(const Block& item, double x) {
+        if (item.task != 0) {
+            const double side = bodySize * 0.7;
+            if (tags != nullptr) tags->LabelContent(item.task == 2 ? u"\u2611" : u"\u2610");
+            AppendCheckbox(content, x - side - 5.0, y - bodySize - 0.4, side, item.task == 2);
             return;
         }
-        const double x = margin + 16.0 + block.level * 18.0;
-        const double width = pageW - margin * 2.0 - 16.0 - block.level * 18.0;
-        const int depth = listDepth + block.level;
-        Ensure(bodySize * 1.35);
-        if (tags != nullptr) tags->LabelContent(depth == 0 ? u"\u2022" : depth == 1 ? u"\u25E6" : u"\u25AA");
-        AppendBulletMarker(content, x, y - bodySize, bodySize, depth, documentColors.bullet);
-        RenderParagraph(block.text, x + bodySize * 0.75, width - bodySize * 0.75);
-        y -= 2.0;
-        if (!block.children.empty()) RenderIndentedBlocks(block.children, 16.0 + block.level * 18.0);
+        const std::wstring number = ItemNumber(item);
+        if (tags != nullptr) tags->Label(number.size());
+        PaintText(x - TextWidth(font, number + L' ', bodySize), y - bodySize, bodySize, number, textColors->text);
     }
+    static std::wstring ItemNumber(const Block& item) {
+        const std::string number = std::to_string(item.number) + '.';
+        return std::wstring(number.begin(), number.end());
+    }
+    RAYOMD_COLD double ItemNumberWidth(const Block& item) const { return TextWidth(font, ItemNumber(item) + L' ', bodySize); }
 
-    // A task list item: its checkbox where a bullet or number would go, its text after it.
-    void RenderTaskItem(const Block& block) {
-        const double x = margin + 16.0 + block.level * 18.0;
-        const double side = bodySize * 0.7;
-        Ensure(bodySize * 1.35);
-        if (tags != nullptr) tags->LabelContent(block.task == 2 ? u"\u2611" : u"\u2610");
-        AppendCheckbox(content, x, y - bodySize - 0.4, side, block.task == 2);
-        RenderParagraph(block.text, x + side + 5.0, pageW - margin * 2.0 - 16.0 - block.level * 18.0 - side - 5.0);
-        y -= 2.0;
-        if (!block.children.empty()) RenderIndentedBlocks(block.children, 16.0 + block.level * 18.0);
+    // Nested blocks stand further in: by `left`, a quote's also by `right` at the other side.
+    // Indent returns where the text was, for RestoreColumn.
+    struct TextColumn {
+        double left;
+        double width;
+    };
+    TextColumn Indent(double left, double right = 0.0) {
+        const TextColumn column{ margin, textW };
+        margin += left;
+        textW -= left + right;
+        return column;
     }
-
-    void RenderNumbered(const Block& block) {
-        if (block.task != 0) {
-            RenderTaskItem(block);
-            return;
-        }
-        std::string marker;
-        marker.reserve(8);
-        AppendInt(marker, block.number);
-        marker += ". ";
-        RenderListItem(marker, block);
-        y -= 2.0;
-        if (!block.children.empty()) RenderIndentedBlocks(block.children, 16.0 + block.level * 18.0);
-    }
-
-    // Nested blocks move the margin, and the bottom limit with it; RestoreMargin keeps the room
-    // page footnotes took meanwhile (none without them, so `textBottom` is `margin` bit for bit on
-    // pages of a fixed size).
-    void Indent(double inset) {
-        margin += inset;
-        textBottom += inset;
-    }
-    void RestoreMargin(double saved) {
-        textBottom = saved + (textBottom - margin);
-        margin = saved;
+    void RestoreColumn(const TextColumn& column) {
+        margin = column.left;
+        textW = column.width;
     }
 
     // Blocks nested in a list item: one list level deeper.
     void RenderIndentedBlocks(const std::vector<Block>& blocks, double inset) {
-        double savedMargin = margin;
-        Indent(inset);
+        const TextColumn column = Indent(inset);
         listDepth++;
         RenderBlocks(*this, blocks);
         listDepth--;
-        RestoreMargin(savedMargin);
+        RestoreColumn(column);
     }
 
     struct StyledSpan {
@@ -7433,7 +7781,7 @@ private:
 
     void TableFill(double x, double top, double w, double h) { DrawRect(x, top, w, h, documentColors.tableFill); }
     // A table cell's border, an artifact when tagged.
-    void TableStroke(double x, const CellBorderText& row) {
+    RAYOMD_HOT_INLINE void TableStroke(double x, const CellBorderText& row) {
         if (tags != nullptr) tags->Artifact();
         AppendCellBorder(content, x, row);
     }
@@ -7484,8 +7832,6 @@ private:
     };
     StyledRuns paragraphRuns;
     std::vector<StyledRuns> tableCells;     // the wrapped cells of a table row, by column
-
-    static constexpr RunColors kQuoteRunColors{ "0.18 0.22 0.25", "0.16 0.16 0.15", "0.88 0.89 0.88" };
 
     // The background of code `text`, which starts at x and is `width` wide, from its first
     // glyph on: the space shown before a code word stays clear, and so does the word before.
@@ -8063,13 +8409,17 @@ private:
     }
 
     void NewPage() {
+        if (panel != nullptr) {
+            panel->newPage(this);
+            return;
+        }
         // Page footnotes: the page's notes go at its foot first; none ends inside their own layout.
         if (pageNotes != nullptr && pageNotes->pageEnds(this)) return;
         if (pageBottoms != nullptr) EndLongPage();
         if (tags != nullptr) tags->PageBreak();
         StartPageContent(content, pageStarts);
         pageLinks.push_back({});
-        y = pageH - margin;
+        y = pageTop;
     }
 
     void RenderPageBreak() {
@@ -8165,13 +8515,6 @@ private:
         out.Lit(" ");
         out.Fixed(h);
         out.Lit(" re f Q\n");
-    }
-
-    // The strip behind one line of quoted content, `height` tall: the tint, and the bar at its
-    // left in the colour of the quote.
-    void QuoteStrip(double height) {
-        DrawRect(margin, y + 2.0, pageW - margin * 2.0, height, "0.94 0.95 0.96");
-        DrawRect(margin, y + 2.0, 3.0, height, quoteBar);
     }
 
     void AddLink(double x, double baseline, double width, double size, const SharedUrl& url) {
@@ -8410,6 +8753,7 @@ private:
     void TagArtifact() {
         if (tags != nullptr) tags->Artifact();
     }
+    bool Tagged() const { return tags != nullptr; }
     int TagBegin(Internal::StructType type) {
         return tags != nullptr ? tags->Begin(type) : -1;
     }
@@ -8503,7 +8847,7 @@ private:
         const int tagged = TagBegin(Internal::StructType::P);
         TagLinkRun(image.link);
         const SharedUrl link(image.link);
-        for (const std::wstring& line : WrapText(font, Utf8ToWide(fallback), pageW - margin * 2.0, bodySize)) {
+        for (const std::wstring& line : WrapText(font, Utf8ToWide(fallback), textW, bodySize)) {
             Ensure(lh);
             PaintText(margin, y - bodySize, bodySize, line, linkColor);
             AddLink(margin, y - bodySize, TextWidth(font, line, bodySize), bodySize, link);
@@ -8513,39 +8857,68 @@ private:
         TagEnd(tagged);
     }
 
+    static const std::string& ImagePath(const std::string& source, std::string&) { return source; }
+    RAYOMD_COLD double FormulaHeight(const std::string& tex) {
+        MathFormula formula;
+        if (math.Disabled() || !LayoutMathToFit(tex, bodySize, true, false, textW, fitH - pageMargin * 2.0 - kDisplayMathAbove - 3.0,
+                &mathFallback, formula)) return 0.0;
+        return formula.Ascent() + formula.Descent();
+    }
+    // The height of a table's row with cells `width` wide, as RenderTable or RenderMathTable draws it.
+    RAYOMD_COLD double TableRowHeight(const Block& block, size_t row, double width) {
+        const size_t columns = block.rows.Columns();
+        if (block.hasMath) return MathTableRowHeight(*this, block.rows, row, columns, width);
+        if (tableCells.size() < columns) tableCells = std::vector<StyledRuns>(columns);
+        size_t lines = 1;
+        wrapBold = multiFace && row == 0;
+        for (size_t c = 0; c < columns; c++) {
+            WrapStyledInline(block.rows[row][c], width, kCellSize, tableCells[c]);
+            lines = std::max(lines, tableCells[c].lineEnds.size());
+        }
+        wrapBold = false;
+        return static_cast<double>(lines) * kCellLine + kCellPad * 2.0;
+    }
+    // The height a page has for a picture and the 10 points after it, in a quote less what its panel takes; less
+    // for one after a heading that would else have a page to itself (LeadRoom::After).
+    double MaxImageHeight(const Block& block) const {
+        return &block == fitted ? fittedHeight : fitH - pageMargin * 2.0 - 10.01 - (panel != nullptr ? 6.0 : 0.0);
+    }
+    const Block* fitted = nullptr;
+    double fittedHeight = 0.0;
+
+    // The height a block of an image, a row of them (the highest) or a diagram is drawn at; 0 for one shown as
+    // text and for other code. What cannot be shown is counted when it is drawn.
+    RAYOMD_COLD double PictureHeight(const Block& block) {
+        int index = -1;
+        double w = 0.0, h = 0.0;
+        if (block.type == BlockType::Code) return block.codeLanguage == Internal::kMermaidCode && FitDiagram(block, index, w, h) ? h : 0.0;
+        if (images == nullptr) return 0.0;
+        const uint32_t failed = images->FailedImages();
+        const double maxH = MaxImageHeight(block);
+        bool shown = FitImage(*this, *block.image, block.text, maxH, index, w, h);
+        double height = h;
+        for (size_t item = 0; shown && item < block.image->row.size(); item++) {
+            shown = FitImage(*this, block.image->row[item], block.image->row[item].alt, maxH, index, w, h);
+            height = std::max(height, h);
+        }
+        images->ForgetFailures(failed);
+        return shown ? height : 0.0;
+    }
+
     void RenderImage(const Block& block) {
         if (!block.image->row.empty()) {
             RenderImageRow(block);
             return;
         }
-        if (!images) {
-            RenderImageFallback(block);
-            return;
-        }
-
         int index = -1;
-        if (!images->Resolve(block.image->src, block.text, index, *block.image)) {
+        double w = 0.0, h = 0.0;
+        if (!FitImage(*this, *block.image, block.text, MaxImageHeight(block), index, w, h)) {
             RenderImageFallback(block);
             return;
         }
-
-        const PdfImage& image = images->Get(index);
-        double maxW = pageW - margin * 2.0;
-        double maxH = fitH - margin * 2.0;
-        double w = (double)image.width * 72.0 / 96.0;
-        double h = (double)image.height * 72.0 / 96.0;
-        if (w <= 0.0 || h <= 0.0) {
-            RenderImageFallback(block);
-            return;
-        }
-
-        ApplySizeHints(*block.image, maxW, w, h);
-        double scale = std::min(1.0, std::min(maxW / w, maxH / h));
-        w *= scale;
-        h *= scale;
 
         Ensure(h + 10.0);
-        double x = ImageLeft(block.align, margin, maxW, w);
+        double x = ImageLeft(block.align, margin, textW, w);
         const std::string& link = block.image->link;
         const int tagged = tags != nullptr ? TagFigure(block.text, link, x, y - h, x + w, y) : -1;
         DrawImage(index, x, y, w, h);
@@ -8572,19 +8945,14 @@ private:
             const Internal::ImageSource* source;
             const std::string* alt;
         };
-        const double maxW = pageW - margin * 2.0;
-        const double maxH = fitH - margin * 2.0;
+        const double maxW = textW;
+        const double maxH = MaxImageHeight(block);
         std::vector<Placed> placed;
         const auto add = [&](const Internal::ImageSource& source, const std::string& alt) {
             int index = -1;
-            if (!images || !images->Resolve(source.src, alt, index, source)) return false;
-            const PdfImage& image = images->Get(index);
-            double w = (double)image.width * 72.0 / 96.0;
-            double h = (double)image.height * 72.0 / 96.0;
-            if (w <= 0.0 || h <= 0.0) return false;
-            ApplySizeHints(source, maxW, w, h);
-            const double scale = std::min(1.0, std::min(maxW / w, maxH / h));
-            placed.push_back({ index, w * scale, h * scale, &source, &alt });
+            double w = 0.0, h = 0.0;
+            if (!FitImage(*this, source, alt, maxH, index, w, h)) return false;
+            placed.push_back({ index, w, h, &source, &alt });
             return true;
         };
         bool shown = add(*block.image, block.text);
@@ -8632,12 +9000,11 @@ private:
     void RenderHeading(const Block& block, double keep) {
         int level = std::max(1, std::min(6, block.level));
         double size = kHeadingSizes[level];
-        if (y < pageH - margin - 4.0) y -= level <= 2 ? 12.0 : 8.0;
+        if (y < pageTop - 4.0) y -= level <= 2 ? 12.0 : 8.0;
         Ensure(size * 1.35 + keep);
         const int tagged = tags != nullptr ? tags->BeginHeading(level) : -1;
-
         if (block.hasMath) {
-            RenderMathTextLines(block.text, level, margin, pageW - margin * 2.0, size, headingColor, multiFace, false);
+            RenderMathTextLines(block.text, level, margin, textW, size, headingColor, multiFace);
             y -= level <= 2 ? 8.0 : 5.0;
             TagEnd(tagged);
             return;
@@ -8645,7 +9012,7 @@ private:
         MarkHeading(level, block.text, size * 1.35);
         AssignUtf8ToWide(headingText, block.text);
         // In a theme's bold face when it has one; regular as without.
-        for (const auto& line : WrapText(SpanFont(multiFace, false), headingText, pageW - margin * 2.0, size)) {
+        for (const auto& line : WrapText(SpanFont(multiFace, false), headingText, textW, size)) {
             DrawTextLine(margin, size, line, headingColor, multiFace);
         }
         y -= level <= 2 ? 8.0 : 5.0;
@@ -8656,30 +9023,33 @@ private:
     // draws it, each line moved by what it leaves of the text width; one with formulas as
     // RenderHeading draws it (a call of RenderHeading here took it out of RenderBlocks). Also a
     // heading with a `number` (--number-headings), drawn before its text; its mark keeps the text
-    // alone, so its #anchor stays the heading's own.
+    // alone, so its #anchor stays the heading's own. And one in a quote, smaller and in its colour.
     RAYOMD_COLD void RenderAlignedHeading(const Block& block, double keep, std::string_view number = {}) {
         const int level = std::max(1, std::min(6, block.level));
-        const double size = kHeadingSizes[level];
-        const double width = pageW - margin * 2.0;
-        if (y < pageH - margin - 4.0) y -= level <= 2 ? 12.0 : 8.0;
+        const double size = HeadingSizes()[level];
+        const double width = textW;
+        const std::string_view color = panel != nullptr ? kQuoteHeadingColor : headingColor;
+        if (y < (panel != nullptr ? panel->textTop : pageTop) - 4.0) y -= level <= 2 ? 12.0 : 8.0;
         Ensure(size * 1.35 + keep);
+        const bool bold = multiFace || panel != nullptr;
         const int tagged = tags != nullptr ? tags->BeginHeading(level) : -1;
         if (block.hasMath) {
-            if (number.empty()) RenderMathTextLines(block.text, level, margin, width, size, headingColor, multiFace, false);
-            else RenderMathTextLines(NumberedText(number, block.text), level, margin, width, size, headingColor, multiFace, false, &block.text);
+            if (number.empty()) RenderMathTextLines(block.text, level, margin, width, size, color, bold);
+            else RenderMathTextLines(NumberedText(number, block.text), level, margin, width, size, color, bold, &block.text);
         } else {
             MarkHeading(level, block.text, size * 1.35);
             if (number.empty()) AssignUtf8ToWide(headingText, block.text);
             else AssignUtf8ToWide(headingText, NumberedText(number, block.text));
-            const TtfFont& face = SpanFont(multiFace, false);
+            const TtfFont& face = SpanFont(bold, false);
             for (const auto& line : WrapText(face, headingText, width, size)) {
-                DrawTextLine(margin + AlignShift(width, TextWidth(face, line, size), block.align), size, line, headingColor,
-                    multiFace);
+                DrawTextLine(margin + AlignShift(width, TextWidth(face, line, size), block.align), size, line, color, bold);
             }
         }
         y -= level <= 2 ? 8.0 : 5.0;
         TagEnd(tagged);
     }
+
+    const double* HeadingSizes() const { return panel != nullptr ? kQuoteHeadingSizes : kHeadingSizes; }
 
     // The number of a heading of the top level (SetNumbers, in the headings' order); none for
     // others, which the list does not hold.
@@ -8689,23 +9059,18 @@ private:
     }
 
     // Heading lines that contain formulas: plain text and formulas in one colour,
-    // each line as tall as its tallest formula needs. `quote` adds the quote strip. The
+    // each line as tall as its tallest formula needs. The
     // heading, at `level`, is noted once its first line has found its page, as `markText` when
     // that is given (the text without its number).
     RAYOMD_MATH_COLD void RenderMathTextLines(const std::string& text, int level, double x, double width, double size,
-        std::string_view color, bool bold, bool quote, const std::string* markText = nullptr) {
+        std::string_view color, bool bold, const std::string* markText = nullptr) {
         math.Clear();
         double lh = size * 1.35;
         bool marked = false;
         for (const auto& line : WrapMathText(text, width, size, bold)) {
             MathLineExtent extent = MeasureMathLine(math, line, size, lh);
             double extra = extent.above + extent.below;
-            if (quote) {
-                EnsureNotes(line, lh + 2.0 + extra);
-                QuoteStrip(lh + 3.0 + extra);
-            } else {
-                EnsureNotes(line, lh + extra);
-            }
+            EnsureNotes(line, lh + extra);
             if (!marked) {
                 MarkHeading(level, markText != nullptr ? *markText : text, 0.0);
                 marked = true;
@@ -8716,24 +9081,20 @@ private:
         }
     }
 
-    // Paragraph or quote lines of a text that contains formulas. A line grows by
+    // Paragraph lines of a text that contains formulas, a list item's with its marker. A line grows by
     // exactly what its tallest formula needs beyond the normal line box; the text
     // baseline, code backgrounds and link rectangles keep their usual offsets.
-    RAYOMD_MATH_COLD void RenderMathLines(const std::vector<std::vector<StyledSpan>>& lines, double x, double width, bool quote,
-        uint8_t align = 0) {
-        const std::string_view textColor = quote ? "0.18 0.22 0.25" : documentColors.body.text;
-        const std::string_view codeColor = quote ? "0.16 0.16 0.15" : documentColors.body.code;
-        const std::string_view codeFill = quote ? "0.88 0.89 0.88" : documentColors.body.codeFill;
+    RAYOMD_MATH_COLD void RenderMathLines(const std::vector<std::vector<StyledSpan>>& lines, double x, double width, uint8_t align = 0,
+        const Block* item = nullptr) {
+        const std::string_view textColor = textColors->text;
+        const std::string_view codeColor = textColors->code;
+        const std::string_view codeFill = textColors->codeFill;
         for (const auto& line : lines) {
             MathLineExtent extent = MeasureMathLine(math, line, bodySize, lineHeight);
             double extra = extent.above + extent.below;
-            if (quote) {
-                EnsureNotes(line, lineHeight + 2.0 + extra);
-                QuoteStrip(lineHeight + 3.0 + extra);
-            } else {
-                EnsureNotes(line, lineHeight + extra);
-            }
+            EnsureNotes(line, lineHeight + extra);
             y -= extent.above;
+            if (item != nullptr) DrawItemMarker(*std::exchange(item, nullptr), x);
             double cursor = x;
             if (IsDisplayMathLine(math, line)) {
                 cursor = x + std::max(0.0, (width - math.Width(line[0].math)) * 0.5);
@@ -8765,18 +9126,23 @@ private:
     }
 
     void RenderParagraph(const std::string& text) {
-        RenderParagraph(text, margin, pageW - margin * 2.0);
+        RenderParagraph(text, margin, textW);
     }
 
-    void RenderParagraph(const std::string& text, double x, double width) {
+    // `item`: the list item whose text this is, which has its marker before the first line.
+    void RenderParagraph(const std::string& text, double x, double width, const Block* item = nullptr) {
         double lh = bodySize * 1.35;
         if (math.Active()) math.Clear();
         const int tagged = tags != nullptr ? tags->BeginParagraph() : -1;
         if (WrapStyledRuns(text, width, bodySize, paragraphRuns)) {
+            if (item != nullptr) {
+                Ensure(lh);
+                DrawItemMarker(*item, x);
+            }
             size_t index = 0;
             for (const uint32_t lineEnd : paragraphRuns.lineEnds) {
                 Ensure(lh);
-                PaintStyledRuns(paragraphRuns, index, lineEnd, x, y, y - bodySize, bodySize, lineHeight, documentColors.body);
+                PaintStyledRuns(paragraphRuns, index, lineEnd, x, y, y - bodySize, bodySize, lineHeight, *textColors);
                 index = lineEnd;
                 y -= lh;
             }
@@ -8786,10 +9152,14 @@ private:
         }
         const std::vector<std::vector<StyledSpan>> lines = WrapStyled(text, width, bodySize);
         if (math.Active()) {
-            RenderMathLines(lines, x, width, false);
+            RenderMathLines(lines, x, width, 0, item);
             y -= 5.0;
             TagEndParagraph(tagged);
             return;
+        }
+        if (item != nullptr) {
+            Ensure(lh);
+            DrawItemMarker(*item, x);
         }
         for (const auto& line : lines) {
             Ensure(lh);
@@ -8798,9 +9168,9 @@ private:
             for (const auto& span : line) {
                 TagLinkRun(span.url);
                 double spanWidth = TextWidth(SpanFont(span.bold, span.italic), span.text, bodySize);
-                if (span.code) CodeBackground(cursor, y, spanWidth, lineHeight, span.text, bodySize, documentColors.body.codeFill);
+                if (span.code) CodeBackground(cursor, y, spanWidth, lineHeight, span.text, bodySize, textColors->codeFill);
                 const std::string_view color =
-                    span.url.empty() ? (span.code ? documentColors.body.code : documentColors.body.text) : linkColor;
+                    span.url.empty() ? (span.code ? textColors->code : textColors->text) : linkColor;
                 if (span.decor & Internal::kDecorMark) PaintDecor(cursor, baseline, spanWidth, bodySize, span.text, true, color);
                 PaintSpanText(cursor, baseline, bodySize, span.text, color, span.bold, span.italic, span.strike);
                 if (span.decor & Internal::kDecorUnderline) {
@@ -8819,7 +9189,7 @@ private:
     // RenderParagraph wraps it, each line moved by what it leaves of the text width.
     RAYOMD_COLD void RenderAlignedParagraph(const std::string& text, uint8_t align) {
         const double x = margin;
-        const double width = pageW - margin * 2.0;
+        const double width = textW;
         const double lh = bodySize * 1.35;
         if (math.Active()) math.Clear();
         const int tagged = tags != nullptr ? tags->BeginParagraph() : -1;
@@ -8833,7 +9203,7 @@ private:
                 }
                 Ensure(lh);
                 PaintStyledRuns(paragraphRuns, index, lineEnd, x + AlignShift(width, used, align), y, y - bodySize, bodySize,
-                    lineHeight, documentColors.body);
+                    lineHeight, *textColors);
                 index = lineEnd;
                 y -= lh;
             }
@@ -8843,7 +9213,7 @@ private:
         }
         const std::vector<std::vector<StyledSpan>> lines = WrapStyled(text, width, bodySize);
         if (math.Active()) {
-            RenderMathLines(lines, x, width, false, align);
+            RenderMathLines(lines, x, width, align);
         } else {
             for (const auto& line : lines) {
                 Ensure(lh);
@@ -8852,9 +9222,9 @@ private:
                 for (const StyledSpan& span : line) {
                     TagLinkRun(span.url);
                     const double spanWidth = TextWidth(SpanFont(span.bold, span.italic), span.text, bodySize);
-                    if (span.code) CodeBackground(cursor, y, spanWidth, lineHeight, span.text, bodySize, documentColors.body.codeFill);
+                    if (span.code) CodeBackground(cursor, y, spanWidth, lineHeight, span.text, bodySize, textColors->codeFill);
                     const std::string_view color =
-                        span.url.empty() ? (span.code ? documentColors.body.code : documentColors.body.text) : linkColor;
+                        span.url.empty() ? (span.code ? textColors->code : textColors->text) : linkColor;
                     if (span.decor & Internal::kDecorMark) PaintDecor(cursor, baseline, spanWidth, bodySize, span.text, true, color);
                     PaintSpanText(cursor, baseline, bodySize, span.text, color, span.bold, span.italic, span.strike);
                     if (span.decor & Internal::kDecorUnderline) {
@@ -8870,207 +9240,37 @@ private:
         TagEndParagraph(tagged);
     }
 
-    void RenderListItem(const std::string& marker, const Block& block) {
-        double x = margin + 16.0 + block.level * 18.0;
-        double width = pageW - margin * 2.0 - 16.0 - block.level * 18.0;
-        if (tags != nullptr) tags->Label(marker.size());
-        RenderParagraph(marker + block.text, x, width);
-    }
-
-    void RenderQuote(const Block& block) {
-        // A quote is a BlockQuote; an alert, whose title tells what it is, a Div, as on GitHub.
-        const int tagged = TagBegin(block.alert != 0 ? Internal::StructType::Div : Internal::StructType::BlockQuote);
-        if (block.alert != 0) RenderAlert(block);
-        else if (block.children.empty()) RenderQuote(block.text);
-        else RenderQuoteChildren(block.children);
-        TagEnd(tagged);
-    }
-
-    // A GitHub alert: a quote whose bar takes the alert's colour, under the alert's bold title
-    // in that colour, which keeps the first line after it on its page.
-    RAYOMD_COLD void RenderAlert(const Block& block) {
-        quoteBar = QuoteBar(block.alert);
-        Ensure(lineHeight * 2.0 + 2.0);
-        if (!block.text.empty()) {
-            RenderCallout(block);
-            quoteBar = plainQuoteBar;
-            return;
-        }
-        QuoteStrip(lineHeight + 3.0);
+    // An alert's title, bold in the colour of its bar: its kind, or an Obsidian callout's own title, wrapped.
+    RAYOMD_COLD void RenderAlertTitle(const Block& block) {
         const std::string_view title = kAlertTitles[block.alert];
         const int tagged = TagBegin(Internal::StructType::P);
-        PaintSpanText(margin + 14.0, y - bodySize, bodySize, std::wstring(title.begin(), title.end()), quoteBar, true, false, false);
-        TagEnd(tagged);
-        y -= lineHeight;
-        if (block.children.empty()) RenderQuote(block.text);
-        else RenderQuoteChildren(block.children);
-        quoteBar = plainQuoteBar;
-    }
-
-    // An Obsidian callout: its own title, wrapped, as an alert's.
-    RAYOMD_COLD void RenderCallout(const Block& block) {
-        const double width = pageW - margin * 2.0 - 22.0;
-        const int tagged = TagBegin(Internal::StructType::P);
-        for (const std::wstring& line : WrapText(SpanFont(true, false), Utf8ToWide(block.text), width, bodySize)) {
-            Ensure(lineHeight + 2.0);
-            QuoteStrip(lineHeight + 3.0);
-            PaintSpanText(margin + 14.0, y - bodySize, bodySize, line, quoteBar, true, false, false);
+        for (const std::wstring& line : WrapText(SpanFont(true, false),
+                 block.text.empty() ? std::wstring(title.begin(), title.end()) : Utf8ToWide(block.text), textW, bodySize)) {
+            Ensure(lineHeight);
+            PaintSpanText(margin, y - bodySize, bodySize, line, panel->bar, true, false, false);
             y -= lineHeight;
         }
-        TagEnd(tagged);
-        if (CalloutHasBody(block)) RenderQuoteChildren(block.children);
-        else y -= 7.0;   // the gap below a quote's last paragraph
-    }
-
-    void RenderQuoteChildren(const std::vector<Block>& children) {
-        for (const Block& child : children) {
-            if (BuildCancelled()) break;
-            switch (child.type) {
-            case BlockType::Paragraph: RenderQuote(child.text); break;
-            case BlockType::Heading: RenderQuoteHeading(child); break;
-            case BlockType::Bullet:
-                RenderQuote((child.task == 0 ? "- " : child.task == 2 ? "- [x] " : "- [ ] ") + child.text);
-                if (!child.children.empty()) {
-                    double savedMargin = margin;
-                    Indent(14.0);
-                    RenderQuoteChildren(child.children);
-                    RestoreMargin(savedMargin);
-                }
-                break;
-            case BlockType::Numbered: {
-                std::string item;
-                AppendInt(item, child.number);
-                item += child.task == 0 ? ". " : child.task == 2 ? ". [x] " : ". [ ] ";
-                item += child.text;
-                RenderQuote(item);
-                if (!child.children.empty()) {
-                    double savedMargin = margin;
-                    Indent(14.0);
-                    RenderQuoteChildren(child.children);
-                    RestoreMargin(savedMargin);
-                }
-                break;
-            }
-            case BlockType::Quote: {
-                // A quote in an alert has a plain quote's bar, as on GitHub.
-                double savedMargin = margin;
-                const std::string_view savedBar = quoteBar;
-                Indent(10.0);
-                quoteBar = plainQuoteBar;
-                RenderQuote(child);
-                RestoreMargin(savedMargin);
-                quoteBar = savedBar;
-                break;
-            }
-            case BlockType::MathBlock: RenderDisplayMath(child.text, true); break;
-            case BlockType::Code:
-            case BlockType::Table:
-            case BlockType::Rule:
-            case BlockType::Image: {
-                double savedMargin = margin;
-                Indent(14.0);
-                if (child.type == BlockType::Code) RenderCode(child);
-                else if (child.type == BlockType::Table && child.hasMath) RenderMathTable(*this, child);
-                else if (child.type == BlockType::Table) RenderTable(child.rows);
-                else if (child.type == BlockType::Rule) RenderRule();
-                else RenderImage(child);
-                RestoreMargin(savedMargin);
-                break;
-            }
-            case BlockType::PageBreak: RenderPageBreak(); break;
-            case BlockType::Contents: break;
-            case BlockType::Anchor: MarkAnchor(child.text); break;
-            }
-        }
-    }
-
-    void RenderQuoteHeading(const Block& block) {
-        static const double sizes[] = { 0, 18, 16, 14, 13, 12, 11.5 };
-        int level = std::max(1, std::min(6, block.level));
-        double size = sizes[level];
-        double height = size * 1.35;
-        double x = margin + 14.0;
-        double width = pageW - margin * 2.0 - 22.0;
-        const int tagged = tags != nullptr ? tags->BeginHeading(level) : -1;
-        if (block.hasMath) {
-            RenderMathTextLines(block.text, level, x, width, size, "0.10 0.15 0.18", true, true);
-            y -= 7.0;
-            TagEnd(tagged);
-            return;
-        }
-        MarkHeading(level, block.text, height + 2.0);
-        std::wstring text = Utf8ToWide(block.text);
-        for (const std::wstring& line : WrapText(SpanFont(true, false), text, width, size)) {
-            Ensure(height + 2.0);
-            QuoteStrip(height + 3.0);
-            PaintSpanText(x, y - size, size, line, "0.10 0.15 0.18", true, false, false);
-            y -= height;
-        }
-        y -= 7.0;
-        TagEnd(tagged);
-    }
-    void RenderQuote(const std::string& text) {
-        double x = margin + 14.0;
-        double width = pageW - margin * 2.0 - 22.0;
-        if (math.Active()) math.Clear();
-        const int tagged = TagBegin(Internal::StructType::P);
-        if (WrapStyledRuns(text, width, bodySize, paragraphRuns)) {
-            size_t index = 0;
-            for (const uint32_t lineEnd : paragraphRuns.lineEnds) {
-                Ensure(lineHeight + 2.0);
-                QuoteStrip(lineHeight + 3.0);
-                PaintStyledRuns(paragraphRuns, index, lineEnd, x, y, y - bodySize, bodySize, lineHeight, kQuoteRunColors);
-                index = lineEnd;
-                y -= lineHeight;
-            }
-            y -= 7.0;
-            TagEnd(tagged);
-            return;
-        }
-        const std::vector<std::vector<StyledSpan>> lines = WrapStyled(text, width, bodySize);
-        if (math.Active()) {
-            RenderMathLines(lines, x, width, true);
-            y -= 7.0;
-            TagEnd(tagged);
-            return;
-        }
-        for (const auto& line : lines) {
-            Ensure(lineHeight + 2.0);
-            QuoteStrip(lineHeight + 3.0);
-            double cursor = x;
-            double baseline = y - bodySize;
-            for (const StyledSpan& span : line) {
-                TagLinkRun(span.url);
-                double spanWidth = TextWidth(SpanFont(span.bold, span.italic), span.text, bodySize);
-                if (span.code) CodeBackground(cursor, y, spanWidth, lineHeight, span.text, bodySize, "0.88 0.89 0.88");
-                const std::string_view color = span.url.empty() ? (span.code ? "0.16 0.16 0.15" : "0.18 0.22 0.25") : linkColor;
-                if (span.decor & Internal::kDecorMark) PaintDecor(cursor, baseline, spanWidth, bodySize, span.text, true, color);
-                PaintSpanText(cursor, baseline, bodySize, span.text, color, span.bold, span.italic, span.strike);
-                if (span.decor & Internal::kDecorUnderline) {
-                    PaintDecor(cursor, baseline, spanWidth, bodySize, span.text, false, color);
-                }
-                AddLink(cursor, baseline, spanWidth, bodySize, span.url);
-                cursor += spanWidth;
-            }
-            y -= lineHeight;
-        }
-        y -= 7.0;
         TagEnd(tagged);
     }
 
     // A ```mermaid fence as its diagram (ImageRegistry::AddDiagram), centred, as large as it was
     // laid out unless the page is smaller; a figure under PDF/UA whose alt text is its source.
     // False when it cannot be drawn: RenderCode shows the source.
+    RAYOMD_COLD bool FitDiagram(const Block& block, int& index, double& w, double& h) {
+        std::string utf8;
+        if (images == nullptr || !images->DocumentDiagram(ImagePath(block.text, utf8), index)) return false;
+        const PdfImage& image = images->Get(index);
+        const double scale = std::min(1.0, std::min(textW / (image.width * 0.75), MaxImageHeight(block) / (image.height * 0.75)));
+        w = image.width * 0.75 * scale;
+        h = image.height * 0.75 * scale;
+        return true;
+    }
     RAYOMD_COLD bool RenderDiagram(const Block& block) {
         int index = -1;
-        if (images == nullptr || !images->AddDiagram(block.text, index)) return false;
-        const PdfImage& image = images->Get(index);
-        const double maxW = pageW - margin * 2.0;
-        const double scale = std::min(1.0, std::min(maxW / (image.width * 0.75), (fitH - margin * 2.0) / (image.height * 0.75)));
-        const double w = image.width * 0.75 * scale;
-        const double h = image.height * 0.75 * scale;
+        double w = 0.0, h = 0.0;
+        if (!FitDiagram(block, index, w, h)) return false;
         Ensure(h + 10.0);
-        const double x = margin + (maxW - w) / 2.0;
+        const double x = margin + (textW - w) / 2.0;
         const int tagged = tags != nullptr ? TagFigure(block.text, std::string(), x, y - h, x + w, y) : -1;
         DrawImage(index, x, y, w, h);
         if (tags != nullptr) {
@@ -9107,9 +9307,9 @@ private:
         double size = 9.5;
         double lh = size * 1.35;
         double x = margin + 8.0;
-        double width = pageW - margin * 2.0 - 16.0;
+        double width = textW - 16.0;
         const double scale = size * 0.001;
-        const CodeBlockText blockText(margin, pageW - margin * 2.0, lh, x);
+        const CodeBlockText blockText(margin, textW, lh, x);
         bool first = true;
         for (size_t start = 0;;) {
             size_t end = wide.find(L'\n', start);
@@ -9152,7 +9352,7 @@ private:
         Ensure(lh + 4.0);
         if (pageStarts.size() != pages) first = true;
         const double pad = first ? 3.0 : 0.0;
-        // DrawRect(margin, y + pad, pageW - margin * 2.0, lh + 2.0 + pad, color), with all but the
+        // DrawRect(margin, y + pad, textW, lh + 2.0 + pad, color), with all but the
         // bottom formatted once a block.
         if (tags != nullptr) tags->Artifact();
         TailWriter out(content, 24 + color.size() + kOperandBytes * 4);
@@ -9210,9 +9410,9 @@ private:
         const double size = 9.5;
         const double lh = size * 1.35;
         const double x = margin + 8.0;
-        const double width = pageW - margin * 2.0 - 16.0;
+        const double width = textW - 16.0;
         const double scale = size * 0.001;
-        const CodeBlockText blockText(margin, pageW - margin * 2.0, lh, x);
+        const CodeBlockText blockText(margin, textW, lh, x);
         bool first = true;
         // A line narrower than `width` is drawn whole, any other in rows (RenderLongCodeLine, whose sums
         // are at most a line's exact width times 1 + 1e-9). Summing stops past limitUnits, where no
@@ -9300,7 +9500,7 @@ private:
         RenderPageBreak();
         const double size = kHeadingSizes[1];
         const TtfFont& titleFont = SpanFont(multiFace, false);
-        const std::vector<std::wstring> lines = WrapText(titleFont, Utf8ToWide(text), pageW - margin * 2.0, size);
+        const std::vector<std::wstring> lines = WrapText(titleFont, Utf8ToWide(text), textW, size);
         // A long page puts the nominal page at its top and keeps it whole; `top` is 0 on others.
         const double top = pageH - fitH;
         y = top + std::min(fitH - margin, fitH * 0.6 + (double)lines.size() * size * 1.35 * 0.5);
@@ -9319,7 +9519,7 @@ private:
     RAYOMD_COLD void RenderContents() {
         if (contents == nullptr || contents->empty() || !contentsLines.empty()) return;
         const double titleSize = kHeadingSizes[1];
-        if (y < pageH - margin - 4.0) y -= 12.0;
+        if (y < pageTop - 4.0) y -= 12.0;
         Ensure(titleSize * 1.35 + lineHeight * 2.0);
         // Tagged, a TOC whose Caption is the title, and an entry a TOCI with a Reference to its
         // heading's Link; the dots and page numbers, drawn later in streams of their own, are
@@ -9399,41 +9599,31 @@ private:
     }
 
     void RenderMath(const std::string& text) {
-        RenderDisplayMath(text, false);
+        RenderDisplayMath(text);
     }
 
     // Display math: one unbreakable formula, centred in the available width.
-    // `quoted` draws it inside the block-quote strip. A formula that is empty or
+    // A formula that is empty or
     // does not fit the page even at half size is shown as its source.
-    RAYOMD_MATH_COLD void RenderDisplayMath(const std::string& tex, bool quoted) {
-        double left = quoted ? margin + 14.0 : margin;
-        double available = quoted ? pageW - margin * 2.0 - 22.0 : pageW - margin * 2.0;
-        double padTop = quoted ? kQuoteMathPad : kDisplayMathAbove;
-        double padBottom = quoted ? kQuoteMathPad : 0.0;
-        double maxHeight = fitH - margin * 2.0 - padTop - padBottom - 3.0;
+    RAYOMD_MATH_COLD void RenderDisplayMath(const std::string& tex) {
+        const double maxHeight = fitH - pageMargin * 2.0 - kDisplayMathAbove - 3.0;
         const int tagged = TagBegin(Internal::StructType::Formula);
         if (tagged >= 0) tags->SetAlt(tagged, tex);
         MathFormula formula;
         if (!math.Disabled()) math.MarkLaidOut();
-        if (math.Disabled() || !LayoutMathToFit(tex, bodySize, true, false, available, maxHeight, &mathFallback, formula)) {
-            double savedMargin = margin;
-            if (quoted) Indent(14.0);
+        if (math.Disabled() || !LayoutMathToFit(tex, bodySize, true, false, textW, maxHeight, &mathFallback, formula)) {
             RenderMathSource(tex);
-            RestoreMargin(savedMargin);
             TagEnd(tagged);
             return;
         }
-        double total = padTop + formula.Ascent() + formula.Descent() + padBottom;
+        const double total = kDisplayMathAbove + formula.Ascent() + formula.Descent();
         Ensure(total + 2.0);
-        if (quoted) {
-            QuoteStrip(total + 3.0);
-        }
         if (tags != nullptr) tags->Content();
-        formula.Emit(content, left + (available - formula.Width()) * 0.5, y - padTop - formula.Ascent(),
-            quoted ? "0.18 0.22 0.25" : documentColors.body.text, math.GlyphUse());
+        formula.Emit(content, margin + (textW - formula.Width()) * 0.5, y - kDisplayMathAbove - formula.Ascent(),
+            textColors->text, math.GlyphUse());
         math.MarkUsed();
         y -= total;
-        y -= quoted ? 7.0 : kDisplayMathBelow;
+        y -= kDisplayMathBelow;
         TagEnd(tagged);
     }
 
@@ -9443,7 +9633,7 @@ private:
         double size = 10.5;
         double pitch = size * 1.35;   // what DrawTextLine advances by
         double x = margin + 12.0;
-        double width = pageW - margin * 2.0 - 24.0;
+        double width = textW - 24.0;
         bool first = true;
         for (const auto& rawLine : raw) {
             std::wstring wide = Utf8ToWide(rawLine);
@@ -9453,30 +9643,30 @@ private:
                 if (pageStarts.size() != pageCount) first = true;
                 // One tile per line, flush with its neighbours, so the tint never covers text.
                 double pad = first ? 4.0 : 0.0;
-                DrawRect(margin, y + pad, pageW - margin * 2.0, pitch + pad, documentColors.sourceTile);
+                DrawRect(margin, y + pad, textW, pitch + pad, documentColors.sourceTile);
                 DrawTextLine(x, size, line, "0.10 0.10 0.10");
                 first = false;
             }
         }
-        DrawRect(margin, y, pageW - margin * 2.0, 4.0, documentColors.sourceTile);
+        DrawRect(margin, y, textW, 4.0, documentColors.sourceTile);
         y -= 12.0;
     }
 
-    void RenderTable(const Internal::TableRows& rows) {
+    void RenderTable(const Block& block) {
+        const Internal::TableRows& rows = block.rows;
         if (rows.empty()) return;
 
         const size_t columns = rows.Columns();
 
-        double tableWidth = pageW - margin * 2.0;
+        double tableWidth = textW;
         double colWidth = tableWidth / columns;
         const RayoMd::Text::Fixed2Text columnWidth(colWidth);
-        double size = 9.6;
-        double lh = size * 1.32;
-        double pad = 5.0;
+        constexpr double size = kCellSize, lh = kCellLine, pad = kCellPad;
         double cellTextWidth = std::max(16.0, colWidth - pad * 2.0);
         // Grows rarely (to the widest table); a new vector keeps resize code out of the binary.
         if (tableCells.size() < columns) tableCells = std::vector<StyledRuns>(columns);
 
+        Ensure(LeadRoom<Renderer>::Table(*this, block));
         y -= 3.0;
         TagTableBegin(rows.size());
         // A table that goes on to a new page repeats its header row there, unless it and the row
@@ -9497,7 +9687,7 @@ private:
             size_t first = 0;
             size_t count = maxLines;
             double rowHeight = maxLines * lh + pad * 2.0;
-            if (rowHeight + 5.0 > fullH - margin * 2.0) {
+            if (rowHeight + 5.0 > pageRoom) {
                 count = TallTableRowSlice(first, maxLines, lh, pad);
             } else if (r == 0) {
                 // The header row keeps a line of the next row with it.
@@ -9505,7 +9695,7 @@ private:
                 Ensure(rowHeight + 5.0 + (rows.size() > 1 ? lh + pad * 2.0 : 0.0));
             } else if (y - rowHeight - 5.0 < textBottom) {
                 NewPage();
-                if (headerHeight > 0.0 && headerHeight + rowHeight + 5.0 <= fullH - margin * 2.0) {
+                if (headerHeight > 0.0 && headerHeight + rowHeight + 5.0 <= pageRoom) {
                     resumeRow = r;
                     r = static_cast<size_t>(-1);
                     continue;
@@ -9591,7 +9781,7 @@ private:
         c += " ";
         AppendF(c, y);
         c += " m ";
-        AppendF(c, pageW - margin);
+        AppendF(c, margin + textW);
         c += " ";
         AppendF(c, y);
         c += " l S Q\n";
@@ -9612,7 +9802,9 @@ private:
         fullH = Internal::kMaxPageSide;
         pageH = Internal::kLongPageTop;
         textBottom = margin + (pageH - fullH);
-        y = pageH - margin;
+        pageTop = pageH - margin;
+        pageRoom = fullH - margin * 2.0;
+        y = pageTop;
         pageBottoms = Internal::LongPageBottoms();
     }
     RAYOMD_COLD void EndLongPage() { Internal::EndLongPage(*pageBottoms, y, margin); }
@@ -10524,7 +10716,7 @@ public:
     StandardRenderer(std::string& output, PdfStyle styleValue, const PdfMargin& marginValue, const PdfPageSize& pageSize,
         ImageRegistry* imageRegistry, bool winAnsi, const ThemePalette& palette)
         : images(imageRegistry), style(styleValue), winAnsiText(winAnsi), content(output), headingColor(palette.heading),
-          linkColor(palette.link), ruleColor(palette.rule), plainQuoteBar(palette.quoteBar), quoteBar(palette.quoteBar),
+          linkColor(palette.link), ruleColor(palette.rule), quoteBar(palette.quoteBar),
           documentColors(palette.document) {
         const PdfPageSize page = ResolvePageSize(pageSize);
         pageW = page.width;
@@ -10533,6 +10725,10 @@ public:
         fullH = page.height;
         margin = ResolveMarginPoints(marginValue, page);
         textBottom = margin;
+        textW = pageW - margin * 2.0;
+        pageMargin = margin;
+        pageTop = pageH - margin;
+        pageRoom = fullH - margin * 2.0;
         bodySize = style == PdfStyle::Tech ? 10.5 : 11.5;
         lineHeight = bodySize * 1.35;
         latinMathFallback = { this, &StandardRenderer::MeasureLatinMathFallback,
@@ -10639,6 +10835,22 @@ private:
     friend struct SessionAccess;
     template <typename RendererType>
     friend void RenderMathTable(RendererType&, const Block&);
+    template <typename RendererType>
+    friend void RenderQuote(RendererType&, const Block&);
+    template <typename RendererType>
+    friend void ContinueQuotePanels(RendererType&, QuotePanel&);
+    template <typename RendererType>
+    friend double QuoteLead(RendererType&, const Block&);
+    template <typename RendererType>
+    friend double HeadingKeep(RendererType&, const Block&, const Block*, const Block*);
+    template <typename RendererType>
+    friend bool FitImage(RendererType&, const Internal::ImageSource&, const std::string&, double, int&, double&, double&);
+    template <typename RendererType>
+    friend void NewPageInQuote(void*);
+    template <typename RendererType>
+    friend struct LeadRoom;
+    template <typename RendererType>
+    friend double MathTableRowHeight(RendererType&, const Internal::TableRows&, size_t, size_t, double);
     template <typename RendererType, typename Char>
     friend void RenderLongCodeLine(RendererType&, std::basic_string_view<Char>, const uint8_t*, std::string_view, bool&,
         const CodeBlockText&, double, double, double);
@@ -10654,12 +10866,16 @@ private:
     ImageRegistry* images = nullptr;
     PdfStyle style = PdfStyle::Elegant;
     bool winAnsiText = false;
-    double margin = 54.0;
+    double margin = 54.0;       // the left edge of the text, nested blocks' further in, and its width
+    double textW = 487.0;
     double bodySize = 11.5;
     double lineHeight = 15.5;
     double y = 0.0;
     double pageW = 595.0;
     double pageH = 842.0;
+    double pageMargin = 0.0;    // the page's own margin, the top of its text and the height that has
+    double pageTop = 0.0;
+    double pageRoom = 0.0;
     int listDepth = 0;   // the list items the blocks being drawn are nested in
     // The page being rendered is the tail of `content`, so painting is a plain append.
     std::string& content;
@@ -10670,14 +10886,14 @@ private:
     std::vector<HeadingMark> headings;
     std::vector<SourceBlock>* sourceMap = nullptr;   // PdfOptions::sourceMap (SetSourceMap)
     std::vector<HeadingMark> ids;   // where the HTML ids (Block::Anchor) are, for "#id" links
-    // The theme's colours, and that of the bar beside quoted text: a plain quote's, or that of
-    // the alert it is in.
+    // The theme's colours, `quoteBar` that of the bar beside a plain quote.
     const std::string_view headingColor;
     const std::string_view linkColor;
     const std::string_view ruleColor;
-    const std::string_view plainQuoteBar;
-    std::string_view quoteBar;
+    const std::string_view quoteBar;
     const DocumentColors& documentColors;   // the theme palette's, or the style's own
+    const RunColors* textColors = &documentColors.body;   // of paragraphs: the document's, or a quote's
+    QuotePanel* panel = nullptr;            // of the innermost quote being drawn (RenderQuote)
 
     // Notes where a heading's first line is drawn, for its outline entry and the links to it.
     // A line `firstLine` high that does not fit moves to the next page first, as drawing it
@@ -10711,7 +10927,7 @@ private:
     std::vector<ContentsLine> contentsLines;
 
     double MaxMathHeight() const {
-        return (fitH - margin * 2.0) * 0.5;
+        return (fitH - pageMargin * 2.0) * 0.5;
     }
 
     // Latin text in a formula (\text{café}, a degree sign) is measured and painted in
@@ -10750,68 +10966,64 @@ private:
     }
     const MathFallbackFont* MathFallback() const { return winAnsiText ? &latinMathFallback : nullptr; }
 
-    // A bullet list item: its marker, by nesting depth, and its text indented after it.
-    void RenderBullet(const Block& block) {
-        if (block.task != 0) {
-            RenderTaskItem(block);
+    // A list item: its text, and under it its other blocks, from one edge; its bullet, number or
+    // checkbox before that, drawn with the text's first line (DrawItemMarker).
+    void RenderItem(const Block& block) {
+        double edge = (listDepth == 0 ? kItemIndent : kNestedItemIndent) + block.level * 18.0 + bodySize * 0.75;
+        // Numbers end at the edge, longer ones further left, but not far out of the column.
+        if (block.type == BlockType::Numbered && block.number > 99) edge = std::max(edge, ItemNumberWidth(block) - 8.0);
+        RenderParagraph(block.text, margin + edge, textW - edge, &block);
+        y -= 2.0;
+        if (!block.children.empty()) RenderIndentedBlocks(block.children, edge);
+    }
+
+    // What stands before an item's first line, whose text starts at x and whose top is y: a task's
+    // checkbox, a bullet by nesting depth, or its number.
+    void DrawItemMarker(const Block& item, double x) {
+        if (item.task == 0 && item.type == BlockType::Bullet) {
+            const int depth = listDepth + item.level;
+            AppendBulletMarker(content, x - bodySize * 0.75, y - bodySize, bodySize, depth, documentColors.bullet);
+        } else {
+            DrawNumberOrCheckbox(item, x);
+        }
+    }
+    RAYOMD_COLD void DrawNumberOrCheckbox(const Block& item, double x) {
+        if (item.task != 0) {
+            const double side = bodySize * 0.7;
+            AppendCheckbox(content, x - side - 5.0, y - bodySize - 0.4, side, item.task == 2);
             return;
         }
-        const double x = margin + 16.0 + block.level * 18.0;
-        const double width = pageW - margin * 2.0 - 16.0 - block.level * 18.0;
-        Ensure(bodySize * 1.35);
-        AppendBulletMarker(content, x, y - bodySize, bodySize, listDepth + block.level, documentColors.bullet);
-        RenderParagraph(block.text, x + bodySize * 0.75, width - bodySize * 0.75);
-        y -= 2.0;
-        if (!block.children.empty()) RenderIndentedBlocks(block.children, 16.0 + block.level * 18.0);
+        const std::string number = std::to_string(item.number) + '.';
+        Text(x - ItemNumberWidth(item), y - bodySize, bodySize, number, "F1", textColors->text);
+    }
+    RAYOMD_COLD double ItemNumberWidth(const Block& item) const {
+        return Internal::StandardTextWidth(std::to_string(item.number) + ". ", bodySize, StandardTextFont::Regular);
     }
 
-    // A task list item: its checkbox where a bullet or number would go, its text after it.
-    void RenderTaskItem(const Block& block) {
-        const double x = margin + 16.0 + block.level * 18.0;
-        const double side = bodySize * 0.7;
-        Ensure(bodySize * 1.35);
-        AppendCheckbox(content, x, y - bodySize - 0.4, side, block.task == 2);
-        RenderParagraph(block.text, x + side + 5.0, pageW - margin * 2.0 - 16.0 - block.level * 18.0 - side - 5.0);
-        y -= 2.0;
-        if (!block.children.empty()) RenderIndentedBlocks(block.children, 16.0 + block.level * 18.0);
+    // Nested blocks stand further in: by `left`, a quote's also by `right` at the other side.
+    // Indent returns where the text was, for RestoreColumn.
+    struct TextColumn {
+        double left;
+        double width;
+    };
+    TextColumn Indent(double left, double right = 0.0) {
+        const TextColumn column{ margin, textW };
+        margin += left;
+        textW -= left + right;
+        return column;
     }
-
-    void RenderNumbered(const Block& block) {
-        if (block.task != 0) {
-            RenderTaskItem(block);
-            return;
-        }
-        std::string item;
-        item.reserve(block.text.size() + 8);
-        AppendInt(item, block.number);
-        item += ". ";
-        item += block.text;
-        RenderParagraph(item, margin + 16.0 + block.level * 18.0,
-            pageW - margin * 2.0 - 16.0 - block.level * 18.0);
-        y -= 2.0;
-        if (!block.children.empty()) RenderIndentedBlocks(block.children, 16.0 + block.level * 18.0);
-    }
-
-    // Nested blocks move the margin, and the bottom limit with it; RestoreMargin keeps the room
-    // page footnotes took meanwhile (none without them, so `textBottom` is `margin` bit for bit on
-    // pages of a fixed size).
-    void Indent(double inset) {
-        margin += inset;
-        textBottom += inset;
-    }
-    void RestoreMargin(double saved) {
-        textBottom = saved + (textBottom - margin);
-        margin = saved;
+    void RestoreColumn(const TextColumn& column) {
+        margin = column.left;
+        textW = column.width;
     }
 
     // Blocks nested in a list item: one list level deeper.
     void RenderIndentedBlocks(const std::vector<Block>& blocks, double inset) {
-        double savedMargin = margin;
-        Indent(inset);
+        const TextColumn column = Indent(inset);
         listDepth++;
         RenderBlocks(*this, blocks);
         listDepth--;
-        RestoreMargin(savedMargin);
+        RestoreColumn(column);
     }
 
     // The standard fonts are not embedded, so these documents are never tagged (PDF/UA): the
@@ -10825,6 +11037,8 @@ private:
     int TagBeginNote() { return -1; }
     int TagBeginFootNote() { return -1; }
     void TagEndFootNote(int) {}
+    static int TagBegin(Internal::StructType) { return -1; }
+    static constexpr bool Tagged() { return false; }
     void TagEnd(int) {}
     void TagTableBegin(size_t) {}
     void TagTableRowStart(size_t, size_t, bool) {}
@@ -10833,12 +11047,16 @@ private:
     void TagTableEnd() {}
 
     void NewPage() {
+        if (panel != nullptr) {
+            panel->newPage(this);
+            return;
+        }
         // Page footnotes: the page's notes go at its foot first; none ends inside their own layout.
         if (pageNotes != nullptr && pageNotes->pageEnds(this)) return;
         if (pageBottoms != nullptr) EndLongPage();
         StartPageContent(content, pageStarts);
         pageLinks.push_back({});
-        y = pageH - margin;
+        y = pageTop;
     }
 
     void RenderPageBreak() {
@@ -10873,13 +11091,6 @@ private:
         out.Lit(" re ");
         if (stroke) out.Lit("S Q\n");
         else out.Lit("f Q\n");
-    }
-
-    // The strip behind one line of quoted content, `height` tall: the tint, and the bar at its
-    // left in the colour of the quote.
-    void QuoteStrip(double height) {
-        Rect(margin, y + 2.0, pageW - margin * 2.0, height, "0.94 0.95 0.96");
-        Rect(margin, y + 2.0, 3.0, height, quoteBar);
     }
 
     // Emphasis and code state of a piece of text, one bit each. The standard fonts show bold
@@ -11328,7 +11539,7 @@ private:
     }
 
     void TableFill(double x, double top, double w, double h) { Rect(x, top, w, h, documentColors.tableFill); }
-    void TableStroke(double x, const CellBorderText& row) { AppendCellBorder(content, x, row); }
+    RAYOMD_HOT_INLINE void TableStroke(double x, const CellBorderText& row) { AppendCellBorder(content, x, row); }
     std::string_view TableTextColor(bool) const { return documentColors.body.text; }
 
     // One piece of a wrapped line: text[begin, end) of the paragraph's run buffer, in the
@@ -11386,8 +11597,6 @@ private:
     AsciiRuns paragraphRuns;
     std::vector<AsciiRuns> tableCells;      // the cells with inline Markdown of a table row, by column
     std::vector<AsciiLines> tableLines;     // the other cells of a table row, by column
-
-    static constexpr RunColors kQuoteRunColors{ "0.18 0.22 0.25", "0.16 0.16 0.15", "0.88 0.89 0.88" };
 
     // Paints runs [begin, end) of `runs` as one line from x: code backgrounds `lh` high from
     // `top`, the text on `baseline`, strike lines and link rectangles.
@@ -11813,7 +12022,7 @@ private:
         }
         const double lh = bodySize * 1.35;
         AsciiLines lines;
-        WrapAsciiTextCold(fallback, pageW - margin * 2.0, bodySize, StandardTextFont::Regular, lines);
+        WrapAsciiTextCold(fallback, textW, bodySize, StandardTextFont::Regular, lines);
         const SharedUrl link(image.link);
         for (size_t i = 0; i < lines.Count(); i++) {
             Ensure(lh);
@@ -11824,43 +12033,78 @@ private:
         y -= 5.0;
     }
 
+    // Paths, URLs and diagrams are UTF-8; transcoded Latin text goes back first, into `utf8`.
+    const std::string& ImagePath(const std::string& source, std::string& utf8) const {
+        if (!winAnsiText || IsAllAscii(source)) return source;
+        utf8 = RayoMd::Text::WinAnsiToUtf8(source);
+        return utf8;
+    }
+    RAYOMD_COLD double FormulaHeight(const std::string& tex) {
+        MathFormula formula;
+        std::string utf8;
+        if (!LayoutMathToFit(MathSource(tex, utf8), bodySize, true, false, textW, fitH - pageMargin * 2.0 - kDisplayMathAbove - 3.0,
+                MathFallback(), formula)) return 0.0;
+        return formula.Ascent() + formula.Descent();
+    }
+    // The height of a table's row with cells `width` wide, as RenderTable or RenderMathTable draws it.
+    RAYOMD_COLD double TableRowHeight(const Block& block, size_t row, double width) {
+        const size_t columns = block.rows.Columns();
+        if (block.hasMath) return MathTableRowHeight(*this, block.rows, row, columns, width);
+        AsciiRuns runs;
+        AsciiLines plain;
+        size_t lines = 1;
+        for (size_t c = 0; c < columns; c++) {
+            const std::string_view cell = block.rows[row][c];
+            if (Internal::NeedsInlineParse(cell) && WrapAsciiInline(cell, width, kCellSize, row == 0 ? kStyleBold : 0, runs)) {
+                lines = std::max(lines, runs.lineEnds.size());
+            } else {
+                WrapAsciiTextCold(cell, width, kCellSize, row == 0 ? StandardTextFont::Bold : StandardTextFont::Regular, plain);
+                lines = std::max(lines, plain.Count());
+            }
+        }
+        return static_cast<double>(lines) * kCellLine + kCellPad * 2.0;
+    }
+    // The height a page has for a picture and the 10 points after it, in a quote less what its panel takes; less
+    // for one after a heading that would else have a page to itself (LeadRoom::After).
+    double MaxImageHeight(const Block& block) const {
+        return &block == fitted ? fittedHeight : fitH - pageMargin * 2.0 - 10.01 - (panel != nullptr ? 6.0 : 0.0);
+    }
+    const Block* fitted = nullptr;
+    double fittedHeight = 0.0;
+
+    // The height a block of an image, a row of them (the highest) or a diagram is drawn at; 0 for one shown as
+    // text and for other code. What cannot be shown is counted when it is drawn.
+    RAYOMD_COLD double PictureHeight(const Block& block) {
+        int index = -1;
+        double w = 0.0, h = 0.0;
+        if (block.type == BlockType::Code) return block.codeLanguage == Internal::kMermaidCode && FitDiagram(block, index, w, h) ? h : 0.0;
+        if (images == nullptr) return 0.0;
+        const uint32_t failed = images->FailedImages();
+        const double maxH = MaxImageHeight(block);
+        bool shown = FitImage(*this, *block.image, block.text, maxH, index, w, h);
+        double height = h;
+        for (size_t item = 0; shown && item < block.image->row.size(); item++) {
+            shown = FitImage(*this, block.image->row[item], block.image->row[item].alt, maxH, index, w, h);
+            height = std::max(height, h);
+        }
+        images->ForgetFailures(failed);
+        return shown ? height : 0.0;
+    }
+
     void RenderImage(const Block& block) {
         if (!block.image->row.empty()) {
             RenderImageRow(block);
             return;
         }
-        if (!images) {
-            RenderImageFallback(block);
-            return;
-        }
-
         int index = -1;
-        // Paths and URLs are UTF-8; transcoded Latin text goes back first.
-        std::string utf8Source;
-        const std::string& source = block.image->src;
-        if (winAnsiText && !IsAllAscii(source)) utf8Source = RayoMd::Text::WinAnsiToUtf8(source);
-        if (!images->Resolve(utf8Source.empty() ? source : utf8Source, block.text, index, *block.image)) {
+        double w = 0.0, h = 0.0;
+        if (!FitImage(*this, *block.image, block.text, MaxImageHeight(block), index, w, h)) {
             RenderImageFallback(block);
             return;
         }
-
-        const PdfImage& image = images->Get(index);
-        double maxW = pageW - margin * 2.0;
-        double maxH = fitH - margin * 2.0;
-        double w = (double)image.width * 72.0 / 96.0;
-        double h = (double)image.height * 72.0 / 96.0;
-        if (w <= 0.0 || h <= 0.0) {
-            RenderImageFallback(block);
-            return;
-        }
-
-        ApplySizeHints(*block.image, maxW, w, h);
-        double scale = std::min(1.0, std::min(maxW / w, maxH / h));
-        w *= scale;
-        h *= scale;
 
         Ensure(h + 10.0);
-        double x = ImageLeft(block.align, margin, maxW, w);
+        double x = ImageLeft(block.align, margin, textW, w);
         DrawImage(index, x, y, w, h);
         const std::string& link = block.image->link;
         if (!link.empty() && !pageLinks.empty()) pageLinks.back().push_back({ x, y - h, x + w, y, SharedUrl(link) });
@@ -11878,21 +12122,14 @@ private:
             double h;
             const Internal::ImageSource* source;
         };
-        const double maxW = pageW - margin * 2.0;
-        const double maxH = fitH - margin * 2.0;
+        const double maxW = textW;
+        const double maxH = MaxImageHeight(block);
         std::vector<Placed> placed;
         const auto add = [&](const Internal::ImageSource& source, const std::string& alt) {
-            std::string utf8Source;
-            if (winAnsiText && !IsAllAscii(source.src)) utf8Source = RayoMd::Text::WinAnsiToUtf8(source.src);
             int index = -1;
-            if (!images || !images->Resolve(utf8Source.empty() ? source.src : utf8Source, alt, index, source)) return false;
-            const PdfImage& image = images->Get(index);
-            double w = (double)image.width * 72.0 / 96.0;
-            double h = (double)image.height * 72.0 / 96.0;
-            if (w <= 0.0 || h <= 0.0) return false;
-            ApplySizeHints(source, maxW, w, h);
-            const double scale = std::min(1.0, std::min(maxW / w, maxH / h));
-            placed.push_back({ index, w * scale, h * scale, &source });
+            double w = 0.0, h = 0.0;
+            if (!FitImage(*this, source, alt, maxH, index, w, h)) return false;
+            placed.push_back({ index, w, h, &source });
             return true;
         };
         bool shown = add(*block.image, block.text);
@@ -11959,15 +12196,15 @@ private:
     void RenderHeading(const Block& block, double keep) {
         int level = std::max(1, std::min(6, block.level));
         double size = kHeadingSizes[level];
-        if (y < pageH - margin - 4.0) y -= level <= 2 ? 12.0 : 8.0;
+        if (y < pageTop - 4.0) y -= level <= 2 ? 12.0 : 8.0;
         Ensure(size * 1.35 + keep);
         if (block.hasMath) {
-            RenderMathTextLines(block.text, level, margin, pageW - margin * 2.0, size, headingColor, true, false);
+            RenderMathTextLines(block.text, level, margin, textW, size, headingColor, true);
             y -= level <= 2 ? 8.0 : 5.0;
             return;
         }
         MarkHeading(level, block.text, size * 1.35);
-        ForEachWrappedAsciiLine(block.text, pageW - margin * 2.0, size, StandardTextFont::Bold,
+        ForEachWrappedAsciiLine(block.text, textW, size, StandardTextFont::Bold,
             [&](std::string_view line, double) { DrawTextLine(margin, size, line, "F2", headingColor); });
         y -= level <= 2 ? 8.0 : 5.0;
     }
@@ -11976,26 +12213,29 @@ private:
     // draws it, each line moved by what it leaves of the text width; one with formulas as
     // RenderHeading draws it (a call of RenderHeading here took it out of RenderBlocks). Also a
     // heading with a `number` (--number-headings), drawn before its text; its mark keeps the text
-    // alone, so its #anchor stays the heading's own.
+    // alone, so its #anchor stays the heading's own. And one in a quote, smaller and in its colour.
     RAYOMD_COLD void RenderAlignedHeading(const Block& block, double keep, std::string_view number = {}) {
         const int level = std::max(1, std::min(6, block.level));
-        const double size = kHeadingSizes[level];
-        const double width = pageW - margin * 2.0;
-        if (y < pageH - margin - 4.0) y -= level <= 2 ? 12.0 : 8.0;
+        const double size = HeadingSizes()[level];
+        const double width = textW;
+        const std::string_view color = panel != nullptr ? kQuoteHeadingColor : headingColor;
+        if (y < (panel != nullptr ? panel->textTop : pageTop) - 4.0) y -= level <= 2 ? 12.0 : 8.0;
         Ensure(size * 1.35 + keep);
         const std::string numbered = number.empty() ? std::string() : NumberedText(number, block.text);
         const std::string& shown = number.empty() ? block.text : numbered;
         if (block.hasMath) {
-            RenderMathTextLines(shown, level, margin, width, size, headingColor, true, false, &block.text);
+            RenderMathTextLines(shown, level, margin, width, size, color, true, &block.text);
         } else {
             MarkHeading(level, block.text, size * 1.35);
             ForEachWrappedAsciiLine(shown, width, size, StandardTextFont::Bold,
                 [&](std::string_view line, double used) {
-                    DrawTextLine(margin + AlignShift(width, used, block.align), size, line, "F2", headingColor);
+                    DrawTextLine(margin + AlignShift(width, used, block.align), size, line, "F2", color);
                 });
         }
         y -= level <= 2 ? 8.0 : 5.0;
     }
+
+    const double* HeadingSizes() const { return panel != nullptr ? kQuoteHeadingSizes : kHeadingSizes; }
 
     // The number of a heading of the top level (SetNumbers, in the headings' order); none for
     // others, which the list does not hold.
@@ -12005,23 +12245,18 @@ private:
     }
 
     // Heading lines that contain formulas: plain text and formulas in one colour,
-    // each line as tall as its tallest formula needs. `quote` adds the quote strip. The
+    // each line as tall as its tallest formula needs. The
     // heading, at `level`, is noted once its first line has found its page, as `markText` when
     // that is given (the text without its number).
     RAYOMD_MATH_COLD void RenderMathTextLines(const std::string& text, int level, double x, double width, double size,
-        std::string_view color, bool bold, bool quote, const std::string* markText = nullptr) {
+        std::string_view color, bool bold, const std::string* markText = nullptr) {
         math.Clear();
         double lh = size * 1.35;
         bool marked = false;
         for (const auto& line : WrapMathText(text, width, size, bold)) {
             MathLineExtent extent = MeasureMathLine(math, line, size, lh);
             double extra = extent.above + extent.below;
-            if (quote) {
-                EnsureNotes(line, lh + 2.0 + extra);
-                QuoteStrip(lh + 3.0 + extra);
-            } else {
-                EnsureNotes(line, lh + extra);
-            }
+            EnsureNotes(line, lh + extra);
             if (!marked) {
                 MarkHeading(level, markText != nullptr ? *markText : text, 0.0);
                 marked = true;
@@ -12032,24 +12267,20 @@ private:
         }
     }
 
-    // Paragraph or quote lines of a text that contains formulas. A line grows by
+    // Paragraph lines of a text that contains formulas, a list item's with its marker. A line grows by
     // exactly what its tallest formula needs beyond the normal line box; the text
     // baseline, code backgrounds and link rectangles keep their usual offsets.
-    RAYOMD_MATH_COLD void RenderMathLines(const std::vector<std::vector<AsciiSpan>>& lines, double x, double width, bool quote,
-        uint8_t align = 0) {
-        const std::string_view textColor = quote ? "0.18 0.22 0.25" : documentColors.body.text;
-        const std::string_view codeColor = quote ? "0.16 0.16 0.15" : documentColors.body.code;
-        const std::string_view codeFill = quote ? "0.88 0.89 0.88" : documentColors.body.codeFill;
+    RAYOMD_MATH_COLD void RenderMathLines(const std::vector<std::vector<AsciiSpan>>& lines, double x, double width, uint8_t align = 0,
+        const Block* item = nullptr) {
+        const std::string_view textColor = textColors->text;
+        const std::string_view codeColor = textColors->code;
+        const std::string_view codeFill = textColors->codeFill;
         for (const auto& line : lines) {
             MathLineExtent extent = MeasureMathLine(math, line, bodySize, lineHeight);
             double extra = extent.above + extent.below;
-            if (quote) {
-                EnsureNotes(line, lineHeight + 2.0 + extra);
-                QuoteStrip(lineHeight + 3.0 + extra);
-            } else {
-                EnsureNotes(line, lineHeight + extra);
-            }
+            EnsureNotes(line, lineHeight + extra);
             y -= extent.above;
+            if (item != nullptr) DrawItemMarker(*std::exchange(item, nullptr), x);
             double cursor = x;
             if (IsDisplayMathLine(math, line)) {
                 cursor = x + std::max(0.0, (width - math.Width(line[0].math)) * 0.5);
@@ -12087,19 +12318,24 @@ private:
     }
 
     void RenderParagraph(const std::string& text) {
-        RenderParagraph(text, margin, pageW - margin * 2.0);
+        RenderParagraph(text, margin, textW);
     }
 
-    void RenderParagraph(const std::string& text, double x, double width) {
+    // `item`: the list item whose text this is, which has its marker before the first line.
+    void RenderParagraph(const std::string& text, double x, double width, const Block* item = nullptr) {
+        const double lh = bodySize * 1.35;
         unsigned char seen = 0;
         if (Internal::NeedsInlineParse(text, RayoMd::Text::kByteLineFeed, &seen)) {
             if (math.Active()) math.Clear();
             if (WrapAsciiRuns(text, width, bodySize, paragraphRuns)) {
-                const double lh = bodySize * 1.35;
+                if (item != nullptr) {
+                    Ensure(lh);
+                    DrawItemMarker(*item, x);
+                }
                 size_t index = 0;
                 for (const uint32_t lineEnd : paragraphRuns.lineEnds) {
                     Ensure(lh);
-                    PaintAsciiRuns(paragraphRuns, index, lineEnd, x, y, y - bodySize, bodySize, lh, documentColors.body);
+                    PaintAsciiRuns(paragraphRuns, index, lineEnd, x, y, y - bodySize, bodySize, lh, *textColors);
                     index = lineEnd;
                     y -= lh;
                 }
@@ -12108,21 +12344,24 @@ private:
             }
             const std::vector<std::vector<AsciiSpan>> lines = WrapAsciiLinks(text, width, bodySize);
             if (math.Active()) {
-                RenderMathLines(lines, x, width, false);
+                RenderMathLines(lines, x, width, 0, item);
                 y -= 5.0;
                 return;
             }
+            if (item != nullptr) {
+                Ensure(lh);
+                DrawItemMarker(*item, x);
+            }
             for (const auto& line : lines) {
-                double lh = bodySize * 1.35;
                 Ensure(lh);
                 double cursor = x;
                 double baseline = y - bodySize;
                 for (const AsciiSpan& span : line) {
                     const bool code = (span.style & kStyleCode) != 0;
                     double spanWidth = AsciiTextWidth(span.text, bodySize, StyleFont(span.style));
-                    if (code) CodeBackground(cursor, y, spanWidth, lh, span.text, bodySize, documentColors.body.codeFill);
+                    if (code) CodeBackground(cursor, y, spanWidth, lh, span.text, bodySize, textColors->codeFill);
                     const std::string_view color =
-                        span.url.empty() ? (code ? documentColors.body.code : documentColors.body.text) : linkColor;
+                        span.url.empty() ? (code ? textColors->code : textColors->text) : linkColor;
                     if (span.style & kStyleMark) {
                         PaintDecor(cursor, baseline, spanWidth, bodySize, span.text, span.style, true, color);
                     }
@@ -12145,11 +12384,14 @@ private:
         // only text with a symbol needs ForEachWrappedAsciiLine's stripped copy.
         const bool plain = (seen & (RayoMd::Text::kByteLiteralSpecial | RayoMd::Text::kByteSymbolLead)) == 0;
         const auto emitLine = [&](std::string_view line, double) {
-            const double lh = bodySize * 1.35;
             Ensure(lh);
-            Text(x, y - bodySize, bodySize, line, "F1", documentColors.body.text, plain);
+            Text(x, y - bodySize, bodySize, line, "F1", textColors->text, plain);
             y -= lh;
         };
+        if (item != nullptr) {
+            Ensure(lh);
+            DrawItemMarker(*item, x);
+        }
         if (seen & RayoMd::Text::kByteSymbolLead) {
             ForEachWrappedAsciiLine(text, width, bodySize, StandardTextFont::Regular, emitLine);
         } else {
@@ -12163,7 +12405,7 @@ private:
     // takes the runs too: a call of NeedsInlineParse here took it out of RenderParagraph.
     RAYOMD_COLD void RenderAlignedParagraph(const std::string& text, uint8_t align) {
         const double x = margin;
-        const double width = pageW - margin * 2.0;
+        const double width = textW;
         const double lh = bodySize * 1.35;
         if (math.Active()) math.Clear();
         if (WrapAsciiRuns(text, width, bodySize, paragraphRuns)) {
@@ -12173,7 +12415,7 @@ private:
                 for (size_t run = index; run < lineEnd; run++) units += paragraphRuns.runs[run].widthUnits;
                 Ensure(lh);
                 PaintAsciiRuns(paragraphRuns, index, lineEnd, x + AlignShift(width, UnitsToPoints(units, bodySize), align), y,
-                    y - bodySize, bodySize, lh, documentColors.body);
+                    y - bodySize, bodySize, lh, *textColors);
                 index = lineEnd;
                 y -= lh;
             }
@@ -12182,7 +12424,7 @@ private:
         }
         const std::vector<std::vector<AsciiSpan>> lines = WrapAsciiLinks(text, width, bodySize);
         if (math.Active()) {
-            RenderMathLines(lines, x, width, false, align);
+            RenderMathLines(lines, x, width, align);
             y -= 5.0;
             return;
         }
@@ -12195,9 +12437,9 @@ private:
             for (const AsciiSpan& span : line) {
                 const bool code = (span.style & kStyleCode) != 0;
                 const double spanWidth = AsciiTextWidth(span.text, bodySize, StyleFont(span.style));
-                if (code) CodeBackground(cursor, y, spanWidth, lh, span.text, bodySize, documentColors.body.codeFill);
+                if (code) CodeBackground(cursor, y, spanWidth, lh, span.text, bodySize, textColors->codeFill);
                 const std::string_view color =
-                    span.url.empty() ? (code ? documentColors.body.code : documentColors.body.text) : linkColor;
+                    span.url.empty() ? (code ? textColors->code : textColors->text) : linkColor;
                 if (span.style & kStyleMark) PaintDecor(cursor, baseline, spanWidth, bodySize, span.text, span.style, true, color);
                 Text(cursor, baseline, bodySize, span.text, StyleFontName(span.style), color);
                 if (span.style & kStyleStrike) StrikeThrough(cursor, baseline, spanWidth, bodySize, span.text, span.style, color);
@@ -12212,197 +12454,35 @@ private:
         y -= 5.0;
     }
 
-    void RenderQuote(const Block& block) {
-        if (block.alert != 0) {
-            RenderAlert(block);
-            return;
-        }
-        if (block.children.empty()) {
-            RenderQuote(block.text);
-            return;
-        }
-        RenderQuoteChildren(block.children);
-    }
-
-    // A GitHub alert: a quote whose bar takes the alert's colour, under the alert's bold title
-    // in that colour, which keeps the first line after it on its page.
-    RAYOMD_COLD void RenderAlert(const Block& block) {
-        quoteBar = QuoteBar(block.alert);
-        Ensure(lineHeight * 2.0 + 2.0);
-        if (!block.text.empty()) {
-            RenderCallout(block);
-            quoteBar = plainQuoteBar;
-            return;
-        }
-        QuoteStrip(lineHeight + 3.0);
-        Text(margin + 14.0, y - bodySize, bodySize, kAlertTitles[block.alert], "F2", quoteBar);
-        y -= lineHeight;
-        if (block.children.empty()) RenderQuote(block.text);
-        else RenderQuoteChildren(block.children);
-        quoteBar = plainQuoteBar;
-    }
-
-    // An Obsidian callout: its own title, wrapped, as an alert's.
-    RAYOMD_COLD void RenderCallout(const Block& block) {
+    // An alert's title, bold in the colour of its bar: its kind, or an Obsidian callout's own title, wrapped.
+    RAYOMD_COLD void RenderAlertTitle(const Block& block) {
         AsciiLines lines;
-        WrapAsciiTextCold(block.text, pageW - margin * 2.0 - 22.0, bodySize, StandardTextFont::Bold, lines);
+        WrapAsciiTextCold(block.text.empty() ? std::string_view(kAlertTitles[block.alert]) : std::string_view(block.text), textW,
+            bodySize, StandardTextFont::Bold, lines);
         for (size_t i = 0; i < lines.Count(); i++) {
-            Ensure(lineHeight + 2.0);
-            QuoteStrip(lineHeight + 3.0);
-            Text(margin + 14.0, y - bodySize, bodySize, lines.Text(i), "F2", quoteBar);
+            Ensure(lineHeight);
+            Text(margin, y - bodySize, bodySize, lines.Text(i), "F2", panel->bar);
             y -= lineHeight;
         }
-        if (CalloutHasBody(block)) RenderQuoteChildren(block.children);
-        else y -= 7.0;   // the gap below a quote's last paragraph
-    }
-
-    void RenderQuoteChildren(const std::vector<Block>& children) {
-        for (const Block& child : children) {
-            if (BuildCancelled()) break;
-            switch (child.type) {
-            case BlockType::Paragraph: RenderQuote(child.text); break;
-            case BlockType::Heading: RenderQuoteHeading(child); break;
-            case BlockType::Bullet:
-                RenderQuote((child.task == 0 ? "- " : child.task == 2 ? "- [x] " : "- [ ] ") + child.text);
-                if (!child.children.empty()) {
-                    double savedMargin = margin;
-                    Indent(14.0);
-                    RenderQuoteChildren(child.children);
-                    RestoreMargin(savedMargin);
-                }
-                break;
-            case BlockType::Numbered: {
-                std::string item;
-                AppendInt(item, child.number);
-                item += child.task == 0 ? ". " : child.task == 2 ? ". [x] " : ". [ ] ";
-                item += child.text;
-                RenderQuote(item);
-                if (!child.children.empty()) {
-                    double savedMargin = margin;
-                    Indent(14.0);
-                    RenderQuoteChildren(child.children);
-                    RestoreMargin(savedMargin);
-                }
-                break;
-            }
-            case BlockType::Quote: {
-                // A quote in an alert has a plain quote's bar, as on GitHub.
-                double savedMargin = margin;
-                const std::string_view savedBar = quoteBar;
-                Indent(10.0);
-                quoteBar = plainQuoteBar;
-                RenderQuote(child);
-                RestoreMargin(savedMargin);
-                quoteBar = savedBar;
-                break;
-            }
-            case BlockType::MathBlock: RenderDisplayMath(child.text, true); break;
-            case BlockType::Code:
-            case BlockType::Table:
-            case BlockType::Rule:
-            case BlockType::Image: {
-                double savedMargin = margin;
-                Indent(14.0);
-                if (child.type == BlockType::Code) RenderCode(child);
-                else if (child.type == BlockType::Table && child.hasMath) RenderMathTable(*this, child);
-                else if (child.type == BlockType::Table) RenderTable(child.rows);
-                else if (child.type == BlockType::Rule) RenderRule();
-                else RenderImage(child);
-                RestoreMargin(savedMargin);
-                break;
-            }
-            case BlockType::PageBreak: RenderPageBreak(); break;
-            case BlockType::Contents: break;
-            case BlockType::Anchor: MarkAnchor(child.text); break;
-            }
-        }
-    }
-
-    void RenderQuoteHeading(const Block& block) {
-        static const double sizes[] = { 0, 18, 16, 14, 13, 12, 11.5 };
-        int level = std::max(1, std::min(6, block.level));
-        double size = sizes[level];
-        double height = size * 1.35;
-        double x = margin + 14.0;
-        double width = pageW - margin * 2.0 - 22.0;
-        if (block.hasMath) {
-            RenderMathTextLines(block.text, level, x, width, size, "0.10 0.15 0.18", true, true);
-            y -= 7.0;
-            return;
-        }
-        MarkHeading(level, block.text, height + 2.0);
-        AsciiLines lines;
-        WrapAsciiTextCold(block.text, width, size, StandardTextFont::Bold, lines);
-        for (size_t i = 0; i < lines.Count(); i++) {
-            Ensure(height + 2.0);
-            QuoteStrip(height + 3.0);
-            Text(x, y - size, size, lines.Text(i), "F2", "0.10 0.15 0.18");
-            y -= height;
-        }
-        y -= 7.0;
-    }
-    void RenderQuote(const std::string& text) {
-        double x = margin + 14.0;
-        double width = pageW - margin * 2.0 - 22.0;
-        if (math.Active()) math.Clear();
-        if (WrapAsciiRuns(text, width, bodySize, paragraphRuns)) {
-            size_t index = 0;
-            for (const uint32_t lineEnd : paragraphRuns.lineEnds) {
-                Ensure(lineHeight + 2.0);
-                QuoteStrip(lineHeight + 3.0);
-                PaintAsciiRuns(paragraphRuns, index, lineEnd, x, y, y - bodySize, bodySize, lineHeight, kQuoteRunColors);
-                index = lineEnd;
-                y -= lineHeight;
-            }
-            y -= 7.0;
-            return;
-        }
-        const std::vector<std::vector<AsciiSpan>> lines = WrapAsciiLinks(text, width, bodySize);
-        if (math.Active()) {
-            RenderMathLines(lines, x, width, true);
-            y -= 7.0;
-            return;
-        }
-        for (const auto& line : lines) {
-            Ensure(lineHeight + 2.0);
-            QuoteStrip(lineHeight + 3.0);
-            double cursor = x;
-            double baseline = y - bodySize;
-            for (const AsciiSpan& span : line) {
-                const bool code = (span.style & kStyleCode) != 0;
-                double spanWidth = AsciiTextWidth(span.text, bodySize, StyleFont(span.style));
-                if (code) CodeBackground(cursor, y, spanWidth, lineHeight, span.text, bodySize, "0.88 0.89 0.88");
-                const std::string_view color = span.url.empty() ? (code ? "0.16 0.16 0.15" : "0.18 0.22 0.25") : linkColor;
-                if (span.style & kStyleMark) PaintDecor(cursor, baseline, spanWidth, bodySize, span.text, span.style, true, color);
-                Text(cursor, baseline, bodySize, span.text, StyleFontName(span.style), color);
-                if (span.style & kStyleStrike) StrikeThrough(cursor, baseline, spanWidth, bodySize, span.text, span.style, color);
-                if (span.style & kStyleUnderline) {
-                    PaintDecor(cursor, baseline, spanWidth, bodySize, span.text, span.style, false, color);
-                }
-                AddLink(cursor, baseline, spanWidth, bodySize, span.url);
-                cursor += spanWidth;
-            }
-            y -= lineHeight;
-        }
-        y -= 7.0;
     }
 
     // A ```mermaid fence as its diagram, as the Unicode renderer draws it (RenderDiagram there); the
     // source of a transcoded Latin document goes back to the UTF-8 the module reads.
+    RAYOMD_COLD bool FitDiagram(const Block& block, int& index, double& w, double& h) {
+        std::string utf8;
+        if (images == nullptr || !images->DocumentDiagram(ImagePath(block.text, utf8), index)) return false;
+        const PdfImage& image = images->Get(index);
+        const double scale = std::min(1.0, std::min(textW / (image.width * 0.75), MaxImageHeight(block) / (image.height * 0.75)));
+        w = image.width * 0.75 * scale;
+        h = image.height * 0.75 * scale;
+        return true;
+    }
     RAYOMD_COLD bool RenderDiagram(const Block& block) {
         int index = -1;
-        std::string utf8;
-        if (winAnsiText && !IsAllAscii(block.text)) utf8 = RayoMd::Text::WinAnsiToUtf8(block.text);
-        if (images == nullptr || !images->AddDiagram(utf8.empty() ? std::string_view(block.text) : std::string_view(utf8), index)) {
-            return false;
-        }
-        const PdfImage& image = images->Get(index);
-        const double maxW = pageW - margin * 2.0;
-        const double scale = std::min(1.0, std::min(maxW / (image.width * 0.75), (fitH - margin * 2.0) / (image.height * 0.75)));
-        const double w = image.width * 0.75 * scale;
-        const double h = image.height * 0.75 * scale;
+        double w = 0.0, h = 0.0;
+        if (!FitDiagram(block, index, w, h)) return false;
         Ensure(h + 10.0);
-        DrawImage(index, margin + (maxW - w) / 2.0, y, w, h);
+        DrawImage(index, margin + (textW - w) / 2.0, y, w, h);
         y -= h + 10.0;
         return true;
     }
@@ -12432,9 +12512,9 @@ private:
         double size = 9.5;
         double lh = size * 1.35;
         double x = margin + 8.0;
-        double width = pageW - margin * 2.0 - 16.0;
+        double width = textW - 16.0;
         const size_t perLine = (size_t)std::max<uint64_t>(1, MaxUnits(width, size) / WordAdvances(StandardTextFont::Mono).space);
-        const CodeBlockText blockText(margin, pageW - margin * 2.0, lh, x);
+        const CodeBlockText blockText(margin, textW, lh, x);
         bool first = true;
         for (size_t start = 0;;) {
             size_t end = text.find('\n', start);
@@ -12478,7 +12558,7 @@ private:
         Ensure(lh + 4.0);
         if (pageStarts.size() != pages) first = true;
         const double pad = first ? 3.0 : 0.0;
-        // Rect(margin, y + pad, pageW - margin * 2.0, lh + 2.0 + pad, color), with all but the
+        // Rect(margin, y + pad, textW, lh + 2.0 + pad, color), with all but the
         // bottom formatted once a block.
         TailWriter out(content, 32 + color.size() + kOperandBytes * 4);
         out.Lit("q ");
@@ -12505,8 +12585,8 @@ private:
         const double size = 9.5;
         const double lh = size * 1.35;
         const double x = margin + 8.0;
-        const double width = pageW - margin * 2.0 - 16.0;
-        const CodeBlockText blockText(margin, pageW - margin * 2.0, lh, x);
+        const double width = textW - 16.0;
+        const CodeBlockText blockText(margin, textW, lh, x);
         // As many Courier characters as fit a line, and at least one.
         const size_t perLine = (size_t)std::max<uint64_t>(1, MaxUnits(width, size) / WordAdvances(StandardTextFont::Mono).space);
         bool first = true;
@@ -12587,7 +12667,7 @@ private:
         RenderPageBreak();
         const double size = kHeadingSizes[1];
         AsciiLines lines;
-        WrapAsciiTextCold(text, pageW - margin * 2.0, size, StandardTextFont::Bold, lines);
+        WrapAsciiTextCold(text, textW, size, StandardTextFont::Bold, lines);
         // A long page puts the nominal page at its top and keeps it whole; `top` is 0 on others.
         const double top = pageH - fitH;
         y = top + std::min(fitH - margin, fitH * 0.6 + (double)lines.Count() * size * 1.35 * 0.5);
@@ -12604,7 +12684,7 @@ private:
     RAYOMD_COLD void RenderContents() {
         if (contents == nullptr || contents->empty() || !contentsLines.empty()) return;
         const double titleSize = kHeadingSizes[1];
-        if (y < pageH - margin - 4.0) y -= 12.0;
+        if (y < pageTop - 4.0) y -= 12.0;
         Ensure(titleSize * 1.35 + lineHeight * 2.0);
         DrawTextLine(margin, titleSize, "Contents", "F2", headingColor);
         y -= 8.0;
@@ -12661,38 +12741,28 @@ private:
     }
 
     void RenderMath(const std::string& text) {
-        RenderDisplayMath(text, false);
+        RenderDisplayMath(text);
     }
 
     // Display math: one unbreakable formula, centred in the available width.
-    // `quoted` draws it inside the block-quote strip. A formula that is empty or
+    // A formula that is empty or
     // does not fit the page even at half size is shown as its source.
-    RAYOMD_MATH_COLD void RenderDisplayMath(const std::string& tex, bool quoted) {
-        double left = quoted ? margin + 14.0 : margin;
-        double available = quoted ? pageW - margin * 2.0 - 22.0 : pageW - margin * 2.0;
-        double padTop = quoted ? kQuoteMathPad : kDisplayMathAbove;
-        double padBottom = quoted ? kQuoteMathPad : 0.0;
-        double maxHeight = fitH - margin * 2.0 - padTop - padBottom - 3.0;
+    RAYOMD_MATH_COLD void RenderDisplayMath(const std::string& tex) {
+        const double maxHeight = fitH - pageMargin * 2.0 - kDisplayMathAbove - 3.0;
         MathFormula formula;
         std::string utf8;
-        if (!LayoutMathToFit(MathSource(tex, utf8), bodySize, true, false, available, maxHeight, MathFallback(),
+        if (!LayoutMathToFit(MathSource(tex, utf8), bodySize, true, false, textW, maxHeight, MathFallback(),
             formula)) {
-            double savedMargin = margin;
-            if (quoted) Indent(14.0);
             RenderMathSource(tex);
-            RestoreMargin(savedMargin);
             return;
         }
-        double total = padTop + formula.Ascent() + formula.Descent() + padBottom;
+        const double total = kDisplayMathAbove + formula.Ascent() + formula.Descent();
         Ensure(total + 2.0);
-        if (quoted) {
-            QuoteStrip(total + 3.0);
-        }
-        formula.Emit(content, left + (available - formula.Width()) * 0.5, y - padTop - formula.Ascent(),
-            quoted ? "0.18 0.22 0.25" : documentColors.body.text, math.GlyphUse());
+        formula.Emit(content, margin + (textW - formula.Width()) * 0.5, y - kDisplayMathAbove - formula.Ascent(),
+            textColors->text, math.GlyphUse());
         math.MarkUsed();
         y -= total;
-        y -= quoted ? 7.0 : kDisplayMathBelow;
+        y -= kDisplayMathBelow;
     }
 
     // The pre-math rendering of a formula block: its source in a tinted box.
@@ -12701,31 +12771,31 @@ private:
         double pitch = size * 1.35;   // what DrawTextLine advances by
         bool first = true;
         for (const auto& rawLine : SplitLines(text)) {
-            for (const auto& line : WrapAsciiLiteral(rawLine, pageW - margin * 2.0 - 24.0, size)) {
+            for (const auto& line : WrapAsciiLiteral(rawLine, textW - 24.0, size)) {
                 size_t pageCount = pageStarts.size();
                 Ensure(pitch + 8.0);
                 if (pageStarts.size() != pageCount) first = true;
                 // One tile per line, flush with its neighbours, so the tint never covers text.
                 double pad = first ? 4.0 : 0.0;
-                Rect(margin, y + pad, pageW - margin * 2.0, pitch + pad, documentColors.sourceTile);
+                Rect(margin, y + pad, textW, pitch + pad, documentColors.sourceTile);
                 DrawTextLine(margin + 12.0, size, line, "F3", "0.10 0.10 0.10", true);
                 first = false;
             }
         }
-        Rect(margin, y, pageW - margin * 2.0, 4.0, documentColors.sourceTile);
+        Rect(margin, y, textW, 4.0, documentColors.sourceTile);
         y -= 12.0;
     }
 
-    void RenderTable(const Internal::TableRows& rows) {
+    void RenderTable(const Block& block) {
+        const Internal::TableRows& rows = block.rows;
         if (rows.empty()) return;
         const size_t columns = rows.Columns();
 
-        double tableWidth = pageW - margin * 2.0;
+        double tableWidth = textW;
         double colWidth = tableWidth / columns;
         const RayoMd::Text::Fixed2Text columnWidth(colWidth);
-        double size = 9.6;
-        double lh = size * 1.32;
-        double pad = 5.0;
+        constexpr double size = kCellSize, lh = kCellLine, pad = kCellPad;
+        Ensure(LeadRoom<StandardRenderer>::Table(*this, block));
         y -= 3.0;
 
         // A cell with inline Markdown is wrapped into runs, any other into plain lines.
@@ -12756,7 +12826,7 @@ private:
             size_t first = 0;
             size_t count = maxLines;
             double rowHeight = maxLines * lh + pad * 2.0;
-            if (rowHeight + 5.0 > fullH - margin * 2.0) {
+            if (rowHeight + 5.0 > pageRoom) {
                 count = TallTableRowSlice(first, maxLines, lh, pad);
             } else if (r == 0) {
                 // The header row keeps a line of the next row with it.
@@ -12764,7 +12834,7 @@ private:
                 Ensure(rowHeight + 5.0 + (rows.size() > 1 ? lh + pad * 2.0 : 0.0));
             } else if (y - rowHeight - 5.0 < textBottom) {
                 NewPage();
-                if (headerHeight > 0.0 && headerHeight + rowHeight + 5.0 <= fullH - margin * 2.0) {
+                if (headerHeight > 0.0 && headerHeight + rowHeight + 5.0 <= pageRoom) {
                     resumeRow = r;
                     r = static_cast<size_t>(-1);
                     continue;
@@ -12850,7 +12920,7 @@ private:
         c += " ";
         AppendF(c, y);
         c += " m ";
-        AppendF(c, pageW - margin);
+        AppendF(c, margin + textW);
         c += " ";
         AppendF(c, y);
         c += " l S Q\n";
@@ -12871,7 +12941,9 @@ private:
         fullH = Internal::kMaxPageSide;
         pageH = Internal::kLongPageTop;
         textBottom = margin + (pageH - fullH);
-        y = pageH - margin;
+        pageTop = pageH - margin;
+        pageRoom = fullH - margin * 2.0;
+        y = pageTop;
         pageBottoms = Internal::LongPageBottoms();
     }
     RAYOMD_COLD void EndLongPage() { Internal::EndLongPage(*pageBottoms, y, margin); }
@@ -13264,18 +13336,18 @@ struct SessionAccess {
     // header's bold): a run may start or end only where these are as the layout began.
     struct Settings {
         double margin, bodySize, lineHeight, textBottom, pageH, fullH, fitH;
-        const char* quoteBar;
+        const RunColors* textColors;
         int listDepth;
         bool wrapBold;
 
         bool operator==(const Settings& other) const {
             return margin == other.margin && bodySize == other.bodySize && lineHeight == other.lineHeight &&
                 textBottom == other.textBottom && pageH == other.pageH && fullH == other.fullH && fitH == other.fitH &&
-                quoteBar == other.quoteBar && listDepth == other.listDepth && wrapBold == other.wrapBold;
+                textColors == other.textColors && listDepth == other.listDepth && wrapBold == other.wrapBold;
         }
     };
     static Settings SettingsOf(const RendererType& r) {
-        Settings settings{ r.margin, r.bodySize, r.lineHeight, r.textBottom, r.pageH, r.fullH, r.fitH, r.quoteBar.data(),
+        Settings settings{ r.margin, r.bodySize, r.lineHeight, r.textBottom, r.pageH, r.fullH, r.fitH, r.textColors,
             r.listDepth, false };
         if constexpr (kUnicode) settings.wrapBold = r.wrapBold;
         return settings;

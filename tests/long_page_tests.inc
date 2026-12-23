@@ -183,8 +183,8 @@ bool CheckRenderer(const std::string& prefix, const std::filesystem::path& direc
         std::strtod(end, &end);
         height = std::strtod(end, nullptr);
     }
-    if (!result.Ok() || result.failedImages != 0 || !(height > nominal - kMargin * 2.0 - 0.02) ||
-        !(height < nominal - kMargin * 2.0 + 0.02)) {
+    if (!result.Ok() || result.failedImages != 0 || !(height > nominal - kMargin * 2.0 - 10.03) ||
+        !(height < nominal - kMargin * 2.0 - 9.99)) {   // with the space below it
         return fail("an image is not fitted to the nominal height");
     }
 

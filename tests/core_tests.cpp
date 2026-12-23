@@ -1343,8 +1343,8 @@ bool CheckMathPdf() {
 bool CheckNoMathGolden() {
     struct Golden { TinyPdf::PdfStyle style; size_t size; const char* sha256; };
     const Golden goldens[] = {
-        {TinyPdf::PdfStyle::Modern, 7842, "3b355534541d2f1558f778dc645fc9bdc9a7d7a9accd695360b35b92ec9cbdce"},
-        {TinyPdf::PdfStyle::Tech, 7870, "b9145cfb6620186c5518ad318dc48ad9ce2af630b526d594d40e3034265b286e"},
+        {TinyPdf::PdfStyle::Modern, 7812, "2364e01c7737d30f9fa52f88e7e332c66adde37d9fa90ccc835ab54424fd2ca5"},
+        {TinyPdf::PdfStyle::Tech, 7838, "e3b4405351bd21db881bf102912f44311bc9bf2b32dd24a51fff4ab2cbce3c1d"},
     };
     bool ok = true;
     for (const Golden& golden : goldens) {
@@ -3753,8 +3753,8 @@ bool CheckTaggedPdf() {
 }
 
 // A list item that starts with "[ ]" or "[x]" shows a checkbox, with a check mark when done,
-// where its bullet or number would be, and its text without the marker. "[ ]" elsewhere, and
-// a task item in a quote, keep it as text. A bullet is drawn, not written: a disc, a circle one
+// where its bullet or number would be, and its text without the marker. "[ ]" elsewhere
+// stays text. A bullet is drawn, not written: a disc, a circle one
 // level deeper, then a square. In both renderers.
 bool CheckTaskLists() {
     const std::string document = "- [ ] open\n- [x] done\n1. [X] numbered\n- normal\n  - nested\n    - deeper\n\n"
@@ -3762,12 +3762,12 @@ bool CheckTaskLists() {
     for (const std::string& text : { document, "Za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87\n\n" + document }) {
         std::string pdf;
         const bool unicode = text != document;
-        if (!Build(text, pdf) || CountOccurrences(pdf, "0.42 0.47 0.53 RG") != 3 || CountOccurrences(pdf, " 1 J 1 j ") != 2 ||
+        if (!Build(text, pdf) || CountOccurrences(pdf, "0.42 0.47 0.53 RG") != 4 || CountOccurrences(pdf, " 1 J 1 j ") != 2 ||
             CountOccurrences(pdf, " h f Q\n") != 1 || CountOccurrences(pdf, " h S Q\n") != 1 ||
             CountOccurrences(pdf, " cm 0.08 g ") != 2 || CountOccurrences(pdf, " cm 0.08 G ") != 1 ||
             (!unicode && (pdf.find("(open) Tj") == std::string::npos || pdf.find("(normal) Tj") == std::string::npos ||
                 pdf.find("(deeper) Tj") == std::string::npos || pdf.find("(- normal) Tj") != std::string::npos ||
-                pdf.find("(Text [ ] literal.) Tj") == std::string::npos || pdf.find("(- [ ] quoted) Tj") == std::string::npos))) {
+                pdf.find("(Text [ ] literal.) Tj") == std::string::npos || pdf.find("(quoted) Tj") == std::string::npos))) {
             std::cerr << "task lists mismatch (" << (unicode ? "Unicode" : "standard") << " renderer)" << std::endl;
             return false;
         }

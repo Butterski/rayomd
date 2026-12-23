@@ -45,7 +45,8 @@ stream makes most of t1's). For t700 a build is 920 M instructions, 122 ms on a 
 
 A top-level block's page content is a function of the block, the renderer's state where it
 starts, and, for a heading, the blocks after it that its keep reads (`HeadingKeep`: the headings
-and anchors right after it and whether a block follows them). It does not depend on:
+and anchors right after it and the block that follows them; one with a picture is laid out in every
+build, and so is a heading before it). It does not depend on:
 
 - page numbers, the table of contents' page numbers and dots, a theme's bands and cover: streams
   of their own the builder adds afterwards;

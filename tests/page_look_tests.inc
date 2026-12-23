@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // How the parts of a document look on its pages, in both renderers: tabs, the last line's end and long
-// lines in code. Uses Build of tests/core_tests.cpp, inside its anonymous namespace.
+// lines in code; quotes as one panel; the edges of lists; pages that begin in nested blocks; headings
+// and what follows them. Uses Build of tests/core_tests.cpp, inside its anonymous namespace.
 
 namespace page_look_tests {
 
@@ -19,8 +20,8 @@ struct Mark {
     double Top() const { return y + height; }
 };
 
-// The operators of the pages' content, whose streams are the only ones with "\nq " or "Q\n" that
-// the default build leaves uncompressed.
+// The operators of the pages' content, whose streams, tagged or not, are the only ones that begin so and have
+// a "Q\n": the default build leaves them uncompressed.
 std::vector<Mark> Marks(const std::string& pdf) {
     std::vector<Mark> marks;
     size_t page = 0;
@@ -30,7 +31,7 @@ std::vector<Mark> Marks(const std::string& pdf) {
         if (end == std::string::npos) break;
         const std::string content = pdf.substr(at, end - at);
         at = end + 9;
-        if (content.rfind("q ", 0) != 0 || content.find("Q\n") == std::string::npos) continue;
+        if ((content[0] != 'q' && content[0] != '/') || content.find("Q\n") == std::string::npos) continue;
         std::vector<std::string> operands;
         Mark mark;
         mark.page = page++;
@@ -199,8 +200,232 @@ bool CheckLongCode() {
     return rows > 2 || Fail("the rows of a long line");
 }
 
+const std::string kTint = "0.94 0.95 0.96";
+const std::string kPlainBar = "0.45 0.62 0.72";
+
+std::string Repeat(const std::string& text, size_t count) {
+    std::string out;
+    for (size_t index = 0; index < count; index++) out += text;
+    return out;
+}
+
+TinyPdf::PdfOptions Options() {
+    TinyPdf::PdfOptions options;
+    options.style = TinyPdf::PdfStyle::Modern;
+    options.sourcePath = std::string(RAYOMD_TEST_SOURCE_DIR) + "/tester.md";
+    options.allowUnsafeLocalImages = true;
+    return options;
+}
+
+// A quote is one panel on each of its pages, behind all of its text, with one bar as high; a quote in it has
+// a bar of its own on it, and its lists have the markers of other lists.
+bool CheckQuotePanel() {
+    const std::string quote = "> First paragraph.\n>\n> ## Heading\n>\n> Second.\n>\n> - bullet\n>   - nested\n> - [x] task\n>\n>   more\n>\n"
+        "> 1. one\n> 2. two\n>\n> > inner\n> >\n> > inner two\n>\n> ```\n> code\n> ```\n>\n> | a | b |\n> |---|---|\n> | 1 | 2 |\n>\n> last\n";
+    for (const std::string& before : { std::string("Text\n\n"), kUnicode }) {
+        std::string pdf;
+        if (!Build(before + quote + "\n> [!NOTE]\n> alert\n", pdf)) return false;
+        std::vector<Mark> tints, bars, texts;
+        for (const Mark& mark : Marks(pdf)) {
+            if (mark.text) texts.push_back(mark);
+            else if (mark.shown == kTint) tints.push_back(mark);
+            else if (mark.width == 3.0) bars.push_back(mark);
+        }
+        if (tints.size() != 2 || bars.size() != 3) return Fail("the panels of quotes");
+        const Mark& panel = tints[0];
+        const Mark& inner = bars[1];
+        if (!Near(bars[0].y, panel.y) || !Near(bars[0].height, panel.height) || !Near(bars[0].x, panel.x) || panel.width != 487.0) {
+            return Fail("a quote's bar");
+        }
+        if (inner.x < panel.x + 10.0 || inner.y < panel.y || inner.Top() > panel.Top() || inner.shown != kPlainBar) {
+            return Fail("a quote in a quote");
+        }
+        size_t quoted = 0;
+        for (const Mark& text : texts) quoted += text.y > panel.y + 2.0 && text.y + text.size * 0.7 < panel.Top() && text.x >= panel.x + 14.0;
+        if (quoted < 19 || tints[1].Top() > panel.y - 3.0) return Fail("the text of a quote");
+        if (CountOccurrences(pdf, " cm 0.08 g ") != 1 || CountOccurrences(pdf, " cm 0.08 G ") != 1 || CountOccurrences(pdf, " 1 J 1 j ") != 1) {
+            return Fail("the markers of a list in a quote");
+        }
+    }
+    return true;
+}
+
+// A quote over pages has a panel on each, from the top of the text to its bottom, and none where it has no
+// text: a picture that does not fit the page takes the quote with it. Page footnotes are not quoted. Tagged
+// pages keep their marks.
+bool CheckQuotePages() {
+    std::string pdf;
+    for (const std::string& before : { std::string("Text\n\n"), kUnicode }) {
+        if (!Build(before + Repeat("> A paragraph of the quote.\n>\n", 100), pdf)) return false;
+        std::vector<Mark> tints;
+        std::vector<double> lowest(8, 1e9), highest(8, 0.0);
+        for (const Mark& mark : Marks(pdf)) {
+            if (!mark.text && mark.shown == kTint) tints.push_back(mark);
+            if (mark.text && mark.page < 8) {
+                lowest[mark.page] = std::min(lowest[mark.page], mark.y);
+                highest[mark.page] = std::max(highest[mark.page], mark.y);
+            }
+        }
+        if (tints.size() != 3) return Fail("a quote's pages");
+        for (size_t page = 0; page < 3; page++) {
+            const double below = lowest[page] - tints[page].y;
+            if (tints[page].page != page || below < 3.0 || below > 14.0 || tints[page].y < 51.0 ||
+                (page > 0 && (tints[page].Top() < highest[page] + 11.5 || tints[page].Top() > 792.1))) {
+                return Fail("a quote's panel on a page");
+            }
+        }
+    }
+    const std::string picture = "docs/assets/branding/rayomd.png";
+    for (const bool tagged : { false, true }) {
+        for (size_t lines = 20; lines < 36; lines++) {
+            TinyPdf::PdfOptions options = Options();
+            options.pdfua = tagged;
+            const std::string text = Repeat("Line.\n\n", lines) + "> ![x](" + picture + ")\n>\n> After.\n";
+            if (!TinyPdf::BuildPdf(text, options, pdf).Ok()) return false;
+            size_t panels = 0;
+            for (const Mark& mark : Marks(pdf)) panels += !mark.text && mark.shown == kTint;
+            if (panels != 1) return Fail("the panel of a quote that begins on the next page");
+        }
+    }
+    // Notes at the foot of a page a quote goes over, one with a quote of its own.
+    for (const bool tagged : { false, true }) {
+        TinyPdf::PdfOptions options = Options();
+        options.footnotes = TinyPdf::FootnotePlacement::Page;
+        options.pdfua = tagged;
+        const std::string text = "> Quoted[^a] and[^b].\n>\n" + Repeat("> A paragraph of the quote.\n>\n", 60) +
+            "\n[^a]: The note.\n\n    # In it\n[^b]: Another.\n\n    > Its quote.\n";
+        if (!TinyPdf::BuildPdf(text, options, pdf).Ok() ||
+            CountOccurrences(pdf, "BDC\n") + CountOccurrences(pdf, "BMC\n") != CountOccurrences(pdf, "EMC\n")) {
+            return Fail("a quote over a page's footnotes");
+        }
+        if (tagged) continue;
+        std::vector<Mark> tints;
+        const std::vector<Mark> marks = Marks(pdf);
+        for (const Mark& mark : marks) {
+            if (!mark.text && mark.shown == kTint) tints.push_back(mark);
+        }
+        const Mark* const heading = Find(marks, "In it");
+        if (tints.size() != 3 || heading == nullptr || heading->size != 26.0 || heading->x != 54.0 + 16.0 ||
+            pdf.find("q 0.08 0.08 0.08 rg BT /F1 9.78 Tf") == std::string::npos) {
+            return Fail("a footnote below a quote");
+        }
+    }
+    return true;
+}
+
+// Everything in an item stands on one edge: a wrapped line and a later paragraph under the first line's text,
+// whatever the marker, which stands before it.
+bool CheckListEdges() {
+    const std::string longText = Repeat("words of an item ", 12);
+    const std::string list = "- " + longText + "\n\n  second\n\n- [ ] " + longText + "\n\n  second\n\nText.\n\n1. " + longText +
+        "\n\n   second\n\n2. two\n\nText.\n\n10. " + longText + "\n\n    second\n\n11. x\n";
+    for (const std::string& before : { std::string("Text\n\n"), kUnicode }) {
+        std::string pdf;
+        if (!Build(before + list, pdf)) return false;
+        std::map<double, size_t> edges;
+        size_t left = 0;
+        for (const Mark& mark : Marks(pdf)) {
+            if (mark.text && mark.x > 78.0) edges[mark.x]++;
+            else if (mark.text && mark.x > 54.0) left++;
+        }
+        if (edges.size() != 1 || edges.begin()->second < 14 || left != 4) return Fail("the edge of a list's text");
+    }
+    // Nested ones too, their numbers right against it.
+    std::string pdf;
+    if (!Build("- a\n\n  1. one\n  2. two\n\n     more\n\n  - b\n", pdf)) return false;
+    const std::vector<Mark> marks = Marks(pdf);
+    const Mark* const one = Find(marks, "one");
+    const Mark* const more = Find(marks, "more");
+    const Mark* const b = Find(marks, "b");
+    return (one != nullptr && more != nullptr && b != nullptr && one->x == more->x && one->x == b->x) || Fail("a nested list's edge");
+}
+
+// A new page inside of nested lists and quotes has its text from the page's top to its bottom, at full width.
+bool CheckNestedPages() {
+    const auto extents = [](const std::string& markdown, double& top, double& bottom) {
+        std::string pdf;
+        if (!Build(markdown, pdf)) return false;
+        top = 0.0;
+        bottom = 1e9;
+        for (const Mark& mark : Marks(pdf)) {
+            if (mark.text && mark.page == 1) {
+                top = std::max(top, mark.y);
+                bottom = std::min(bottom, mark.y);
+            }
+        }
+        return true;
+    };
+    for (const std::string& before : { std::string("Text\n\n"), kUnicode }) {
+        double flatTop = 0.0, flatBottom = 0.0, top = 0.0, bottom = 0.0;
+        if (!extents(before + Repeat("- item\n", 120), flatTop, flatBottom)) return false;
+        const std::string nested[] = { "- a\n  - b\n    - c\n" + Repeat("      - item\n", 120), "> > > " + Repeat("- item\n> > > ", 120) + "end\n",
+            "- a\n\n  > - b\n" + Repeat("  >   - item\n", 120) };
+        for (const std::string& text : nested) {
+            if (!extents(before + text, top, bottom)) return false;
+            if (!Near(top, flatTop) || std::fabs(bottom - flatBottom) > 22.6) return Fail("a page inside of nested blocks");
+        }
+    }
+    return true;
+}
+
+// A heading is on the page of what follows it: an image, a diagram, a table's head and first row, code, a
+// formula and a quote's first line; so is a heading in a quote, whatever is above them.
+bool CheckHeadingKeep() {
+    struct Case {
+        const char* name;
+        std::string text;
+        bool (*follows)(const Mark& mark);
+    };
+    const auto text = [](const Mark& mark) { return mark.text && (mark.shown == "next" || mark.shown == "next row"); };
+    const std::string picture = "![x](docs/assets/branding/rayomd.png)\n";
+    const Case cases[] = {
+        { "an image", "## Head\n\n" + picture, nullptr },
+        { "an image in a quote", "## Head\n\n> " + picture, nullptr },
+        { "a diagram", "## Head\n\n```mermaid\nflowchart TD\n a --> b --> c --> d\n```\n", nullptr },
+        { "a table", "## Head\n\n| a | b |\n|---|---|\n| " + Repeat("long cell ", 40) + "| next row |\n| x | y |\n", text },
+        { "a quote", "## Head\n\n> next\n>\n> more\n", text },
+        { "an alert", "## Head\n\n> [!TIP]\n> next\n", text },
+        { "a quote's text", "> ## Head\n>\n> next\n", text },
+        { "text", "## Head\n\nnext\n", text },
+    };
+    for (const Case& kept : cases) {
+        for (size_t lines = 14; lines < 36; lines++) {
+            std::string pdf;
+            if (!TinyPdf::BuildPdf(Repeat("Line.\n\n", lines) + kept.text, Options(), pdf).Ok()) return false;
+            const std::vector<Mark> marks = Marks(pdf);
+            const Mark* const head = Find(marks, "Head");
+            if (head == nullptr) return Fail(kept.name);
+            if (kept.follows != nullptr) {
+                const auto next = std::find_if(marks.begin(), marks.end(), kept.follows);
+                if (next == marks.end() || next->page != head->page) {
+                    std::cerr << "after " << lines << " lines" << std::endl;
+                    return Fail(kept.name);
+                }
+                continue;
+            }
+            // The page of the picture's " Do".
+            size_t page = 0;
+            const size_t shown = pdf.find("/Im1 Do");
+            for (size_t at = pdf.find("stream\nq "); at < shown; at = pdf.find("stream\nq ", at + 1)) page++;
+            if (page != head->page + 1) {
+                std::cerr << "after " << lines << " lines" << std::endl;
+                return Fail(kept.name);
+            }
+        }
+    }
+    // An image as high as a page is made smaller for its heading, and one at the top of a page leaves none empty.
+    for (const char* const before : { "", "# Head\n\n", "> " }) {
+        std::string pdf;
+        const TinyPdf::BuildResult result = TinyPdf::BuildPdf(std::string(before) + "<img src=\"docs/assets/branding/rayomd.png\" width=\"450\" height=\"900\">\n",
+            Options(), pdf);
+        if (!result.Ok() || result.pages != 1) return Fail("an image as high as a page");
+    }
+    return true;
+}
+
 bool Check() {
-    return CheckCodeTabs() && CheckCodeEnd() && CheckLongCode();
+    return CheckCodeTabs() && CheckCodeEnd() && CheckLongCode() && CheckQuotePanel() && CheckQuotePages() && CheckListEdges() &&
+        CheckNestedPages() && CheckHeadingKeep();
 }
 
 } // namespace page_look_tests
