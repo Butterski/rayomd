@@ -25,7 +25,8 @@ the build change.
 - **Every DOCX is one Word opens.** The checks of `tests/docx_checks.h` hold for every build in
   the core tests and the fuzz target: every part well formed and of a content type, every internal
   relationship's target in the package, bookmark names valid (a letter or `_` first, at most 40
-  characters) and unique with every `w:bookmarkStart` ended, every `w:anchor` naming a bookmark,
+  characters) and unique with every `w:bookmarkStart` ended, every `w:anchor` and page number (`PAGEREF`) naming a
+  bookmark, tables as wide as their columns,
   `wp:docPr` ids unique from 1, every `w:numId` and note id defined, every `r:id` and `r:embed`
   a relationship of its part, Office Math only inside paragraphs and never nested. Characters XML
   1.0 forbids and the parser's sentinels are never written (`AppendXmlText`, as the EPUB's). CI
@@ -85,19 +86,19 @@ fa, he and ur). Properties that would write no text are left out. `app.xml` name
 | paragraphs | style `BodyText`; centred and right alignment as `w:jc` |
 | lists | `numbering.xml`: one definition of bullets (•, ◦, ▪ by depth, in the text font) and one of numbers; all lists of bullets share an instance (`w:num` 1), a numbered list has its own with `w:startOverride` at its first number; a numbered item whose number does not follow the one before starts an instance at its number, so every item shows the number the PDF shows; nine levels; an item's other blocks at its text's edge |
 | task lists | ☐ U+2610 and ☑ U+2611 and a space before the text, in the text font, without a list marker |
-| quotes | a quote of paragraphs as paragraphs in style `Quote`, the bar a left border on the quote's fill; a quote that holds other blocks (lists, code, tables, quotes) as a one-cell table whose left border is the bar, its paragraphs in `QuoteText`, so the bar stays beside the indents |
+| quotes | a quote of paragraphs as paragraphs in style `Quote`: the bar a left border, borders in the fill's colour at the other sides, by which the fill reaches past the text, and Word and LibreOffice make one box of paragraphs with the same borders, so two quotes in a row have a hairline paragraph between them; a quote that holds other blocks (lists, code, tables, quotes, headings) as a one-cell table whose left border is the bar, so the bar stays beside the indents, its paragraphs in `QuoteText`, its headings in `QuoteHeading1`..`6`, the PDF's smaller sizes. In both the bar begins 3.75 points from the text's edge, the text 14, with as much space above, below and at the right (measured in LibreOffice) |
 | GitHub alerts, Obsidian callouts | the same in the alert's colour, under its title in bold (kept with what follows) |
 | code | style `SourceCode`, a paragraph a line (so a diff's added and removed lines take their tints), the code's fill as a box around the block; tabs as `w:tab` on stops every four columns; highlighted code as a run a stretch of one colour in nine character styles (`CodeToken1`..`9`, GitHub's light theme by `kCodeColorOfClass`); `--no-highlight` and unknown languages plain |
 | Mermaid | a picture (see [SVG pictures](#svg-pictures)): the EPUB's SVG of the diagram (`Mermaid::ToSvg`, labels on Helvetica's metrics, the theme's palette, greys with `--black-text`) with its PNG, centred in `Figure` as the PDF draws it, its source the alt text; a source is drawn once a build. `--no-diagrams`, a diagram the module refuses and one past the limits are the code block |
 | math | Office Math, see [Math](#math) |
-| tables | `w:tbl` in style `Table`, columns of equal width across the text as the PDF draws them (a fixed layout with its `w:tblGrid`; no cell repeats its width, as in Pandoc's), at most 63 a table, more in further tables, as Word opens no table of more, the header row (`w:tblHeader`) repeated on each page and filled, cell alignment as `w:jc`; two tables in a row stay two (a hairline paragraph between them, which Word and LibreOffice would otherwise join) |
+| tables | `w:tbl` in style `Table`, as wide as the text, its columns by their content (`TableColumns`: a longest line of up to ten em and every word whole while they fit side by side, else words cut at their hyphens, else anywhere; what is left in proportion to what a cell still takes on one line, equally where all are short; a fixed layout with its `w:tblGrid`, as LibreOffice and Google Docs lay no columns out; no cell repeats its width, as in Pandoc's), at most 63 a table, more in further tables, as Word opens no table of more, the header row (`w:tblHeader`) repeated on each page and filled, no row cut by a page (`w:cantSplit`, on each row: LibreOffice does not take it from the table's style), cell alignment as `w:jc`; two tables in a row stay two (a hairline paragraph between them, which Word and LibreOffice would otherwise join) |
 | rules | an empty paragraph with a bottom border (`HorizontalRule`) |
 | images | see [Images](#images) |
 | HTML anchors | a bookmark `_aN` where the next block starts |
 | page breaks | `w:pageBreakBefore` on the next paragraph, where something follows the break and something came before it (the PDF's rule); `--page-break-before=hN` the same |
 | `[TOC]`, `--toc` | see [Table of contents](#table-of-contents) |
 | `--number-headings` | the number as text before the heading's text, in the table of contents too |
-| inline | `w:b`, `w:i`, `w:strike`, `w:u`, `<mark>` as a fill, `w:vertAlign` for `<sup>`/`<sub>`, inline code in `VerbatimChar`, `<br>` and the text's line feeds as `w:br`; runs of one format that follow each other are one `w:r` |
+| inline | `w:b`, `w:i`, `w:strike`, `w:u`, `<mark>` as a fill, `w:vertAlign` for `<sup>`/`<sub>`, inline code in `VerbatimChar`, `<br>` and the text's line feeds as `w:br`; runs of one format that follow each other are one `w:r`; a run of blanks and tabs is one blank, and none at a line's start, as Markdown's readers show it (`FlowingText`), but in code |
 | status symbols | U+2705, U+26A0 and U+274C as written (`KeepSymbolsScope`), as in the EPUB |
 
 Bookmark names are generated, short and hidden (a leading `_`): `_fN` a file's top, `_hN`
@@ -105,25 +106,32 @@ headings, `_aN` HTML ids, `_nN` notes, `_rN` a note's first reference.
 
 ## Links
 
-External targets are those the EPUB links: every one has passed `Html::SafeUrl`, names its scheme
-and has an authority URL parsers take (`UsableAuthority`, `AppendExternalUrl`), written as a
-relationship with `TargetMode="External"` of the part that holds the link (the notes have their
-own). Targets longer than 2,048 bytes keep their text without a link: Word refuses hyperlink
-targets much longer than a browser's 2,083 characters. A `#fragment` resolves by the PDF's rules
-(headings, HTML ids, notes) to `w:anchor`; one that resolves to nothing, and a relative link that
-names no file of the book, keep their text without a link. A book's links between files resolve
-through `BookFileOfLink` to the file's heading, or to its top. Obsidian's dialect, embeds,
-`--hide-tags` and `--backlinks` work as for the PDF: they act in or before the parse.
+External targets are those the EPUB links: every one has passed `Html::SafeUrl` and has an authority
+URL parsers take (`UsableAuthority`, `AppendExternalUrl`), written as a relationship with
+`TargetMode="External"` of the part that holds the link (the notes have their own). Targets longer
+than 2,048 bytes keep their text without a link: Word refuses hyperlink targets much longer than a
+browser's 2,083 characters. A `#fragment` resolves by the PDF's rules (headings, HTML ids, notes) to
+`w:anchor`; one that resolves to nothing keeps its text without a link. A book's links between files
+resolve through `BookFileOfLink` to the file's heading, or to its top. Any other relative link
+(`docs/a.md#part`, `../b.pdf`) stays one, as in the PDF and in HTML: an external relationship with
+the relative target, which Word resolves from the DOCX's folder, a book's file's from where the book
+is (`FileLink`); `?query` alone and `//host/path`, which Windows takes for a network share, keep
+their text. Obsidian's dialect, embeds, `--hide-tags` and `--backlinks` work as for the PDF: they
+act in or before the parse.
 
 ## Math
 
-A formula is written as Office Math (OMML) from the math parser's node tree (`ParseMath`, the
-PDF's parse, `omml.cpp`): the structure of the TeX, not a layout, so Word lays it out in its math
-font (`m:mathFont` Cambria Math in `settings.xml`) and the formula stays editable. An inline
-formula is an `m:oMath` in its paragraph; a display formula (`$$`, `\[`, a `math` fence) a
-paragraph holding one `m:oMathPara`, centred; one inside a sentence an `m:oMathPara` there. A
-paragraph, heading or cell that holds only inline formulas ends with a U+200B run, as Word sets
-the formula of a paragraph of nothing else in display style.
+A formula is written as Office Math (OMML) from the math parser's node tree (`ParseMath`, the PDF's
+parse, `omml.cpp`): the structure of the TeX, not a layout, so Word lays it out in its math font
+(`m:mathFont` Cambria Math in `settings.xml`) and the formula stays editable. An inline formula is
+an `m:oMath` in its paragraph; a display formula (`$$`, `\[`, a `math` fence) a paragraph holding
+one `m:oMathPara`, centred. One inside a sentence has such a paragraph too: the sentence's ends
+before it and goes on after it in another without space between them, in a list without a number
+(the first thing in a numbered item stays inline, as its number would be centred with it). Its runs
+name a colour (`w:color`) where the text's is not as good as black (a theme's, a quote's); Word
+takes the style's in any case, LibreOffice shows every formula black. A paragraph, heading or cell
+that holds only inline formulas ends with a U+200B run, as Word sets the formula of a paragraph of
+nothing else in display style.
 
 | TeX | OMML |
 |---|---|
@@ -158,11 +166,13 @@ a paragraph a line in `MathSource`.
 
 `--footnotes=end` (the default) writes Word endnotes (`endnotes.xml`, numbered 1, 2, 3 as the PDF
 numbers them), `--footnotes=page` footnotes (`footnotes.xml`). The separators have ids −1 and 0, as
-Word writes them, and `settings.xml` lists them. The first reference to a note in the text is
-Word's note reference (its number Word's); a later reference, and one inside a note, is the note's
-number raised, linking to the note. A note that only notes refer to follows the first note that
-does, numbered after the notes Word numbers; a note never referred to follows its file's text. A
-link in a note, a list or a table inside it works as in the text.
+Word writes them, and `settings.xml` lists them. The first reference to a note in the text is Word's
+note reference (its number Word's); a later reference, and one inside a note, is the note's number
+raised, linking to the note. The number in front of a note is Word's own (`w:endnoteRef`), raised
+and without the PDF's full stop: LibreOffice gives it the look of the reference in the text whatever
+its run says, and would show a full stop beside a raised number. A note that only notes refer to
+follows the first note that does, numbered after the notes Word numbers; a note never referred to
+follows its file's text. A link in a note, a list or a table inside it works as in the text.
 
 ## Table of contents
 
@@ -288,8 +298,9 @@ PDF only, ignored for DOCX (so one set of batch flags serves all formats): `--co
   of the page down, the title (28 points, the heading colour) 38 % down over a 120-point rule in
   the accent colour, the subject, and the author and the date in a frame at the foot of the text
   area. The text's section numbers its pages from 1 and `{pages}` is `SECTIONPAGES`, the PDF's
-  count, which leaves the cover out; LibreOffice does not compute `SECTIONPAGES` and shows the
-  field's stored value. A book's cover holds its title: no title page follows it.
+  count, which leaves the cover out. LibreOffice does not compute `SECTIONPAGES` and shows the
+  field's result, so that is a field it does compute: `PAGEREF _end`, the number of the page on which
+  the document, or its last endnote, ends. A book's cover holds its title: no title page follows it.
 - **Logo.** PNG, JPEG, GIF or SVG, read once a build; one that cannot be read or drawn counts as
   a failed image, as in the PDF.
 
@@ -333,7 +344,7 @@ it) has what rayomd-gui's DOCX view needs, in internal headers:
   the text of `document.xml` and the notes comes from in the Markdown, and a `DocxBlock` for each
   top-level block of it: its lines and its markup. `s` and `e` on `w:p` are its content's range, on
   `w:t`, `w:tab` and `w:br` what the text is copied from (`s` alone, byte for byte) or stands for
-  (both: an escape, a character reference, a line end inside a paragraph); `<w:src/>` tells it of the
+  (both: an escape, a character reference, a line end inside a paragraph, a tab shown as a blank); `<w:src/>` tells it of the
   formula, picture or note reference after it. Offsets count from the block's `source`, so the markup
   of a block an edit did not touch stays the same. These parts are for the viewer, never for a file.
 - Where a text comes from is found again after the parse (`docx_source.cpp`): each line of a

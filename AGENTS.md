@@ -369,7 +369,12 @@ and the ZIP (`export_shared.cpp`), colours (`style_colors.cpp`), and for the Off
 there must keep the bytes of every format. Every DOCX passes `DocxChecks::Problems` (`tests/docx_checks.h`:
 parts, relationships, bookmarks, ids, Office Math placement) in the tests and the `builddocx` fuzz
 target, and the Open XML SDK's validator (`tests/docx_validator`) and LibreOffice in CI. Bookmarks
-nest (a heading's holds a note reference's): each takes its id from `BookmarkStart`. Formulas are
+nest (a heading's holds a note reference's): each takes its id from `BookmarkStart`. A display formula
+in a sentence cuts its paragraph in two, in DOCX and ODT (`ContinueSentence`): the first part's
+properties are then written again (`current`), so a body goes to its stream only when a paragraph has
+ended, an ODT's not from a note inside of one (`inNote`). Text that is no code goes through
+`FlowingText` (one blank for a run of white space); what else is written into a paragraph sets `blank`
+(an ODT's `gap`), or the blank after it is lost. Formulas are
 Office Math written from the parser's node tree (`omml.cpp`, `AppendOmml`), with the characters
 `MathGlyphUnicode` and `MathCompositeUnicode` give (the composites' from the generator's `uni=`); a
 new node kind of the parser goes there too. A theme's font is written by its family (read from the
@@ -488,7 +493,8 @@ container (`CloseLists`) and `OpenItem` opens them again under `text:continue-li
 which call it. A note's text stands where it is referred to, so writing one runs inside of a
 paragraph (`Container` sets the lists aside; `runs[1]` its inline runs). LibreOffice's rules the
 markup depends on, each found by looking at its pages: a formula's `svg:y` counts only in an automatic
-style of `content.xml`; a border in an automatic style drops the named style's padding; a filled
+style of `content.xml`; a border in an automatic style drops the named style's padding, one margin its
+other one (`SpaceAfter`); tab stops count from the paragraph's edge, not from its text's; a filled
 paragraph in a list needs its own `fo:margin-left`; paragraphs with the same border and fill join,
 their space too (`KeepApart`); two pages with odd numbers in a row get an empty one between (the
 cover is page 0). Formulas are written twice in one walk, MathML and the StarMath annotation, from
@@ -1227,6 +1233,12 @@ Important image/link details:
   it waits for the stream's helper. `PackAhead` takes parts that are whole while the builder writes others
   (a PPTX's slides): the helpers deflate them, or the builder at once, and their buffers serve later parts.
   Parts of up to a kilobyte that are alike are deflated once a package (`SmallEntries`). Built at `-Os`.
+
+- `src/core/table_columns.h`, `src/core/table_columns.cpp`
+  The widths of a table's columns by their content, for DOCX and ODT, whose readers do not all lay columns out.
+  It reads every table's text: a cell shorter than what its column has is only asked, at a few bytes, for
+  a longer word (`FindLonger`), and a sentence counts by its bytes. A table of 4,500 cells: 3 % of its DOCX.
+  Core check 154.
 
 - `src/core/docx.h`, `src/core/docx.cpp`, `src/core/docx_body.h`, `src/core/docx_body.cpp`,
   `src/core/omml.h`, `src/core/omml.cpp`, `src/core/image_info.h` and `src/core/image_info.cpp`
