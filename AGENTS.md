@@ -1174,7 +1174,8 @@ Important image/link details:
   One export as both command lines run it (`RunExport`): the build, its messages and its files. The build gives its
   output in pieces (`file_pieces.h`) and is made again without unread files where one changed. A PNG's pages are
   written as they come, from several threads (`PngFiles`; `deck-001.png`, one page under the name given), a book's
-  site is a folder of files (`WriteFiles`), everything else one file. `--skip-unchanged` looks at the first page,
+  site is a folder of files (`WriteFiles`; its large images are read as they are written, `SiteFile`), everything
+  else one file. `--skip-unchanged` looks at the first page,
   which is written last (`CheckedOutput`). In a batch `deck-002.png` can be a page of deck.md and all of deck-002.md:
   `BatchOutputs` notes such names (`PageNames`), and a document that has such a page is refused.
 

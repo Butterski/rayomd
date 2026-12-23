@@ -8,7 +8,11 @@
 #include "rayomd/tiny_pdf.h"
 #include "../common/file_pieces.h"
 
+#include <cstdint>
+#include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace TinyPdf {
 
@@ -23,5 +27,15 @@ BuildResult BuildOdt(const std::string& markdown, const PdfOptions& options, Ray
 BuildResult BuildBookOdt(const Book& book, const PdfOptions& options, RayoMd::File::Pieces& output);
 BuildResult BuildHtml(const std::string& markdown, const PdfOptions& options, RayoMd::File::Pieces& output);
 BuildResult BuildBookHtml(const Book& book, const PdfOptions& options, RayoMd::File::Pieces& output);
+
+// A file of a site: its bytes, or with `keepFiles` the image file that has them.
+struct SiteFile : OutputFile {
+    SiteFile(OutputFile&& made, std::shared_ptr<const RayoMd::File::KeptFile> kept) : OutputFile(std::move(made)), file(std::move(kept)) {}
+
+    std::shared_ptr<const RayoMd::File::KeptFile> file;
+
+    uint64_t Size() const { return file ? file->identity.size : bytes.size(); }
+};
+BuildResult BuildBookSite(const Book& book, const PdfOptions& options, std::vector<SiteFile>& files, bool keepFiles);
 
 } // namespace TinyPdf

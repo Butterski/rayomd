@@ -439,9 +439,10 @@ std::string PageLinks(const Builder& builder, const std::vector<std::string>& ti
     return links;
 }
 
-BuildResult WriteSite(const ExportParse& parse, std::vector<OutputFile>& files) {
+BuildResult WriteSite(const ExportParse& parse, std::vector<SiteFile>& files, bool keepFiles) {
     const Colors colors = MakeColors(parse.Options());
     Builder builder(parse.Options(), parse, Flavour::Site);
+    builder.keepFiles = keepFiles;
     builder.pageNames = SitePageNames(parse.files, parse.bookPaths, parse.book->directory);
     const BuildError error = WriteText(parse, builder);
     if (error != BuildError::None) return { error };
@@ -460,10 +461,10 @@ BuildResult WriteSite(const ExportParse& parse, std::vector<OutputFile>& files) 
     start += kDocumentEnd;
 
     uint64_t written = style.size();
-    for (const MediaFile& file : builder.media) written += file.data.size();
+    for (const MediaFile& file : builder.media) written += file.Size();
     files.reserve(2 + builder.chapters.size() + builder.media.size());
     const auto addPage = [&files, &written](const std::string& name, const PageText* pieces, size_t count) {
-        files.push_back({ name, {} });
+        files.push_back({ { name, {} }, nullptr });
         RayoMd::File::Pieces whole(files.back().bytes);
         return Join(pieces, count, written, whole);
     };
@@ -485,8 +486,8 @@ BuildResult WriteSite(const ExportParse& parse, std::vector<OutputFile>& files) 
         std::string().swap(builder.chapters[at]);
     }
     if (!fits) return { BuildError::OutputTooLarge };
-    files.push_back({ "style.css", std::move(style) });
-    for (MediaFile& file : builder.media) files.push_back({ std::move(file.name), std::move(file.data) });
+    files.push_back({ { "style.css", std::move(style) }, nullptr });
+    for (MediaFile& file : builder.media) files.push_back({ { std::move(file.name), std::move(file.data) }, std::move(file.file) });
     return Made(builder, 1 + builder.chapters.size());
 }
 
@@ -558,12 +559,21 @@ BuildResult BuildBookHtml(const Book& book, const PdfOptions& options, std::stri
     return BuildBookHtml(book, options, whole);
 }
 
-BuildResult BuildBookSite(const Book& book, const PdfOptions& options, std::vector<OutputFile>& files) {
+BuildResult BuildBookSite(const Book& book, const PdfOptions& options, std::vector<SiteFile>& files, bool keepFiles) {
     files.clear();
     Internal::ExportParse parse(options, true);
     const BuildError error = parse.Read(book);
-    const BuildResult result = error == BuildError::None ? Internal::WriteSite(parse, files) : BuildResult{ error };
+    const BuildResult result = error == BuildError::None ? Internal::WriteSite(parse, files, keepFiles) : BuildResult{ error };
     if (!result) files.clear();
+    return result;
+}
+
+BuildResult BuildBookSite(const Book& book, const PdfOptions& options, std::vector<OutputFile>& files) {
+    std::vector<SiteFile> made;
+    const BuildResult result = BuildBookSite(book, options, made, false);
+    files.clear();
+    files.reserve(made.size());
+    for (SiteFile& file : made) files.push_back(std::move(file));
     return result;
 }
 

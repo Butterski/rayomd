@@ -801,6 +801,12 @@ def verify_pictures_written(binary: Path, root: Path, formats: set[str]) -> None
             run(binary, "--book", str(note), str(own), str(folder / f"book.{word}"))
             if (folder / f"book.{word}").read_bytes() != expected.stdout or len(expected.stdout) < 500000:
                 raise AssertionError(f"a book with pictures as {word}")
+        if word == "html":
+            # A site stores the images as they are.
+            run(binary, "--book", str(note), str(own), str(folder / "site"), "--format=html")
+            images = {path.read_bytes() for path in (folder / "site" / "img").iterdir()}
+            if images != {(folder / name).read_bytes() for name in ("small.jpg", "one.jpg", "exif.jpg", "profile.jpg", "cut.jpg")}:
+                raise AssertionError("a site's images are not the files the notes show")
         fifo = folder / f"pipe.{word}"
         os.mkfifo(fifo)
         with open(folder / "read", "wb") as copy:
