@@ -34,8 +34,11 @@ constexpr double kQuoteMargin = kQuoteInset - kQuoteBar - kQuotePadding;
 constexpr double kQuoteRight = 8.5;      // from its text to the right edge
 constexpr double kHeadingSizes[6] = { 26, 22, 18, 15, 13, 12 };
 constexpr double kQuoteHeadingSizes[6] = { 18, 16, 14, 13, 12, 11.5 };   // in a quote, the PDF's
-constexpr double kCellSize = 9.6;
 constexpr double kNoteFactor = 0.85;     // a note's text to the body's
+constexpr double kNoteIndent = 16.0;     // its blocks after the first paragraph from the edge
+
+// What a list's items have for labels: bullets, numbers, or none, where their text shows its own (a task's box).
+enum class ListKind : uint8_t { Bullets, Numbers, Tasks };
 
 // The left edge of the text of a list item of level `level`, its label `kListStep` before it.
 constexpr double ListTextIndent(int level) {
@@ -61,6 +64,9 @@ void AppendPoints(std::string& out, double points);
 // the colour of its fill, what makes the fill reach past the text. LibreOffice joins paragraphs in a row
 // that have the same into one box.
 void AppendQuoteBorders(std::string& out, uint32_t bar, uint32_t fill, double left);
+
+// Level `level`, from 0 on, of a list style: its text `edge` from the margin, its label `hanging` before that.
+void AppendListLevel(std::string& out, ListKind kind, int level, double edge, double hanging);
 
 // A Markdown file of a build with the bookmarks links to it may name.
 struct SourceFile : ParsedFile {
@@ -89,6 +95,8 @@ public:
     void Write(size_t file);
     // A book's title page, the next block on a new page.
     void WriteTitlePage(std::string_view title);
+    // A part of a book: its title on a page of its own, the next block on a new page.
+    void WritePart(const std::string& title);
     // A book's --toc: the table of contents, the next block on a new page.
     void WriteContentsPage();
     // The text that follows a cover begins its own pages.

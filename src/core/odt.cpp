@@ -5,6 +5,7 @@
 #include "odt_body.h"
 
 #include "font_names.h"
+#include "table_columns.h"
 
 #include <algorithm>
 #include <memory>
@@ -37,8 +38,12 @@ constexpr char kNamespaces[] =
 // Arial and Courier New: Helvetica's and Courier's metrics, as in a DOCX.
 constexpr char kTextFont[] = "Arial";
 constexpr char kCodeFont[] = "Courier New";
-// The lines of text, 1.35 times the size as the PDF's: Arial's own line is 1.15 of it.
-constexpr char kLineHeight[] = "117%";
+// The lines of text, 1.35 times the size as the PDF's: LibreOffice's line of Arial is 1.117 of it. A cell's are 1.26.
+constexpr char kLineHeight[] = "121%";
+constexpr char kCellLineHeight[] = "113%";
+// Code is in no language: no spelling checker reads it.
+constexpr char kNoLanguage[] = " fo:language=\"zxx\" fo:country=\"none\" style:language-asian=\"zxx\" style:country-asian=\"none\" "
+                               "style:language-complex=\"zxx\" style:country-complex=\"none\"";
 constexpr double kBandSize = 9.0;   // a header's and a footer's text
 
 // ---- theme ----------------------------------------------------------------------------------------
@@ -165,8 +170,8 @@ void CharacterStyle(std::string& s, const char* name, const char* display, const
 }
 
 // The fonts of a document by the names its styles use: the text's (Arial, or the theme's with its
-// `faces` embedded) and the code's.
-void FontFaces(std::string& s, const std::string* themeFamily, size_t faces) {
+// `faces` embedded), that of East Asian text in Arial's place, and the code's.
+void FontFaces(std::string& s, const std::string* themeFamily, size_t faces, AsianText asian) {
     Lit(s, "<office:font-face-decls><style:font-face style:name=\"Text\" svg:font-family=\"");
     if (themeFamily == nullptr) {
         s += kTextFont;
@@ -192,6 +197,13 @@ void FontFaces(std::string& s, const std::string* themeFamily, size_t faces) {
         }
         Lit(s, "</svg:font-face-src></style:font-face>");
     }
+    if (themeFamily == nullptr && asian != AsianText::None) {
+        Lit(s, "<style:font-face style:name=\"Asian\" svg:font-family=\"'");
+        s += FontOf(asian).family;
+        Lit(s, "', ");
+        s += FontOf(asian).others;
+        Lit(s, "\" style:font-family-generic=\"swiss\" style:font-pitch=\"variable\"/>");
+    }
     Lit(s, "<style:font-face style:name=\"Code\" svg:font-family=\"'");
     s += kCodeFont;
     Lit(s, "'\" style:font-family-generic=\"modern\" style:font-pitch=\"fixed\"/></office:font-face-decls>");
@@ -199,9 +211,18 @@ void FontFaces(std::string& s, const std::string* themeFamily, size_t faces) {
 
 // The language tag of the front matter as ODF has it, in the attributes of its scripts: Latin, Asian
 // (zh, ja, ko) or complex (ar, fa, he, ur); the whole tag where language, script and region do not say
-// it. Tags are read in any letter case and written in the usual one: "zh", "Hant", "TW".
-void Language(std::string& s, const std::string& tag) {
-    if (tag.empty()) return;
+// it. Tags are read in any letter case and written in the usual one: "zh", "Hant", "TW". `text` is the text's own
+// writing, whose language is said where the tag has another.
+void Language(std::string& s, const std::string& tag, AsianText text) {
+    const auto written = [&s, text] {
+        if (text == AsianText::None) return;
+        Lit(s, " style:language-asian=\"");
+        s += FontOf(text).language;
+        Lit(s, "\" style:country-asian=\"");
+        s += FontOf(text).region;
+        s += '"';
+    };
+    if (tag.empty()) return written();
     std::vector<std::string> parts;
     for (size_t at = 0; at <= tag.size();) {
         const size_t end = std::min(tag.find('-', at), tag.size());
@@ -221,6 +242,7 @@ void Language(std::string& s, const std::string& tag) {
     const std::string& primary = parts[0];
     const bool asian = primary == "zh" || primary == "ja" || primary == "ko";
     const bool complex = primary == "ar" || primary == "fa" || primary == "he" || primary == "ur";
+    if (!asian) written();
     std::string script, region;
     size_t next = 1;
     if (next < parts.size() && parts[next].size() == 4 && letters(parts[next])) {
@@ -256,33 +278,12 @@ void Language(std::string& s, const std::string& tag) {
     }
 }
 
-// Ten levels of a list style, 18 points apart as the PDF's lists: bullets (•, ◦, ▪ by level), numbers
-// ("1.") or no label, whose items show their own (a task's box).
-void ListStyle(std::string& s, const char* name, char kind) {
-    static constexpr const char* kBullets[] = { "\xE2\x80\xA2", "\xE2\x97\xA6", "\xE2\x96\xAA" };
+// Ten levels of a list style, 18 points apart as the PDF's lists.
+void ListStyle(std::string& s, const char* name, ListKind kind) {
     Lit(s, "<text:list-style style:name=\"");
     s += name;
     Lit(s, "\">");
-    for (int level = 1; level <= kListLevels; level++) {
-        s += kind == 'b' ? "<text:list-level-style-bullet text:level=\"" : "<text:list-level-style-number text:level=\"";
-        AppendUnsigned(s, static_cast<uint64_t>(level));
-        if (kind == 'b') {
-            Lit(s, "\" text:bullet-char=\"");
-            s += kBullets[(level - 1) % 3];
-        } else {
-            s += kind == 'n' ? "\" style:num-suffix=\".\" style:num-format=\"1" : "\" style:num-format=\"";
-        }
-        Lit(s, "\"><style:list-level-properties text:list-level-position-and-space-mode=\"label-alignment\">"
-               "<style:list-level-label-alignment text:label-followed-by=\"");
-        s += kind == 't' ? "nothing\"" : "listtab\"";
-        const double indent = ListTextIndent(level - 1);
-        if (kind != 't') Attribute(s, "text:list-tab-stop-position", indent);
-        Attribute(s, "fo:text-indent", -kListStep);
-        Attribute(s, "fo:margin-left", indent);
-        Lit(s, "/></style:list-level-properties>");
-        if (kind == 'b') Lit(s, "<style:text-properties style:font-name=\"Text\"/></text:list-level-style-bullet>");
-        else Lit(s, "</text:list-level-style-number>");
-    }
+    for (int level = 0; level < kListLevels; level++) AppendListLevel(s, kind, level, ListTextIndent(level), kListStep);
     Lit(s, "</text:list-style>");
 }
 
@@ -300,7 +301,7 @@ struct StyleInputs {
     int contentsTop = 0;                     // Builder::contentsTop, 0 without a table of contents
     int footnotes = 0;                       // 1: notes at the foot of the page
     int cover = 0;                           // 1: a page layout and a master page for a theme's cover
-    int unused = 0;
+    int asian = 0;                           // AsianText
 };
 static_assert(std::has_unique_object_representations_v<Colors> && sizeof(Layout) == 6 * sizeof(double) &&
     sizeof(StyleInputs) == sizeof(Colors) + sizeof(Layout) + 2 * sizeof(double) + 4 * sizeof(void*) + sizeof(size_t) + 4 * sizeof(int));   // no padding
@@ -310,20 +311,36 @@ static_assert(std::has_unique_object_representations_v<Colors> && sizeof(Layout)
 void NamedStyles(std::string& s, const StyleInputs& in) {
     const Colors& c = in.colors;
     const Layout& layout = in.layout;
+    const AsianText asian = static_cast<AsianText>(in.asian);
+    // A line's height is a part of its font's, and East Asian fonts have lines half as high again as Arial's: text in such a
+    // script has lines at least as high as the PDF's, or their font's.
+    const auto leading = [&s, asian](double size, const char* height, double factor) {
+        if (asian == AsianText::None) {
+            Lit(s, " fo:line-height=\"");
+            s += height;
+            s += '"';
+        } else {
+            Attribute(s, "style:line-height-at-least", size * factor);
+        }
+    };
+    // The same of a style of another size than the text's, which has the text's height else.
+    const auto resized = [&leading, asian](double size) {
+        if (asian != AsianText::None) leading(size, kLineHeight, 1.35);
+    };
     Lit(s, "<office:styles><style:default-style style:family=\"graphic\"><style:graphic-properties "
            "draw:stroke=\"none\" draw:fill=\"none\"/></style:default-style><style:default-style style:family=\"paragraph\">");
     Paragraph(s);
-    Lit(s, " fo:line-height=\"");
-    s += kLineHeight;
-    Lit(s, "\" fo:orphans=\"2\" fo:widows=\"2\" style:tab-stop-distance=\"36pt\" style:writing-mode=\"page\"");
+    leading(layout.bodySize, kLineHeight, 1.35);
+    Lit(s, " fo:orphans=\"2\" fo:widows=\"2\" style:tab-stop-distance=\"36pt\" style:writing-mode=\"page\"");
     End(s);
     Text(s);
     Attribute(s, "fo:color", c.text);
     Lit(s, " style:font-name=\"Text\"");
     if (in.family != nullptr) Lit(s, " style:font-name-asian=\"Text\"");
+    else if (asian != AsianText::None) Lit(s, " style:font-name-asian=\"Asian\"");
     Lit(s, " style:font-name-complex=\"Text\"");
     Size(s, layout.bodySize);
-    if (in.lang != nullptr) Language(s, *in.lang);
+    Language(s, in.lang != nullptr ? *in.lang : std::string(), asian);
     Lit(s, " fo:hyphenate=\"false\"");
     End(s);
     Lit(s, "</style:default-style><style:default-style style:family=\"table\"/><style:default-style "
@@ -357,20 +374,21 @@ void NamedStyles(std::string& s, const StyleInputs& in) {
         Lit(s, "\">");
         Paragraph(s);
         Margins(s, level <= 2 ? 12 : 8, level <= 2 ? 8 : 5);
+        resized(kHeadingSizes[level - 1]);
         End(s);
         Text(s);
         Size(s, kHeadingSizes[level - 1]);
         End(s);
         StyleEnd(s);
     }
-    // In a quote the PDF's smaller ones.
+    // In a quote the PDF's smaller ones, no part of the outline: no table of contents lists them.
     for (int level = 1; level <= 6; level++) {
         const char digit = static_cast<char>('0' + level);
         const std::string name = std::string("Quotation_20_Heading_20_") + digit, display = std::string("Quotation Heading ") + digit;
-        const std::string base = std::string("Heading_20_") + digit;
-        StyleStart(s, name.c_str(), display.c_str(), "paragraph", base.c_str(), "Quotation_20_Text");
+        StyleStart(s, name.c_str(), display.c_str(), "paragraph", "Heading", "Quotation_20_Text");
         Paragraph(s);
         Margins(s, 5, 5);
+        resized(kQuoteHeadingSizes[level - 1]);
         End(s);
         Text(s);
         Size(s, kQuoteHeadingSizes[level - 1]);
@@ -380,10 +398,19 @@ void NamedStyles(std::string& s, const StyleInputs& in) {
     StyleStart(s, "Title", nullptr, "paragraph", "Heading", "Text_20_body");
     Paragraph(s);
     Margins(s, 180, 12);
+    resized(26);
     Lit(s, " fo:text-align=\"center\"");
     End(s);
     Text(s);
     Size(s, 26);
+    End(s);
+    StyleEnd(s);
+    // A book's part: a heading on a page of its own.
+    Lit(s, "<style:style style:name=\"Part_20_Title\" style:display-name=\"Part Title\" style:family=\"paragraph\" "
+           "style:parent-style-name=\"Heading_20_1\" style:next-style-name=\"Text_20_body\" style:default-outline-level=\"1\">");
+    Paragraph(s);
+    Margins(s, 180, 12);
+    Lit(s, " fo:text-align=\"center\"");
     End(s);
     StyleEnd(s);
     // A quote: the PDF's bar 14 points before its text, on the quote's fill.
@@ -397,6 +424,18 @@ void NamedStyles(std::string& s, const StyleInputs& in) {
     Attribute(s, "fo:color", c.quoteText);
     End(s);
     StyleEnd(s);
+    // An alert's or a callout's text with the bar of its kind, its title's characters in that colour.
+    for (int kind = 1; kind <= 7; kind++) {
+        const std::string name = std::string("Alert_20_") + kAlertStyles[kind], display = std::string("Alert ") + kAlertStyles[kind];
+        StyleStart(s, name.c_str(), display.c_str(), "paragraph", "Quotations");
+        Paragraph(s);
+        AppendQuoteBorders(s, c.alerts[kind], c.quoteFill, kQuotePadding);
+        End(s);
+        StyleEnd(s);
+        std::string title = " fo:font-weight=\"bold\" style:font-weight-asian=\"bold\" style:font-weight-complex=\"bold\"";
+        Attribute(title, "fo:color", c.alertTitles[kind]);
+        CharacterStyle(s, (name + "_20_Title").c_str(), (display + " Title").c_str(), title.c_str());
+    }
     // A quote's text in its box (one that holds more than paragraphs): the box draws the bar.
     StyleStart(s, "Quotation_20_Text", "Quotation Text", "paragraph", "Text_20_body");
     Text(s);
@@ -425,6 +464,7 @@ void NamedStyles(std::string& s, const StyleInputs& in) {
     Text(s);
     Attribute(s, "fo:color", c.plainCode);
     Lit(s, " style:font-name=\"Code\" style:font-name-complex=\"Code\"");
+    s += kNoLanguage;
     Size(s, 9.5);
     End(s);
     StyleEnd(s);
@@ -437,6 +477,7 @@ void NamedStyles(std::string& s, const StyleInputs& in) {
     StyleStart(s, "Horizontal_20_Line", "Horizontal Line", "paragraph", "Standard", "Text_20_body");
     Paragraph(s);
     Margins(s, 5, 11);
+    resized(4);
     Lit(s, " fo:padding=\"0pt\" fo:border-top=\"none\" fo:border-left=\"none\" fo:border-right=\"none\"");
     Border(s, "-bottom", 0.75, c.rule);
     End(s);
@@ -446,7 +487,7 @@ void NamedStyles(std::string& s, const StyleInputs& in) {
     StyleEnd(s);
     StyleStart(s, "Gap", nullptr, "paragraph", "Standard");
     Paragraph(s);
-    Lit(s, " fo:line-height=\"100%\"");
+    Lit(s, " fo:line-height=\"1pt\"");
     End(s);
     Text(s);
     Size(s, 1);
@@ -459,25 +500,33 @@ void NamedStyles(std::string& s, const StyleInputs& in) {
     Lit(s, " fo:text-align=\"center\"");
     End(s);
     StyleEnd(s);
-    // Table cells at the PDF's 9.6 points; the header row bold.
-    StyleStart(s, "Table_20_Contents", "Table Contents", "paragraph", "Standard");
-    Paragraph(s);
-    Lit(s, " fo:line-height=\"110%\"");
-    End(s);
-    Text(s);
-    Size(s, kCellSize);
-    End(s);
-    StyleEnd(s);
-    StyleStart(s, "Table_20_Heading", "Table Heading", "paragraph", "Table_20_Contents");
-    Text(s);
-    Weight(s);
-    End(s);
-    StyleEnd(s);
+    // Table cells at the PDF's 9.6 points, in a table of many words smaller (kTableLooks); the header row bold.
+    for (size_t look = 0; look < 3; look++) {
+        std::string name = "Table_20_Contents", display = "Table Contents", heading = "Table_20_Heading", shown = "Table Heading";
+        if (look != 0) {
+            for (std::string* const id : { &name, &heading }) *id += std::string("_20_") + kTableSizes[look];
+            for (std::string* const id : { &display, &shown }) *id += std::string(" ") + kTableSizes[look];
+        }
+        StyleStart(s, name.c_str(), display.c_str(), "paragraph", look == 0 ? "Standard" : "Table_20_Contents");
+        Paragraph(s);
+        leading(kTableLooks[look].size, kCellLineHeight, 1.265);
+        End(s);
+        Text(s);
+        Size(s, kTableLooks[look].size);
+        End(s);
+        StyleEnd(s);
+        StyleStart(s, heading.c_str(), shown.c_str(), "paragraph", name.c_str());
+        Text(s);
+        Weight(s);
+        End(s);
+        StyleEnd(s);
+    }
     // Notes at 0.85 of the body size, their numbers raised.
     const char* const noteStyle = in.footnotes ? "Footnote" : "Endnote";
     StyleStart(s, noteStyle, nullptr, "paragraph", "Standard");
     Paragraph(s);
     Margins(s, 0, 3);
+    resized(layout.bodySize * kNoteFactor);
     End(s);
     Text(s);
     Size(s, layout.bodySize * kNoteFactor);
@@ -489,6 +538,7 @@ void NamedStyles(std::string& s, const StyleInputs& in) {
         StyleStart(s, "Contents_20_Heading", "Contents Heading", "paragraph", "Heading", "Text_20_body");
         Paragraph(s);
         Margins(s, 12, 8);
+        resized(kHeadingSizes[0]);
         End(s);
         Text(s);
         Size(s, kHeadingSizes[0]);
@@ -516,6 +566,7 @@ void NamedStyles(std::string& s, const StyleInputs& in) {
     for (const char* name : { "Header", "Footer" }) {
         StyleStart(s, name, nullptr, "paragraph", "Standard");
         Paragraph(s);
+        resized(kBandSize);
         Lit(s, "><style:tab-stops><style:tab-stop style:type=\"center\"");
         Attribute(s, "style:position", layout.textWidth / 2);
         Lit(s, "/><style:tab-stop style:type=\"right\"");
@@ -540,7 +591,7 @@ void NamedStyles(std::string& s, const StyleInputs& in) {
     CharacterStyle(s, "Highlight", nullptr, properties.c_str());
     CharacterStyle(s, "Superscript", nullptr, " style:text-position=\"super 65%\"");
     CharacterStyle(s, "Subscript", nullptr, " style:text-position=\"sub 65%\"");
-    properties = " style:font-name=\"Code\" style:font-name-complex=\"Code\"";
+    properties = std::string(" style:font-name=\"Code\" style:font-name-complex=\"Code\"") + kNoLanguage;
     Attribute(properties, "fo:background-color", c.codeFill);
     CharacterStyle(s, "Source_20_Link", "Source Link", properties.c_str());   // code in a link: the link's colour
     Attribute(properties, "fo:color", c.codeText);
@@ -576,9 +627,9 @@ void NamedStyles(std::string& s, const StyleInputs& in) {
                "fo:padding=\"0pt\" fo:border=\"none\"/>");
         StyleEnd(s);
     }
-    ListStyle(s, "Bullets", 'b');
-    ListStyle(s, "Numbers", 'n');
-    ListStyle(s, "Tasks", 't');
+    ListStyle(s, "Bullets", ListKind::Bullets);
+    ListStyle(s, "Numbers", ListKind::Numbers);
+    ListStyle(s, "Tasks", ListKind::Tasks);
     // Both kinds of notes numbered 1, 2, 3.
     for (const char* kind : { "Footnote", "Endnote" }) {
         const bool foot = kind[0] == 'F';
@@ -683,7 +734,7 @@ void StylesFile(std::string& s, const StyleInputs& in) {
     s += kXmlStart;
     Lit(s, "<office:document-styles");
     s += kNamespaces;
-    FontFaces(s, in.family, in.faces);
+    FontFaces(s, in.family, in.faces, static_cast<AsianText>(in.asian));
     NamedStyles(s, in);
     Lit(s, "<office:automatic-styles>");
     PageLayout(s, "Page", in.layout, in.header, in.footer);
@@ -710,7 +761,8 @@ void StylesFile(std::string& s, const StyleInputs& in) {
     Lit(s, "</office:master-styles></office:document-styles>");
 }
 
-PackageEntry StylesPart(const Colors& colors, const Layout& layout, const ExportParse& parse, Builder& builder, const Theme& theme) {
+PackageEntry StylesPart(const Colors& colors, const Layout& layout, const ExportParse& parse, Builder& builder, const Theme& theme,
+    AsianText asian) {
     StyleInputs in;
     in.colors = colors;
     in.layout = layout;
@@ -731,6 +783,7 @@ PackageEntry StylesPart(const Colors& colors, const Layout& layout, const Export
     if (builder.tableOfContents) in.contentsTop = builder.contentsTop;
     in.footnotes = builder.footnotes;
     in.cover = theme.cover;
+    in.asian = static_cast<int>(asian);
     StyleInputs plain;
     plain.layout = MakeLayout(PdfOptions());
     PartWriter part("styles.xml", builder.whole, true);
@@ -998,16 +1051,17 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Layou
         if (theme.pages) builder.MarkEnd();
     }
     // The automatic styles before the text that names them.
+    const AsianText asian = parse.Asian();
     PartWriter head("content.xml", builder.whole || builder.apart || builder.stream);
-    const auto start = [&head](const std::string* family, size_t faces) {
+    const auto start = [&head, asian](const std::string* family, size_t faces) {
         head.Text() += kXmlStart;
         Lit(head.Text(), "<office:document-content");
         head.Text() += kNamespaces;
-        FontFaces(head.Text(), family, faces);
+        FontFaces(head.Text(), family, faces, asian);
         Lit(head.Text(), "<office:automatic-styles>");
     };
-    if (theme.family.empty() && theme.faces.empty()) head.Known(KnownPart::OdtContent, [&] { start(nullptr, 0); });
-    else start(&theme.family, theme.faces.size());
+    if (theme.family.empty() && asian == AsianText::None) head.Known(KnownPart::OdtContent, [&] { start(nullptr, 0); });
+    else start(theme.family.empty() ? nullptr : &theme.family, theme.faces.size());
     head.Text() += builder.automatic;
     Lit(head.Text(), "</office:automatic-styles><office:body><office:text>");
     std::string content = std::move(builder.body);
@@ -1027,7 +1081,7 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Layou
     entries.push_back(head.Take());
     if (builder.stream) entries.back().known.clear();   // the stream has all of it
     entries.back().stream = std::move(builder.stream);
-    entries.push_back(StylesPart(colors, layout, parse, builder, theme));
+    entries.push_back(StylesPart(colors, layout, parse, builder, theme, asian));
     entries.push_back(MetaFile(parse, builder.whole));
     entries.push_back(SettingsPart(!theme.faces.empty(), builder.whole));
     for (size_t index = 0; index < builder.formulas.size(); index++) {
@@ -1076,7 +1130,11 @@ BuildResult Write(const ExportParse& parse, std::vector<PackageEntry>& entries, 
     if (theme.cover) WriteCover(builder, theme, parse, layout, colors);
     else if (parse.book != nullptr && !parse.book->title.empty()) builder.WriteTitlePage(parse.book->title);
     if (parse.contentsPage) builder.WriteContentsPage();
-    for (size_t index = 0; index < builder.files.size() && !builder.cancelled && !builder.tooLarge; index++) builder.Write(index);
+    size_t part = 0;
+    for (size_t index = 0; index <= builder.files.size() && !builder.cancelled && !builder.tooLarge; index++) {
+        for (; part < parse.parts.size() && parse.parts[part].file == index; part++) builder.WritePart(*parse.parts[part].title);
+        if (index < builder.files.size()) builder.Write(index);
+    }
     return Assemble(parse, colors, layout, builder, theme, entries);
 }
 

@@ -48,6 +48,11 @@ std::string StyleOf(const std::string& content, const std::string& text) {
     return content.substr(name, content.find('"', name) - name);
 }
 
+std::string Named(const std::string& styles, const std::string& name) {
+    const size_t start = styles.find("<style:style style:name=\"" + name + "\"");
+    return start == std::string::npos ? std::string() : styles.substr(start, styles.find("</style:style>", start) - start);
+}
+
 bool CheckPackage() {
     std::vector<PackageEntry> entries;
     if (!Built("# A\n\n[x](#a)\n", entries, "a plain document")) return false;
@@ -57,8 +62,10 @@ bool CheckPackage() {
         if (entries[k].name != files[k]) return Fail("file order: " + entries[k].name);
     const std::string& content = File(entries, "content.xml");
     if (!Has(content, "office:version=\"1.3\"") ||
-        !Has(content, "<text:h text:style-name=\"Heading_20_1\" text:outline-level=\"1\"><text:bookmark text:name=\"_f0\"/>"
-                      "<text:bookmark text:name=\"_h0\"/>A</text:h>") ||
+        !Has(content, "\" text:outline-level=\"1\"><text:bookmark text:name=\"_f0\"/><text:bookmark text:name=\"_h0\"/>A</text:h>") ||
+        // No space over the document's first line.
+        !Has(Automatic(content, StyleOf(content, "<text:bookmark text:name=\"_f0\"/>")),
+             "style:parent-style-name=\"Heading_20_1\"><style:paragraph-properties fo:margin-top=\"0pt\" fo:margin-bottom=\"8pt\"/>") ||
         !Has(content, "<text:a xlink:type=\"simple\" xlink:href=\"#_h0\" text:style-name=\"Internet_20_link\""))
         return Fail("a #slug link goes to the heading's bookmark");
     // The ZIP begins with mimetype, stored and without an extra field, by which file(1) and readers
@@ -145,16 +152,18 @@ bool CheckText() {
         !Has(Automatic(text, StyleOf(text, "- out")), "fo:margin-bottom=\"8pt\""))
         return Fail("alignment, a diff's tints, the space after code");
     // The code's fills: none shared between two blocks in a row.
-    if (!Has(text, "</text:p><text:p text:style-name=\"Gap\"></text:p><text:p text:style-name=\"Preformatted_20_Text\"><text:tab/>"))
+    if (!Has(text, "</text:p><text:p text:style-name=\"Gap\"></text:p><text:p text:style-name=\"" + StyleOf(text, "<text:tab/>") + "\"><text:tab/>"))
         return Fail("two code blocks in a row stay two");
 
     // Quotes of paragraphs, alerts in their colours, a quote of other blocks as a box.
     if (!Built("> quoted\n\n> [!WARNING]\n> Careful\n\n> [!TIP]\n> - one\n", entries, "quotes")) return false;
     const std::string& quotes = File(entries, "content.xml");
-    const std::string warning = Automatic(quotes, StyleOf(quotes, "Careful"));
-    if (StyleOf(quotes, "quoted") != "Quotations" || !Has(warning, "style:parent-style-name=\"Quotations\"") ||
-        !Has(warning, "fo:border-left=\"2.25pt solid #996600\"") || !Has(warning, "fo:padding-left=\"8pt\"") ||
-        !Has(quotes, "style:parent-style-name=\"Strong_20_Emphasis\"><style:text-properties fo:color=\"#946300\"/>") ||
+    const std::string named = File(entries, "styles.xml"), warning = Named(named, "Alert_20_Warning");
+    if (StyleOf(quotes, "quoted") != "Quotations" || StyleOf(quotes, "Careful") != "Alert_20_Warning" ||
+        !Has(warning, "style:parent-style-name=\"Quotations\"") || !Has(warning, "fo:border-left=\"2.25pt solid #996600\"") ||
+        !Has(warning, "fo:padding-left=\"8pt\"") || !Has(Named(named, "Alert_20_Warning_20_Title"), "fo:color=\"#946300\"/>") ||
+        !Has(Automatic(quotes, StyleOf(quotes, "<text:span text:style-name=\"Alert_20_Warning_20_Title\">Warning")),
+             "fo:keep-with-next=\"always\" fo:margin-bottom=\"0pt\"") ||
         !Has(quotes, "fo:border-left=\"2.25pt solid #1a8038\"/></style:style>") ||
         !Has(quotes, "<text:p text:style-name=\"Quotation_20_Text\">one</text:p></text:list-item></text:list></table:table-cell>"))
         return Fail("quotes and alerts");
@@ -284,7 +293,7 @@ bool CheckNotes() {
     if (Has(note, "<table:table ") || !Has(note, "\">h1</text:span><text:tab/><text:span text:style-name=\"Strong_20_Emphasis\">h2</text:span></text:p>") ||
         !Has(note, "c1</text:span><text:tab/>c2</text:p>") || !Has(note, "q3<text:tab/>last<text:bookmark text:name=\"_end\"/></text:p>") ||
         !Has(Automatic(note, StyleOf(note, "quoted")), "fo:border-left=\"2.25pt solid ") || !Has(item, "fo:border-left=\"2.25pt solid ") ||
-        !Has(item, "fo:margin-left=\"21.75pt\"") || !Has(row, "fo:margin-left=\"3.75pt\"") || !Has(row, "<style:tab-stops><style:tab-stop "))
+        !Has(item, "fo:margin-left=\"37.75pt\"") || !Has(row, "fo:margin-left=\"19.75pt\"") || !Has(row, "<style:tab-stops><style:tab-stop "))
         return Fail("a table and a quote with a list in a note");
     return true;
 }
@@ -484,6 +493,7 @@ bool CheckBook() {
     book.chapters.push_back({ "# One\n\nSee [two](b.md#second) and [three](c.md)[^1].\n\n[^1]: First file's note.\n", "/b/a.md", "", 0, false });
     book.chapters.push_back({ "# Two\n\n## Second\n\n[back](a.md)[^1]\n\n[^1]: Second file's note.\n", "/b/b.md", "", 0, false });
     book.chapters.push_back({ "| t | u |\n|---|---|\n| v | w |\n", "/b/c.md", "", 0, false });
+    book.chapters.insert(book.chapters.begin() + 1, { "", "", "Part & Two", 0, true });
     TinyPdf::PdfOptions toc;
     toc.toc = true;
     if (!TinyPdf::Internal::BuildBookOdtEntries(book, toc, entries).Ok()) return Fail("the book");
@@ -493,7 +503,11 @@ bool CheckBook() {
     // The title page, the table and each file from a new page (one table's style is another's); links
     // between the files; the notes of both numbered on.
     if (!Has(content, "<text:p text:style-name=\"Title\">The Book</text:p><text:table-of-content ") ||
-        epub_tests::Occurrences(content, "fo:break-before=\"page\"") != 3 || !Has(content, "xlink:href=\"#_h2\" text:style-name=\"Internet") ||
+        epub_tests::Occurrences(content, "fo:break-before=\"page\"") != 4 ||
+        // A part is a page with its title, a heading that the table links to.
+        !Has(content, " text:outline-level=\"1\"><text:bookmark text:name=\"_h3\"/>Part &amp; Two</text:h>") ||
+        !Has(content, "xlink:href=\"#_h3\" text:style-name=\"Index_20_Link\"") ||
+        !Has(Automatic(content, StyleOf(content, "<text:bookmark text:name=\"_h3\"/>")), "style:parent-style-name=\"Part_20_Title\"") || !Has(content, "xlink:href=\"#_h2\" text:style-name=\"Internet") ||
         !Has(content, "xlink:href=\"#_f2\"") || !Has(content, "text:id=\"note2\""))
         return Fail("a book's title, table, files and links");
     return true;
@@ -532,7 +546,7 @@ bool CheckLimits() {
     std::string full;
     for (int k = 0; k < 49999; k++) full += "$x$\n\n";
     if (!TinyPdf::Internal::BuildOdtEntries(full + "```mermaid\npie\n \"a\" : 1\n```\n", TinyPdf::PdfOptions(), entries).Ok() ||
-        entries.size() != 49999 + 6 || !Has(File(entries, "content.xml"), "Preformatted_20_Text\">pie</text:p>"))
+        entries.size() != 49999 + 6 || !Has(File(entries, "content.xml"), "\">pie</text:p>"))
         return Fail("50,000 media files with the formulas");
     if (!Built(brackets, entries, "open brackets")) return false;
     // A long text is deflated as it is written, on a helper or here, to the same data, and what stands before it after it.
@@ -614,10 +628,6 @@ std::string Texts(const std::string& content) {
 double Number(const std::string& xml, const std::string& attribute) {
     const size_t at = xml.find(attribute + "=\"");
     return at == std::string::npos ? -1e9 : std::atof(xml.c_str() + at + attribute.size() + 2);
-}
-std::string Named(const std::string& styles, const std::string& name) {
-    const size_t start = styles.find("<style:style style:name=\"" + name + "\"");
-    return start == std::string::npos ? std::string() : styles.substr(start, styles.find("</style:style>", start) - start);
 }
 
 bool CheckLooks() {
@@ -726,8 +736,85 @@ bool CheckLooks() {
         Fail("a book's relative links");
 }
 
+// What keeps blocks apart and together, and what of it styles say.
+bool CheckSpaces() {
+    std::vector<PackageEntry> entries;
+    std::string styles;
+    const auto text = [&](const std::string& markdown, const char* what) {
+        if (!Built(markdown, entries, what)) return std::string();
+        styles = File(entries, "styles.xml");
+        return File(entries, "content.xml");
+    };
+    // The style of the paragraph that begins with `begin`, its own and, where that is an automatic one, what it says.
+    const auto of = [](const std::string& content, const std::string& begin) {
+        const std::string name = StyleOf(content, begin), own = Automatic(content, name);
+        return own.empty() ? name : own;
+    };
+    // Lines 1.35 times the size; code in no language; no line of code alone at a page's foot or top.
+    const std::string code = text("```\n1\n2\n3\n4\n```\n\n```\n5\n```\n", "code");
+    if (!Has(styles, "fo:line-height=\"121%\"") || !Has(Named(styles, "Gap"), "fo:line-height=\"1pt\"") ||
+        !Has(Named(styles, "Preformatted_20_Text"), "fo:language=\"zxx\"") || !Has(Named(styles, "Source_20_Text"), "fo:language=\"zxx\"") ||
+        !Has(of(code, "1<"), "fo:keep-with-next") || Has(of(code, "2<"), "fo:keep-with-next") || !Has(of(code, "3<"), "fo:keep-with-next") ||
+        Has(of(code, "4<"), "fo:keep-with-next") || Has(of(code, "5<"), "fo:keep-with-next"))
+        return Fail("lines of code");
+    // A quote's headings are none of the outline's; a box that ends another has no space under it.
+    const std::string quotes = text("> # a\n>\n> > - b\n\nc\n", "nested boxes");
+    const std::vector<std::string> tables = OdtChecks::ElementValues(quotes, "table:table", "table:style-name");
+    if (Has(quotes, "<text:h ") || !Has(quotes, "\"/>a</text:p>") || Has(Named(styles, "Quotation_20_Heading_20_1"), "outline-level") ||
+        !Has(Named(styles, "Quotation_20_Heading_20_1"), "style:parent-style-name=\"Heading\"") || tables.size() != 2 ||
+        !Has(Automatic(quotes, tables[0]), "fo:margin-bottom=\"5pt\"") || !Has(Automatic(quotes, tables[1]), "fo:margin-bottom=\"0pt\""))
+        return Fail("a quote's heading, a box in a box");
+    // A crowded table is in smaller text by its styles.
+    std::string wide = "|", rule = "|", cells = "|";
+    for (int column = 0; column < 12; column++) {
+        wide += "September|";
+        rule += "--:|";
+        cells += "11,204.50|";
+    }
+    const std::string table = text(wide + "\n" + rule + "\n" + cells + "\n", "a crowded table");
+    if (!Has(table, "table:style-name=\"HeaderCellSmallest\"") || !Has(table, "table:style-name=\"CellSmallest\"") ||
+        !Has(of(table, "11,204"), "style:parent-style-name=\"Table_20_Contents_20_Smallest\"") ||
+        Number(Named(styles, "Table_20_Contents_20_Smallest"), "fo:font-size") != 7)
+        return Fail("a crowded table");
+    // Lists of wide numbers and those in them have styles of their own; one that begins with a heading is that heading.
+    const std::string lists = text("99. a\n100. b\n\n     - c\n\n     ```\n     d\n     ```\n\ntext\n\n- # e\n- > f\n", "lists");
+    const std::vector<std::string> names = OdtChecks::ElementValues(lists, "text:list", "text:style-name");
+    const auto level = [&lists](const std::string& name) {
+        const size_t at = lists.find("<text:list-style style:name=\"" + name + "\">");
+        return at == std::string::npos ? std::string() : lists.substr(at, lists.find("</text:list-style>", at) - at);
+    };
+    if (names.size() < 3 || names.back() != "Bullets") return Fail("the styles of lists");
+    const double edge = Number(level(names[0]), "fo:margin-left");
+    if (edge < 43.5 || edge > 43.8 || std::abs(edge + Number(level(names[0]), "fo:text-indent") - 18) > 0.011 ||
+        !Has(level(names[1]), "text:level=\"2\"") || std::abs(Number(level(names[1]), "fo:margin-left") - edge - 18) > 0.011 ||
+        std::abs(Number(of(lists, "d<"), "fo:margin-left") - edge) > 0.011 || !Has(lists, "<text:list-item><text:h ") ||
+        epub_tests::Occurrences(lists, "fo:keep-with-next=\"always\"") != 1)
+        return Fail("lists of wide numbers, items that begin with other blocks");
+    // Notes: the blocks after the first paragraph are set in, their lists too.
+    const std::string note = text("x[^1]\n\n[^1]: a\n\n    b\n\n    - c\n", "a note's blocks");
+    const std::vector<std::string> inNote = OdtChecks::ElementValues(note, "text:list", "text:style-name");
+    const size_t style = inNote.empty() ? std::string::npos : note.find("<text:list-style style:name=\"" + inNote[0] + "\">");
+    if (Number(of(note, "b<"), "fo:margin-left") != 16 || style == std::string::npos || Number(note.substr(style), "fo:margin-left") != 52)
+        return Fail("the blocks of a note");
+    // East Asian text by the front matter's language, else by its letters: a font of its own, lines at least as high as the PDF's.
+    const std::tuple<const char*, const char*, const char*> cases[] = {
+        { "---\nlang: ja\n---\nx\n", "'Yu Gothic', ", " style:language-asian=\"ja\" style:country-asian=\"none\"" },
+        { "---\nlang: en\n---\n\xE6\xBC\xA2\xE5\xAD\x97\n", "'Microsoft YaHei', ", " style:language-asian=\"zh\" style:country-asian=\"CN\" fo:language=\"en\"" },
+        { "\xED\x95\x9C\xEA\xB5\xAD\n", "'Malgun Gothic', ", " style:language-asian=\"ko\" style:country-asian=\"KR\"" },
+    };
+    for (const auto& [markdown, font, language] : cases) {
+        const std::string content = text(markdown, "East Asian text");
+        const std::string face = std::string("<style:font-face style:name=\"Asian\" svg:font-family=\"") + font;
+        if (!Has(content, face) || !Has(styles, face) || !Has(styles, " style:font-name-asian=\"Asian\"") || !Has(styles, language) ||
+            Has(styles, "fo:line-height=\"121%\"") || !Has(styles, "style:line-height-at-least=\"15.53pt\"") ||
+            !Has(Named(styles, "Heading_20_1"), "style:line-height-at-least=\"35.1pt\""))
+            return Fail(std::string("the font and lines of ") + markdown);
+    }
+    return true;
+}
+
 bool CheckOdt() {
-    return CheckPackage() && CheckText() && CheckLooks() && CheckLists() && CheckNotes() && CheckContents() && CheckMath() && CheckPictures() &&
+    return CheckPackage() && CheckText() && CheckLooks() && CheckSpaces() && CheckLists() && CheckNotes() && CheckContents() && CheckMath() && CheckPictures() &&
         CheckPages() && CheckTheme() && CheckBook() && CheckLimits();
 }
 
