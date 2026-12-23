@@ -235,8 +235,9 @@ StepsFunction ChosenSteps(bool plain) {
 
 // The block of in[0, size) from `at`, `size` being the part's or, for a stream, as much of it as came, at
 // least kPartBlock + kBlockLookahead past `at`: the block then comes out as with the whole part. Returns
-// where the next one starts. With `more`, a part follows this one: no block is the last.
-size_t Block(const PartScratch& scratch, unsigned bits, const uint8_t* in, size_t size, size_t at, BitWriter& writer, bool more = false) {
+// where the next one starts. With `more`, a part follows this one: no block is the last. `fixed`: all there is, in the
+// fixed code.
+size_t Block(const PartScratch& scratch, unsigned bits, const uint8_t* in, size_t size, size_t at, BitWriter& writer, bool more, bool fixed) {
     const Places places{ scratch.places.get(), 64 - bits };
     uint32_t* const tokens = scratch.tokens.get();
     const size_t start = at;
@@ -270,7 +271,7 @@ size_t Block(const PartScratch& scratch, unsigned bits, const uint8_t* in, size_
     at = std::max(at, limit);
     parse.token = PutLiterals(parse.token, in, parse.literals, at, size);
     const bool last = at >= size && !more;
-    if (start == 0 && size <= kFixedBytes) EmitFixedBlock(writer, tokens, (size_t)(parse.token - tokens), last);
+    if (fixed) EmitFixedBlock(writer, tokens, (size_t)(parse.token - tokens), last);
     else EmitBlock(writer, in + start, at - start, tokens, (size_t)(parse.token - tokens), last);
     return at;
 }
@@ -287,25 +288,34 @@ uint8_t* Close(BitWriter& writer) {
 } // namespace
 
 size_t DeflatePart(std::string_view input, uint8_t* out, PartScratch& scratch) {
-    const auto* const in = reinterpret_cast<const uint8_t*>(input.data());
-    const unsigned bits = Prepare(input.size(), scratch);
-    BitWriter writer{ out };
-    size_t at = 0;
-    do at = Block(scratch, bits, in, input.size(), at, writer);
-    while (at < input.size());
-    return (size_t)(Close(writer) - out);
+    return DeflateAfter(input, 0, false, out, scratch);
 }
 
 size_t DeflateBefore(std::string_view input, uint8_t* out, PartScratch& scratch) {
+    return DeflateAfter(input, 0, true, out, scratch);
+}
+
+size_t DeflateAfter(std::string_view input, size_t start, bool more, uint8_t* out, PartScratch& scratch) {
     const auto* const in = reinterpret_cast<const uint8_t*>(input.data());
-    const unsigned bits = Prepare(input.size(), scratch);
+    const size_t size = input.size();
+    const unsigned bits = Prepare(size, scratch);
+    // Every other position: a step looks for matches at three in a row.
+    const Places places{ scratch.places.get(), 64 - bits };
+    for (size_t at = 0; at < start && at + 8 <= size; at += 2) places.Enter(Load64(in + at), at);
     BitWriter writer{ out };
-    for (size_t at = 0; at < input.size();) at = Block(scratch, bits, in, input.size(), at, writer, true);
-    writer.Put(0, 3);   // a stored block, not the last
-    writer.Flush();
-    uint8_t* const end = Close(writer);
-    std::memcpy(end, "\x00\x00\xFF\xFF", 4);
-    return (size_t)(end + 4 - out);
+    size_t at = start;
+    do at = Block(scratch, bits, in, size, at, writer, more, size - start <= kFixedBytes);
+    while (at < size);
+    if (more) {
+        writer.Put(0, 3);   // a stored block, not the last
+        writer.Flush();
+    }
+    uint8_t* end = Close(writer);
+    if (more) {
+        std::memcpy(end, "\x00\x00\xFF\xFF", 4);
+        end += 4;
+    }
+    return (size_t)(end - out);
 }
 
 size_t PartStream::Drop() {
@@ -340,7 +350,7 @@ void PartStream::Block(const uint8_t* in, size_t size) {
     }
     auto* const begin = reinterpret_cast<uint8_t*>(&out_[0]);
     BitWriter writer{ begin + outSize_, bitBuffer_, bitCount_ };
-    at_ = Flate::Block(scratch_, bits_, in, size, at_, writer);
+    at_ = Flate::Block(scratch_, bits_, in, size, at_, writer, false, at_ == 0 && size <= kFixedBytes);
     outSize_ = (size_t)(writer.out - begin);
     bitBuffer_ = writer.buffer;
     bitCount_ = writer.count;

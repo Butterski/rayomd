@@ -47,6 +47,10 @@ size_t DeflatePart(std::string_view input, uint8_t* out, PartScratch& scratch);
 // here: no block is the last, and an empty stored one ends it on a whole byte. Needs 5 bytes more.
 size_t DeflateBefore(std::string_view input, uint8_t* out, PartScratch& scratch);
 
+// The rest of `input` after its first `start` bytes, which the reader has already and matches may copy from. With
+// `more` as DeflateBefore does it, else as DeflatePart. Needs PartBound(input.size() - start) + 5 bytes.
+size_t DeflateAfter(std::string_view input, size_t start, bool more, uint8_t* out, PartScratch& scratch);
+
 // The same data made while another thread still writes the input: Take compresses each block once
 // its bytes and those a block looks at past its end have come, so it comes out as in the call on
 // the whole input; Finish compresses the rest. The first block waits for 64 KiB and more, past the

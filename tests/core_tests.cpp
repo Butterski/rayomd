@@ -2322,6 +2322,16 @@ bool CheckCompression() {
             std::cerr << "a part of " << input.size() << " bytes in two does not inflate" << std::endl;
             return false;
         }
+        // The rest copying from the head, in two as well.
+        const size_t middle = head.size() + rest.size() / 2;
+        std::string copying(RayoMd::Flate::PartBound(input.size()) + 3 * RayoMd::Flate::PartBound(0), '\0');
+        written = RayoMd::Flate::DeflateBefore(head, reinterpret_cast<uint8_t*>(&copying[0]), partScratch);
+        written += RayoMd::Flate::DeflateAfter(std::string_view(input).substr(0, middle), head.size(), true, reinterpret_cast<uint8_t*>(&copying[written]), partScratch);
+        written += RayoMd::Flate::DeflateAfter(input, middle, false, reinterpret_cast<uint8_t*>(&copying[written]), partScratch);
+        if (!Inflates("\x78\x01" + copying.substr(0, written) + framed.substr(framed.size() - 4), input)) {
+            std::cerr << "a part of " << input.size() << " bytes, copying from its start, does not inflate" << std::endl;
+            return false;
+        }
         for (int trial = 0; trial < 3; trial++) {
             // One left before its end (a cancelled build's) first: what it put into the table must not be
             // found by the next.
