@@ -27,17 +27,22 @@ constexpr uint32_t kShortLine = 10000;   // ten em: a number and its unit, a dat
 
 // What a byte adds to a word, or kSpecial: a blank, a hyphen, Markdown's syntax, or a character that is a
 // word of its own (ideographs, kana, emoji). A letter of two or three bytes counts at its first.
-constexpr std::array<uint16_t, 256> MakeUnits() {
+constexpr std::array<uint16_t, 256> MakeUnits(bool winAnsi) {
     std::array<uint16_t, 256> units{};
     for (int c = 0x20; c < 0x7F; c++) units[static_cast<size_t>(c)] = kHelvetica[c - 0x20];
-    for (int c = 0xC2; c < 0xE3; c++) units[static_cast<size_t>(c)] = 556;
-    for (int c = 0xE3; c < 0xF5; c++) units[static_cast<size_t>(c)] = kSpecial;
+    if (winAnsi) {
+        for (int c = 0x80; c < 0x100; c++) units[static_cast<size_t>(c)] = 556;
+    } else {
+        for (int c = 0xC2; c < 0xE3; c++) units[static_cast<size_t>(c)] = 556;
+        for (int c = 0xE3; c < 0xF5; c++) units[static_cast<size_t>(c)] = kSpecial;
+    }
     for (const char c : {' ', '\t', '\n', '-', '*', '`', '~', '\\', '[', '!', ']', '<', kMathTextOpen}) {
         units[static_cast<unsigned char>(c)] = kSpecial;
     }
     return units;
 }
-constexpr std::array<uint16_t, 256> kUnits = MakeUnits();
+constexpr std::array<uint16_t, 256> kUtf8Units = MakeUnits(false);
+constexpr std::array<uint16_t, 256> kWinAnsiUnits = MakeUnits(true);
 
 struct Extent {
     uint32_t word = 0;
@@ -51,7 +56,7 @@ void Embolden(Extent& extent) {
 }
 
 // The longest word, part of one and line of a cell as it shows, near enough to share a table's width by.
-Extent Measure(std::string_view cell) {
+Extent Measure(std::string_view cell, const uint16_t* widths) {
     Extent longest;
     uint32_t word = 0, line = 0, part = 0;   // `part`: where the word's last one began
     bool code = false, bold = false;
@@ -65,15 +70,15 @@ Extent Measure(std::string_view cell) {
     for (size_t at = 0; at < size; at++) {
         if (!code) {   // most of a cell
             uint32_t units = 0;
-            while (at < size && (units = kUnits[static_cast<unsigned char>(cell[at])]) != kSpecial) {
+            while (at < size && (units = widths[static_cast<unsigned char>(cell[at])]) != kSpecial) {
                 word += units;
                 at++;
             }
             if (at == size) break;
         }
         const unsigned char c = static_cast<unsigned char>(cell[at]);
-        if (kUnits[c] != kSpecial) {
-            word += kUnits[c] != 0 ? kMono : 0;
+        if (widths[c] != kSpecial) {
+            word += widths[c] != 0 ? kMono : 0;
             continue;
         }
         switch (c) {
@@ -195,14 +200,14 @@ void FindLongerNumber(std::string_view cell, uint32_t& longest) {
 // Makes `word` and `part` those of the cell's words, where they are longer; false when one that may be has syntax
 // in it. Looks at one byte in so many and from there back to the blank before it, so at a few in a cell of short
 // words.
-bool FindLonger(std::string_view cell, uint32_t& word, uint32_t& part) {
+bool FindLonger(std::string_view cell, const uint16_t* widths, uint32_t& word, uint32_t& part) {
     size_t size = part / kWide + 1;
     for (size_t start = 0; start + size <= cell.size();) {
         size_t at = start + size - 1;
         while (at > start && cell[at] != ' ') at--;
         if (cell[at] != ' ') {
             uint32_t length = 0, units = 0;
-            while (at < cell.size() && (units = kUnits[static_cast<unsigned char>(cell[at])]) != kSpecial) {
+            while (at < cell.size() && (units = widths[static_cast<unsigned char>(cell[at])]) != kSpecial) {
                 length += units;
                 at++;
             }
@@ -220,7 +225,9 @@ bool FindLonger(std::string_view cell, uint32_t& word, uint32_t& part) {
 
 } // namespace
 
-TableColumns::TableColumns(const TableRows& rows, size_t first, size_t count) : rows_(rows), first_(first), columns_(count) {
+TableColumns::TableColumns(const TableRows& rows, size_t first, size_t count, bool winAnsi)
+    : rows_(rows), first_(first), units_(winAnsi ? kWinAnsiUnits.data() : kUtf8Units.data()), columns_(count) {
+    const uint16_t* const widths = units_;
     for (size_t row = 0; row < rows.size(); row++) {
         const TableRows::Row cells = rows[row];
         for (size_t c = 0; c < count && first + c < cells.size(); c++) {
@@ -233,8 +240,8 @@ TableColumns::TableColumns(const TableRows& rows, size_t first, size_t count) : 
                 RayoMd::Text::FindAny(cell, 0, ']', '<', kMathTextOpen) == std::string_view::npos) {
                 column.line = static_cast<uint32_t>(std::min<size_t>(cell.size(), 1u << 20)) * kLetter;
             }
-            if (cell.size() * (sentence ? kLetter : kWide) <= column.line && FindLonger(cell, column.word, column.part)) continue;
-            Extent extent = Measure(cell);
+            if (cell.size() * (sentence ? kLetter : kWide) <= column.line && FindLonger(cell, widths, column.word, column.part)) continue;
+            Extent extent = Measure(cell, widths);
             if (row == 0) Embolden(extent);
             column.word = std::max(column.word, extent.word);
             column.part = std::max(column.part, extent.part);

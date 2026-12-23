@@ -54,6 +54,8 @@ std::vector<Mark> Marks(const std::string& pdf) {
             const auto number = [&](size_t back) { return std::atof(operands[operands.size() - back].c_str()); };
             if (token == "rg" && operands.size() >= 3) {
                 rgb = operands[operands.size() - 3] + ' ' + operands[operands.size() - 2] + ' ' + operands.back();
+            } else if (token == "RG") {
+                rgb.clear();   // what is stroked has no colour here
             } else if (token == "Tf" && operands.size() >= 2) {
                 mark.font = operands[operands.size() - 2];
                 mark.size = number(1);
@@ -454,9 +456,43 @@ bool CheckContentsFormulas() {
     return squares == 1 || Fail("a formula in a tagged table of contents");
 }
 
+// Columns as wide as their content wants: no word is cut while all fit side by side, and the columns fill the
+// width; those of a table whose cells have a line in equal columns are equal. The head and the first row stay
+// together.
+bool CheckTableColumns() {
+    const std::string word = "rayomd-6.1.1-linux-x64.tar.gz";
+    const std::string latin = "\xC3\xA9t\xC3\xA9-\xC3\xA0-l\xE2\x80\x99\xC3\xA9l\xC3\xA9vation-\xC3\xA9\xC3\xA9\xC3\xA9\xC3\xA9";
+    const std::string wide = "| File | Size | What it is for |\n|---|---:|---|\n| " + word + " | 1,480 KB | " +
+        Repeat("the build most people want ", 8) + "|\n| " + latin + " | 1 KB | x |\n";
+    for (const std::string& before : { std::string("Text\n\n"), kUnicode }) {
+        for (const char* const math : { "", "| $x$ | 2 | y |\n" }) {
+            std::string pdf;
+            if (!Build(before + wide + math, pdf)) return false;
+            std::vector<Mark> cells;
+            for (const Mark& mark : Marks(pdf)) {
+                if (!mark.text && mark.shown.empty()) cells.push_back(mark);
+            }
+            if (cells.size() < 9 || !Near(cells[0].x, 54.0) || !Near(cells[0].x + cells[0].width, cells[1].x) ||
+                !Near(cells[1].x + cells[1].width, cells[2].x) || !Near(cells[2].x + cells[2].width, 541.0)) {
+                return Fail("the columns of a table");
+            }
+            if (cells[2].width < cells[0].width || cells[1].width > 80.0) return Fail("columns by their content");
+            // The file's name is on one line: the rows are as high as the last column's text, and that of the
+            // other name a line.
+            if (cells[6].height > 22.7) return Fail("a word cut in a table");
+        }
+        std::string pdf;
+        if (!Build(before + "| a | bb | ccc |\n|---|---|---|\n| 1 | 22 | three words here |\n", pdf)) return false;
+        for (const Mark& mark : Marks(pdf)) {
+            if (!mark.text && mark.shown.empty() && !Near(mark.width, 487.0 / 3.0)) return Fail("equal columns");
+        }
+    }
+    return true;
+}
+
 bool Check() {
     return CheckCodeTabs() && CheckCodeEnd() && CheckLongCode() && CheckQuotePanel() && CheckQuotePages() && CheckListEdges() &&
-        CheckNestedPages() && CheckHeadingKeep() && CheckContentsFormulas();
+        CheckNestedPages() && CheckHeadingKeep() && CheckContentsFormulas() && CheckTableColumns();
 }
 
 } // namespace page_look_tests

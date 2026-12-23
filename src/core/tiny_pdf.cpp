@@ -45,6 +45,7 @@
 #include "slides.h"
 #include "shared_url.h"
 #include "svg.h"
+#include "table_columns.h"
 #include "tagged.h"
 #include "theme.h"
 #include "vault.h"
@@ -1593,26 +1594,33 @@ struct CodeBlockText {
 // AppendCellBorder copies them in one move of a known size, as it did the literal.
 constexpr char kCellStroke[32] = "q 0.72 0.72 0.72 RG 0.45 w ";
 
-// The operands the cell borders of a table row repeat, formatted once a row (the column width once
-// a table): their bottom, width and height, and the stroke that starts each (kCellStroke, or the
-// theme's: 32 bytes readable). A cell then formats only its left edge.
+// A column of a table: its left edge and width, that of its cells' text, and the operands its borders
+// repeat, formatted once a table.
+struct TableColumn {
+    TableColumn(double leftEdge, double columnWidth, double textWidth)
+        : x(leftEdge), width(columnWidth), text(textWidth), leftText(leftEdge), widthText(columnWidth) {}
+    double x, width, text;
+    RayoMd::Text::Fixed2Text leftText, widthText;
+};
+
+// The operands the cell borders of a table row repeat, formatted once a row: their bottom and height, and
+// the stroke that starts each (kCellStroke, or the theme's: 32 bytes readable).
 struct CellBorderText {
-    RAYOMD_HOT_INLINE CellBorderText(double top, const RayoMd::Text::Fixed2Text& columnWidth, double h, std::string_view strokeText)
-        : bottom(top - h), width(columnWidth), height(h), stroke(strokeText) {}
-    RayoMd::Text::Fixed2Text bottom, width, height;
+    RAYOMD_HOT_INLINE CellBorderText(double top, double h, std::string_view strokeText) : bottom(top - h), height(h), stroke(strokeText) {}
+    RayoMd::Text::Fixed2Text bottom, height;
     std::string_view stroke;
 };
 
-// A table cell's border from x in its row, as both renderers stroke it.
-static void AppendCellBorder(std::string& content, double x, const CellBorderText& row) {
+// The border of a table cell in its row, as both renderers stroke it.
+static void AppendCellBorder(std::string& content, const TableColumn& column, const CellBorderText& row) {
     TailWriter out(content, 40 + kOperandBytes * 4);
     memcpy(out.cursor, row.stroke.data(), sizeof(kCellStroke));
     out.cursor += row.stroke.size();
-    out.Fixed(x);
+    out.Fixed(column.leftText);
     out.Lit(" ");
     out.Fixed(row.bottom);
     out.Lit(" ");
-    out.Fixed(row.width);
+    out.Fixed(column.widthText);
     out.Lit(" ");
     out.Fixed(row.height);
     out.Lit(" re S Q\n");
@@ -4620,6 +4628,7 @@ RAYOMD_COLD static const std::vector<HeadingMark>& TitledHeadings(const std::vec
 }
 
 // Whether heading text has formulas, which a bookmark and a title show as plain text (PlainHeading): "x^2" as "x\u00B2".
+// A deck's (`deck`, in what writes them) show the TeX.
 static bool HasFormulas(std::string_view text) {
     return memchr(text.data(), Internal::kMathTextOpen, text.size()) != nullptr;
 }
@@ -4703,7 +4712,7 @@ RAYOMD_COLD static void NoteOutlineEntry(SessionAssembly& assembly, Internal::As
 // BuildInto, with one growth instead of a string each.
 // In a session's build (`assembly`), `storage` is its tape's (AssemblyTape::outline).
 RAYOMD_COLD static void AddOutline(PdfObjects& pdf, std::string& catalog, const std::vector<HeadingMark>& headings,
-    const std::vector<int>& pageIds, bool winAnsi, std::string& storage
+    const std::vector<int>& pageIds, bool winAnsi, bool deck, std::string& storage
 #ifdef RAYOMD_BUILD_SESSION
     , SessionAssembly* assembly = nullptr
 #endif
@@ -4794,7 +4803,7 @@ RAYOMD_COLD static void AddOutline(PdfObjects& pdf, std::string& catalog, const 
         }
 #endif
         std::string plain;
-        const bool formulas = HasFormulas(heading.text);
+        const bool formulas = !deck && HasFormulas(heading.text);
         if (formulas) plain = PlainHeading(heading.text, winAnsi);
         const std::string_view title = formulas ? std::string_view(plain) : heading.text;
         const size_t room = title.size() * 4 + 6 + kEntryBytes;
@@ -4856,7 +4865,7 @@ using Internal::FrontMatterMetadata;
 // is the front matter's, else the text of the first heading; a document with neither has none,
 // and viewers show the file name instead. Heading text is WinAnsi with `winAnsi`.
 RAYOMD_COLD static std::string InfoDictionary(const char* producer, const DocumentMetadata& metadata,
-    const std::vector<HeadingMark>& headings, bool winAnsi) {
+    const std::vector<HeadingMark>& headings, bool winAnsi, bool deck) {
     // Room for every field at once: each takes at most its key, four bytes a byte and six more.
     const size_t title = !metadata.title.empty() ? metadata.title.size()
         : !headings.empty() ? headings.front().text.size() : 0;
@@ -4876,7 +4885,7 @@ RAYOMD_COLD static std::string InfoDictionary(const char* producer, const Docume
     if (!metadata.title.empty()) {
         field(" /Title ", metadata.title, false);
     } else if (!headings.empty()) {
-        if (HasFormulas(headings.front().text)) field(" /Title ", PlainHeading(headings.front().text, winAnsi), false);
+        if (!deck && HasFormulas(headings.front().text)) field(" /Title ", PlainHeading(headings.front().text, winAnsi), false);
         else field(" /Title ", headings.front().text, winAnsi);
     }
     field(" /Author ", metadata.author, false);
@@ -4905,9 +4914,9 @@ static void AppendLanguage(std::string& catalog, const DocumentMetadata& metadat
 // (`metadata.lang`) and its title in the viewer's title bar.
 RAYOMD_COLD static void AddArchivalCatalogEntries(PdfObjects& pdf, std::string& catalog, DocumentMetadata& metadata,
     const std::vector<HeadingMark>& headings, const char* producer, std::string_view source, bool pdfa,
-    int structTreeRoot) {
+    int structTreeRoot, bool deck) {
     metadata.title = Internal::PdfaText(!metadata.title.empty() || headings.empty() ? metadata.title
-        : PlainHeading(headings.front().text, false));
+        : deck ? std::string(headings.front().text) : PlainHeading(headings.front().text, false));
     metadata.author = Internal::PdfaText(metadata.author);
     metadata.subject = Internal::PdfaText(metadata.subject);
     metadata.keywords = Internal::PdfaText(metadata.keywords);
@@ -5700,15 +5709,45 @@ constexpr double kCellSize = 9.6;
 constexpr double kCellLine = kCellSize * 1.32;
 constexpr double kCellPad = 5.0;
 
-// The height of a row of a table with formulas whose cells are `width` wide (RenderMathTable).
+// The columns of a table. Equal ones where every cell has one line in them, by the count of its bytes; else
+// by what they hold (TableColumns), a hundredth of a point the unit, for text as wide as the renderer's font.
 template <typename RendererType>
-RAYOMD_COLD static double MathTableRowHeight(RendererType& renderer, const Internal::TableRows& rows, size_t row, size_t columns,
-    double width) {
+RAYOMD_SHARED static std::vector<TableColumn> MeasureTableColumns(RendererType& renderer, const Internal::TableRows& rows) {
+    const size_t count = rows.Columns();
+    const double equal = renderer.textW / static_cast<double>(count);
+    size_t longest = 0;
+    for (const Internal::TableRows::Row row : rows) {
+        for (const std::string_view cell : row) longest = std::max(longest, cell.size());
+    }
+    std::vector<TableColumn> columns;
+    columns.reserve(count);
+    const double size = kCellSize * renderer.TextScale();
+    // Two thirds of an em a byte are more than most text takes.
+    if (count < 2 || static_cast<double>(longest) * size * 0.667 <= equal - kCellPad * 2.0) {
+        for (size_t c = 0; c < count; c++) {
+            columns.emplace_back(renderer.margin + static_cast<double>(c) * equal, equal, std::max(16.0, equal - kCellPad * 2.0));
+        }
+        return columns;
+    }
+    const int total = static_cast<int>(renderer.textW * 100.0 + 0.5);
+    int left = 0;
+    for (const int end : Internal::TableColumns(rows, 0, count, renderer.kByteText).Ends(total, size * 100.0, kCellPad * 100.0)) {
+        const double width = (end - left) * 0.01;
+        columns.emplace_back(renderer.margin + left * 0.01, width, std::max(16.0, width - kCellPad * 2.0));
+        left = end;
+    }
+    return columns;
+}
+
+// The height of a row of a table with formulas (RenderMathTable).
+template <typename RendererType>
+RAYOMD_COLD static double MathTableRowHeight(RendererType& renderer, const Internal::TableRows& rows, size_t row,
+    const std::vector<TableColumn>& columns) {
     renderer.math.Clear();
     double tallest = kCellLine;
     decltype(renderer.mathTableCells) cells(1);
-    for (size_t c = 0; c < columns; c++) {
-        renderer.WrapMathCell(rows[row][c], width, kCellSize, row == 0, cells[0]);
+    for (size_t c = 0; c < columns.size(); c++) {
+        renderer.WrapMathCell(rows[row][c], columns[c].text, kCellSize, row == 0, cells[0]);
         double height = static_cast<double>(cells[0].Count()) * kCellLine;
         for (size_t line = 0; cells[0].formula && line < cells[0].Count(); line++) {
             const MathLineExtent extent = MeasureMathLine(renderer.math, cells[0].formulaLines[line], kCellSize, kCellLine);
@@ -5728,12 +5767,9 @@ RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& b
     const Internal::TableRows& rows = block.rows;
     if (rows.empty()) return;
     const size_t columns = rows.Columns();
-
+    const std::vector<TableColumn> layout = renderer.TakeTableColumns(block);
     double tableWidth = renderer.textW;
-    double colWidth = tableWidth / columns;
-    const RayoMd::Text::Fixed2Text columnWidth(colWidth);
     constexpr double size = kCellSize, lh = kCellLine, pad = kCellPad;
-    double cellTextWidth = std::max(16.0, colWidth - pad * 2.0);
     // Grows to the widest table; each row wraps its cells into these again.
     auto& cells = renderer.mathTableCells;
     if (cells.size() < columns) cells.resize(columns);
@@ -5746,21 +5782,21 @@ RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& b
     const std::string_view headerColor = renderer.TableTextColor(true);
     const std::string_view cellColor = renderer.TableTextColor(false);
     // Paints lines [from, to) of one cell into the cell box whose top is `top`.
-    auto paintLines = [&](const auto& cell, size_t from, size_t to, double cellX, double top, int align, bool header) RAYOMD_HOT_LAMBDA {
+    auto paintLines = [&](const auto& cell, size_t from, size_t to, const TableColumn& column, double top, int align, bool header) RAYOMD_HOT_LAMBDA {
         double lineTop = top - pad;
         for (size_t li = from; li < to; li++) {
             MathLineExtent extent = extentOf(cell, li);
             // A left-aligned line, the usual one, is placed without its width.
-            double tx = cellX + pad;
-            if (align == 0) tx = cellX + (colWidth - renderer.MathCellLineWidth(cell, li, size, header)) * 0.5;
-            else if (align == 1) tx = cellX + colWidth - pad - renderer.MathCellLineWidth(cell, li, size, header);
+            double tx = column.x + pad;
+            if (align == 0) tx = column.x + (column.width - renderer.MathCellLineWidth(cell, li, size, header)) * 0.5;
+            else if (align == 1) tx = column.x + column.width - pad - renderer.MathCellLineWidth(cell, li, size, header);
             renderer.PaintMathCellLine(cell, li, tx, lineTop - extent.above - size, size, header ? headerColor : cellColor,
                 header);
             lineTop -= lh + extent.above + extent.below;
         }
     };
 
-    renderer.Ensure(LeadRoom<RendererType>::Table(renderer, block));
+    renderer.Ensure(LeadRoom<RendererType>::Table(renderer, block, layout));
     renderer.y -= 3.0;
     renderer.TagTableBegin(rows.size());
     // A table that goes on to a new page repeats its header row there, unless it and the row
@@ -5773,7 +5809,7 @@ RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& b
         renderer.math.Clear();
         double contentHeight = lh;
         for (size_t c = 0; c < columns; c++) {
-            renderer.WrapMathCell(rows[r][c], cellTextWidth, size, r == 0, cells[c]);
+            renderer.WrapMathCell(rows[r][c], layout[c].text, size, r == 0, cells[c]);
             double height = 0.0;
             for (size_t li = 0; li < cells[c].Count(); li++) {
                 MathLineExtent extent = extentOf(cells[c], li);
@@ -5818,14 +5854,13 @@ RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& b
                 const double top = renderer.y;
                 const double boxHeight = sliceHeight + pad * 2.0;
                 if (r == 0) renderer.TableFill(renderer.margin, top, tableWidth, boxHeight);
-                const CellBorderText border(top, columnWidth, boxHeight, renderer.documentColors.cellStroke);
+                const CellBorderText border(top, boxHeight, renderer.documentColors.cellStroke);
                 bool remaining = false;
                 for (size_t c = 0; c < columns; c++) {
-                    double cellX = renderer.margin + c * colWidth;
-                    renderer.TableStroke(cellX, border);
+                    renderer.TableStroke(layout[c], border);
                     int align = rows.Align(c);
                     renderer.TagCell(c, true);
-                    paintLines(cells[c], next[c], end[c], cellX, top, align, r == 0);
+                    paintLines(cells[c], next[c], end[c], layout[c], top, align, r == 0);
                     renderer.TagCell(c, false);
                     next[c] = end[c];
                     remaining = remaining || next[c] < cells[c].Count();
@@ -5862,13 +5897,12 @@ RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& b
         renderer.TagTableRowStart(r, columns, r == 0 && resumeRow != 0);
         double top = renderer.y;
         if (r == 0) renderer.TableFill(renderer.margin, top, tableWidth, rowHeight);
-        const CellBorderText border(top, columnWidth, rowHeight, renderer.documentColors.cellStroke);
+        const CellBorderText border(top, rowHeight, renderer.documentColors.cellStroke);
         for (size_t c = 0; c < columns; c++) {
-            double cellX = renderer.margin + c * colWidth;
-            renderer.TableStroke(cellX, border);
+            renderer.TableStroke(layout[c], border);
             int align = rows.Align(c);
             renderer.TagCell(c, true);
-            paintLines(cells[c], 0, cells[c].Count(), cellX, top, align, r == 0);
+            paintLines(cells[c], 0, cells[c].Count(), layout[c], top, align, r == 0);
             renderer.TagCell(c, false);
         }
         renderer.TagTableRowEnd();
@@ -6873,7 +6907,12 @@ struct LeadRoom {
         case BlockType::Heading: return kHeadingSizes[std::max(1, std::min(6, block.level))] * 1.35 + HeadingKeep(r, block, at + 1, end);
         case BlockType::Contents: return 12.0 + kHeadingSizes[1] * 1.35 + text;
         case BlockType::Quote: return QuoteLead(r, block);
-        case BlockType::Table: return Table(r, block);
+        case BlockType::Table: {
+            if (block.rows.empty()) return 0.0;
+            r.measuredColumns = MeasureTableColumns(r, block.rows);
+            r.measuredTable = &block;
+            return Table(r, block, r.measuredColumns);
+        }
         case BlockType::Image:
         case BlockType::Code: {
             const double height = r.PictureHeight(block);
@@ -6901,27 +6940,25 @@ struct LeadRoom {
 
     // A table's head and first row, as high as they are drawn: wrapped only where the page has no room for as many
     // lines as the bytes of their cells can fill at most, and else as high as that.
-    RAYOMD_COLD static double Table(RendererType& r, const Block& block) {
+    RAYOMD_COLD static double Table(RendererType& r, const Block& block, const std::vector<TableColumn>& columns) {
         const Internal::TableRows& rows = block.rows;
-        if (rows.empty()) return 0.0;
-        const size_t columns = rows.Columns();
-        const double width = std::max(16.0, r.textW / static_cast<double>(columns) - kCellPad * 2.0);
         const size_t count = std::min<size_t>(rows.size(), 2);
         double most = 3.0 + 5.0;
         bool wraps = block.hasMath;
         for (size_t row = 0; row < count; row++) {
-            size_t longest = 0;
-            for (const std::string_view cell : rows[row]) longest = std::max(longest, cell.size());
-            most += kCellLine + kCellPad * 2.0;
             // No byte is wider than an em, most are much less, and lines are more than half full.
-            const double filled = static_cast<double>(longest) * kCellSize / width;
+            double filled = 0.0;
+            for (size_t c = 0; c < columns.size(); c++) {
+                filled = std::max(filled, static_cast<double>(rows[row][c].size()) * kCellSize / columns[c].text);
+            }
+            most += kCellLine + kCellPad * 2.0;
             if (filled <= 1.0) continue;
             wraps = true;
             most += filled * 1.4 * kCellLine;
         }
         if (!wraps || (!block.hasMath && r.y - r.textBottom > most + 80.0)) return most;
         double height = 3.0 + 5.0;
-        for (size_t row = 0; row < count; row++) height += r.TableRowHeight(block, row, width);
+        for (size_t row = 0; row < count; row++) height += r.TableRowHeight(block, row, columns);
         return std::min(height, r.pageRoom - 1.0);
     }
 };
@@ -7192,7 +7229,9 @@ private:
     template <typename RendererType>
     friend struct LeadRoom;
     template <typename RendererType>
-    friend double MathTableRowHeight(RendererType&, const Internal::TableRows&, size_t, size_t, double);
+    friend double MathTableRowHeight(RendererType&, const Internal::TableRows&, size_t, const std::vector<TableColumn>&);
+    template <typename RendererType>
+    friend std::vector<TableColumn> MeasureTableColumns(RendererType&, const Internal::TableRows&);
     template <typename RendererType, typename Char>
     friend void RenderLongCodeLine(RendererType&, std::basic_string_view<Char>, const uint8_t*, std::string_view, bool&,
         const CodeBlockText&, double, double, double);
@@ -7797,9 +7836,9 @@ private:
 
     void TableFill(double x, double top, double w, double h) { DrawRect(x, top, w, h, documentColors.tableFill); }
     // A table cell's border, an artifact when tagged.
-    RAYOMD_HOT_INLINE void TableStroke(double x, const CellBorderText& row) {
+    RAYOMD_HOT_INLINE void TableStroke(const TableColumn& column, const CellBorderText& row) {
         if (tags != nullptr) tags->Artifact();
-        AppendCellBorder(content, x, row);
+        AppendCellBorder(content, column, row);
     }
     std::string_view TableTextColor(bool header) const { return header ? documentColors.headerCell.text : documentColors.cell.text; }
 
@@ -8880,15 +8919,15 @@ private:
                 &mathFallback, formula)) return 0.0;
         return formula.Ascent() + formula.Descent();
     }
-    // The height of a table's row with cells `width` wide, as RenderTable or RenderMathTable draws it.
-    RAYOMD_COLD double TableRowHeight(const Block& block, size_t row, double width) {
-        const size_t columns = block.rows.Columns();
-        if (block.hasMath) return MathTableRowHeight(*this, block.rows, row, columns, width);
+    // The height of a table's row as RenderTable or RenderMathTable draws it.
+    RAYOMD_COLD double TableRowHeight(const Block& block, size_t row, const std::vector<TableColumn>& layout) {
+        const size_t columns = layout.size();
+        if (block.hasMath) return MathTableRowHeight(*this, block.rows, row, layout);
         if (tableCells.size() < columns) tableCells = std::vector<StyledRuns>(columns);
         size_t lines = 1;
         wrapBold = multiFace && row == 0;
         for (size_t c = 0; c < columns; c++) {
-            WrapStyledInline(block.rows[row][c], width, kCellSize, tableCells[c]);
+            WrapStyledInline(block.rows[row][c], layout[c].text, kCellSize, tableCells[c]);
             lines = std::max(lines, tableCells[c].lineEnds.size());
         }
         wrapBold = false;
@@ -9705,21 +9744,40 @@ private:
         y -= 12.0;
     }
 
+    // How wide text is beside Helvetica, which TableColumns measures with: by the letters and digits.
+    static constexpr bool kByteText = false;
+    double textScale = 0.0;
+    double TextScale() { return textScale != 0.0 ? textScale : MeasureTextScale(); }
+    RAYOMD_COLD double MeasureTextScale() {
+        constexpr std::string_view kSample = "abcdefghijklmnopqrstuvwxyz0123456789";
+        const double regular = TextWidth(font, std::wstring(kSample.begin(), kSample.end()), 1.0) /
+            Internal::StandardTextWidth(kSample, 1.0, Internal::StandardTextFont::Regular);
+        const double bold = TextWidth(SpanFont(true, false), std::wstring(kSample.begin(), kSample.end()), 1.0) /
+            Internal::StandardTextWidth(kSample, 1.0, Internal::StandardTextFont::Bold);
+        return textScale = std::max({ regular, bold, 0.5 });
+    }
+    // The columns of a table, which a heading right before it may have measured already (LeadRoom).
+    std::vector<TableColumn> measuredColumns;
+    const Block* measuredTable = nullptr;
+    std::vector<TableColumn> TakeTableColumns(const Block& block) {
+        if (measuredTable != &block) return MeasureTableColumns(*this, block.rows);
+        measuredTable = nullptr;
+        return std::move(measuredColumns);
+    }
+
     void RenderTable(const Block& block) {
         const Internal::TableRows& rows = block.rows;
         if (rows.empty()) return;
 
         const size_t columns = rows.Columns();
 
+        const std::vector<TableColumn> layout = TakeTableColumns(block);
         double tableWidth = textW;
-        double colWidth = tableWidth / columns;
-        const RayoMd::Text::Fixed2Text columnWidth(colWidth);
         constexpr double size = kCellSize, lh = kCellLine, pad = kCellPad;
-        double cellTextWidth = std::max(16.0, colWidth - pad * 2.0);
         // Grows rarely (to the widest table); a new vector keeps resize code out of the binary.
         if (tableCells.size() < columns) tableCells = std::vector<StyledRuns>(columns);
 
-        Ensure(LeadRoom<Renderer>::Table(*this, block));
+        Ensure(LeadRoom<Renderer>::Table(*this, block, layout));
         y -= 3.0;
         TagTableBegin(rows.size());
         // A table that goes on to a new page repeats its header row there, unless it and the row
@@ -9731,7 +9789,7 @@ private:
             size_t maxLines = 1;
             wrapBold = multiFace && r == 0;     // a theme's bold face draws the header row
             for (size_t c = 0; c < columns; c++) {
-                WrapStyledInline(rows[r][c], cellTextWidth, size, tableCells[c]);
+                WrapStyledInline(rows[r][c], layout[c].text, size, tableCells[c]);
                 maxLines = std::max(maxLines, tableCells[c].lineEnds.size());
             }
             wrapBold = false;
@@ -9759,10 +9817,10 @@ private:
                 rowHeight = count * lh + pad * 2.0;
                 double top = y;
                 if (r == 0) DrawRect(margin, top, tableWidth, rowHeight, documentColors.tableFill);
-                const CellBorderText border(top, columnWidth, rowHeight, documentColors.cellStroke);
+                const CellBorderText border(top, rowHeight, documentColors.cellStroke);
                 for (size_t c = 0; c < columns; c++) {
-                    double cellX = margin + c * colWidth;
-                    TableStroke(cellX, border);
+                    const TableColumn& column = layout[c];
+                    TableStroke(column, border);
 
                     TagCell(c, true);
                     int align = rows.Align(c);
@@ -9771,15 +9829,15 @@ private:
                     for (size_t lineIdx = first; lineIdx < end; lineIdx++) {
                         const size_t runBegin = lineIdx == 0 ? 0 : cellRuns.lineEnds[lineIdx - 1];
                         const size_t runEnd = cellRuns.lineEnds[lineIdx];
-                        double tx = cellX + pad;
+                        double tx = column.x + pad;
                         if (align == 0 || align == 1) {
                             double lineWidth = 0.0;
                             for (size_t run = runBegin; run < runEnd; run++) {
                                 const StyledRun& piece = cellRuns.runs[run];
                                 lineWidth += TextWidth(SpanFont(piece.bold || r == 0, piece.italic), cellRuns.Text(piece), size);
                             }
-                            if (align == 0) tx = cellX + (colWidth - lineWidth) * 0.5;
-                            else tx = cellX + colWidth - pad - lineWidth;
+                            if (align == 0) tx = column.x + (column.width - lineWidth) * 0.5;
+                            else tx = column.x + column.width - pad - lineWidth;
                         }
 
                         double baseline = top - pad - size - (lineIdx - first) * lh;
@@ -10903,7 +10961,9 @@ private:
     template <typename RendererType>
     friend struct LeadRoom;
     template <typename RendererType>
-    friend double MathTableRowHeight(RendererType&, const Internal::TableRows&, size_t, size_t, double);
+    friend double MathTableRowHeight(RendererType&, const Internal::TableRows&, size_t, const std::vector<TableColumn>&);
+    template <typename RendererType>
+    friend std::vector<TableColumn> MeasureTableColumns(RendererType&, const Internal::TableRows&);
     template <typename RendererType, typename Char>
     friend void RenderLongCodeLine(RendererType&, std::basic_string_view<Char>, const uint8_t*, std::string_view, bool&,
         const CodeBlockText&, double, double, double);
@@ -11592,7 +11652,7 @@ private:
     }
 
     void TableFill(double x, double top, double w, double h) { Rect(x, top, w, h, documentColors.tableFill); }
-    RAYOMD_HOT_INLINE void TableStroke(double x, const CellBorderText& row) { AppendCellBorder(content, x, row); }
+    RAYOMD_HOT_INLINE void TableStroke(const TableColumn& column, const CellBorderText& row) { AppendCellBorder(content, column, row); }
     std::string_view TableTextColor(bool) const { return documentColors.body.text; }
 
     // One piece of a wrapped line: text[begin, end) of the paragraph's run buffer, in the
@@ -12099,19 +12159,19 @@ private:
                 MathFallback(), formula)) return 0.0;
         return formula.Ascent() + formula.Descent();
     }
-    // The height of a table's row with cells `width` wide, as RenderTable or RenderMathTable draws it.
-    RAYOMD_COLD double TableRowHeight(const Block& block, size_t row, double width) {
-        const size_t columns = block.rows.Columns();
-        if (block.hasMath) return MathTableRowHeight(*this, block.rows, row, columns, width);
+    // The height of a table's row as RenderTable or RenderMathTable draws it.
+    RAYOMD_COLD double TableRowHeight(const Block& block, size_t row, const std::vector<TableColumn>& layout) {
+        const size_t columns = layout.size();
+        if (block.hasMath) return MathTableRowHeight(*this, block.rows, row, layout);
         AsciiRuns runs;
         AsciiLines plain;
         size_t lines = 1;
         for (size_t c = 0; c < columns; c++) {
             const std::string_view cell = block.rows[row][c];
-            if (Internal::NeedsInlineParse(cell) && WrapAsciiInline(cell, width, kCellSize, row == 0 ? kStyleBold : 0, runs)) {
+            if (Internal::NeedsInlineParse(cell) && WrapAsciiInline(cell, layout[c].text, kCellSize, row == 0 ? kStyleBold : 0, runs)) {
                 lines = std::max(lines, runs.lineEnds.size());
             } else {
-                WrapAsciiTextCold(cell, width, kCellSize, row == 0 ? StandardTextFont::Bold : StandardTextFont::Regular, plain);
+                WrapAsciiTextCold(cell, layout[c].text, kCellSize, row == 0 ? StandardTextFont::Bold : StandardTextFont::Regular, plain);
                 lines = std::max(lines, plain.Count());
             }
         }
@@ -12863,16 +12923,26 @@ private:
         y -= 12.0;
     }
 
+    static constexpr bool kByteText = true;   // ASCII or WinAnsi: a byte a character
+    static constexpr double TextScale() { return 1.0; }
+    // The columns of a table, which a heading right before it may have measured already (LeadRoom).
+    std::vector<TableColumn> measuredColumns;
+    const Block* measuredTable = nullptr;
+    std::vector<TableColumn> TakeTableColumns(const Block& block) {
+        if (measuredTable != &block) return MeasureTableColumns(*this, block.rows);
+        measuredTable = nullptr;
+        return std::move(measuredColumns);
+    }
+
     void RenderTable(const Block& block) {
         const Internal::TableRows& rows = block.rows;
         if (rows.empty()) return;
         const size_t columns = rows.Columns();
 
+        const std::vector<TableColumn> layout = TakeTableColumns(block);
         double tableWidth = textW;
-        double colWidth = tableWidth / columns;
-        const RayoMd::Text::Fixed2Text columnWidth(colWidth);
         constexpr double size = kCellSize, lh = kCellLine, pad = kCellPad;
-        Ensure(LeadRoom<StandardRenderer>::Table(*this, block));
+        Ensure(LeadRoom<StandardRenderer>::Table(*this, block, layout));
         y -= 3.0;
 
         // A cell with inline Markdown is wrapped into runs, any other into plain lines.
@@ -12880,7 +12950,6 @@ private:
         // Grow rarely (to the widest table); a new vector keeps resize code out of the binary.
         if (tableCells.size() < columns) tableCells = std::vector<AsciiRuns>(columns);
         if (tableLines.size() < columns) tableLines = std::vector<AsciiLines>(columns);
-        const double cellWidth = std::max(16.0, colWidth - pad * 2.0);
         // A table that goes on to a new page repeats its header row there, unless it and the row
         // that moved do not fit a page together: the loop draws row 0 again, then that row.
         double headerHeight = 0.0;  // the header row's height; 0 when it was cut into slices
@@ -12891,9 +12960,9 @@ private:
             for (size_t c = 0; c < columns; c++) {
                 const std::string_view cell = rows[r][c];
                 styled[c] = Internal::NeedsInlineParse(cell) &&
-                    WrapAsciiInline(cell, cellWidth, size, r == 0 ? kStyleBold : 0, tableCells[c]);
+                    WrapAsciiInline(cell, layout[c].text, size, r == 0 ? kStyleBold : 0, tableCells[c]);
                 if (!styled[c]) {
-                    WrapAsciiText(cell, cellWidth, size, r == 0 ? StandardTextFont::Bold : StandardTextFont::Regular,
+                    WrapAsciiText(cell, layout[c].text, size, r == 0 ? StandardTextFont::Bold : StandardTextFont::Regular,
                         tableLines[c]);
                 }
                 maxLines = std::max(maxLines, styled[c] ? tableCells[c].lineEnds.size() : tableLines[c].Count());
@@ -12921,10 +12990,10 @@ private:
                 rowHeight = count * lh + pad * 2.0;
                 double top = y;
                 if (r == 0) Rect(margin, top, tableWidth, rowHeight, documentColors.tableFill);
-                const CellBorderText border(top, columnWidth, rowHeight, documentColors.cellStroke);
+                const CellBorderText border(top, rowHeight, documentColors.cellStroke);
                 for (size_t c = 0; c < columns; c++) {
-                    double cellX = margin + c * colWidth;
-                    TableStroke(cellX, border);
+                    const TableColumn& column = layout[c];
+                    TableStroke(column, border);
                     int align = rows.Align(c);
                     if (styled[c]) {
                         const AsciiRuns& cellRuns = tableCells[c];
@@ -12932,12 +13001,12 @@ private:
                         for (size_t li = first; li < end; li++) {
                             const size_t runBegin = li == 0 ? 0 : cellRuns.lineEnds[li - 1];
                             const size_t runEnd = cellRuns.lineEnds[li];
-                            double tx = cellX + pad;
+                            double tx = column.x + pad;
                             if (align == 0 || align == 1) {
                                 uint64_t units = 0;
                                 for (size_t run = runBegin; run < runEnd; run++) units += cellRuns.runs[run].widthUnits;
                                 const double lw = UnitsToPoints(units, size);
-                                tx = align == 0 ? cellX + (colWidth - lw) * 0.5 : cellX + colWidth - pad - lw;
+                                tx = align == 0 ? column.x + (column.width - lw) * 0.5 : column.x + column.width - pad - lw;
                             }
                             PaintAsciiRuns(cellRuns, runBegin, runEnd, tx, top - pad - (li - first) * lh,
                                 top - pad - size - (li - first) * lh, size, lh, documentColors.body);
@@ -12947,10 +13016,10 @@ private:
                     const AsciiLines& cellLines = tableLines[c];
                     const size_t end = std::min(cellLines.Count(), first + count);
                     for (size_t li = first; li < end; li++) {
-                        double tx = cellX + pad;
+                        double tx = column.x + pad;
                         double lw = cellLines.Width(li);
-                        if (align == 0) tx = cellX + (colWidth - lw) * 0.5;
-                        else if (align == 1) tx = cellX + colWidth - pad - lw;
+                        if (align == 0) tx = column.x + (column.width - lw) * 0.5;
+                        else if (align == 1) tx = column.x + column.width - pad - lw;
                         Text(tx, top - pad - size - (li - first) * lh, size, cellLines.Text(li), r == 0 ? "F2" : "F1",
                             documentColors.body.text);
                     }
@@ -13999,15 +14068,15 @@ static bool BuildStandardPdfBytes(const std::string& text, const std::string& so
     NumberedMarks numberedMarks;
     AddOutline(pdf, catalog, numbers.empty() ? headings : NumberedHeadings(headings, renderer.Headings(), numbers, numberedMarks),
 #ifdef RAYOMD_BUILD_SESSION
-        pageIds, winAnsi, assembly.next != nullptr ? assembly.next->outline : outline.value,
+        pageIds, winAnsi, deck != nullptr, assembly.next != nullptr ? assembly.next->outline : outline.value,
         assembly.next != nullptr ? &assembly : nullptr);
 #else
-        pageIds, winAnsi, outline.value);
+        pageIds, winAnsi, deck != nullptr, outline.value);
 #endif
     if (options.embedSource) AddReversibleSource(pdf, catalog, source);
     AppendLit(catalog, " >>");
     int catalogId = pdf.Add(std::move(catalog));
-    int infoId = pdf.Add(InfoDictionary(kStandardProducer, metadata, headings, winAnsi));
+    int infoId = pdf.Add(InfoDictionary(kStandardProducer, metadata, headings, winAnsi, deck != nullptr));
 
     pdf.BuildInto(catalogId, infoId, pdfBytes, options.embedSource);
     stats.pages = static_cast<uint32_t>(pageStarts.size() + (coverId != 0));
@@ -14956,22 +15025,22 @@ static bool BuildUnicodePdfBytes(const std::string& markdown, const TtfFont& fon
     NumberedMarks numberedMarks;
     AddOutline(pdf, catalog, numbers.empty() ? headings : NumberedHeadings(headings, renderer.Headings(), numbers, numberedMarks),
 #ifdef RAYOMD_BUILD_SESSION
-        pageIds, false, assembly.next != nullptr ? assembly.next->outline : outline.value,
+        pageIds, false, deck != nullptr, assembly.next != nullptr ? assembly.next->outline : outline.value,
         assembly.next != nullptr ? &assembly : nullptr);
 #else
-        pageIds, false, outline.value);
+        pageIds, false, deck != nullptr, outline.value);
 #endif
     const char* const producer = kUnicodeProducer;
     const std::string& source = deck != nullptr ? *extras->source : markdown;
     if (options.pdfa || tags) {
         AddArchivalCatalogEntries(pdf, catalog, metadata, headings, producer,
-            options.embedSource ? std::string_view(source) : std::string_view(), options.pdfa, structTreeRoot);
+            options.embedSource ? std::string_view(source) : std::string_view(), options.pdfa, structTreeRoot, deck != nullptr);
     }
     if (options.embedSource) AddReversibleSource(pdf, catalog, source, !options.pdfa && !tags);
     AppendLit(catalog, " >>");
     int catalogId = pdf.Add(std::move(catalog));
     const std::vector<HeadingMark> noHeadings;      // PDF/A and PDF/UA: `metadata` has the title
-    int infoId = pdf.Add(InfoDictionary(producer, metadata, options.pdfa || tags ? noHeadings : headings, false));
+    int infoId = pdf.Add(InfoDictionary(producer, metadata, options.pdfa || tags ? noHeadings : headings, false, deck != nullptr));
 
     // PDF/A-3 and PDF/UA-1 are PDF 1.7, also with the source embedded; PDF/A has a file identifier.
     pdf.BuildInto(catalogId, infoId, pdfBytes, options.embedSource && !options.pdfa && !tags, options.pdfa);

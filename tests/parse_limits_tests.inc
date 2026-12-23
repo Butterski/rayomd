@@ -86,7 +86,8 @@ bool CheckStatusSymbols() {
 }
 
 // The PDF of `markdown` must have the size and SHA-256 it had before the limits: ordinary input
-// keeps its bytes. Standard fonts only, so the digests hold on every platform.
+// keeps its bytes. Standard fonts only, so the digests hold on every platform. Pinned anew since for quotes in one
+// panel, the edges of lists and table columns by content.
 bool SameBytes(const char* name, const std::string& markdown, size_t size, const char* sha256) {
     std::string pdf;
     if (!Build(markdown, pdf) || pdf.size() != size || RayoMd::PdfSource::Sha256Hex(pdf) != sha256) {
@@ -117,7 +118,7 @@ bool CheckReferenceLinks() {
         "[img]: docs/assets/branding/rayomd.png\n"
         "[titled]: https://example.com/t\n"
         "    'A title'\n";
-    if (!SameBytes("reference links", ordinary, 7647, "c538101b64c55a5b9914eaf0566dcea34021ca7cea2fd1bca7aaebf98fa9fbc7")) {
+    if (!SameBytes("reference links", ordinary, 7661, "10a88dcd337639d337f76686deb434049f4fa834a5919cfc533bec265ee44b55")) {
         return false;
     }
 

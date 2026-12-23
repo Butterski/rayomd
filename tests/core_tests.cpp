@@ -1337,14 +1337,15 @@ bool CheckMathPdf() {
 // PDF outline, code backgrounds started at the first glyph of the code, the standard-font
 // renderer started to show bold, italic and strike-through, exact AFM widths,
 // WinAnsiEncoding, CommonMark list nesting, source-faithful word spacing, code tiles that
-// no longer cover the descenders and underscores of the line above, and (4.5.0) bullets
-// drawn as markers. That renderer does not depend on the platform or on installed fonts, so
+// no longer cover the descenders and underscores of the line above, (4.5.0) bullets
+// drawn as markers, and code without an empty last line, quotes in one panel, list items with one
+// left edge and their numbers apart, and table columns by content. That renderer does not depend on the platform or on installed fonts, so
 // they hold on Windows and Linux.
 bool CheckNoMathGolden() {
     struct Golden { TinyPdf::PdfStyle style; size_t size; const char* sha256; };
     const Golden goldens[] = {
-        {TinyPdf::PdfStyle::Modern, 7812, "2364e01c7737d30f9fa52f88e7e332c66adde37d9fa90ccc835ab54424fd2ca5"},
-        {TinyPdf::PdfStyle::Tech, 7838, "e3b4405351bd21db881bf102912f44311bc9bf2b32dd24a51fff4ab2cbce3c1d"},
+        {TinyPdf::PdfStyle::Modern, 7742, "1bd56786a393e01c2f70c6ec0db1d6e75ed7fc30cbf18c56fe095b8dfb538ab2"},
+        {TinyPdf::PdfStyle::Tech, 7768, "e3bec65da455410d89207fbba511ed947ed93f80a2a1ba4c4d33b5310500dcf5"},
     };
     bool ok = true;
     for (const Golden& golden : goldens) {

@@ -45,7 +45,8 @@ GitHub alerts (one panel a page behind their blocks, `QuotePanel`: `RenderQuote`
 and fills in its bottom afterwards; its blocks take the paths of any others with the quote's
 `textColors`; `NewPageInQuote`, which `NewPage` reaches through the panel, ends it and goes on), fenced
 code blocks (tabs to stops of four characters, `ExpandCodeTabs`; long lines cut at blanks,
-`RenderLongCodeLine`), pipe tables (whose header row repeats on every
+`RenderLongCodeLine`), pipe tables (columns by content, `MeasureTableColumns`, or equal where every
+cell has one line in equal ones, which only the cells' sizes tell; whose header row repeats on every
 page), rule lines, natively typeset math for a TeX subset, inline emphasis
 cleanup, clickable Markdown links (also bare URLs, email addresses and shortcut
 references), bookmarks and `#anchor` links from headings, HTML comments, `<br>`
@@ -1294,7 +1295,7 @@ Important image/link details:
   Parts of up to a kilobyte that are alike are deflated once a package (`SmallEntries`). Built at `-Os`.
 
 - `src/core/table_columns.h`, `src/core/table_columns.cpp`
-  The widths of a table's columns by their content, for DOCX and ODT, whose readers do not all lay columns out.
+  The widths of a table's columns by their content, for a PDF's pages, and for DOCX and ODT, whose readers do not all lay columns out.
   It reads every table's text: a cell shorter than what its column has is only asked, at a few bytes, for
   a longer word (`FindLonger`), and a sentence counts by its bytes. A table of 4,500 cells: 3 % of its DOCX. A table
   whose words do not fit side by side takes a smaller look (`kTableLooks`) before a word is cut, and numbers are looked
