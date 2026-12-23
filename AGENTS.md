@@ -346,8 +346,10 @@ limits: `docs/development/native_epub.md`) writes the same parse as reflowing XH
 layout, its own units (`epub.cpp`, `epub_xhtml.cpp`), formulas through `MathFormula::EmitSvgElement`
 (each `<svg>` complete in itself: KOReader draws one without the rest of its chapter), the
 shared reads of `front_matter.cpp`, `anchors.cpp` and `image_source.cpp`. Links are written as
-target tokens and resolved once every element has its chapter; a new kind of link target goes into
-the index pass (`Builder::Impl::Index`). Every byte of text goes through `AppendXmlText` (plain
+hrefs where their target's chapter is known (in a file without page breaks all but links to notes), else as
+target tokens resolved once every element has its chapter; a new kind of link target goes into the index
+pass (`Builder::Impl::Index`), which gives it a chapter only if it is written there in every case. A chapter
+without a token is packed while the next is written (`PackAhead`). Every byte of text goes through `AppendXmlText` (plain
 ASCII 16 bytes a step), and every EPUB passes `XmlWellFormed` in the tests and the `buildepub` fuzz
 target, and epubcheck in CI. Deflating is most of a build: `container.xml` and `style.css`
 (`PackageEntry::shared`, which only an entry that depends on the options alone may set) are deflated
@@ -801,9 +803,8 @@ Important image/link details:
 
 - `src/core/rayomd_pdf_source.h` and `src/core/rayomd_pdf_source.cpp`
   Bounded reversible-profile metadata, SHA-256 integrity (SHA-NI where the CPU has it,
-  checked against the portable code by the core tests; a build's digest of a whole document, as
-  an EPUB's identifier, takes the cancel flag, asked every 256 KiB), hostile-input inspection, and
-  byte-exact source recovery. Keep this limited to RayoMD's exact classic-xref profile
+  checked against the portable code by the core tests), hostile-input inspection, and byte-exact
+  source recovery. Keep this limited to RayoMD's exact classic-xref profile
   rather than growing a general PDF parser.
 
 - `src/core/image_cache.h` and `src/core/image_cache.cpp`
@@ -1056,11 +1057,15 @@ Important image/link details:
   `/Length` and centring. 2,000 pages: 950 instructions a page, 3,700 before (performance.md).
   Built at `-Os`.
 
+- `src/core/file_identifier.h` and `src/core/file_identifier.cpp`
+  The 128-bit hash of a PDF's `/ID` and an EPUB's `dc:identifier` (`ContentUuid`), for each of which
+  SHA-256 would be up to 100 times slower. Built at `-Os`.
+
 - `src/core/pdfa.h` and `src/core/pdfa.cpp`
   What PDF/A-3b adds: the 480-byte sRGB ICC profile (a v4.2 display profile written
   as data, SHA-256 in the source), the XMP packet with the PDF/A identification and,
   with an embedded source, the reversible profile's properties and their extension
-  schema, and the file identifier, a 128-bit hash of the body. Built at `-Os`.
+  schema. Built at `-Os`.
 
 - `src/common/batch_report.cpp`
   What both command lines share for batch export: the JSON Lines report (one
