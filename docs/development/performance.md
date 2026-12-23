@@ -173,6 +173,8 @@ instructions (cycles within 2 % of them), 33 to 60 page faults fewer on the two 
 - **Nested levels read the document's lines.** An item's or quote's text was joined into a string, which its own level
   split again, once a level it was deep. Its lines are now views of the document. A paragraph's lines are
   joined in one allocation of the right size.
+- **Fewer passes over inline text.** One search answers three questions of a short text (a status symbol, `$`, `\\(`),
+  the marker that closes an emphasis is looked for 16 bytes a step, and pieces are appended without a call.
 
 ## Slides, PPTX, PNG, HTML and ODT (2026-12-22)
 

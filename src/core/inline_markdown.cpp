@@ -4,6 +4,7 @@
 #include "html.h"
 #include "../common/text_utils.h"
 #include "../common/compiler.h"
+#include "../common/string_growth.h"
 #include "../common/thread_object.h"
 
 #include <algorithm>
@@ -360,6 +361,24 @@ RAYOMD_NOINLINE void AppendDestination(std::string_view target, std::string& url
     if (!Html::SafeUrl(std::string_view(urls).substr(begin))) urls.resize(begin);
 }
 
+// The format of plain text in this emphasis, as InlineRun::Format has it.
+RAYOMD_HOT_INLINE uint64_t PlainFormat(bool bold, bool italic, bool strike, bool code = false) {
+    InlineRun run;
+    run.bold = bold;
+    run.italic = italic;
+    run.strike = strike;
+    run.code = code;
+    return run.Format();
+}
+
+// std::string::append for the short pieces of a paragraph, whose text has room for them
+// (ParseInlineRuns): the copy without the call into libstdc++ around it.
+RAYOMD_HOT_INLINE void AppendText(std::string& text, const char* data, size_t size) {
+    const size_t at = text.size();
+    ResizeForOverwrite(text, at + size);
+    std::memcpy(&text[at], data, size);
+}
+
 // What the HTML tags of a paragraph have opened so far: counters of the open elements by effect,
 // and the link of an open <a href>, out.urls[urlBegin, urlEnd). Counters end with the paragraph.
 struct HtmlInline {
@@ -400,8 +419,7 @@ public:
         if (end == pending) return;
         if (!out.runs.empty()) {
             InlineRun& last = out.runs.back();
-            if (last.bold == bold && last.italic == italic && last.strike == strike && last.urlBegin == last.urlEnd &&
-                !last.code && !last.lineBreak && last.math == InlineMath::None) {
+            if (last.urlBegin == last.urlEnd && last.Format() == PlainFormat(bold, italic, strike)) {
                 last.end = end;
                 pending = end;
                 return;
@@ -1166,7 +1184,11 @@ bool InlineScanner::HasClosingDelimiterDirect(size_t start, char marker, size_t 
             i = end + run;
             continue;
         }
-        if (source[i] != marker || RunLength(i) < length) {
+        if (source[i] != marker) {
+            i = std::min(RayoMd::Text::FindAny(source, i + 1, '\\', '`', marker), source.size());
+            continue;
+        }
+        if (RunLength(i) < length) {
             i++;
             continue;
         }
@@ -1933,7 +1955,13 @@ void ParseInlineRuns(std::string_view input, InlineRuns& out, bool recognizeMath
     // Only text with a status symbol needs a normalised copy; all other text is read in place.
     std::string normalized;
     std::string_view source = input;
-    if (maySymbols && input.find('\xE2') != std::string_view::npos && !t_keepSymbols) {
+    maySymbols = maySymbols && !t_keepSymbols;
+    // In short text one search for the bytes that need either step below, which most of it has none of.
+    if (input.size() < 64 && (maySymbols || recognizeMath) &&
+        RayoMd::Text::FindAny(input, 0, '\xE2', '$', '\\') == std::string_view::npos) {
+        maySymbols = recognizeMath = false;
+    }
+    if (maySymbols && input.find('\xE2') != std::string_view::npos) {
         normalized = NormalizeSymbols(std::string(input));
         source = normalized;
     }
@@ -1972,7 +2000,7 @@ void ParseInlineRuns(std::string_view input, InlineRuns& out, bool recognizeMath
         if (ordinary(i)) {
             // A run of bytes none of which can start inline syntax: taken in one append.
             const size_t end = FindStops(source, i + 1);
-            text.append(source.data() + i, end - i);
+            AppendText(text, source.data() + i, end - i);
             i = end;
             continue;
         }
@@ -2008,7 +2036,7 @@ void ParseInlineRuns(std::string_view input, InlineRuns& out, bool recognizeMath
                 if (RayoMd::Text::ContainsByteClass(link.label, RayoMd::Text::kByteInlineSyntax)) {
                     AppendLinkText(link.label, writer, urlBegin, bold, italic, strike);
                 } else {
-                    text.append(link.label.data(), link.label.size());
+                    AppendText(text, link.label.data(), link.label.size());
                     RAYOMD_TRACE(trace.Copied(static_cast<size_t>(link.label.data() - source.data()), link.label.size());)
                     writer.Close(bold, italic, strike, urlBegin, false);
                 }
@@ -2032,7 +2060,7 @@ void ParseInlineRuns(std::string_view input, InlineRuns& out, bool recognizeMath
             if (end != std::string::npos) {
                 flush();
                 const size_t begin = text.size();
-                text.append(source.data() + i + run, end - i - run);
+                AppendText(text, source.data() + i + run, end - i - run);
                 for (size_t at = begin; at < text.size(); at++) {
                     if (text[at] == '\n' || text[at] == '\r') text[at] = ' ';
                 }

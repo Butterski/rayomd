@@ -5,7 +5,9 @@
 #include "../common/text_utils.h"
 #include "shared_url.h"
 
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -65,7 +67,16 @@ struct InlineRun {
     bool lineBreak = false; // <br>: one space, at which the wrappers end the line
     uint8_t decor = 0;      // kDecor* bits
     InlineMath math = InlineMath::None;
+    uint8_t unused = 0;     // the last of Format's eight bytes
+
+    // The eight bytes from `bold` on, to compare what two runs look like at once.
+    uint64_t Format() const {
+        uint64_t format;
+        std::memcpy(&format, &bold, sizeof(format));
+        return format;
+    }
 };
+static_assert(sizeof(InlineRun) == offsetof(InlineRun, bold) + 8, "InlineRun::Format reads its last eight bytes");
 
 struct InlineRuns {
     std::string text;
