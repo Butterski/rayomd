@@ -83,6 +83,43 @@ bool CheckTableColumns() {
     // A digest is cut before other columns lose their words; too many words share the table.
     made = widths({ { std::string(300, 'f'), "extraordinary", "words" } }, 3, 300);
     if (made[1] < 70 || made[2] < 35 || made[0] + made[1] + made[2] != 300) return Fail("a digest beside words");
+    // Words are whole before all else, in smaller text where they take that; numbers are cut after every word.
+    using TinyPdf::Internal::kTableLooks;
+    const auto fitted = [](const Rows& rows, size_t columns, size_t& look) {
+        const TinyPdf::Internal::TableRows table = TableOf(rows);
+        const TableColumns::Fitted fit = TableColumns(table, 0, columns).Fit(9740);
+        look = fit.look;
+        std::vector<int> made = fit.ends;
+        for (size_t k = made.size(); k-- > 1;) made[k] -= made[k - 1];
+        return made;
+    };
+    // What a cell of `units` thousandths of an em takes in a look, in twips.
+    const auto takes = [](int units, size_t look) { return units * kTableLooks[look].size / 50.0 + kTableLooks[look].padding * 40.0; };
+    size_t look = 9;
+    const std::string number = "1,234,567.89";   // nine digits of 556, three signs of 278
+    const std::string compound = "Donaudampfschifffahrtselektrizitaetenhauptbetriebswerkbauunterbeamtengesellschaft";
+    made = fitted({ { "Function", "Code" }, { "Word", compound } }, 2, look);
+    if (look != 0 || made[1] < takes(static_cast<int>(compound.size()) * 450, 0)) return Fail("a long word that the table has room for");
+    made = fitted({ { "Date", "Amount", "Balance", "Tax", "Net", "Gross", "Fee", "Sum" },
+                    { "2025-01-01", number, number, "234,567.89", "1,000,000.00", number, "12,345.67", number } }, 8, look);
+    if (look != 1) return Fail("a table of eight columns in small text");
+    for (const size_t c : { 1, 2, 4, 5, 7 }) if (made[c] < takes(5838, look)) return Fail("a number cut in a table of eight columns");
+    Rows months = { { "Country", "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November" }, { "Germany" } };
+    for (int month = 0; month < 11; month++) months[1].push_back("11,204.50");
+    made = fitted(months, 12, look);
+    if (look != 2 || made[9] < takes(5340, look)) return Fail("the name of a month cut in a table of twelve columns");
+    for (size_t c = 1; c < 12; c++) if (made[c] < takes(4448, look)) return Fail("a number cut in a table of twelve columns");
+    Rows crowded(2);
+    for (size_t c = 0; c < 14; c++) {
+        crowded[0].push_back(c % 2 == 0 ? "n" : "internationalization");
+        crowded[1].push_back(c % 2 == 0 ? "**-1,234,567.89**" : "x");
+    }
+    made = fitted(crowded, 14, look);
+    if (look != 2) return Fail("a table of too many words is in the smallest text");
+    for (size_t c = 0; c < 14; c += 2) if (made[c] < takes(5838 + 333, look)) return Fail("a number cut before a word");
+    // A path longer than the table is cut, and the text stays as it is.
+    made = fitted({ { "File", "Bytes" }, { "`" + std::string(150, 'x') + "`", number } }, 2, look);
+    if (look != 0 || made[1] < takes(5838, 0)) return Fail("a path no table has room for");
     for (const size_t columns : { size_t(1), size_t(7), size_t(100), size_t(1000) }) {
         for (const int total : { 1000, 4870 }) {
             Rows rows(3);

@@ -45,9 +45,9 @@ struct Extent {
     uint32_t line = 0;
 };
 
-// Helvetica-Bold is about a sixteenth wider.
+// Helvetica-Bold's letters are up to a ninth wider, its digits as wide.
 void Embolden(Extent& extent) {
-    for (uint32_t* length : { &extent.word, &extent.part, &extent.line }) *length += *length / 16;
+    for (uint32_t* length : { &extent.word, &extent.part, &extent.line }) *length += *length / 9;
 }
 
 // The longest word, part of one and line of a cell as it shows, near enough to share a table's width by.
@@ -153,6 +153,40 @@ Extent Measure(std::string_view cell) {
     return longest;
 }
 
+// Makes `longest` the longest number among the words of a cell, digits and signs without a letter, where that is
+// longer. Looks at one byte in so many, as FindLonger, and from there back to a blank, behind which a word begins.
+void FindLongerNumber(std::string_view cell, uint32_t& longest) {
+    const auto blank = [&cell](size_t at) { return cell[at] == ' ' || cell[at] == '\t' || cell[at] == '\n'; };
+    bool begins = true;   // a word does at `start`
+    for (size_t start = 0, size; size = longest / kWide + 1, start + size <= cell.size();) {
+        size_t at = start + size - 1;
+        while (at > start && !blank(at)) at--;
+        if (blank(at)) {
+            start = at + 1;
+            begins = true;
+            continue;
+        }
+        if (!begins) {   // still the word that has a letter
+            start += size;
+            continue;
+        }
+        uint32_t word = 0;
+        bool digit = false, letter = false;
+        for (; at < cell.size() && !blank(at); at++) {
+            const unsigned char c = static_cast<unsigned char>(cell[at]);
+            if (c == '`' || c == '*') continue;
+            // Signs besides ASCII's: Latin-1's (a pound, a no-break space) and the general ones (a euro, a minus).
+            letter = static_cast<unsigned char>((c | 0x20) - 'a') < 26 || (c >= 0xC3 && c != 0xE2) || c == '<' || c == kMathTextOpen;
+            if (letter) break;
+            digit = digit || static_cast<unsigned char>(c - '0') < 10;
+            word += c == '-' ? 333 : c >= 0x20 && c < 0x7F ? kHelvetica[c - 0x20] : c >= 0xC2 ? kLetter : 0;
+        }
+        if (digit && !letter) longest = std::max(longest, cell.find('`') == std::string_view::npos ? word : word * 12 / 11);   // code's are wider
+        start = at;
+        begins = false;
+    }
+}
+
 // Makes `word` and `part` those of the cell's words, where they are longer; false when one that may be has syntax
 // in it. Looks at one byte in so many and from there back to the blank before it, so at a few in a cell of short
 // words.
@@ -181,7 +215,7 @@ bool FindLonger(std::string_view cell, uint32_t& word, uint32_t& part) {
 
 } // namespace
 
-TableColumns::TableColumns(const TableRows& rows, size_t first, size_t count) : columns_(count) {
+TableColumns::TableColumns(const TableRows& rows, size_t first, size_t count) : rows_(rows), first_(first), columns_(count) {
     for (size_t row = 0; row < rows.size(); row++) {
         const TableRows::Row cells = rows[row];
         for (size_t c = 0; c < count && first + c < cells.size(); c++) {
@@ -204,64 +238,130 @@ TableColumns::TableColumns(const TableRows& rows, size_t first, size_t count) : 
     }
 }
 
-std::vector<int> TableColumns::Ends(int total, double size, double padding) const {
-    const size_t count = columns_.size();
-    std::vector<double> least(count), wish(count);
-    const double share = static_cast<double>(total) / static_cast<double>(count);
-    const double room = 2.0 * padding + 0.1 * size;   // the last for rounding, and fonts a little wider
-    double leastSum = 0.0, wishSum = 0.0;
-    // Whole lines of columns that have only short ones ("1,480 KB") and every word, if they fit side by side; else
-    // those lines and words cut at their hyphens; else words, whole or so; else one of more than a dozen em, a
-    // path, an address or a digest, is cut anywhere.
-    for (int attempt = 0; attempt < 5; attempt++) {
-        const bool lines = attempt < 2, parts = attempt % 2 == 1 || attempt == 4;
-        // One that is cut in any case needs no more than others may.
-        const double cut = std::max(share, 12.0 * size), longest = attempt < 4 ? 0.6 * total : cut;
-        leastSum = wishSum = 0.0;
-        for (size_t c = 0; c < count; c++) {
-            const Column& column = columns_[c];
-            const uint32_t whole = lines && column.line <= kShortLine ? column.line : parts ? column.part : column.word;
-            least[c] = whole * size / 1000.0 + room;
-            // A longer text than twice the table's width asks for no more: it would leave none for a sentence. No
-            // more than words may have do those that are too long for that, and are cut.
-            double most = 2.0 * total;
-            if (least[c] > longest) {
-                least[c] = std::min(cut, longest);
-                most = 0.6 * total;
+// What the columns take in `setting`: their `lines`, where all of a column's are short ("1,480 KB"), and their words, or
+// only the `parts` of words between hyphens; a word past `longest`, a path, an address or a digest, no more than
+// others may have, but a column's `numbers`. False when that is more than `total`.
+bool TableColumns::Takes(double total, const Setting& setting, bool lines, bool parts, double longest, const std::vector<uint32_t>& numbers,
+    Widths& widths) const {
+    const double room = 2.0 * setting.padding + 0.1 * setting.size;   // the last for rounding, and fonts a little wider
+    const double cut = std::min(longest, std::max(total / static_cast<double>(columns_.size()), 12.0 * setting.size));
+    widths.leastSum = widths.wishSum = 0.0;
+    for (size_t c = 0; c < columns_.size(); c++) {
+        const Column& column = columns_[c];
+        const uint32_t whole = lines && column.line <= kShortLine ? column.line : parts ? column.part : column.word;
+        double least = whole * setting.size / 1000.0 + room;
+        // A longer text than twice the table's width asks for no more: it would leave none for a sentence. No
+        // more than words may have do those that are too long for that, and are cut.
+        double most = 2.0 * total;
+        if (least > longest) {
+            least = std::max(cut, std::min(least, numbers[c] * setting.size / 1000.0 + room));
+            most = 0.6 * total;
+        }
+        widths.least[c] = least;
+        widths.wish[c] = std::max(least, std::min(column.line * setting.size / 1000.0 + room, most));
+        widths.leastSum += least;
+        widths.wishSum += widths.wish[c];
+    }
+    return widths.leastSum <= total;
+}
+
+// The longest number of each column, 0 where none is longer than `least`.
+std::vector<uint32_t> TableColumns::Numbers(uint32_t least) const {
+    std::vector<uint32_t> numbers(columns_.size(), least);
+    for (size_t row = 0; row < rows_.size(); row++) {
+        const TableRows::Row cells = rows_[row];
+        for (size_t c = 0; c < numbers.size() && first_ + c < cells.size(); c++) {
+            if (columns_[c].word > least) FindLongerNumber(cells[first_ + c], numbers[c]);
+        }
+    }
+    for (uint32_t& number : numbers) number = number > least ? number : 0;
+    return numbers;
+}
+
+size_t TableColumns::Share(int total, const Setting* settings, size_t count, std::vector<int>& ends) const {
+    const size_t columns = columns_.size();
+    Widths widths;
+    widths.least.resize(columns);
+    widths.wish.resize(columns);
+    std::vector<uint32_t> numbers;
+    size_t used = 0;
+    // Whole lines of columns that have only short ones and every word, if they fit side by side; else those lines and
+    // words cut at their hyphens; else words, whole or so. In smaller text before a word is cut anywhere; then those
+    // longer than most of the table are, then those of more than a dozen em.
+    bool fits = false;
+    for (int step = 0; step < 3 && !fits; step++) {
+        // What is cut keeps a dozen em, or six tenths of the table: shorter numbers are whole in any case.
+        if (step == 1) numbers = Numbers(static_cast<uint32_t>(std::min(12.0, 0.6 * total / settings[0].size) * 1000.0));
+        for (size_t at = 0; at < count && !fits; at++) {
+            used = at;
+            const double longest = step == 0 ? 1e30 : step == 1 ? 0.6 * total : std::max(double(total) / double(columns), 12.0 * settings[at].size);
+            for (int attempt = step == 2 ? 3 : 0; attempt < 4 && !fits; attempt++) {
+                fits = Takes(total, settings[at], attempt < 2, attempt % 2 == 1, longest, numbers, widths);
             }
-            wish[c] = std::max(least[c], std::min(column.line * size / 1000.0 + room, most));
-            leastSum += least[c];
-            wishSum += wish[c];
         }
-        if (leastSum <= total) break;
     }
-    if (wishSum <= total) {
-        const double more = (total - wishSum) / static_cast<double>(count);
-        for (double& width : wish) width += more;
-        least = wish;
-    } else if (leastSum <= total) {
-        const double part = (total - leastSum) / (wishSum - leastSum);
-        for (size_t c = 0; c < count; c++) least[c] += (wish[c] - least[c]) * part;
+    std::vector<double>& least = widths.least;
+    if (widths.wishSum <= total) {
+        const double more = (total - widths.wishSum) / static_cast<double>(columns);
+        for (size_t c = 0; c < columns; c++) least[c] = widths.wish[c] + more;
+    } else if (fits) {
+        const double part = (total - widths.leastSum) / (widths.wishSum - widths.leastSum);
+        for (size_t c = 0; c < columns; c++) least[c] += (widths.wish[c] - least[c]) * part;
     } else {
-        // Too many words side by side: narrow columns keep theirs, the others share what is left.
-        std::vector<double> sorted(least);
-        std::sort(sorted.begin(), sorted.end());
-        double left = total, most = share;
-        for (size_t c = 0; c < count; c++) {
-            most = left / static_cast<double>(count - c);
-            if (sorted[c] > most) break;
-            left -= sorted[c];
+        // Too many words side by side: narrow columns keep theirs and the others share what is left, but numbers stay
+        // whole, if they all can: the wide ones, then those that these leave no room.
+        const Setting& setting = settings[used];
+        const double room = 2.0 * setting.padding + 0.1 * setting.size;
+        std::vector<double> whole(columns);
+        const auto shared = [&](size_t c, double most) { return std::max(whole[c], std::min(least[c], most)); };
+        const auto share = [&] {
+            double low = 0.0, high = total;
+            for (int halving = 0; halving < 24; halving++) {
+                const double most = (low + high) / 2;
+                double sum = 0.0;
+                for (size_t c = 0; c < columns; c++) sum += shared(c, most);
+                (sum <= total ? low : high) = most;
+            }
+            return low;
+        };
+        double most = share();
+        for (double known = most * 0.8;; known = most * 0.8) {
+            numbers = Numbers(static_cast<uint32_t>(std::max(0.0, known - room) / setting.size * 1000.0));
+            double sum = 0.0;
+            for (size_t c = 0; c < columns; c++) {
+                whole[c] = numbers[c] == 0 ? 0.0 : numbers[c] * setting.size / 1000.0 + room;
+                sum += whole[c];
+            }
+            if (sum > total) std::fill(whole.begin(), whole.end(), 0.0);
+            most = share();
+            if (most >= known) break;
         }
-        for (double& width : least) width = std::min(width, most);
+        for (size_t c = 0; c < columns; c++) least[c] = shared(c, most);
     }
-    std::vector<int> ends(count);
+    ends.resize(columns);
     double at = 0.0;
-    for (size_t c = 0; c < count; c++) {
+    for (size_t c = 0; c < columns; c++) {
         at += least[c];
         const int before = c == 0 ? 0 : ends[c - 1];
-        ends[c] = std::min(std::max(static_cast<int>(at + 0.5), before + 1), total - static_cast<int>(count - 1 - c));
+        ends[c] = std::min(std::max(static_cast<int>(at + 0.5), before + 1), total - static_cast<int>(columns - 1 - c));
     }
-    if (count != 0) ends[count - 1] = total;
+    if (columns != 0) ends[columns - 1] = total;
+    return used;
+}
+
+TableColumns::Fitted TableColumns::Fit(int total) const {
+    constexpr size_t kLooks = sizeof(kTableLooks) / sizeof(kTableLooks[0]);
+    Setting settings[kLooks];
+    for (size_t k = 0; k < kLooks; k++) settings[k] = { kTableLooks[k].size * 20.0, kTableLooks[k].padding * 20.0 + 5.0 };   // and half a border
+    Fitted fitted;
+    fitted.look = Share(total, settings, kLooks, fitted.ends);
+    return fitted;
+}
+
+std::vector<int> TableColumns::Ends(int total, double size, double padding) const {
+    const Setting setting{ size, padding };
+    std::vector<int> ends;
+    Share(total, &setting, 1, ends);
     return ends;
 }
 
