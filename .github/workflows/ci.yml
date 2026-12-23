@@ -124,3 +124,30 @@ jobs:
         run: ctest --test-dir build/windows --output-on-failure -R rayomd-core
       - name: Engine library
         run: cmake --build build/windows --target rayomd_engine
+
+  # The package as the release builds it, from this source: makepkg's compiler flags (the library's assertions) and
+  # environment (SOURCE_DATE_EPOCH) failed tests of 6.1.0 and 6.2.0 that passed everywhere else, once they were out.
+  arch:
+    name: Arch Linux package
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    steps:
+      - name: Install tools
+        run: |
+          pacman -Syu --noconfirm --needed base-devel git cmake python ttf-dejavu curl
+          useradd -m builder
+      - uses: actions/checkout@v4
+      - name: Build, check and smoke-test
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          version="$(cat VERSION)"
+          mkdir /tmp/pkg
+          git archive --prefix="rayomd-${version}/" -o "/tmp/pkg/rayomd-${version}.tar.gz" HEAD
+          sed -e "s/^pkgver=.*/pkgver=${version}/" -e "s/^source=.*/source=('rayomd-${version}.tar.gz')/" \
+            -e "s/^sha256sums=.*/sha256sums=('SKIP')/" packaging/arch/rayomd/PKGBUILD > /tmp/pkg/PKGBUILD
+          chown -R builder /tmp/pkg
+          (cd /tmp/pkg && runuser -u builder -- makepkg --cleanbuild --noconfirm)
+          pacman -U --noconfirm /tmp/pkg/rayomd-*.pkg.tar.zst
+          rayomd --version | grep -Fx "rayomd ${version}"
+          rayomd --export tester.md /tmp/tester.docx --no-image-cache
+          test -s /tmp/tester.docx

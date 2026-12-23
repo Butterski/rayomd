@@ -1486,7 +1486,9 @@ Important image/link details:
 - tests/core_tests.cpp
   Unit and PDF-level tests linked against the core sources, with libstdc++'s assertions on
   (`_GLIBCXX_ASSERTIONS`, as the fuzz targets: Arch builds everything so, and an index past a view's end
-  stopped its packages of 6.1.0). The math checks live in
+  stopped its packages of 6.1.0). No test depends on the environment it runs in: `main` clears
+  `SOURCE_DATE_EPOCH`, which `makepkg` sets and packages take their date from (it stopped 6.2.0's);
+  a test that sets a variable clears it again. The math checks live in
   `tests/math_markdown_tests.inc`, `tests/math_parser_tests.inc`,
   `tests/math_layout_tests.inc`, and `tests/no_math_golden.inc`, which it includes;
   `tests/inline_lookahead_tests.inc` holds the checks of the inline parser's
@@ -1634,7 +1636,9 @@ batching, or memory without calling out the tradeoff.
 GitHub CI entry points:
 
 - `.github/workflows/ci.yml`
-  Builds and smokes the Linux native CLI plus the Windows MinGW CLI.
+  Builds and smokes the Linux native CLI plus the Windows MinGW CLI, and builds, checks and
+  installs the Arch package from the checkout with `makepkg`, whose flags and environment have
+  failed tests that pass everywhere else.
 
 - `.github/workflows/hygiene.yml`
   Checks release files, script syntax, local README targets, and generated

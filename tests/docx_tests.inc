@@ -73,9 +73,6 @@ bool CheckDocxPackage() {
     if (!Has(Part(entries, "docProps/app.xml"), "<Application>RayoMD 0.0.0</Application>")) return Fail("app.xml");
 
     // Metadata from the front matter; the dates: the front matter's, else SOURCE_DATE_EPOCH, else 2000.
-    const char* const epochSet = std::getenv("SOURCE_DATE_EPOCH");
-    const std::string epochSaved = epochSet != nullptr ? epochSet : "";
-    epub_tests::SetEnvironment("SOURCE_DATE_EPOCH", "");
     const std::string front = "---\ntitle: T & U\nauthor: A; B\nsubject: S\nkeywords: k1, k2\nlang: pl\ndate: 2024-02-29\n---\n# H\n";
     const bool dated = Built(front, entries, "metadata");
     const std::string core = Part(entries, "docProps/core.xml");
@@ -85,7 +82,7 @@ bool CheckDocxPackage() {
     epub_tests::SetEnvironment("SOURCE_DATE_EPOCH", "86400");
     const bool epoch = Built("Text\n", entries, "epoch");
     const std::string epochCore = Part(entries, "docProps/core.xml");
-    epub_tests::SetEnvironment("SOURCE_DATE_EPOCH", epochSaved);
+    epub_tests::SetEnvironment("SOURCE_DATE_EPOCH", "");
     if (!dated || !undated || !epoch) return false;
     for (const char* value : { "<dc:title>T &amp; U</dc:title>", "<dc:subject>S</dc:subject>", "<dc:creator>A; B</dc:creator>",
                                "<cp:keywords>k1, k2</cp:keywords>", "<dc:language>pl</dc:language>",

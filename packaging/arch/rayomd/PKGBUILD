@@ -24,7 +24,8 @@ build() {
 }
 
 check() {
-  ctest --test-dir build --output-on-failure
+  # The tests of 6.2.0 expect the packages' date without it; later ones clear it themselves.
+  env -u SOURCE_DATE_EPOCH ctest --test-dir build --output-on-failure
 }
 
 package() {
