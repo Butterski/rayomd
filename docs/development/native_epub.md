@@ -13,8 +13,8 @@ CLI or the build change. DOCX, which shares the package code (`export_shared.cpp
 ## Guarantees
 
 - **The same input and options give the same bytes.** ZIP entries carry the fixed time
-  1980-01-01 00:00. `dc:identifier` is a `urn:uuid:` with version-5 bits of the source's SHA-256
-  (a book's: of its files' in order). `dcterms:modified` is the front matter's `date` when it
+  1980-01-01 00:00. `dc:identifier` is a `urn:uuid:` of version 8 (`ContentUuid`): 128 bits
+  of the hash a PDF's `/ID` is made of, here of the source (a book's: of its files' identifiers in order). `dcterms:modified` is the front matter's `date` when it
   reads as a date, else `SOURCE_DATE_EPOCH`, else 2000-01-01T00:00:00Z. No clock and no file time
   enters an EPUB.
 - **The PDF does not change.** PDF exports keep their bytes and their speed: code shared with

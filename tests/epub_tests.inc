@@ -794,7 +794,7 @@ bool CheckEpubWriter() {
         return std::string();
     };
     const std::string id = identifier(zipped);
-    if (id.size() != 45 || id[23] != '5' || id == identifier(otherZipped)) return Fail("dc:identifier");
+    if (id.size() != 45 || id[23] != '8' || id == identifier(otherZipped)) return Fail("dc:identifier");
     std::string opfText;
     for (const ZipEntry& entry : zipped)
         if (entry.name == "OEBPS/content.opf") opfText = entry.data;

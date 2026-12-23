@@ -4762,17 +4762,12 @@ int main() {
             return 7;
         }
     }
-    // The cancellable digest the same across its 256 KiB pieces, and none once the flag is set.
-    const std::atomic<bool> clear{ false }, set{ true };
-    std::string shaInput, pieced;
+    std::string shaInput;
     for (size_t length = 0; length <= (1u << 20); length = length < 300 ? length + 1 : length * 4) {
         while (shaInput.size() < length) shaInput.push_back((char)(shaInput.size() * 2654435761u >> 11));
         const std::string_view prefix(shaInput.data(), length);
-        const std::string digest = RayoMd::PdfSource::Sha256Hex(prefix);
-        if (digest != RayoMd::PdfSource::Sha256HexPortable(prefix) ||
-            !RayoMd::PdfSource::Sha256Hex(prefix, &clear, pieced) || pieced != digest ||
-            (length >= 64 && RayoMd::PdfSource::Sha256Hex(prefix, &set, pieced))) {
-            std::cerr << "SHA-256 differs from the portable code, or its cancel, for " << length << " bytes" << std::endl;
+        if (RayoMd::PdfSource::Sha256Hex(prefix) != RayoMd::PdfSource::Sha256HexPortable(prefix)) {
+            std::cerr << "SHA-256 differs from the portable code for " << length << " bytes" << std::endl;
             return 7;
         }
     }

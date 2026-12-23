@@ -2,6 +2,7 @@
 
 #include "export_shared.h"
 
+#include "file_identifier.h"
 #include "packed_parts.h"
 #include "part_deflate.h"
 #include "helper_pool.h"
@@ -489,29 +490,33 @@ std::string PackageDate(const DocumentMetadata& front) {
     return "2000-01-01T00:00:00Z";
 }
 
-std::string NameBasedUuid(std::string_view source, const std::atomic<bool>* cancel) {
-    return NameBasedUuid(&source, 1, cancel);
-}
+namespace {
 
-std::string NameBasedUuid(const std::string_view* pieces, size_t count, const std::atomic<bool>* cancel) {
-    std::string hex;
-    if (!RayoMd::PdfSource::Sha256Hex(pieces, count, cancel, hex)) return std::string();
-    hex[12] = '5';
-    const char variant = hex[16];
-    const int value = variant <= '9' ? variant - '0' : variant - 'a' + 10;
-    hex[16] = "89ab"[value & 3];
+// Of 32 hex digits: `version` and the variant's bits set.
+std::string Uuid(const char* digits, char version) {
     std::string id;
     id.reserve(36);
-    id.append(hex, 0, 8);
-    id += '-';
-    id.append(hex, 8, 4);
-    id += '-';
-    id.append(hex, 12, 4);
-    id += '-';
-    id.append(hex, 16, 4);
-    id += '-';
-    id.append(hex, 20, 12);
+    for (int at = 0; at < 32; at++) {
+        if (at == 8 || at == 12 || at == 16 || at == 20) id += '-';
+        char c = digits[at];
+        if (c >= 'A' && c <= 'F') c = static_cast<char>(c | 0x20);
+        if (at == 12) c = version;
+        if (at == 16) c = "89ab"[(c <= '9' ? c - '0' : c - 'a' + 10) & 3];
+        id += c;
+    }
     return id;
+}
+
+} // namespace
+
+std::string NameBasedUuid(std::string_view source) {
+    return Uuid(RayoMd::PdfSource::Sha256Hex(source).data(), '5');
+}
+
+std::string ContentUuid(std::string_view source) {
+    char digits[32];
+    FileIdentifier(source, digits);
+    return Uuid(digits, '8');
 }
 
 // ---- the ZIP ----------------------------------------------------------------------------------

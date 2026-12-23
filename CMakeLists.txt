@@ -244,6 +244,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/export_options.cpp
         src/core/theme.cpp
         src/core/pdfa.cpp
+        src/core/file_identifier.cpp
         src/core/footnotes.cpp
         src/core/contents.cpp
         src/core/book.cpp
@@ -359,6 +360,7 @@ set(RAYOMD_CORE_SOURCES
     src/core/tiny_pdf.cpp
     src/core/theme.cpp
     src/core/pdfa.cpp
+    src/core/file_identifier.cpp
     src/core/png_filter.cpp
     src/core/flate.cpp
     src/core/flate_block.cpp

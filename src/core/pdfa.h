@@ -39,8 +39,4 @@ struct PdfaMetadata {
 
 std::string PdfaXmpMetadata(const PdfaMetadata& metadata);
 
-// The file identifier of the trailer's /ID: 128 bits of a hash of the file's body, as 32
-// uppercase hex digits.
-void FileIdentifier(std::string_view body, char (&hex)[32]);
-
 } // namespace TinyPdf::Internal

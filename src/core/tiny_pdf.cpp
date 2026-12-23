@@ -35,6 +35,7 @@
 #include "page_notes.h"
 #include "page_numbers.h"
 #include "page_scene.h"
+#include "file_identifier.h"
 #include "pdfa.h"
 #include "png_filter.h"
 #include "print_colors.h"

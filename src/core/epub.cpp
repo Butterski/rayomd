@@ -290,13 +290,11 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Packa
 thread_local std::vector<EpubBlock>* tEpubBlocks = nullptr;
 #endif
 
-// The EPUB of what `parse` read of a source whose bytes, those of `identifierSource`, identify it. A cancel
-// set while their digest is made leaves the identifier empty: Assemble returns first.
-BuildResult Write(const ExportParse& parse, const std::vector<std::string_view>& identifierSource, std::vector<PackageEntry>& entries,
-    PackAhead* ahead) {
+// The EPUB of what `parse` read of a source that `identifier`, a ContentUuid, stands for.
+BuildResult Write(const ExportParse& parse, const std::string& identifier, std::vector<PackageEntry>& entries, PackAhead* ahead) {
     const PdfOptions& options = parse.Options();
     Package package{ {}, {}, {}, {}, parse.front, parse.nav };
-    package.identifier = "urn:uuid:" + NameBasedUuid(identifierSource.data(), identifierSource.size(), options.cancel);
+    package.identifier = "urn:uuid:" + identifier;
     package.language = parse.front.lang.empty() ? "und" : parse.front.lang;   // well-formed (IsLanguageTag)
     package.title = HasText(parse.title) ? parse.title : "Untitled";
     package.modified = PackageDate(parse.front);
@@ -321,7 +319,7 @@ BuildResult BuildEpubEntries(const std::string& markdown, const PdfOptions& opti
     entries.clear();
     ExportParse parse(options, true);
     const BuildError error = parse.Read(markdown);
-    return error == BuildError::None ? Write(parse, { markdown }, entries, ahead) : BuildResult{ error };
+    return error == BuildError::None ? Write(parse, ContentUuid(markdown), entries, ahead) : BuildResult{ error };
 }
 
 #ifdef RAYOMD_VIEWER
@@ -342,13 +340,9 @@ BuildResult BuildBookEpubEntries(const Book& book, const PdfOptions& options, st
     ExportParse parse(options, true);
     const BuildError error = parse.Read(book);
     if (error != BuildError::None) return { error };
-    std::vector<std::string_view> identifierSource;
-    identifierSource.reserve(2 * book.chapters.size());
-    for (const BookChapter& chapter : book.chapters) {
-        identifierSource.push_back(chapter.markdown);
-        identifierSource.push_back(std::string_view("", 1));
-    }
-    return Write(parse, identifierSource, entries, ahead);
+    std::string identifiers;   // its files', in order
+    for (const BookChapter& chapter : book.chapters) identifiers += ContentUuid(chapter.markdown);
+    return Write(parse, ContentUuid(identifiers), entries, ahead);
 }
 
 } // namespace TinyPdf::Internal

@@ -577,50 +577,22 @@ bool CpuHasShaNi() {
 }
 #endif
 
-// Whole blocks a piece: a cancel is asked between pieces (256 KiB, 2 to 10 ms without the SHA
-// extensions).
-constexpr size_t kPieceBlocks = 4096;
-
-// Of `count` pieces after each other: what a piece leaves of a block waits in `tail` for the next.
-bool Sha256HexWith(const std::string_view* pieces, size_t count, Sha256Blocks compress, const std::atomic<bool>* cancel,
-    std::string& hex) {
+std::string Sha256HexWith(std::string_view input, Sha256Blocks compress) {
     uint32_t state[8] = {0x6a09e667u,0xbb67ae85u,0x3c6ef372u,0xa54ff53au,0x510e527fu,0x9b05688cu,0x1f83d9abu,0x5be0cd19u};
-    unsigned char tail[128];
-    size_t remaining = 0;
-    uint64_t size = 0;
-    for (size_t piece = 0; piece < count; piece++) {
-        std::string_view input = pieces[piece];
-        size += input.size();
-        if (remaining != 0) {
-            const size_t taken = std::min(64 - remaining, input.size());
-            std::memcpy(tail + remaining, input.data(), taken);
-            remaining += taken;
-            input.remove_prefix(taken);
-            if (remaining < 64) continue;
-            compress(state, tail, 1);
-            remaining = 0;
-        }
-        const size_t complete = input.size() / 64;
-        const unsigned char* const data = reinterpret_cast<const unsigned char*>(input.data());
-        for (size_t done = 0; done < complete;) {
-            if (cancel != nullptr && cancel->load(std::memory_order_relaxed)) return false;
-            const size_t blocks = std::min(complete - done, kPieceBlocks);
-            compress(state, data + done * 64, blocks);
-            done += blocks;
-        }
-        remaining = input.size() % 64;
-        if (remaining) std::memcpy(tail, input.data() + complete * 64, remaining);
-    }
-    std::memset(tail + remaining, 0, sizeof(tail) - remaining);
+    const size_t complete = input.size() / 64;
+    compress(state, reinterpret_cast<const unsigned char*>(input.data()), complete);
+    unsigned char tail[128] = {};
+    const size_t remaining = input.size() % 64;
+    if (remaining) std::memcpy(tail, input.data() + complete * 64, remaining);
     tail[remaining] = 0x80;
     const size_t tailBytes = remaining < 56 ? 64 : 128;
-    const uint64_t bits = size * 8u;
+    const uint64_t bits = static_cast<uint64_t>(input.size()) * 8u;
     for (unsigned i = 0; i < 8; i++) tail[tailBytes - 1 - i] = static_cast<unsigned char>(bits >> (i * 8));
     compress(state, tail, tailBytes / 64);
     static constexpr char kHex[] = "0123456789abcdef";
-    hex.assign(64, '0');
+    std::string hex(64, '0');
     for (unsigned i=0;i<8;i++) for(unsigned j=0;j<4;j++){unsigned v=(state[i]>>((3-j)*8))&255;hex[i*8+j*2]=kHex[v>>4];hex[i*8+j*2+1]=kHex[v&15];}
-    return true;
+    return hex;
 }
 
 Sha256Blocks DispatchedSha256() {
@@ -635,23 +607,11 @@ Sha256Blocks DispatchedSha256() {
 } // namespace
 
 std::string Sha256Hex(std::string_view input) {
-    std::string hex;
-    Sha256HexWith(&input, 1, DispatchedSha256(), nullptr, hex);
-    return hex;
-}
-
-bool Sha256Hex(std::string_view input, const std::atomic<bool>* cancel, std::string& hex) {
-    return Sha256Hex(&input, 1, cancel, hex);
-}
-
-bool Sha256Hex(const std::string_view* pieces, size_t count, const std::atomic<bool>* cancel, std::string& hex) {
-    return Sha256HexWith(pieces, count, DispatchedSha256(), cancel, hex);
+    return Sha256HexWith(input, DispatchedSha256());
 }
 
 std::string Sha256HexPortable(std::string_view input) {
-    std::string hex;
-    Sha256HexWith(&input, 1, Sha256BlocksPortable, nullptr, hex);
-    return hex;
+    return Sha256HexWith(input, Sha256BlocksPortable);
 }
 
 std::string BuildXmpMetadata(std::string_view source, std::string_view producerVersion) {
