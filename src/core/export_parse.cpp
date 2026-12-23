@@ -8,6 +8,7 @@
 #include "../common/file_io.h"
 #include "../common/path.h"
 #include "../common/process_end.h"
+#include "../common/text_utils.h"
 
 #include <algorithm>
 #include <utility>
@@ -34,7 +35,44 @@ int DotSegment(std::string_view segment) {
     return dots <= 2 ? dots : 0;
 }
 
+// The writing of the first 64 KiB of `text` from its first letter of East Asia on: hiragana and katakana, hangul, else
+// ideographs, which stand in the others too. The first two bytes of three tell them apart.
+AsianText WritingOf(std::string_view text) {
+    size_t at = 0;
+#if RAYOMD_TEXT_SSE2
+    // Such letters begin with E3 to ED; E2 is the last lead of dashes, quotes and signs.
+    const __m128i below = _mm_set1_epi8(static_cast<char>(0xE2));
+    for (; at + 32 <= text.size(); at += 32) {
+        const __m128i* const from = reinterpret_cast<const __m128i*>(text.data() + at);
+        const __m128i most = _mm_max_epu8(_mm_loadu_si128(from), _mm_loadu_si128(from + 1));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_subs_epu8(most, below), _mm_setzero_si128())) != 0xFFFF) break;
+    }
+#endif
+    size_t kana = 0, hangul = 0, ideographs = 0, end = text.size();
+    for (; at + 1 < end; at++) {
+        const unsigned char lead = static_cast<unsigned char>(text[at]), next = static_cast<unsigned char>(text[at + 1]);
+        if (lead < 0xE3 || lead > 0xED) continue;
+        if (kana + hangul + ideographs == 0) end = std::min(end, at + (size_t(64) << 10));
+        if (lead == 0xE3 && (next == 0x81 || next == 0x82 || next == 0x83)) kana++;   // U+3040 to U+30FF
+        else if (lead >= 0xEB || (lead == 0xEA && next >= 0xB0)) hangul++;            // U+AC00 to U+D7A3
+        else if (lead >= 0xE4 && lead <= 0xE9) ideographs++;
+        at += 2;
+    }
+    if (kana + hangul + ideographs == 0) return AsianText::None;
+    return kana == 0 && hangul == 0 ? AsianText::Simplified : kana >= hangul ? AsianText::Japanese : AsianText::Korean;
+}
+
 } // namespace
+
+const AsianFont& FontOf(AsianText text) {
+    static constexpr AsianFont kFonts[] = {
+        { "Yu Gothic", "'Hiragino Sans', 'Noto Sans CJK JP', 'Noto Sans JP'", "ja", "JP" },
+        { "Microsoft YaHei", "'PingFang SC', 'Noto Sans CJK SC', 'Noto Sans SC'", "zh", "CN" },
+        { "Microsoft JhengHei", "'PingFang TC', 'Noto Sans CJK TC', 'Noto Sans TC'", "zh", "TW" },
+        { "Malgun Gothic", "'Apple SD Gothic Neo', 'Noto Sans CJK KR', 'Noto Sans KR'", "ko", "KR" },
+    };
+    return kFonts[static_cast<size_t>(text) - 1];
+}
 
 ExportParse::ExportParse(const PdfOptions& options, bool navigation, bool pictures)
     : options_(options), navigation_(navigation), dialect_(options.dialect, options.hideTags), symbols_(true), pictures_(pictures) {}
@@ -46,6 +84,26 @@ ExportParse::~ExportParse() {
     // Static, so that a leak checker finds them reachable.
     [[maybe_unused]] static const auto* const blocks = new std::vector<Block>(std::move(blocks_));
     [[maybe_unused]] static const auto* const notes = new std::vector<Block>(std::move(notes_.notes));
+}
+
+AsianText ExportParse::Asian() const {
+    std::string tag = front.lang + '-';
+    for (char& c : tag) c = c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c;
+    const std::string_view primary = std::string_view(tag).substr(0, tag.find('-'));
+    if (primary == "ja") return AsianText::Japanese;
+    if (primary == "ko") return AsianText::Korean;
+    if (primary == "zh") {
+        for (const char* const subtag : { "-hant-", "-tw-", "-hk-", "-mo-" }) {
+            if (tag.find(subtag) != std::string::npos) return AsianText::Traditional;
+        }
+        return AsianText::Simplified;
+    }
+    if (documentText != nullptr) return WritingOf(*documentText);
+    for (const ParsedFile& file : files) {
+        const AsianText writing = WritingOf(book->chapters[file.bookIndex].markdown);
+        if (writing != AsianText::None) return writing;
+    }
+    return AsianText::None;
 }
 
 bool ExportParse::Cancelled() const {
@@ -74,9 +132,7 @@ BuildError ExportParse::Read(const std::string& markdown) {
         ResolveEmbeds(markdown, options_, embeds_)) {
         embedScope_.reset(new EmbedScope(embeds_));
     }
-#ifdef RAYOMD_VIEWER
     documentText = &markdown;
-#endif
     blocks_ = ParseMarkdown(markdown, &notes_);
     if (options_.pageBreakBeforeLevel > 0) BreakBeforeHeadings(blocks_, options_.pageBreakBeforeLevel);
     contents = PlaceContents(blocks_, options_.toc, options_.tocDepth);
@@ -110,15 +166,14 @@ BuildError ExportParse::Read(const Book& source) {
     bookOptions_->vaultRoot.clear();
     const size_t count = source.chapters.size();
     std::vector<std::string> texts;   // with backlinks only: the files' Markdown with theirs
-    std::vector<std::string> titles;
-    titles.reserve(count);
-    for (const BookChapter& chapter : source.chapters) titles.push_back(chapter.title);
+    titles_.reserve(count);
+    for (const BookChapter& chapter : source.chapters) titles_.push_back(chapter.title);
     if (options_.backlinks) {
         texts.reserve(count);
         for (const BookChapter& chapter : source.chapters) texts.push_back(chapter.markdown);
         AddBacklinks(source, texts);
     }
-    ParseBookFiles(source.chapters, options_.backlinks ? &texts : nullptr, titles, *bookOptions_, bookFiles_);
+    ParseBookFiles(source.chapters, options_.backlinks ? &texts : nullptr, titles_, *bookOptions_, bookFiles_);
     if (Cancelled()) return BuildError::Cancelled;
     contents = bookFiles_.contents;
     ShowFormulas(contents);
@@ -126,7 +181,7 @@ BuildError ExportParse::Read(const Book& source) {
         std::vector<BookContentsFile> listed(count);
         for (size_t index = 0; index < count; index++) {
             const BookChapter& chapter = source.chapters[index];
-            listed[index] = { chapter.part ? nullptr : &bookFiles_.blocks[index], &titles[index], std::max(0, chapter.depth) };
+            listed[index] = { chapter.part ? nullptr : &bookFiles_.blocks[index], &titles_[index], std::max(0, chapter.depth) };
         }
         if (navigation_) nav = !contents.empty() ? contents : BookContents(listed, options_.tocDepth);
         ShowFormulas(nav);
@@ -138,7 +193,10 @@ BuildError ExportParse::Read(const Book& source) {
     bool first = true;
     for (size_t index = 0; index < count; index++) {
         const BookChapter& chapter = source.chapters[index];
-        if (chapter.part) continue;
+        if (chapter.part) {
+            if (!titles_[index].empty()) parts.push_back({ &titles_[index], files.size() });
+            continue;
+        }
         if (first) front = FrontMatterMetadata(chapter.markdown);
         first = false;
         std::string normal = chapter.path;

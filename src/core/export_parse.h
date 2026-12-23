@@ -40,6 +40,24 @@ struct ParsedFile {
     size_t sourceBytes = 0;             // its Markdown's size: room taken for what is written of it
 };
 
+// A part of a book, a title over the files after it: a page of its own, as in the PDF, and an entry of the table of
+// contents, whose `heading` is the title's text.
+struct BookPart {
+    const std::string* title;
+    size_t file;                        // the index in ExportParse::files of the file after it
+};
+
+// The East Asian writing a text has: Word and LibreOffice take a font of its own for its characters.
+enum class AsianText : uint8_t { None, Japanese, Simplified, Traditional, Korean };
+// The sans serif of Office for it, what else a system may have in its place, and its language and region.
+struct AsianFont {
+    char family[20];
+    char others[72];
+    char language[3];
+    char region[3];
+};
+const AsianFont& FontOf(AsianText text);   // not of None
+
 // Reads a document or a book, and keeps what the writing of it still reads: the dialect, the status
 // symbols (kept as written: a reader's or Word's fonts show U+2705, U+26A0 and U+274C) and Obsidian's
 // note embeds (whose images resolve from their notes' folders) hold for its thread while it lives.
@@ -63,14 +81,20 @@ public:
     // for one right in it.
     std::string LinkFolder(size_t bookIndex) const;
 
+    // By the front matter's language, else by the letters in the text: kana, hangul or Chinese ones alone. Reads the
+    // text when it is asked.
+    AsianText Asian() const;
+
     static constexpr uint32_t kNoFile = 0xFFFFFFFFu;
 
     std::vector<ParsedFile> files;          // the document, or a book's files in order (not its parts)
+    std::vector<BookPart> parts;            // a book's parts with a title, in order
     std::vector<ContentsEntry> contents;    // the table of contents' entries, none without one
     std::vector<ContentsEntry> nav;         // with `navigation`: the entries of one in any case
     std::unordered_map<const char*, std::string> numbers;   // --number-headings, by heading text
     DocumentMetadata front;                 // the front matter's (a book's first file's, its title the book's)
     std::string title;                      // front.title, else the first heading, else the file's name; may be empty
+    const std::string* documentText = nullptr;   // a document's; null for a book
     const Book* book = nullptr;             // a book's, for links between its files
     std::vector<std::string> bookPaths;     // its files' paths, normalized
     std::vector<uint32_t> sourceOfBookFile; // Book::chapters index -> files index, kNoFile for a part
@@ -78,9 +102,8 @@ public:
     bool fromRight = false;                 // its text runs from the right (text_way.h): its language, else its first letter
 
 #ifdef RAYOMD_VIEWER
-    // For a viewer's builds (docx.h's BuildDocxEntriesWithSource): the text of a document, null for a
-    // book; whether notes are embedded in it; its blocks, given away once nothing reads them any more.
-    const std::string* documentText = nullptr;
+    // For a viewer's builds (docx.h's BuildDocxEntriesWithSource): whether notes are embedded in the document; its
+    // blocks, given away once nothing reads them any more.
     bool EmbedsNotes() const { return embedScope_ != nullptr; }
     std::vector<Block> TakeBlocks() { return std::move(blocks_); }
 #endif
@@ -100,6 +123,7 @@ private:
     std::unique_ptr<PdfOptions> bookOptions_;
     std::vector<Block> blocks_;
     Footnotes notes_;
+    std::vector<std::string> titles_;       // of a book's chapters and parts
     BookFiles bookFiles_;
 };
 
