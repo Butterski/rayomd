@@ -16,6 +16,7 @@
 #include "style_colors.h"
 #include "xml_text.h"
 #include "zip_writer.h"
+#include "../common/file_pieces.h"
 
 #include <atomic>
 #include <cstddef>
@@ -273,9 +274,19 @@ struct AheadPart {
     bool valid = false;
 };
 
+// What a package's entries are made for.
+enum class EntriesFor : uint8_t {
+    Reading,   // a test, a viewer or the fuzz target reads each entry's bytes
+    Packing,   // ZipPackage alone: a stream may forget what it has deflated
+    Filing,    // the same, into a file: images may be read when that is written (PackageEntry::file)
+};
+inline EntriesFor EntriesOf(const RayoMd::File::Pieces& output) {
+    return output.files ? EntriesFor::Filing : EntriesFor::Packing;
+}
+
 // A file of a package, before the ZIP: its bytes in `data`, or in `held` where something else keeps
 // them too (a DOCX picture the process keeps, FormRasterizer::DrawSvg), which Bytes() reads alike,
-// or in `stream`, which deflated them while they were written and gives the package their packed
+// or unread in `file`, or in `stream`, which deflated them while they were written and gives the package their packed
 // form (Bytes() waits for them there), or, for the package alone, with a PackAhead in `ahead`.
 struct PackageEntry {
     PackageEntry() = default;
@@ -289,8 +300,9 @@ struct PackageEntry {
     std::vector<KnownSpan> known;   // its pieces deflated ahead, in order (PartWriter)
     uint32_t omitted = 0;           // the bytes of those not in `data`
     std::shared_ptr<const std::string> held;
+    std::shared_ptr<const RayoMd::File::KeptFile> file;
     std::unique_ptr<EntryStream> stream;
-    const AheadPart* ahead = nullptr;
+    AheadPart* ahead = nullptr;
 
     // Its text's first `end` bytes are the piece `part`. A long text is deflated as if it were not known: what
     // that saves is little then, and helpers and a cancelled build have a long one by its blocks.
@@ -300,7 +312,9 @@ struct PackageEntry {
     static constexpr size_t kLongText = size_t(32) << 10;
 
     const std::string& Bytes() const { return held ? *held : stream ? StreamBytes() : data; }
-    size_t Size() const { return stream ? stream->Size() : ahead ? ahead->size : Bytes().size() + omitted; }
+    size_t Size() const {
+        return stream ? stream->Size() : ahead ? ahead->size : file ? static_cast<size_t>(file->identity.size) : Bytes().size() + omitted;
+    }
 
 private:
     const std::string& StreamBytes() const;   // out of line: the usual entry's Bytes() stays small
@@ -369,12 +383,13 @@ private:
     std::unique_ptr<Job> job_;
 };
 
-// `entries` zipped into `bytes`, in their order, when `result` is Ok: those to deflate deflated
+// `entries` zipped into `output`, in their order, when `result` is Ok: those to deflate deflated
 // where that is smaller, on the helper threads (helper_pool.h) when there is enough of them, the
 // shared ones taken packed from the thread's last build that had them, until `cancel` is set
 // (Cancelled, no bytes). The bytes are the same on any number of CPUs. Each entry's data is let go
-// once it is in. OutputTooLarge past kMaxOutputBytes. `ahead` has the parts it took.
-BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, std::string& bytes,
+// once it is in, or goes to the output where that takes pieces. OutputTooLarge past kMaxOutputBytes. `ahead` has
+// the parts it took.
+BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, RayoMd::File::Pieces& output,
     const std::atomic<bool>* cancel, PackAhead* ahead = nullptr);
 
 } // namespace TinyPdf::Internal

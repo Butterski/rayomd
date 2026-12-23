@@ -9,7 +9,9 @@
 
 #include "rayomd/tiny_pdf.h"
 #include "../common/batch_report.h"
+#include "../common/file_pieces.h"
 #include "../common/path.h"
+#include "../core/export_pieces.h"
 
 #include <atomic>
 #include <cstddef>
@@ -232,34 +234,39 @@ public:
 };
 #endif
 
-// The build of `format` (resolved: ResolveFormat) of a document into `bytes`; `written`, when
-// given, its size. A PNG's first page alone goes into `bytes`, and `written` counts all of them:
-// an export writes its pages as they come instead (PngFiles, output_files.h).
-inline TinyPdf::BuildResult BuildDocument(const std::string& markdown, const TinyPdf::PdfOptions& options,
-    OutputFormat format, std::string& bytes, uint64_t* written = nullptr) {
+// The bytes of a build's output that are one string.
+inline std::string& OwnBytes(std::string& output) { return output; }
+inline std::string& OwnBytes(RayoMd::File::Pieces& output) { return output.bytes; }
+
+// The build of `format` (resolved: ResolveFormat) of a document into `output`, one string or
+// RayoMd::File::Pieces; `written`, when given, its size. A PNG's first page alone goes there, and `written`
+// counts all of them: an export writes its pages as they come instead (PngFiles, output_files.h).
+template <class Output>
+TinyPdf::BuildResult BuildDocument(const std::string& markdown, const TinyPdf::PdfOptions& options,
+    OutputFormat format, Output& output, uint64_t* written = nullptr) {
     TinyPdf::BuildResult result;
     switch (format) {
 #if RAYOMD_FORMAT_PDF
-    case OutputFormat::Pdf: result = TinyPdf::BuildPdf(markdown, options, bytes); break;
+    case OutputFormat::Pdf: result = TinyPdf::BuildPdf(markdown, options, OwnBytes(output)); break;
 #endif
 #if RAYOMD_FORMAT_EPUB
-    case OutputFormat::Epub: result = TinyPdf::BuildEpub(markdown, options, bytes); break;
+    case OutputFormat::Epub: result = TinyPdf::BuildEpub(markdown, options, output); break;
 #endif
 #if RAYOMD_FORMAT_DOCX
-    case OutputFormat::Docx: result = TinyPdf::BuildDocx(markdown, options, bytes); break;
+    case OutputFormat::Docx: result = TinyPdf::BuildDocx(markdown, options, output); break;
 #endif
 #if RAYOMD_FORMAT_PPTX
-    case OutputFormat::Pptx: result = TinyPdf::BuildPptx(markdown, options, bytes); break;
+    case OutputFormat::Pptx: result = TinyPdf::BuildPptx(markdown, options, output); break;
 #endif
 #if RAYOMD_FORMAT_ODT
-    case OutputFormat::Odt: result = TinyPdf::BuildOdt(markdown, options, bytes); break;
+    case OutputFormat::Odt: result = TinyPdf::BuildOdt(markdown, options, output); break;
 #endif
 #if RAYOMD_FORMAT_HTML
-    case OutputFormat::Html: result = TinyPdf::BuildHtml(markdown, options, bytes); break;
+    case OutputFormat::Html: result = TinyPdf::BuildHtml(markdown, options, output); break;
 #endif
 #if RAYOMD_FORMAT_PNG
     case OutputFormat::Png: {
-        CountedPages pages(bytes);
+        CountedPages pages(OwnBytes(output));
         result = TinyPdf::BuildPng(markdown, options, pages);
         if (written != nullptr) *written = pages.bytes.load(std::memory_order_relaxed);
         return result;
@@ -267,31 +274,31 @@ inline TinyPdf::BuildResult BuildDocument(const std::string& markdown, const Tin
 #endif
     default: break;   // ResolveFormat gives a format the build has
     }
-    if (written != nullptr) *written = bytes.size();
+    if (written != nullptr) *written = OwnBytes(output).size();
     return result;
 }
 
 // The same of a book as one file. PPTX takes no book (OptionConflict), a PNG's pages go to PngFiles.
 inline TinyPdf::BuildResult BuildBook(const TinyPdf::Book& book, const TinyPdf::PdfOptions& options, OutputFormat format,
-    std::string& bytes) {
+    RayoMd::File::Pieces& output) {
     static_cast<void>(book);
     static_cast<void>(options);
-    static_cast<void>(bytes);
+    static_cast<void>(output);
     switch (format) {
 #if RAYOMD_FORMAT_PDF
-    case OutputFormat::Pdf: return TinyPdf::BuildBookPdf(book, options, bytes);
+    case OutputFormat::Pdf: return TinyPdf::BuildBookPdf(book, options, OwnBytes(output));
 #endif
 #if RAYOMD_FORMAT_EPUB
-    case OutputFormat::Epub: return TinyPdf::BuildBookEpub(book, options, bytes);
+    case OutputFormat::Epub: return TinyPdf::BuildBookEpub(book, options, output);
 #endif
 #if RAYOMD_FORMAT_DOCX
-    case OutputFormat::Docx: return TinyPdf::BuildBookDocx(book, options, bytes);
+    case OutputFormat::Docx: return TinyPdf::BuildBookDocx(book, options, output);
 #endif
 #if RAYOMD_FORMAT_ODT
-    case OutputFormat::Odt: return TinyPdf::BuildBookOdt(book, options, bytes);
+    case OutputFormat::Odt: return TinyPdf::BuildBookOdt(book, options, output);
 #endif
 #if RAYOMD_FORMAT_HTML
-    case OutputFormat::Html: return TinyPdf::BuildBookHtml(book, options, bytes);
+    case OutputFormat::Html: return TinyPdf::BuildBookHtml(book, options, output);
 #endif
     default: break;
     }

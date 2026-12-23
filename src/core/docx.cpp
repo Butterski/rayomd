@@ -3,6 +3,7 @@
 #include "docx.h"
 #include "docx_body.h"
 
+#include "export_pieces.h"
 #include "font_names.h"
 #include "../common/exact_math.h"
 #ifdef RAYOMD_VIEWER
@@ -993,6 +994,7 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Layou
         AppendMediaName(name, static_cast<uint32_t>(index), pictures[index].extension);
         entries.push_back({ std::move(name), std::move(pictures[index].data), false });
         entries.back().held = std::move(pictures[index].held);
+        entries.back().file = std::move(pictures[index].file);
     }
     BuildResult result;
     result.failedImages = builder.pictures.failed;
@@ -1067,12 +1069,14 @@ private:
 };
 #endif
 
-// The DOCX of what `parse` read, `whole` where the entries' text is read, not just packed.
-BuildResult Write(ExportParse& parse, std::vector<PackageEntry>& entries, bool whole) {
+// The DOCX of what `parse` read.
+BuildResult Write(ExportParse& parse, std::vector<PackageEntry>& entries, EntriesFor use) {
+    const bool whole = use == EntriesFor::Reading;   // the entries' text is read, not just packed
     const PdfOptions& options = parse.Options();
     const Colors colors = MakeColors(options);
     const Layout layout = MakeLayout(options);
     Builder builder(options, colors, layout, parse);
+    builder.pictures.keepFiles = use == EntriesFor::Filing;
     Theme theme = MakeTheme(options, builder);
     builder.body = DocumentStart();
     // A book's title on a page of its own (a cover holds it instead), then its table of contents
@@ -1092,17 +1096,17 @@ BuildResult Write(ExportParse& parse, std::vector<PackageEntry>& entries, bool w
 }
 
 template <typename Source>
-BuildResult ReadAndWrite(const Source& source, const PdfOptions& options, std::vector<PackageEntry>& entries, bool whole) {
+BuildResult ReadAndWrite(const Source& source, const PdfOptions& options, std::vector<PackageEntry>& entries, EntriesFor use) {
     entries.clear();
     ExportParse parse(options);
     const BuildError error = parse.Read(source);
-    return error == BuildError::None ? Write(parse, entries, whole) : BuildResult{ error };
+    return error == BuildError::None ? Write(parse, entries, use) : BuildResult{ error };
 }
 
 } // namespace
 
 BuildResult BuildDocxEntries(const std::string& markdown, const PdfOptions& options, std::vector<PackageEntry>& entries) {
-    return ReadAndWrite(markdown, options, entries, true);
+    return ReadAndWrite(markdown, options, entries, EntriesFor::Reading);
 }
 
 #ifdef RAYOMD_VIEWER
@@ -1124,25 +1128,37 @@ DocxSession::~DocxSession() = default;
 #endif
 
 BuildResult BuildBookDocxEntries(const Book& book, const PdfOptions& options, std::vector<PackageEntry>& entries) {
-    return ReadAndWrite(book, options, entries, true);
+    return ReadAndWrite(book, options, entries, EntriesFor::Reading);
 }
 
 } // namespace TinyPdf::Internal
 
 namespace TinyPdf {
 
-BuildResult BuildDocx(const std::string& markdown, const PdfOptions& options, std::string& docxBytes) {
+BuildResult BuildDocx(const std::string& markdown, const PdfOptions& options, RayoMd::File::Pieces& output) {
     std::vector<Internal::PackageEntry> entries;
+    const BuildResult result = Internal::ReadAndWrite(markdown, options, entries, Internal::EntriesOf(output));
+    return Internal::ZipPackage(result, entries, output, options.cancel);
+}
+
+BuildResult BuildDocx(const std::string& markdown, const PdfOptions& options, std::string& docxBytes) {
     if (&markdown == &docxBytes) {
         const std::string source = markdown;
-        return Internal::ZipPackage(Internal::ReadAndWrite(source, options, entries, false), entries, docxBytes, options.cancel);
+        return BuildDocx(source, options, docxBytes);
     }
-    return Internal::ZipPackage(Internal::ReadAndWrite(markdown, options, entries, false), entries, docxBytes, options.cancel);
+    RayoMd::File::Pieces whole(docxBytes);
+    return BuildDocx(markdown, options, whole);
+}
+
+BuildResult BuildBookDocx(const Book& book, const PdfOptions& options, RayoMd::File::Pieces& output) {
+    std::vector<Internal::PackageEntry> entries;
+    const BuildResult result = Internal::ReadAndWrite(book, options, entries, Internal::EntriesOf(output));
+    return Internal::ZipPackage(result, entries, output, options.cancel);
 }
 
 BuildResult BuildBookDocx(const Book& book, const PdfOptions& options, std::string& docxBytes) {
-    std::vector<Internal::PackageEntry> entries;
-    return Internal::ZipPackage(Internal::ReadAndWrite(book, options, entries, false), entries, docxBytes, options.cancel);
+    RayoMd::File::Pieces whole(docxBytes);
+    return BuildBookDocx(book, options, whole);
 }
 
 } // namespace TinyPdf

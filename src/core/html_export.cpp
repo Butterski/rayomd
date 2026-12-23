@@ -2,6 +2,7 @@
 
 #include "html_export.h"
 #include "epub_xhtml.h"
+#include "export_pieces.h"
 
 #include "../common/base64.h"
 #include "../common/path.h"
@@ -80,28 +81,32 @@ constexpr char kPageRules[] =
 constexpr char kDocumentEnd[] = "</body>\n</html>\n";
 
 // A page's text with its tokens found and the hrefs they stand for made: its size once they are in
-// place, then its bytes.
+// place, then its bytes. Those of an image that is read when the page is written (MediaFile::file) become a piece
+// of the output.
 class PageText {
 public:
     // `text` (which must outlive this) on page `page` of a site (Builder::AppendPageHref).
-    PageText(const Builder& builder, std::string_view text, uint32_t page = kNone) : builder_(builder), text_(text), size_(text.size()) {
+    PageText(const Builder& builder, std::string_view text, uint32_t page = kNone)
+        : builder_(builder), text_(text), size_(text.size()), own_(text.size()) {
         size_t target = text.find(kTargetToken), media = text.find(kMediaToken);
         for (;;) {
             const size_t at = std::min(target, media);
-            behind_ = std::max(behind_, static_cast<int64_t>(text.size()) - static_cast<int64_t>(size_));
+            behind_ = std::max(behind_, static_cast<int64_t>(text.size()) - static_cast<int64_t>(own_));
             if (at == std::string_view::npos || at + kTokenBytes > text.size() || size_ > kMaxOutputBytes) return;
             Token token{ at, kNone, 0 };
-            size_ -= kTokenBytes;
             if (at == target) {
-                const size_t before = hrefs_.size();
                 builder.AppendPageHref(hrefs_, TokenIndex(text, at), page);
-                size_ += hrefs_.size() - before;
             } else {
                 token.media = TokenIndex(text, at);
-                if (token.media < builder.media.size()) size_ += DataUriSize(builder.media[token.media]);
             }
             token.hrefEnd = hrefs_.size();
             tokens_.push_back(token);
+            const size_t size = TokenSize(tokens_.size() - 1);
+            own_ += size - kTokenBytes;
+            size_ += size - kTokenBytes;
+            if (token.media < builder.media.size() && builder.media[token.media].file) {
+                size_ += RayoMd::Base64Size(builder.media[token.media].Size());
+            }
             // The index of either token may hold the other's first byte.
             const size_t next = at + kTokenBytes;
             if (target < next) target = text.find(kTargetToken, next);
@@ -110,26 +115,30 @@ public:
     }
 
     uint64_t Size() const { return size_; }
+    // Of which this in the output's own bytes.
+    uint64_t OwnSize() const { return own_; }
 
-    char* Write(char* to) const {
+    // Writes these to `to`, a place in the own bytes of `output`.
+    char* Write(char* to, RayoMd::File::Pieces& output) const {
         size_t from = 0;
         for (size_t index = 0; index < tokens_.size(); index++) {
             to = Copy(to, text_.data() + from, tokens_[index].at - from);
-            to = WriteToken(index, to);
+            to = WriteToken(index, to, output);
             from = tokens_[index].at + kTokenBytes;
         }
         return Copy(to, text_.data() + from, text_.size() - from);
     }
 
     // Makes `text`, the string this was made from, `start`, itself with its tokens replaced, then `end`,
-    // where it lies. False, with nothing changed, where it has no room for that or a piece would land
-    // on text that has yet to move: from its end back, each may only move right.
-    bool WriteInPlace(std::string& text, const PageText& start, std::string_view end) const {
-        const uint64_t total = start.Size() + size_ + end.size();
-        if (total > text.capacity() || start.Size() < static_cast<uint64_t>(behind_)) return false;
+    // where it lies, and it the own bytes of `output`. False, with nothing changed, where it has no room for that or
+    // a piece would land on text that has yet to move: from its end back, each may only move right.
+    bool WriteInPlace(std::string& text, const PageText& start, std::string_view end, RayoMd::File::Pieces& output) const {
+        const uint64_t total = start.own_ + own_ + end.size();
+        if (total > text.capacity() || start.own_ < static_cast<uint64_t>(behind_)) return false;
         size_t from = text.size();   // the text before it has yet to move
         ResizeForOverwrite(text, static_cast<size_t>(total));
-        char* const first = &text[0];
+        output.bytes = std::move(text);
+        char* const first = &output.bytes[0];
         char* to = first + total - end.size();
         Copy(to, end.data(), end.size());
         const auto move = [&](size_t begin) {
@@ -139,11 +148,12 @@ public:
         for (size_t index = tokens_.size(); index-- > 0;) {
             move(tokens_[index].at + kTokenBytes);
             to -= TokenSize(index);
-            WriteToken(index, to);
+            WriteToken(index, to, output);
             from = tokens_[index].at;
         }
         move(0);
-        start.Write(first);
+        start.Write(first, output);
+        std::reverse(output.pieces.begin(), output.pieces.end());   // from the end back; the start has none
         return true;
     }
 
@@ -158,9 +168,11 @@ private:
     size_t TokenSize(size_t index) const {
         const Token& token = tokens_[index];
         if (token.media == kNone) return token.hrefEnd - (index == 0 ? 0 : tokens_[index - 1].hrefEnd);
-        return token.media < builder_.media.size() ? static_cast<size_t>(DataUriSize(builder_.media[token.media])) : 0;
+        if (token.media >= builder_.media.size()) return 0;
+        const MediaFile& file = builder_.media[token.media];
+        return 13 + std::strlen(file.type) + static_cast<size_t>(RayoMd::Base64Size(file.data.size()));   // "data:", ";base64,"
     }
-    char* WriteToken(size_t index, char* to) const {
+    char* WriteToken(size_t index, char* to, RayoMd::File::Pieces& output) const {
         const Token& token = tokens_[index];
         if (token.media == kNone) {
             const size_t size = TokenSize(index);
@@ -171,12 +183,17 @@ private:
         to = Copy(to, "data:", 5);
         to = Copy(to, file.type, std::strlen(file.type));
         to = Copy(to, ";base64,", 8);
+        if (file.file) {
+            RayoMd::File::Pieces::Piece piece;
+            piece.at = static_cast<size_t>(to - output.bytes.data());
+            piece.file = file.file;
+            piece.encode = RayoMd::EncodeBase64;
+            output.Add(std::move(piece));
+            return to;
+        }
         return RayoMd::EncodeBase64(reinterpret_cast<const uint8_t*>(file.data.data()), file.data.size(), to);
     }
 
-    static uint64_t DataUriSize(const MediaFile& file) {
-        return 13 + std::strlen(file.type) + RayoMd::Base64Size(file.data.size());   // "data:", ";base64,"
-    }
     static char* Copy(char* to, const char* bytes, size_t size) {
         std::memcpy(to, bytes, size);
         return to + size;
@@ -184,7 +201,8 @@ private:
 
     const Builder& builder_;
     std::string_view text_;
-    uint64_t size_;
+    uint64_t size_;   // with its tokens replaced
+    uint64_t own_;    // the same but for images that become pieces of the output
     int64_t behind_ = 0;   // the most a piece of the text comes to lie before where it was
     std::vector<Token> tokens_;
     std::string hrefs_;
@@ -192,16 +210,17 @@ private:
 
 // `pieces` one after the other as `out`, whose room is taken once. False, with nothing taken, when
 // they and the `written` bytes of the output's other files pass kMaxOutputBytes.
-bool Join(const PageText* pieces, size_t count, uint64_t& written, std::string& out) {
-    uint64_t size = 0;
+bool Join(const PageText* pieces, size_t count, uint64_t& written, RayoMd::File::Pieces& out) {
+    uint64_t size = 0, own = 0;
     for (size_t index = 0; index < count; index++) {
         size += pieces[index].Size();
+        own += pieces[index].OwnSize();
         if (written + size > kMaxOutputBytes) return false;
     }
     written += size;
-    ResizeForOverwrite(out, static_cast<size_t>(size));
-    char* to = &out[0];
-    for (size_t index = 0; index < count; index++) to = pieces[index].Write(to);
+    ResizeForOverwrite(out.bytes, static_cast<size_t>(own));
+    char* to = &out.bytes[0];
+    for (size_t index = 0; index < count; index++) to = pieces[index].Write(to, out);
     return true;
 }
 
@@ -298,9 +317,10 @@ BuildResult Made(const Builder& builder, size_t pages) {
 }
 
 // One page of all that `parse` read.
-BuildResult WritePage(const ExportParse& parse, std::string& html) {
+BuildResult WritePage(const ExportParse& parse, RayoMd::File::Pieces& output) {
     const Colors colors = MakeColors(parse.Options());
     Builder builder(parse.Options(), parse, Flavour::Html);
+    builder.keepFiles = output.files;
     const BuildError error = WriteText(parse, builder);
     if (error != BuildError::None) return { error };
     const std::string title = HasText(parse.title) ? parse.title : "Untitled";
@@ -322,8 +342,7 @@ BuildResult WritePage(const ExportParse& parse, std::string& html) {
     if (parse.book == nullptr && count == 1) {
         std::string& body = builder.chapters[0];
         const PageText head(builder, start), text(builder, body);
-        if (head.Size() + text.Size() <= kMaxOutputBytes && text.WriteInPlace(body, head, end)) {
-            html = std::move(body);
+        if (head.Size() + text.Size() <= kMaxOutputBytes && text.WriteInPlace(body, head, end, output)) {
             return Made(builder, 1);
         }
     }
@@ -345,7 +364,7 @@ BuildResult WritePage(const ExportParse& parse, std::string& html) {
     }
     pieces.emplace_back(builder, end);
     uint64_t written = 0;
-    if (!Join(pieces.data(), pieces.size(), written, html)) return { BuildError::OutputTooLarge };
+    if (!Join(pieces.data(), pieces.size(), written, output)) return { BuildError::OutputTooLarge };
     return Made(builder, 1);
 }
 
@@ -443,9 +462,13 @@ BuildResult WriteSite(const ExportParse& parse, std::vector<OutputFile>& files) 
     uint64_t written = style.size();
     for (const MediaFile& file : builder.media) written += file.data.size();
     files.reserve(2 + builder.chapters.size() + builder.media.size());
-    files.push_back({ "index.html", {} });
+    const auto addPage = [&files, &written](const std::string& name, const PageText* pieces, size_t count) {
+        files.push_back({ name, {} });
+        RayoMd::File::Pieces whole(files.back().bytes);
+        return Join(pieces, count, written, whole);
+    };
     const PageText index(builder, start);
-    bool fits = Join(&index, 1, written, files.back().bytes);
+    bool fits = addPage("index.html", &index, 1);
     for (size_t at = 0; at < builder.chapters.size() && fits; at++) {
         if (CancelSet(parse.Options().cancel)) return { BuildError::Cancelled };
         const uint32_t page = static_cast<uint32_t>(at);
@@ -457,9 +480,8 @@ BuildResult WriteSite(const ExportParse& parse, std::vector<OutputFile>& files) 
         start += links;
         Lit(start, "<main>\n");
         const std::string end = "</main>\n" + links + kDocumentEnd;
-        files.push_back({ builder.pageNames[at], {} });
         const PageText pieces[] = { PageText(builder, start, page), PageText(builder, builder.chapters[at], page), PageText(builder, end, page) };
-        fits = Join(pieces, 3, written, files.back().bytes);
+        fits = addPage(builder.pageNames[at], pieces, 3);
         std::string().swap(builder.chapters[at]);
     }
     if (!fits) return { BuildError::OutputTooLarge };
@@ -510,22 +532,30 @@ std::vector<std::string> SitePageNames(const std::vector<ParsedFile>& files, con
 
 namespace TinyPdf {
 
+BuildResult BuildHtml(const std::string& markdown, const PdfOptions& options, RayoMd::File::Pieces& output) {
+    Internal::ExportParse parse(options);
+    const BuildError error = parse.Read(markdown);
+    return error == BuildError::None ? Internal::WritePage(parse, output) : BuildResult{ error };
+}
+
 BuildResult BuildHtml(const std::string& markdown, const PdfOptions& options, std::string& htmlBytes) {
     if (&markdown == &htmlBytes) {
         const std::string source = markdown;
         return BuildHtml(source, options, htmlBytes);
     }
-    htmlBytes.clear();
-    Internal::ExportParse parse(options);
-    const BuildError error = parse.Read(markdown);
-    return error == BuildError::None ? Internal::WritePage(parse, htmlBytes) : BuildResult{ error };
+    RayoMd::File::Pieces whole(htmlBytes);
+    return BuildHtml(markdown, options, whole);
+}
+
+BuildResult BuildBookHtml(const Book& book, const PdfOptions& options, RayoMd::File::Pieces& output) {
+    Internal::ExportParse parse(options, true);
+    const BuildError error = parse.Read(book);
+    return error == BuildError::None ? Internal::WritePage(parse, output) : BuildResult{ error };
 }
 
 BuildResult BuildBookHtml(const Book& book, const PdfOptions& options, std::string& htmlBytes) {
-    htmlBytes.clear();
-    Internal::ExportParse parse(options, true);
-    const BuildError error = parse.Read(book);
-    return error == BuildError::None ? Internal::WritePage(parse, htmlBytes) : BuildResult{ error };
+    RayoMd::File::Pieces whole(htmlBytes);
+    return BuildBookHtml(book, options, whole);
 }
 
 BuildResult BuildBookSite(const Book& book, const PdfOptions& options, std::vector<OutputFile>& files) {

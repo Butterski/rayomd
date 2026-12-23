@@ -70,7 +70,10 @@ struct MediaFile {
     std::string data;
     const char* type = "";       // its media type
     bool stored = false;         // already compressed: stored in the ZIP
-    const AheadPart* ahead = nullptr;   // its bytes instead of `data` (Builder::ahead)
+    AheadPart* ahead = nullptr;   // its bytes instead of `data` (Builder::ahead)
+    std::shared_ptr<const RayoMd::File::KeptFile> file = nullptr;   // or read when the output is written (Builder::keepFiles)
+
+    size_t Size() const { return file ? static_cast<size_t>(file->identity.size) : data.size(); }
 };
 
 // A Markdown file of a build with the targets links to it may name.
@@ -129,7 +132,9 @@ public:
     // contents and the navigation document list them. Returns the entries listed.
     size_t AppendContentsList(std::string& out, const std::vector<ContentsEntry>& entries, bool nav) const;
     // Adds an image file, by `key` once; its name (MediaReference). Counts toward the build's image bytes.
-    bool AddImage(const std::string& key, std::string&& bytes, std::string& name);
+    // `file`: of these the first bytes, which are to stay unread otherwise until the output is written.
+    bool AddImage(const std::string& key, std::string&& bytes, std::string& name,
+        std::shared_ptr<const RayoMd::File::KeptFile> file = nullptr);
     // Adds a media file while fewer than kMaxMediaFiles are there (the ZIP holds 65,000 entries);
     // false, adding nothing, past it. Its bytes count toward the output (`writtenBytes`).
     bool AddMedia(MediaFile file);
@@ -143,6 +148,7 @@ public:
     std::string chapterStart, chapterEnd;
     size_t pageStart = 0;                    // the bytes of chapterStart that are KnownPart::EpubPage
     PackAhead* ahead = nullptr;
+    bool keepFiles = false;                  // set by the caller: images may stay unread (MediaFile::file)
 
     // What the build made.
     std::vector<std::string> chapters;       // their bodies; an EPUB's from chapterStart on
@@ -165,7 +171,7 @@ private:
     std::vector<Target> targets;   // every id an element may get, by the index tokens carry
     struct Ended {
         bool whole = false;               // its last link and chapterEnd are in the text
-        const AheadPart* ahead = nullptr;   // where its bytes went
+        AheadPart* ahead = nullptr;       // where its bytes went
     };
     std::vector<Ended> ended;      // by chapter, as far as PackChapter saw them
     class Impl;

@@ -253,7 +253,8 @@ bool CheckPackAhead() {
     const TinyPdf::PdfOptions options = slides_tests::SlideOptions();
     Package deck(markdown);
     std::string whole, ahead;
-    if (!deck.problem.empty() || !TinyPdf::Internal::ZipPackage(deck.result, deck.entries, whole, nullptr).Ok()) return Fail("a deck of 40 slides");
+    RayoMd::File::Pieces pieces(whole);
+    if (!deck.problem.empty() || !TinyPdf::Internal::ZipPackage(deck.result, deck.entries, pieces, nullptr).Ok()) return Fail("a deck of 40 slides");
     if (!TinyPdf::BuildPptx(markdown, options, ahead).Ok() || ahead != whole) return Fail("slides packed while others are written");
 
     struct Hold final : TinyPdf::Internal::HelperJob {
@@ -298,7 +299,8 @@ bool CheckPackAhead() {
     cancel = true;
     packing.Take(entries.back());
     ahead = "old";
-    if (TinyPdf::Internal::ZipPackage(TinyPdf::BuildResult(), entries, ahead, &cancel, &packing).error != TinyPdf::BuildError::Cancelled || !ahead.empty()) {
+    RayoMd::File::Pieces old(ahead);
+    if (TinyPdf::Internal::ZipPackage(TinyPdf::BuildResult(), entries, old, &cancel, &packing).error != TinyPdf::BuildError::Cancelled || !ahead.empty()) {
         return Fail("packing cancelled");
     }
     return true;

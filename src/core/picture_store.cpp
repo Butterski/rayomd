@@ -86,15 +86,32 @@ uint32_t PictureStore::Resolve(const ImageSource& source, std::string_view folde
         if (added != byKey_.end()) {
             index = added->second;
         } else {
-            std::string bytes;
-            const bool read = ReadResolvedImage(resolved, options_, urlBudget_, source.src, bytes);
+            index = Read(resolved, source.src);
             if (Cancelled()) return kNoPicture;   // a cancelled read is no failure to keep
-            if (read) index = AddBytes(std::move(bytes));
             byKey_.emplace(resolved.key, index);
         }
     }
     bySource_.emplace(std::move(sourceKey), index);
     return index;
+}
+
+uint32_t PictureStore::Read(ResolvedImage& image, const std::string& src) {
+    const char* extension = "";
+    const char* type = nullptr;
+    uint32_t width = 0, height = 0;
+    if (keepFiles) {
+        auto file = KeepResolvedImage(image, options_, [&](std::string_view head) {
+            bool stored = false;
+            return ImagePixelSize(head, width, height) && (type = ImageType(head, extension, stored)) != nullptr;
+        });
+        if (file != nullptr && bytes_ + file->identity.size <= kMaxAllImageBytes && Room(1)) {
+            const uint32_t index = New(file->identity.size, extension, type, width, height);
+            all[index].file = std::move(file);
+            return index;
+        }
+    }
+    std::string bytes;
+    return ReadResolvedImage(image, options_, urlBudget_, src, bytes) && !Cancelled() ? AddBytes(std::move(bytes)) : kNoPicture;
 }
 
 uint32_t PictureStore::New(size_t size, const char* extension, const char* type, uint32_t width, uint32_t height) {

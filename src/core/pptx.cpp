@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "pptx.h"
+#include "export_pieces.h"
 #include "pptx_shapes.h"
 
 #include "access_policy.h"
@@ -658,7 +659,7 @@ size_t Pptx::BeginSlide(std::string& xml, const DeckColors& colors, uint32_t mas
 }
 
 BuildResult BuildPptxEntries(const std::string& markdown, const PdfOptions& options, std::vector<PackageEntry>& entries,
-    PackAhead* ahead) {
+    PackAhead* ahead, EntriesFor use) {
     entries.clear();
     if (markdown.size() > (size_t(128) << 20)) return { BuildError::SourceTooLarge };
     const auto own = std::make_unique<PdfOptions>(options);
@@ -673,6 +674,7 @@ BuildResult BuildPptxEntries(const std::string& markdown, const PdfOptions& opti
     const std::vector<Block>& blocks = geometry.blocks;
     const Footnotes& notes = geometry.notes;
     SlideWriter writer(*own, *deck, blocks, notes, geometry);
+    writer.pictures.keepFiles = use == EntriesFor::Filing;
     if (options.diagrams) {
         // Each in the colours of its slide.
         std::vector<std::pair<const Block*, PdfTheme::Palette>> diagrams;
@@ -786,6 +788,7 @@ BuildResult BuildPptxEntries(const std::string& markdown, const PdfOptions& opti
         AppendMediaName(name, static_cast<uint32_t>(index), files[index].extension);
         entries.push_back({ std::move(name), std::move(files[index].data), false });
         entries.back().held = std::move(files[index].held);
+        entries.back().file = std::move(files[index].file);
     }
     result.pages = static_cast<uint32_t>(deck->slides.size());
     // The layout's: images it could not show, for which the slides have their text; or the writer's.
@@ -798,14 +801,20 @@ BuildResult BuildPptxEntries(const std::string& markdown, const PdfOptions& opti
 
 namespace TinyPdf {
 
+BuildResult BuildPptx(const std::string& markdown, const PdfOptions& options, RayoMd::File::Pieces& output) {
+    std::vector<Internal::PackageEntry> entries;
+    Internal::PackAhead ahead(options.cancel);
+    const BuildResult result = Internal::BuildPptxEntries(markdown, options, entries, &ahead, Internal::EntriesOf(output));
+    return Internal::ZipPackage(result, entries, output, options.cancel, &ahead);
+}
+
 BuildResult BuildPptx(const std::string& markdown, const PdfOptions& options, std::string& pptxBytes) {
     if (&markdown == &pptxBytes) {
         const std::string source = markdown;
         return BuildPptx(source, options, pptxBytes);
     }
-    std::vector<Internal::PackageEntry> entries;
-    Internal::PackAhead ahead(options.cancel);
-    return Internal::ZipPackage(Internal::BuildPptxEntries(markdown, options, entries, &ahead), entries, pptxBytes, options.cancel, &ahead);
+    RayoMd::File::Pieces whole(pptxBytes);
+    return BuildPptx(markdown, options, whole);
 }
 
 } // namespace TinyPdf

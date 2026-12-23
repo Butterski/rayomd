@@ -15,6 +15,8 @@ namespace {
 
 constexpr size_t kLocalHeaderBytes = 30;
 constexpr size_t kDirectoryHeaderBytes = 46;
+constexpr size_t kLocalCrc = 14;   // where they hold an entry's CRC
+constexpr size_t kDirectoryCrc = 16;
 constexpr uint64_t kMaxOffset = 0xFFFFFFFFu;
 constexpr uint16_t kDosDate = 0x0021;   // 1980-01-01; the time is 00:00
 // Entries from this size on are deflated a block of 64 KiB at a time where a build can be cancelled: one call
@@ -103,10 +105,6 @@ RayoMd::Flate::PartScratch& ZipWriter::ThreadScratch() {
     return scratch;
 }
 
-ZipWriter::ZipWriter(std::string& target, const std::atomic<bool>* flag) : out(target), cancel(flag) {
-    out.clear();
-}
-
 bool ZipWriter::AddStored(std::string_view name, std::string_view data) {
     return Add(name, data, false);
 }
@@ -117,12 +115,59 @@ bool ZipWriter::AddDeflated(std::string_view name, std::string_view data) {
 
 bool ZipWriter::AddPacked(std::string_view name, std::string_view bytes, uint16_t method, uint32_t crc, uint32_t size) {
     const size_t at = out.size();
-    if (entries >= kMaxEntries || name.size() > 0xFFFF ||
-        (uint64_t)at + kLocalHeaderBytes + name.size() + bytes.size() > kMaxOffset)
-        return false;
-    out.resize(at + kLocalHeaderBytes + name.size());
+    if (!Begin(name, bytes.size())) return false;
     out += bytes;
     Record(name, at, method, crc, bytes.size(), size);
+    return true;
+}
+
+bool ZipWriter::Begin(std::string_view name, uint64_t size) {
+    if (entries >= kMaxEntries || name.size() > 0xFFFF || pieces.Size() + kLocalHeaderBytes + name.size() + size > kMaxOffset)
+        return false;
+    out.resize(out.size() + kLocalHeaderBytes + name.size());
+    return true;
+}
+
+bool ZipWriter::Take(std::string_view name, ZipPacked&& packed) {
+    if (!IsApart(pieces, packed.bytes.size())) return AddPacked(name, packed);
+    const size_t at = out.size();
+    if (!Begin(name, packed.bytes.size())) return false;
+    Record(name, at, packed.method, packed.crc, packed.bytes.size(), packed.size);
+    pieces.Add(std::move(packed.bytes));
+    return true;
+}
+
+bool ZipWriter::Take(std::string_view name, std::string&& data) {
+    if (!IsApart(pieces, data.size())) return AddStored(name, data);
+    const size_t at = out.size();
+    if (!Begin(name, data.size())) return false;
+    Record(name, at, 0, CrcOf(data), data.size(), data.size());
+    pieces.Add(std::move(data));
+    return true;
+}
+
+bool ZipWriter::Take(std::string_view name, std::shared_ptr<const std::string> data) {
+    if (!IsApart(pieces, data->size())) return AddStored(name, *data);
+    const size_t at = out.size();
+    if (!Begin(name, data->size())) return false;
+    Record(name, at, 0, CrcOf(*data), data->size(), data->size());
+    pieces.Add(std::move(data));
+    return true;
+}
+
+bool ZipWriter::Take(std::string_view name, std::shared_ptr<const RayoMd::File::KeptFile> file) {
+    const uint64_t size = file->identity.size;
+    const size_t at = out.size();
+    if (!Begin(name, size)) return false;
+    const size_t record = directory.size();
+    Record(name, at, 0, 0, size, size);
+    RayoMd::File::Pieces::Piece piece;
+    piece.at = out.size();
+    piece.file = std::move(file);
+    piece.sum = RayoMd::Crc32;
+    piece.sums[0] = at + kLocalCrc;
+    piece.sums[1] = record + kDirectoryCrc;   // Finish adds where the directory begins
+    pieces.Add(std::move(piece));
     return true;
 }
 
@@ -142,7 +187,7 @@ bool ZipWriter::Pack(std::string_view data, ZipPacked& packed, const std::atomic
 bool ZipWriter::Add(std::string_view name, std::string_view data, bool deflate) {
     const size_t at = out.size();
     if (entries >= kMaxEntries || name.size() > 0xFFFF || data.size() > kMaxOffset ||
-        (uint64_t)at + kLocalHeaderBytes + name.size() + data.size() > kMaxOffset)
+        pieces.Size() + kLocalHeaderBytes + name.size() + data.size() > kMaxOffset)
         return false;
     const uint32_t crc = CrcOf(data);
     size_t packed = 0;
@@ -173,13 +218,16 @@ void ZipWriter::Record(std::string_view name, size_t at, uint16_t method, uint32
     Put16(entry + 34, 0);   // disk
     Put16(entry + 36, 0);   // internal attributes
     Put32(entry + 38, 0);   // external attributes
-    Put32(entry + 42, (uint32_t)at);
+    Put32(entry + 42, (uint32_t)(at + pieces.outside));
     directory.append(name.data(), name.size());
     entries += 1;
 }
 
 void ZipWriter::Finish() {
-    const size_t start = out.size();
+    for (RayoMd::File::Pieces::Piece& piece : pieces.pieces) {
+        if (piece.sum != nullptr) piece.sums[1] += out.size();
+    }
+    const uint64_t start = pieces.Size();
     out += directory;
     Append32(out, 0x06054B50);
     Append16(out, 0);

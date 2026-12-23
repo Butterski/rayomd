@@ -5,6 +5,7 @@
 #include "../src/common/batch_report.h"
 #include "../src/common/exact_math.h"
 #include "../src/common/file_io.h"
+#include "../src/common/file_pieces.h"
 #include "../src/core/flate.h"
 #include "../src/core/image_encoder.h"
 #include "../src/core/inflate.h"
@@ -4690,6 +4691,7 @@ bool CheckSourceMap() {
 #include "png_tests.inc"
 #include "palette_tests.inc"
 #include "packed_parts_tests.inc"
+#include "pieces_tests.inc"
 #include "look_tests.inc"
 
 } // namespace
@@ -4791,6 +4793,7 @@ int main(int argc, char** argv) {
     if (!palette_tests::Check()) return 150;
     if (!packed_parts_tests::Check()) return 151;
     if (!CheckFindAny()) return 152;
+    if (!pieces_tests::Check()) return 153;
     if (!look_tests::Check()) return 154;
 #ifdef _WIN32
     if (!CheckDirectImageLinks()) return 123;

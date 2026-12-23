@@ -531,6 +531,19 @@ bool WriteOutput(const Path& path, const std::string& bytes) {
     return std::fwrite(bytes.data(), 1, bytes.size(), stdout) == bytes.size() && std::fflush(stdout) == 0;
 }
 
+RayoMd::File::Written WriteOutput(const Path& path, RayoMd::File::Pieces& output) {
+    using RayoMd::File::Written;
+    if (output.pieces.empty()) return WriteOutput(path, output.bytes) ? Written::Yes : Written::No;
+    RayoMd::Profiling::ScopedPhase profile(RayoMd::Profiling::Phase::Io);
+    if (!IsStandardOutput(path)) return RayoMd::File::WriteAll(path, output);
+    const bool written = output.ForEach([](std::string_view bytes) {
+        return std::fwrite(bytes.data(), 1, bytes.size(), stdout) == bytes.size();
+    });
+    return written && std::fflush(stdout) == 0 ? Written::Yes : Written::No;
+}
+
+constexpr RayoMd::Cli::Writers kWriters{ WriteOutput, WriteOutput, Warn };
+
 // `base` and then each of `names`, joined by the platform's separator.
 Path Joined(Path base, std::initializer_list<const char*> names) {
     for (const char* name : names) RayoMd::File::AppendPath(base, RayoMd::File::PathOfAscii(name));
@@ -611,7 +624,7 @@ int BuildNativeMarkdown(const std::string& markdown, const std::string& sourcePa
     const RayoMd::Cli::ExportJob job{ &markdown, nullptr, options.format, outputPath, false, inputLabel, takenPage };
     Exported made;
     std::string error;
-    const int code = RayoMd::Cli::RunExport(job, PdfOptionsFor(options, sourcePath), WriteOutput, Warn, outputBuffer, made, error);
+    const int code = RayoMd::Cli::RunExport(job, PdfOptionsFor(options, sourcePath), kWriters, outputBuffer, made, error);
     if (code != 0) ReportExportError(deferredError, error);
     else if (exported) *exported = std::move(made);
     return code;
@@ -643,7 +656,7 @@ int WriteBook(const TinyPdf::Book& book, const Path& outputPath, const CliExport
     Exported made;
     std::string buffer;
     std::string error;
-    const int code = RayoMd::Cli::RunExport(job, PdfOptionsFor(options, std::string()), WriteOutput, Warn, buffer, made, error);
+    const int code = RayoMd::Cli::RunExport(job, PdfOptionsFor(options, std::string()), kWriters, buffer, made, error);
     if (code != 0) PrintError(error);
     return code;
 }

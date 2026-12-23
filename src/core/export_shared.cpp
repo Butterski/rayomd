@@ -1038,8 +1038,7 @@ public:
         }
     }
     // Entry `index` packed (once Work returned on the building thread and the helpers left).
-    const ZipPacked* Packed(size_t index) const { return valid_[index] ? &packed_[index] : nullptr; }
-    void Release(size_t index) { ZipPacked().bytes.swap(packed_[index].bytes); }
+    ZipPacked* Packed(size_t index) { return valid_[index] ? &packed_[index] : nullptr; }
 
 private:
     const std::vector<PackageEntry>& entries_;
@@ -1096,7 +1095,7 @@ public:
         return buffer;
     }
 
-    const AheadPart* Take(std::string&& bytes, std::vector<KnownSpan>&& known) {
+    AheadPart* Take(std::string&& bytes, std::vector<KnownSpan>&& known) {
         bool ask = false;
         AheadPart* part = nullptr;
         {
@@ -1193,9 +1192,8 @@ bool PackAhead::Finish() {
     return job_->Finish();
 }
 
-BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, std::string& bytes,
+BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, RayoMd::File::Pieces& output,
     const std::atomic<bool>* cancel, PackAhead* ahead) {
-    bytes.clear();
     if (!result.Ok()) return result;
     if (ahead != nullptr && !ahead->Finish()) return { BuildError::Cancelled };
     size_t total = 0;
@@ -1207,9 +1205,12 @@ BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, s
         const PackageEntry& entry = entries[index];
         const size_t size = entry.Size();   // a streamed entry's without waiting for its helper
         total += size + entry.name.size() + 76;
-        room += entry.ahead ? ZipWriter::Bound(entry.name.size(), entry.ahead->packed.bytes.size(), false)
-               : !entry.known.empty() ? ZipWriter::Bound(entry.name.size(), KnownBound(entry.Bytes().size(), entry.known), false)
-                            : ZipWriter::Bound(entry.name.size(), size, entry.deflate);
+        // What becomes a piece of the output takes no room in its own bytes.
+        const bool deflated = entry.deflate && !entry.ahead && entry.known.empty();
+        const size_t stored = entry.ahead ? entry.ahead->packed.bytes.size()
+                              : !entry.known.empty() ? KnownBound(entry.Bytes().size(), entry.known) : size;
+        const bool apart = (entry.stream || entry.ahead || !entry.deflate) && ZipWriter::IsApart(output, stored);
+        room += ZipWriter::Bound(entry.name.size(), apart ? 0 : stored, deflated);
         anyStream = anyStream || entry.stream;
         if (entry.deflate && !entry.shared && entry.known.empty() && !entry.stream && !entry.ahead && size > kSmallEntryBytes) {
             order.push_back(index);
@@ -1235,11 +1236,11 @@ BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, s
         job->Work();
         if (helpers != 0) LeaveHelpers(*job);
     }
-    bytes.reserve(room);
-    ZipWriter zip(bytes, cancel);
+    output.bytes.reserve(room);
+    ZipWriter zip(output, cancel);
     const auto stopped = [&]() {
         if (!CancelSet(cancel)) return false;
-        bytes.clear();
+        output.Clear();
         return true;
     };
     SmallEntries small;
@@ -1247,35 +1248,37 @@ BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, s
     for (size_t index = 0; index < entries.size(); index++) {
         if (stopped()) return { BuildError::Cancelled };
         PackageEntry& entry = entries[index];
-        const ZipPacked* packed = entry.ahead ? &entry.ahead->packed : job ? job->Packed(index) : nullptr;
         ZipPacked streamed;
+        ZipPacked* packed = entry.ahead ? &entry.ahead->packed : job ? job->Packed(index) : nullptr;
         if (entry.stream) {
             if (!entry.stream->Packed(streamed)) {
-                bytes.clear();
+                output.Clear();
                 return { BuildError::Cancelled };
             }
             packed = &streamed;
         }
-        const bool added = packed         ? zip.AddPacked(entry.name, *packed)
+        const bool added = packed         ? zip.Take(entry.name, std::move(*packed))
                            : !entry.known.empty() && PackKnown(entry.Bytes(), entry.known, known) ? zip.AddPacked(entry.name, known)
                            : entry.shared  ? AddShared(zip, entry)
                            : entry.deflate && entry.Size() <= kSmallEntryBytes ? small.Add(zip, entry.name, entry.Bytes())
                            : entry.deflate ? zip.AddDeflated(entry.name, entry.Bytes())
-                                           : zip.AddStored(entry.name, entry.Bytes());
+                           : entry.file    ? zip.Take(entry.name, std::move(entry.file))
+                           : entry.held    ? zip.Take(entry.name, std::move(entry.held))
+                                           : zip.Take(entry.name, std::move(entry.data));
         if (!added) {
             const bool cancelled = CancelSet(cancel);
-            bytes.clear();
+            output.Clear();
             return { cancelled ? BuildError::Cancelled : BuildError::OutputTooLarge };
         }
-        if (packed && !entry.stream && !entry.ahead) job->Release(index);
+        if (packed && !entry.stream && !entry.ahead) std::string().swap(packed->bytes);
         std::string().swap(entry.data);
         entry.held.reset();
         entry.stream.reset();
     }
     if (stopped()) return { BuildError::Cancelled };   // the last entry, often the main document, may run long
     zip.Finish();
-    if (bytes.size() > kMaxOutputBytes) {
-        bytes.clear();
+    if (output.Size() > kMaxOutputBytes) {
+        output.Clear();
         return { BuildError::OutputTooLarge };
     }
     return result;

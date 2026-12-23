@@ -730,6 +730,96 @@ def verify_help(binary: Path) -> None:
             raise AssertionError(f"{flag}: the help has a tab or lines wider than 79 columns: {wide}")
 
 
+def jpeg_file(size: int, before_frame: int) -> bytes:
+    """A JPEG by its header, 1600 x 1200, of about `size` bytes, `before_frame` of them in segments before the frame
+    header that tells the pixels, as a photo's thumbnail and profile are."""
+    def segment(marker: int, data: bytes) -> bytes:
+        return bytes([0xFF, marker]) + struct.pack(">H", len(data) + 2) + data
+    data = b"\xff\xd8" + segment(0xE0, b"JFIF\0\1\1\0\0\1\0\1\0\0")
+    while before_frame > 0:
+        data += segment(0xE1, bytes(k * 7 % 251 for k in range(min(before_frame, 60000))))
+        before_frame -= 60000
+    data += segment(0xDB, b"\0" + b"\x10" * 64)
+    data += segment(0xC0, struct.pack(">BHHB", 8, 1200, 1600, 3) + b"\1\x22\0\2\x11\0\3\x11\0")
+    data += segment(0xC4, b"\0\0\1" + b"\0" * 15) + segment(0xDA, b"\3\1\0\2\0\3\0\0\x3f\0")
+    return data + bytes(k * k % 253 for k in range(size - len(data))) + b"\xff\xd9"
+
+
+def verify_pictures_written(binary: Path, root: Path, formats: set[str]) -> None:
+    """Large images are read as the output is written. The file is byte for byte what standard output gets, for which
+    they are read first: beside each other, over a longer file, from a batch, through a pipe, and as an output that is
+    one of the images. A full disk and an output that may not be written end as with any document."""
+    if sys.platform == "linux":
+        import resource
+    folder = root / "pictures written"
+    folder.mkdir()
+    for name, size, before in (("small.jpg", 20000, 0), ("one.jpg", 50000, 1000), ("exif.jpg", 200000, 30000),
+                               ("profile.jpg", 300000, 90000)):
+        (folder / name).write_bytes(jpeg_file(size, before))
+    (folder / "cut.jpg").write_bytes(jpeg_file(100000, 70000)[:65000])   # no frame header: its alt text
+    note = folder / "note.md"
+    note.write_text("# Pictures\n\n" + "\n\n".join(f"Text.\n\n![A picture]({name})" for name in (
+        "one.jpg", "small.jpg", "exif.jpg", "./exif.jpg", "cut.jpg", "profile.jpg", "missing.jpg")) + "\n\nEnd.\n", encoding="utf-8")
+    for word in sorted(formats & {"epub", "docx", "pptx", "odt", "html"}):
+        piped = subprocess.run([str(binary), "--export", str(note), "-", f"--format={word}"], capture_output=True, check=False, timeout=60)
+        if piped.returncode != 0 or len(piped.stdout) < 500000:
+            raise AssertionError(f"pictures as {word} on standard output: {piped.returncode} {len(piped.stdout)} {piped.stderr!r}")
+        output = folder / f"note.{word}"
+        output.write_bytes(b"x" * 2000000)
+        run(binary, "--export", str(note), str(output))
+        if output.read_bytes() != piped.stdout:
+            raise AssertionError(f"pictures read as the {word} is written gave other bytes")
+        batch = folder / "batch"
+        batch.mkdir(exist_ok=True)
+        for copy in range(6):
+            (batch / f"{copy}.md").write_text(note.read_text(encoding="utf-8").replace("](", "](../"), encoding="utf-8")
+        run(binary, "--batch", str(batch), str(folder / "made"), f"--format={word}", "--workers=3", "--allow-unsafe-local-images")
+        made = {path.read_bytes() for path in (folder / "made").glob(f"*.{word}")}
+        if len(made) != 1 or len(next(iter(made))) < 500000:
+            raise AssertionError(f"a batch of documents with pictures as {word} made {len(made)} different files")
+        if sys.platform != "linux":
+            continue
+        # A name that is an image's too: the image is what it was when it was read.
+        shown = folder / f"itself.{word}"
+        shown.write_bytes(jpeg_file(100000, 0))
+        own = folder / "own.md"
+        own.write_text(f"![Itself](itself.{word})\n", encoding="utf-8")
+        expected = subprocess.run([str(binary), "--export", str(own), "-", f"--format={word}"], capture_output=True, check=True, timeout=60)
+        run(binary, "--export", str(own), str(shown))
+        if shown.read_bytes() != expected.stdout or len(expected.stdout) < 100000:
+            raise AssertionError(f"a {word} written over its own picture")
+        fifo = folder / f"pipe.{word}"
+        os.mkfifo(fifo)
+        with open(folder / "read", "wb") as copy:
+            reader = subprocess.Popen(["cat", str(fifo)], stdout=copy)
+        run(binary, "--export", str(note), str(fifo))
+        reader.wait(timeout=60)
+        if (folder / "read").read_bytes() != piped.stdout:
+            raise AssertionError(f"a {word} with pictures through a named pipe")
+        full = folder / f"full.{word}"
+        full.symlink_to("/dev/full")
+        refused = run(binary, "--export", str(note), str(full), expect=12)
+        if b"No space left on device" not in refused.stdout:
+            raise AssertionError(f"a full disk said {refused.stdout!r}")
+        # In the middle of a picture: 100 KB fit. Python ignores SIGXFSZ, and so then does the export.
+        refused = subprocess.run([str(binary), "--export", str(note), str(folder / f"cut.{word}")], capture_output=True, check=False,
+                                 timeout=60, restore_signals=False,
+                                 preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (100000, 100000)))
+        if refused.returncode != 12 or b"File too large" not in refused.stderr:
+            raise AssertionError(f"a disk that fills up said {refused.returncode} {refused.stderr!r}")
+        with open("/dev/full", "wb") as disk:
+            refused = subprocess.run([str(binary), "--export", str(note), "-", f"--format={word}"], stdout=disk, stderr=subprocess.PIPE,
+                                     check=False, timeout=60)
+        if refused.returncode != 12 or b"No space left on device" not in refused.stderr:
+            raise AssertionError(f"a full disk behind standard output: {refused.returncode} {refused.stderr!r}")
+        if os.geteuid() != 0:
+            before = output.read_bytes()
+            output.chmod(0o444)
+            refused = run(binary, "--export", str(note), str(output), expect=12)
+            if b"Permission denied" not in refused.stdout or output.read_bytes() != before:
+                raise AssertionError(f"an output that may not be written said {refused.stdout!r}")
+
+
 def verify_warnings(binary: Path, root: Path) -> None:
     """Warnings on standard error, the PDF written (exit 0): images that could not be shown (with
     the flags that would admit them), standard input that was empty, a RAYOMD_FONT nobody can read
@@ -2033,6 +2123,7 @@ def verify(binary: Path, keep: Path | None) -> None:
         if "odt" in formats:
             verify_odt(binary, root)
         verify_format_options(binary, root, formats)
+        verify_pictures_written(binary, root, formats)
         if "pdf" not in formats:
             print(f"RayoMD CLI verification passed: {binary}")
             return

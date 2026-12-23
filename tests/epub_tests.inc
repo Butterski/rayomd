@@ -123,7 +123,8 @@ bool CheckZipWriter() {
         c = (char)(state >> 16);
     }
     std::string zip = "left over";
-    ZipWriter writer(zip);
+    RayoMd::File::Pieces whole(zip);
+    ZipWriter writer(whole);
     if (!zip.empty()) return Fail("ZipWriter keeps old bytes");
     if (!writer.AddStored("mimetype", "application/epub+zip") || !writer.AddDeflated("OEBPS/a.xhtml", text) ||
         !writer.AddDeflated("OEBPS/noise.bin", noise) || !writer.AddDeflated("OEBPS/empty.css", "") ||
@@ -147,7 +148,8 @@ bool CheckZipWriter() {
     if (!ZipWriter::Pack(text, packed[0]) || !ZipWriter::Pack(noise, packed[1]) || !ZipWriter::Pack("", packed[2]))
         return Fail("ZipWriter::Pack");
     std::string again;
-    ZipWriter second(again);
+    RayoMd::File::Pieces wholeAgain(again);
+    ZipWriter second(wholeAgain);
     second.AddStored("mimetype", "application/epub+zip");
     second.AddPacked("OEBPS/a.xhtml", packed[0]);
     second.AddPacked("OEBPS/noise.bin", packed[1]);
@@ -1370,7 +1372,8 @@ bool CheckEpubCodeReview() {
     if (!TinyPdf::BuildEpub(formulas, TinyPdf::PdfOptions(), epub).Ok() || !Entries(formulas, entries).Ok())
         return Fail("the chapters' EPUB");
     std::vector<ZipEntry> read;
-    ZipWriter zip(zipped);
+    RayoMd::File::Pieces whole(zipped);
+    ZipWriter zip(whole);
     if (!ReadZip(epub, read) || read.size() != entries.size()) return Fail("the chapters' EPUB does not read back");
     for (size_t k = 0; k < entries.size(); k++) {
         const PackageEntry& entry = entries[k];

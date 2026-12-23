@@ -27,6 +27,15 @@ namespace RayoMd::Cli {
 
 // Writes one file, "-" to standard output; false with the system's error set (LastSystemError).
 using WriteOneFile = bool (*)(const RayoMd::File::Path& path, const std::string& bytes);
+// The same of an output in pieces; Changed when it is to be made again without files.
+using WritePieces = RayoMd::File::Written (*)(const RayoMd::File::Path& path, RayoMd::File::Pieces& output);
+
+// How a command line writes: files, and texts on standard error.
+struct Writers {
+    WriteOneFile file;
+    WritePieces pieces;
+    void (*warn)(const std::string& text);
+};
 
 // "-": the output is standard output.
 inline bool IsStandardOutput(RayoMd::File::PathView path) {
@@ -223,13 +232,22 @@ struct Exported {
 };
 
 // Runs `job` with `options`: 0 with `exported`, or the exit code with its message in `error`.
-// Characters no font could show and images that could not be are said through `warn`, a text at a
+// Characters no font could show and images that could not be are said through `writers.warn`, a text at a
 // time. `buffer` is the output's, kept from export to export.
-inline int RunExport(const ExportJob& job, const TinyPdf::PdfOptions& options, WriteOneFile write,
-    void (*warn)(const std::string& text), std::string& buffer, Exported& exported, std::string& error) {
-    buffer.clear();
+inline int RunExport(const ExportJob& job, const TinyPdf::PdfOptions& options, const Writers& writers,
+    std::string& buffer, Exported& exported, std::string& error) {
     exported.output = job.output;
     TinyPdf::BuildResult& result = exported.result;
+    const auto build = [&](RayoMd::File::Pieces& into) {
+        return job.book != nullptr ? BuildBook(*job.book, options, job.format, into)
+                                   : BuildDocument(*job.markdown, options, job.format, into);
+    };
+    const auto failed = [&]() {
+        error = ExportFailure(result, job.label, options.theme, FormatName(job.format));
+        return 10 + static_cast<int>(result.error);
+    };
+    // What a pipe has taken cannot be written again, should an image have changed meanwhile.
+    RayoMd::File::Pieces output(buffer, true, !IsStandardOutput(job.output));
     bool written = false;   // the build wrote its files as it made them
 #if RAYOMD_FORMAT_HTML
     std::vector<TinyPdf::OutputFile> files;
@@ -239,7 +257,7 @@ inline int RunExport(const ExportJob& job, const TinyPdf::PdfOptions& options, W
 #endif
 #if RAYOMD_FORMAT_PNG
     if (job.format == OutputFormat::Png) {
-        PngFiles pages(job.output, write, job.takenPage);
+        PngFiles pages(job.output, writers.file, job.takenPage);
         result = job.book != nullptr ? TinyPdf::BuildBookPng(*job.book, options, pages)
                                      : TinyPdf::BuildPng(*job.markdown, options, pages);
         if (pages.Code() != 0) {
@@ -251,37 +269,38 @@ inline int RunExport(const ExportJob& job, const TinyPdf::PdfOptions& options, W
         written = true;
     } else
 #endif
-    {
-        result = job.book != nullptr ? BuildBook(*job.book, options, job.format, buffer)
-                                     : BuildDocument(*job.markdown, options, job.format, buffer);
-    }
-    if (!result) {
-        error = ExportFailure(result, job.label, options.theme, FormatName(job.format));
-        return 10 + static_cast<int>(result.error);
-    }
-    if (result.missingCharacters != 0) warn(MissingCharactersWarning(job.label, result.missingCharacters));
+        result = build(output);
+    if (!result) return failed();
+    if (result.missingCharacters != 0) writers.warn(MissingCharactersWarning(job.label, result.missingCharacters));
     if (result.failedImages != 0) {
-        warn(FailedImagesWarning(job.label, result.failedImages, options.enableUrlImages, options.allowUnsafeLocalImages));
+        writers.warn(FailedImagesWarning(job.label, result.failedImages, options.enableUrlImages, options.allowUnsafeLocalImages));
     }
     if (job.markdown != nullptr && (job.format == OutputFormat::Pdf || job.format == OutputFormat::Png) &&
         options.slides == TinyPdf::SlideSyntax::Auto && !options.pdfua && LooksLikeSlidev(*job.markdown)) {
-        warn(SlidevNote(job.label));
+        writers.warn(SlidevNote(job.label));
     }
     if (written) return 0;
 #if RAYOMD_FORMAT_HTML
     if (job.site) {
-        error = WriteFiles(job.output, files, write);
+        error = WriteFiles(job.output, files, writers.file);
         for (const TinyPdf::OutputFile& file : files) exported.bytes += file.bytes.size();
         return error.empty() ? 0 : 12;
     }
 #endif
-    if (!write(job.output, buffer)) {
-        const int systemError = LastSystemError();
-        error = WriteError(OutputFileWord(job.format).c_str(), job.output, systemError);
-        return 12;
+    exported.bytes = output.Size();
+    RayoMd::File::Written done = writers.pieces(job.output, output);
+    if (done == RayoMd::File::Written::Changed) {
+        // An image is not what it was, or the output is no plain file: again with the images read first.
+        RayoMd::File::Pieces again(buffer, true);
+        result = build(again);
+        if (!result) return failed();
+        exported.bytes = again.Size();
+        done = writers.pieces(job.output, again);
     }
-    exported.bytes = buffer.size();
-    return 0;
+    if (done == RayoMd::File::Written::Yes) return 0;
+    const int systemError = LastSystemError();
+    error = WriteError(OutputFileWord(job.format).c_str(), job.output, systemError);
+    return 12;
 }
 
 } // namespace RayoMd::Cli

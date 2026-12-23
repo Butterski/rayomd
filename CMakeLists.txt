@@ -266,6 +266,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/helper_pool.cpp
         src/common/path.cpp
         src/common/thread_object.cpp
+        src/common/file_pieces.cpp
         src/core/build_session.cpp
         src/core/page_numbers.cpp
         src/core/zip_writer.cpp
@@ -414,7 +415,8 @@ set(RAYOMD_CORE_SOURCES
     src/core/deck_looks.cpp
     src/core/slides.cpp
     src/core/slide_flow.cpp
-    src/core/serif_files.cpp)
+    src/core/serif_files.cpp
+    src/common/file_pieces.cpp)
 # The page layout and what only it needs: the core is compiled whole for the formats made of pages
 # (PDF, PPTX, PNG) and without these for the others. A unit EPUB calls stays shared.
 set(RAYOMD_PDF_ONLY_SOURCES

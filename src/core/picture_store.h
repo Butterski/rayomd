@@ -30,6 +30,7 @@ constexpr uint32_t kNoPicture = 0xFFFFFFFFu;
 struct Picture {
     std::string data;
     std::shared_ptr<const std::string> held;
+    std::shared_ptr<const RayoMd::File::KeptFile> file;   // read when the package is written (PictureStore::keepFiles)
     const char* extension = "";    // "png", "jpg", "gif", "svg"
     const char* type = "";         // its media type
     uint32_t width = 0;            // pixels; 0 for an SVG
@@ -81,6 +82,7 @@ public:
     // Whether the package may have `files` media files more.
     bool Room(size_t files) const { return all.size() + otherFiles + files <= kMaxMediaFiles; }
 
+    bool keepFiles = false;   // image files may stay unread until the package is written (EntriesFor::Filing)
     std::vector<Picture> all;
     size_t otherFiles = 0;   // the package's media files that are no pictures (an ODT's formulas)
     uint32_t failed = 0;
@@ -92,6 +94,7 @@ private:
     void DrawAhead(const std::vector<std::pair<const Block*, const PdfTheme::Palette*>>& diagrams);
     uint32_t New(size_t size, const char* extension, const char* type, uint32_t width, uint32_t height);
     uint32_t Resolve(const ImageSource& source, std::string_view folder);
+    uint32_t Read(ResolvedImage& image, const std::string& src);
 
     const PdfOptions& options_;
     LocalImagePolicy policy_;

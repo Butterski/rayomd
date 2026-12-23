@@ -16,6 +16,6 @@ namespace TinyPdf::Internal {
 
 // BuildPptx's package before the ZIP, for the tests and the fuzz target; its slides packed as they come with `ahead`.
 BuildResult BuildPptxEntries(const std::string& markdown, const PdfOptions& options, std::vector<PackageEntry>& entries,
-    PackAhead* ahead = nullptr);
+    PackAhead* ahead = nullptr, EntriesFor use = EntriesFor::Reading);
 
 } // namespace TinyPdf::Internal

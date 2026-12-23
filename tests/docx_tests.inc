@@ -1047,7 +1047,8 @@ bool CheckDocxStream() {
                     ") and *style* " + std::string(static_cast<size_t>(k % 7), 'x') + ".\n\n";
     }
     const auto zipped = [](std::vector<PackageEntry>& entries, std::string& zip) {
-        return TinyPdf::Internal::ZipPackage(TinyPdf::BuildResult(), entries, zip, nullptr).Ok();
+        RayoMd::File::Pieces whole(zip);
+        return TinyPdf::Internal::ZipPackage(TinyPdf::BuildResult(), entries, whole, nullptr).Ok();
     };
     std::vector<PackageEntry> entries;
     if (!Built(markdown, entries, "a body deflated while written")) return false;

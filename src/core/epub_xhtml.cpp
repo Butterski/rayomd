@@ -858,9 +858,16 @@ public:
                 name = added->second;
             } else {
                 std::string data;
-                const bool read = ReadResolvedImage(resolved, options, urlBudget, source.src, data);
+                auto kept = b.keepFiles ? KeepResolvedImage(resolved, options, [&data](std::string_view head) {
+                    const char* extension = "";
+                    bool stored = false;   // not of an SVG, whose end is looked at too
+                    if (ImageType(head, extension, stored) == nullptr || !stored) return false;
+                    data = head;
+                    return true;
+                }) : nullptr;
+                const bool read = kept != nullptr || ReadResolvedImage(resolved, options, urlBudget, source.src, data);
                 if (Stopped()) return std::string();   // a cancelled read is no failure to keep
-                if (read && !b.AddImage(resolved.key, std::move(data), name)) name.clear();
+                if (read && !b.AddImage(resolved.key, std::move(data), name, std::move(kept))) name.clear();
                 if (name.empty()) failedKeys.insert(resolved.key);
             }
         }
@@ -1485,7 +1492,8 @@ size_t Builder::AppendContentsList(std::string& out, const std::vector<ContentsE
     return items.size();
 }
 
-bool Builder::AddImage(const std::string& key, std::string&& bytes, std::string& name) {
+bool Builder::AddImage(const std::string& key, std::string&& bytes, std::string& name,
+    std::shared_ptr<const RayoMd::File::KeptFile> file) {
     const auto found = impl->imageNames.find(key);
     if (found != impl->imageNames.end()) {
         name = found->second;
@@ -1494,10 +1502,13 @@ bool Builder::AddImage(const std::string& key, std::string&& bytes, std::string&
     const char* extension = "";
     bool stored = true;
     const char* type = ImageType(bytes, extension, stored);
-    if (type == nullptr || impl->imageBytes + bytes.size() > kMaxAllImageBytes || media.size() >= kMaxMediaFiles)
+    MediaFile image{ {}, {}, type, stored, nullptr, std::move(file) };
+    if (!image.file) image.data = std::move(bytes);
+    if (type == nullptr || impl->imageBytes + image.Size() > kMaxAllImageBytes || media.size() >= kMaxMediaFiles)
         return false;
-    impl->imageBytes += bytes.size();
-    AddMedia({ "img/i" + std::to_string(impl->imageCount++) + '.' + extension, std::move(bytes), type, stored });
+    impl->imageBytes += image.Size();
+    image.name = "img/i" + std::to_string(impl->imageCount++) + '.' + extension;
+    AddMedia(std::move(image));
     name = MediaReference(media.size() - 1);
     impl->imageNames.emplace(key, name);
     return true;
@@ -1505,7 +1516,7 @@ bool Builder::AddImage(const std::string& key, std::string&& bytes, std::string&
 
 bool Builder::AddMedia(MediaFile file) {
     if (media.size() >= kMaxMediaFiles) return false;
-    writtenBytes += file.data.size();
+    writtenBytes += file.Size();
     // Without helpers an SVG packed between two paragraphs only pushes the writer's code and data out of
     // the caches: +3.5 % user cycles on tester.md.
     if (ahead != nullptr && ahead->HasHelpers() && !file.stored) {

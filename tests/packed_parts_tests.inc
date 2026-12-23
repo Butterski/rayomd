@@ -159,7 +159,8 @@ bool WriteAll(Texts& texts, bool packages) {
                     if (files[at].name != entries[at].name || files[at].data != entries[at].Bytes()) failed(files[at].name + " is not what its writer writes");
                 }
                 std::string zipped;
-                if (!TinyPdf::Internal::ZipPackage(TinyPdf::BuildResult(), entries, zipped, nullptr).Ok() || zipped != bytes) failed("the entries give another package");
+                RayoMd::File::Pieces whole(zipped);
+                if (!TinyPdf::Internal::ZipPackage(TinyPdf::BuildResult(), entries, whole, nullptr).Ok() || zipped != bytes) failed("the entries give another package");
             }
         }
         set++;

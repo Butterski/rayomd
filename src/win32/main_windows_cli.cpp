@@ -18,6 +18,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <chrono>
 
@@ -129,7 +130,7 @@ void WriteStdoutLine(const std::string& line) {
 }
 
 // `text` on standard output, all of it; false, GetLastError set, when a write failed.
-bool WriteStdoutAll(const std::string& text) {
+bool WriteStdoutAll(std::string_view text) {
     HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
     if (out == INVALID_HANDLE_VALUE || out == nullptr) return false;
     for (size_t at = 0; at < text.size();) {
@@ -263,22 +264,25 @@ std::wstring MakeTempSiblingPath(const std::wstring& path, const wchar_t* finalE
     return name;
 }
 
-bool WriteBinaryTempFile(const std::wstring& tempPath, const std::string& content) {
+// `content` is a std::string or RayoMd::File::Pieces.
+template <class Content>
+bool WriteBinaryTempFile(const std::wstring& tempPath, const Content& content) {
     HANDLE hFile = CreateFileW(tempPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
         FILE_ATTRIBUTE_TEMPORARY | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, nullptr);
     if (hFile == INVALID_HANDLE_VALUE) return false;
 
-    size_t offset = 0;
-    bool ok = true;
-    while (offset < content.size()) {
-        DWORD chunk = (DWORD)std::min<size_t>(content.size() - offset, 1024 * 1024);
-        DWORD written = 0;
-        if (!WriteFile(hFile, content.data() + offset, chunk, &written, nullptr) || written == 0) {
-            ok = false;
-            break;
+    const auto write = [hFile](std::string_view bytes) {
+        for (size_t offset = 0; offset < bytes.size();) {
+            const DWORD chunk = (DWORD)std::min<size_t>(bytes.size() - offset, 1024 * 1024);
+            DWORD written = 0;
+            if (!WriteFile(hFile, bytes.data() + offset, chunk, &written, nullptr) || written == 0) return false;
+            offset += written;
         }
-        offset += written;
-    }
+        return true;
+    };
+    bool ok = false;
+    if constexpr (std::is_same_v<Content, std::string>) ok = write(content);
+    else ok = content.ForEach(write);
 
     const DWORD error = ok ? ERROR_SUCCESS : GetLastError();
     CloseHandle(hFile);
@@ -299,7 +303,8 @@ bool ReplaceWithTempFile(const std::wstring& tempPath, const std::wstring& final
     return false;
 }
 
-bool WriteBinaryFile(const std::wstring& path, const std::string& content) {
+template <class Content>
+bool WriteBinaryFile(const std::wstring& path, const Content& content) {
     RayoMd::Profiling::ScopedPhase profile(RayoMd::Profiling::Phase::Io);
     for (int attempt = 0; attempt < 16; attempt++) {
         std::wstring tempPath = MakeTempSiblingPath(path);
@@ -390,6 +395,13 @@ bool WriteOutput(const std::wstring& path, const std::string& bytes) {
     return IsStandardOutput(path) ? WriteStdoutAll(bytes) : WriteBinaryFile(path, bytes);
 }
 
+RayoMd::File::Written WriteOutput(const std::wstring& path, RayoMd::File::Pieces& output) {
+    const bool written = IsStandardOutput(path) ? output.ForEach(WriteStdoutAll) : WriteBinaryFile(path, output);
+    return written ? RayoMd::File::Written::Yes : RayoMd::File::Written::No;
+}
+
+constexpr RayoMd::Cli::Writers kWriters{ WriteOutput, WriteOutput, WriteStderr };
+
 // `markdown` exported to `outputPath` (options.format resolved): 0, `exported`, when given, telling
 // what was made, or the exit code with its error (ReportExportError).
 int ExportMarkdown(const std::string& markdown, const std::wstring& sourcePath, const std::wstring& outputPath,
@@ -398,8 +410,7 @@ int ExportMarkdown(const std::string& markdown, const std::wstring& sourcePath, 
     const RayoMd::Cli::ExportJob job{ &markdown, nullptr, options.format, outputPath, false, inputLabel, takenPage };
     Exported made;
     std::string error;
-    const int code = RayoMd::Cli::RunExport(job, PdfOptionsFor(options, sourcePath), WriteOutput, WriteStderr, outputBuffer,
-        made, error);
+    const int code = RayoMd::Cli::RunExport(job, PdfOptionsFor(options, sourcePath), kWriters, outputBuffer, made, error);
     if (code != 0) ReportExportError(deferredError, error);
     else if (exported) *exported = std::move(made);
     return code;
@@ -633,7 +644,7 @@ int WriteBook(const TinyPdf::Book& book, const std::wstring& outputPath, const W
     Exported made;
     std::string buffer;
     std::string error;
-    const int code = RayoMd::Cli::RunExport(job, PdfOptionsFor(exportOptions, L""), WriteOutput, WriteStderr, buffer, made, error);
+    const int code = RayoMd::Cli::RunExport(job, PdfOptionsFor(exportOptions, L""), kWriters, buffer, made, error);
     if (code != 0) PrintError(error);
     return code;
 }

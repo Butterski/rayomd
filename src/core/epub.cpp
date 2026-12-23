@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "epub.h"
+#include "export_pieces.h"
 #include "epub_xhtml.h"
 
 #include <algorithm>
@@ -349,6 +350,7 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Packa
     for (MediaFile& file : builder.media) {
         entries.push_back({ "OEBPS/" + file.name, std::move(file.data), !file.stored });
         entries.back().ahead = file.ahead;
+        entries.back().file = std::move(file.file);
     }
     BuildResult result;
     result.pages = static_cast<uint32_t>(builder.chapters.size());
@@ -362,7 +364,8 @@ thread_local std::vector<EpubBlock>* tEpubBlocks = nullptr;
 #endif
 
 // The EPUB of what `parse` read of a source that `identifier`, a ContentUuid, stands for.
-BuildResult Write(const ExportParse& parse, const std::string& identifier, std::vector<PackageEntry>& entries, PackAhead* ahead) {
+BuildResult Write(const ExportParse& parse, const std::string& identifier, std::vector<PackageEntry>& entries, PackAhead* ahead,
+    EntriesFor use) {
     const PdfOptions& options = parse.Options();
     Package package{ {}, {}, {}, {}, parse.front, parse.nav };
     package.identifier = "urn:uuid:" + identifier;
@@ -373,6 +376,7 @@ BuildResult Write(const ExportParse& parse, const std::string& identifier, std::
     if (options.theme.linkColor < 0 && !options.blackText) colors.link = kLinkColor;
     Builder builder(options, parse);
     builder.ahead = ahead;
+    builder.keepFiles = use == EntriesFor::Filing;
     AppendXhtmlHead(builder.chapterStart, package.language);
     if (package.NoLanguage()) builder.pageStart = builder.chapterStart.size();
     AppendXmlText(builder.chapterStart, package.title);
@@ -390,11 +394,11 @@ BuildResult Write(const ExportParse& parse, const std::string& identifier, std::
 } // namespace
 
 BuildResult BuildEpubEntries(const std::string& markdown, const PdfOptions& options, std::vector<PackageEntry>& entries,
-    PackAhead* ahead) {
+    PackAhead* ahead, EntriesFor use) {
     entries.clear();
     ExportParse parse(options, true);
     const BuildError error = parse.Read(markdown);
-    return error == BuildError::None ? Write(parse, ContentUuid(markdown), entries, ahead) : BuildResult{ error };
+    return error == BuildError::None ? Write(parse, ContentUuid(markdown), entries, ahead, use) : BuildResult{ error };
 }
 
 #ifdef RAYOMD_VIEWER
@@ -410,34 +414,46 @@ BuildResult BuildEpubEntriesWithSource(const std::string& markdown, const PdfOpt
 #endif
 
 BuildResult BuildBookEpubEntries(const Book& book, const PdfOptions& options, std::vector<PackageEntry>& entries,
-    PackAhead* ahead) {
+    PackAhead* ahead, EntriesFor use) {
     entries.clear();
     ExportParse parse(options, true);
     const BuildError error = parse.Read(book);
     if (error != BuildError::None) return { error };
     std::string identifiers;   // its files', in order
     for (const BookChapter& chapter : book.chapters) identifiers += ContentUuid(chapter.markdown);
-    return Write(parse, ContentUuid(identifiers), entries, ahead);
+    return Write(parse, ContentUuid(identifiers), entries, ahead, use);
 }
 
 } // namespace TinyPdf::Internal
 
 namespace TinyPdf {
 
+BuildResult BuildEpub(const std::string& markdown, const PdfOptions& options, RayoMd::File::Pieces& output) {
+    std::vector<Internal::PackageEntry> entries;
+    Internal::PackAhead ahead(options.cancel);
+    const BuildResult result = Internal::BuildEpubEntries(markdown, options, entries, &ahead, Internal::EntriesOf(output));
+    return Internal::ZipPackage(result, entries, output, options.cancel, &ahead);
+}
+
 BuildResult BuildEpub(const std::string& markdown, const PdfOptions& options, std::string& epubBytes) {
     if (&markdown == &epubBytes) {
         const std::string source = markdown;
         return BuildEpub(source, options, epubBytes);
     }
+    RayoMd::File::Pieces whole(epubBytes);
+    return BuildEpub(markdown, options, whole);
+}
+
+BuildResult BuildBookEpub(const Book& book, const PdfOptions& options, RayoMd::File::Pieces& output) {
     std::vector<Internal::PackageEntry> entries;
     Internal::PackAhead ahead(options.cancel);
-    return Internal::ZipPackage(Internal::BuildEpubEntries(markdown, options, entries, &ahead), entries, epubBytes, options.cancel, &ahead);
+    const BuildResult result = Internal::BuildBookEpubEntries(book, options, entries, &ahead, Internal::EntriesOf(output));
+    return Internal::ZipPackage(result, entries, output, options.cancel, &ahead);
 }
 
 BuildResult BuildBookEpub(const Book& book, const PdfOptions& options, std::string& epubBytes) {
-    std::vector<Internal::PackageEntry> entries;
-    Internal::PackAhead ahead(options.cancel);
-    return Internal::ZipPackage(Internal::BuildBookEpubEntries(book, options, entries, &ahead), entries, epubBytes, options.cancel, &ahead);
+    RayoMd::File::Pieces whole(epubBytes);
+    return BuildBookEpub(book, options, whole);
 }
 
 } // namespace TinyPdf

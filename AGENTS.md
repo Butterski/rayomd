@@ -405,8 +405,9 @@ entry's bytes through `PackageEntry::Bytes()`). Where the process has a CPU to s
 body is written (`DrawDiagramsAhead`, `FormRasterizer::DrawAhead`), each as the first picture of a
 build, and taken as kept ones are; the build draws a picture no helper took yet, and one waiting
 while a helper draws its own: on four CPUs a fresh export of a document of 16 diagrams 38 % faster.
-A file's pictures are read straight into the string their entry keeps (`ReadResolvedImage`: no
-zero-filled vector, no copy; tester.md's 260 KB PNG made 17 % of a warm build).
+A small picture file, and any for a string or standard output, is read straight into the string its entry keeps
+(`ReadResolvedImage`: no zero-filled vector, no copy; tester.md's 260 KB PNG made 17 % of a warm build); a larger one
+is read as the package is written (`Picture::file`, `PackageEntry::file`; `file_pieces.h`).
 From `EntryStream::kStreamFromBytes` (128 KiB) of body, where the process has a CPU to spare, the
 body is deflated while it is written: at a paragraph's end (`EndParagraph`, `OfferBody`) the writer
 hands its buffer to an `EntryStream` (`export_shared.cpp`) a step at a time, keeping the last 16
@@ -921,6 +922,17 @@ Important image/link details:
   an ext4 file to zero made its close start writeback, 0.1 ms per export. Keep it so; the cost
   is that a crash can leave old and new bytes mixed. A read into a `std::string` takes its room
   without filling it first (`ResizeForOverwrite`): the read writes every byte.
+- `src/common/file_pieces.h` and `src/common/file_pieces.cpp`
+  An output in the pieces it was made of (`RayoMd::File::Pieces`), written with `writev` (Windows: one after the
+  other) and never put together: a package's packed parts and pictures lie where they were made. On POSIX an image
+  file of 32 KiB or more (`kKeptImageBytes`) is not even read by the build but for its header (`KeepResolvedImage`):
+  the writer reads it 64 KiB at a time through one buffer, sums it up for the ZIP (the CRC goes into its two headers
+  then) or encodes it for the HTML page, and writes it. Ten photos of 3 MB in a DOCX: 15,330 page faults became 139
+  and 36 MB of memory 3. It takes a file only while it is the one whose header was read (`KeptFile`: device, inode,
+  size, times); if not, or where the output is one of the images or no regular file, `WriteAll` says `Changed` and
+  `RunExport` builds again with the images in memory, as for standard output from the start. The command lines call
+  the builds of `export_pieces.h`; the public functions put the same bytes into one string through the same code
+  (`Pieces` without `apart`). Built at `-Os`; core check 153, `verify_pictures_written` in `verify_cli.py`.
 
 - `src/common/path.h` and `src/common/path.cpp`
   The file-system layer in place of the C++17 filesystem library, which the engine and both
@@ -1155,7 +1167,8 @@ Important image/link details:
   a format the build lacks is exit 2), the options a format or a book refuses (`OptionConflict`) and `--dpi`.
 
 - `src/cli/output_files.h`
-  One export as both command lines run it (`RunExport`): the build, its messages and its files. A PNG's pages are
+  One export as both command lines run it (`RunExport`): the build, its messages and its files. The build gives its
+  output in pieces (`file_pieces.h`) and is made again without unread files where one changed. A PNG's pages are
   written as they come, from several threads (`PngFiles`; `deck-001.png`, one page under the name given), a book's
   site is a folder of files (`WriteFiles`), everything else one file. `--skip-unchanged` looks at the first page,
   which is written last (`CheckedOutput`). In a batch `deck-002.png` can be a page of deck.md and all of deck-002.md:
@@ -1207,7 +1220,8 @@ Important image/link details:
   HTML output around the text `epub_xhtml.cpp` writes: the document's head and page rules
   (`kPageRules`: the column, what scrolls on its own, print), a book as one page, a site's index, pages,
   links between them and names (`SitePageNames`: no two the same in any letter case), and tokens
-  replaced in one pass (`PageText`, `Join`). Built at `-Os`; checked by `tests/html_export_tests.inc`
+  replaced in one pass (`PageText`, `Join`), a large image's by a piece of the output that is encoded as it is
+  written. Built at `-Os`; checked by `tests/html_export_tests.inc`
   (core check 148) through `tests/html_checks.h`.
 
 - `src/common/process_end.h`
