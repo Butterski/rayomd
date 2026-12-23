@@ -9,6 +9,7 @@
 #include "inline_markdown.h"
 #include "../common/text_utils.h"
 #include "../common/compiler.h"
+#include "../common/string_growth.h"
 #include "../common/thread_object.h"
 #ifdef RAYOMD_BUILD_SESSION
 #include "session_parse.h"
@@ -655,29 +656,20 @@ static std::string_view StripQuoteMarker(std::string_view line) {
 // out of `quote`. 0 for any other quote, and for a marker with no text after it, which stays a
 // plain quote as on GitHub. Out of line: inlined, it grew ParseMarkdownImpl past what GCC
 // inlines into it, and a string constructor there became a call.
-static RAYOMD_NOINLINE uint8_t TakeAlertMarker(std::string& quote) {
-    const std::string_view text = quote;
-    const std::string_view head = LTrimView(text);
-    if (head.size() < 5 || head[0] != '[' || head[1] != '!') return 0;
-    const size_t lineEnd = text.find('\n');
-    if (lineEnd == std::string_view::npos) return 0;
-    const std::string_view line = TrimView(text.substr(0, lineEnd));
-    if (line.size() < 5 || line.back() != ']' || TrimView(text.substr(lineEnd + 1)).empty()) return 0;
+static RAYOMD_NOINLINE uint8_t TakeAlertMarker(std::vector<std::string_view>& quote) {
+    const std::string_view line = TrimView(quote.front());
+    if (line.size() < 5 || line[0] != '[' || line[1] != '!' || line.back() != ']') return 0;
+    size_t text = 1;
+    while (text < quote.size() && TrimView(quote[text]).empty()) text++;
+    if (text == quote.size()) return 0;
     static constexpr std::string_view kAlerts[] = { "NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION" };
     const std::string_view name = line.substr(2, line.size() - 3);
     for (size_t kind = 0; kind < 5; kind++) {
         if (!EqualsAsciiInsensitive(name, kAlerts[kind])) continue;
-        quote.erase(0, lineEnd + 1);
+        quote.erase(quote.begin());
         return (uint8_t)(kind + 1);
     }
     return 0;
-}
-
-// The marker on the first line of a quote: a GitHub alert at the top level, or in Obsidian's
-// dialect a callout at any level that parses its content, whose title goes into `title`.
-static RAYOMD_NOINLINE uint8_t TakeQuoteMarker(std::string& quote, int depth, std::string& title) {
-    if (ObsidianDialect()) return depth < 8 ? TakeCallout(quote, title) : 0;
-    return depth == 0 ? TakeAlertMarker(quote) : 0;
 }
 
 static std::string_view StripLeadingColumns(std::string_view line, int columnsToRemove) {
@@ -966,6 +958,62 @@ static bool IsSingleParagraphLine(std::string_view text) {
     return info.kind == LineKind::Plain;
 }
 
+// The lines of a list item or quote are read as views of the text around it, without its markers and
+// indentation: a level of its own without a copy of the text. JoinLines is that copy, for what
+// rewrites it (reference links, a callout's marker) or reads it as text.
+static RAYOMD_NOINLINE std::string JoinLines(const std::vector<std::string_view>& lines) {
+    size_t size = 0;
+    for (const std::string_view line : lines) size += line.size() + 1;
+    std::string text;
+    text.reserve(size);
+    for (size_t index = 0; index < lines.size(); index++) {
+        if (index != 0) text.push_back('\n');
+        text.append(lines[index].data(), lines[index].size());
+    }
+    return text;
+}
+
+static RAYOMD_NOINLINE bool AnyLineHas(const std::vector<std::string_view>& lines, std::string_view wanted) {
+    for (const std::string_view line : lines) {
+        if (line.find(wanted) != std::string_view::npos) return true;
+    }
+    return false;
+}
+
+// Whether SplitLineViews would find other lines in JoinLines' text than `lines`: it takes off a byte
+// order mark and a '\r' at a line's end, which only a line that ended in "\r\r\n" still has.
+static RAYOMD_NOINLINE bool SplitsOtherwise(const std::vector<std::string_view>& lines) {
+    if (StartsWith(lines.front(), std::string_view("\xEF\xBB\xBF", 3))) return true;
+    for (const std::string_view line : lines) {
+        if (!line.empty() && line.back() == '\r') return true;
+    }
+    return false;
+}
+
+// A paragraph's lines [first, end) as one text into `text`, without the blanks around each line:
+// a space between two, or a line feed after a line that ends in two spaces. The lines lie in one
+// text, whose bytes from the first line to the last are room enough.
+static RAYOMD_NOINLINE void JoinParagraph(const std::vector<std::string_view>& lines, const std::vector<LineInfo>& infos,
+    size_t first, size_t end, std::string& text) {
+    if (end - first == 1 && !HasHardLineBreak(lines[first])) {
+        text.assign(infos[first].trimmed.data(), infos[first].trimmed.size());
+        return;
+    }
+    const std::string_view last = lines[end - 1];
+    ResizeForOverwrite(text, static_cast<size_t>(last.data() + last.size() - lines[first].data()));
+    char* const begin = &text[0];
+    char* out = begin;
+    bool hardBreak = false;
+    for (size_t index = first; index < end; index++) {
+        if (out != begin) *out++ = hardBreak ? '\n' : ' ';
+        hardBreak = HasHardLineBreak(lines[index]);
+        const std::string_view line = hardBreak ? RTrimView(lines[index]) : infos[index].trimmed;
+        memcpy(out, line.data(), line.size());
+        out += line.size();
+    }
+    text.resize(static_cast<size_t>(out - begin));
+}
+
 static Block& AppendBlock(std::vector<Block>& blocks, BlockType type) {
     blocks.emplace_back();
     blocks.back().type = type;
@@ -1077,36 +1125,37 @@ static RAYOMD_NOINLINE void FindTableMathAfterRows(const std::vector<std::string
     }
 }
 
-// The lines of a nested level (list items, quotes, footnotes) and their classes, kept by each
-// thread from one parse of that depth to the next, also of later documents, so that items do not
-// allocate them each time. A level parsed while another of its depth holds them gets empty ones;
-// those a large item grew go back to the allocator. The document's own level is not kept: a
-// one-shot export would hold its lines to the end, and later allocations would take new pages.
+// The line classes of a nested level (list items, quotes, footnotes) and the lines of the item or
+// quote being read for a level of its own, kept by each thread from one parse of that depth to the
+// next, also of later documents, so that items do not allocate them each time. A level parsed while
+// another of its depth holds them gets empty ones; those a large item grew go back to the
+// allocator. The document's own level is not kept: a one-shot export would hold its classes to the
+// end, and later allocations would take new pages.
 class LevelLines {
 public:
     explicit LevelLines(int depth) : slot(depth >= 1 && depth < kLevels ? &Slots()[depth] : nullptr) {
         if (slot == nullptr) return;
-        lines.swap(slot->lines);
         infos.swap(slot->infos);
+        nested.swap(slot->nested);
     }
     ~LevelLines() {
         if (slot == nullptr) return;
-        if (lines.capacity() * sizeof(lines[0]) + infos.capacity() * sizeof(infos[0]) > kKeptBytes) return;
-        lines.swap(slot->lines);
+        if (infos.capacity() * sizeof(infos[0]) + nested.capacity() * sizeof(nested[0]) > kKeptBytes) return;
         infos.swap(slot->infos);
+        nested.swap(slot->nested);
     }
     LevelLines(const LevelLines&) = delete;
     LevelLines& operator=(const LevelLines&) = delete;
 
-    std::vector<std::string_view> lines;
     std::vector<LineInfo> infos;
+    std::vector<std::string_view> nested;
 
 private:
     static constexpr int kLevels = 9;               // depth 0 to 8: nested parses stop at 8
     static constexpr size_t kKeptBytes = 1u << 20;
     struct Slot {
-        std::vector<std::string_view> lines;
         std::vector<LineInfo> infos;
+        std::vector<std::string_view> nested;
     };
     static Slot* Slots() {
         RAYOMD_THREAD_OBJECT(Slot[kLevels], slots);
@@ -1147,17 +1196,28 @@ static RAYOMD_NOINLINE void FenceText(const std::vector<std::string_view>& lines
     }
 }
 
-static std::vector<Block> ParseMarkdownImpl(const std::string& markdown, int depth, FootnoteParse* notes) {
+static std::vector<Block> ParseMarkdownText(const std::string& markdown, int depth, FootnoteParse* notes);
+
+// `lines` are views of one text, in order. `definitionSyntax`: one of them has "]:", which every link
+// or footnote definition has; a document without it can refer to no note.
+static std::vector<Block> ParseMarkdownImpl(const std::vector<std::string_view>& lines, bool definitionSyntax, int depth,
+    FootnoteParse* notes) {
 #define RAYOMD_SESSION_LEVEL 0
 #include "markdown_parser_level.inc"
 #undef RAYOMD_SESSION_LEVEL
+}
+
+static std::vector<Block> ParseMarkdownText(const std::string& markdown, int depth, FootnoteParse* notes) {
+    std::vector<std::string_view> lines;
+    SplitLineViews(markdown, lines);
+    return ParseMarkdownImpl(lines, markdown.find("]:") != std::string::npos, depth, notes);
 }
 
 std::vector<Block> ParseMarkdownLevel(const std::string& markdown, int depth, FootnoteParse* notes) {
 #ifdef RAYOMD_BUILD_SESSION
     if (depth == 0 && notes != nullptr && SessionDocumentSet()) return ParseSessionDocument(markdown, depth, notes);
 #endif
-    return ParseMarkdownImpl(markdown, depth, notes);
+    return ParseMarkdownText(markdown, depth, notes);
 }
 
 // Obsidian's dialect: its syntax turned into RayoMD's first (RewriteDocument, RewriteObsidian with
@@ -1169,7 +1229,7 @@ static RAYOMD_NOINLINE std::vector<Block> ParseObsidian(const std::string& markd
     std::string converted;
     const std::string& text = RewriteDocument(markdown, converted) ? converted : markdown;
     const ParseBudget budget(text.size());
-    return footnotes == nullptr ? ParseMarkdownImpl(text, 0, nullptr) : ParseWithFootnotes(text, *footnotes);
+    return footnotes == nullptr ? ParseMarkdownText(text, 0, nullptr) : ParseWithFootnotes(text, *footnotes);
 }
 
 std::vector<Block> ParseMarkdown(const std::string& markdown, Footnotes* footnotes) {
@@ -1178,7 +1238,7 @@ std::vector<Block> ParseMarkdown(const std::string& markdown, Footnotes* footnot
 #endif
     if (ObsidianDialect()) return ParseObsidian(markdown, footnotes);
     const ParseBudget budget(markdown.size());
-    return footnotes == nullptr ? ParseMarkdownImpl(markdown, 0, nullptr) : ParseWithFootnotes(markdown, *footnotes);
+    return footnotes == nullptr ? ParseMarkdownText(markdown, 0, nullptr) : ParseWithFootnotes(markdown, *footnotes);
 }
 
 

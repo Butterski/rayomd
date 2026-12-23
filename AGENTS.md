@@ -651,7 +651,10 @@ Important image/link details:
   `image_source.cpp`'s calls of `std::wstring` members are in `string_instances.cpp`.
 
 - `src/core/markdown_parser.cpp`
-  Internal Markdown block model and parser; keep renderer-independent document cleanup here.
+  Internal Markdown block model and parser; keep renderer-independent document cleanup here. A level
+  is parsed from lines, views of one text: a list item's or quote's (`nested`) are the document's own
+  without markers and indentation, joined to a text only where it is rewritten (`JoinLines`:
+  reference links, callouts, a line that still ends in a carriage return).
 
 - `src/core/table_rows.h` and `src/core/table_rows.cpp`
   A table's cells (`Block::rows`): one string with the text of all, each cell a range of it, read as

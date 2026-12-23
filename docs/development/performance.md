@@ -170,6 +170,9 @@ instructions (cycles within 2 % of them), 33 to 60 page faults fewer on the two 
 | 300 KB of mixed text | -17.0 % | -10.2 % | -7.1 % |
 - **A table is one string.** Cells were a `std::string` each in a vector a row; now their lines are copied into one text
   and a cell is a place in it (`TableRows`), split 16 bytes a step where a row took a `memchr` a cell.
+- **Nested levels read the document's lines.** An item's or quote's text was joined into a string, which its own level
+  split again, once a level it was deep. Its lines are now views of the document. A paragraph's lines are
+  joined in one allocation of the right size.
 
 ## Slides, PPTX, PNG, HTML and ODT (2026-12-22)
 
