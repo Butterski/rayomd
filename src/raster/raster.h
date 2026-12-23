@@ -11,6 +11,7 @@
 namespace RayoMd::Raster {
 
 struct WorkBudget;
+struct Pt;   // flatten.h
 
 enum class FillRule : uint8_t { NonZero, EvenOdd };
 
@@ -67,6 +68,10 @@ public:
     // One device-space segment; a closed outline's segments must sum to zero cover on each row.
     void AddLine(PointF from, PointF to);
     void Sweep(FillRule rule, SpanSink& sink);
+    // The nonzero coverage of closed polygons within a small box, `height` rows of `width` bytes, each at `stride` from
+    // the one before. `points` lie in it once `dx` and `dy` are added; polygon k ends before point ends[k]. As
+    // ResetSmall, AddPath and Sweep give it, without a budget. False for a box too large for ResetSmall.
+    bool CoverPolygons(const Pt* points, const uint32_t* ends, size_t count, double dx, double dy, int width, int height, uint8_t* alpha, size_t stride);
 
     // The budget later calls draw on (nullptr: unlimited); it must outlive them.
     void SetBudget(WorkBudget* budget);

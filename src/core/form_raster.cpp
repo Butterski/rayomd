@@ -231,7 +231,7 @@ uint32_t NextCodePoint(std::string_view text, size_t& at) {
 class RasterHost final : public SvgHost, public ContentHost {
 public:
     RasterHost(const PdfOptions& buildOptions, Fonts& buildFonts)
-        : options(buildOptions), fonts(buildFonts), store_(kMaskBytes), masks_(store_, buildOptions.cancel, 512) {}
+        : options(buildOptions), fonts(buildFonts), store_(kMaskBytes), masks_(store_, buildOptions.cancel) {}
 
     double TextWidth(std::string_view text, double size, bool bold) override {
         latin_.clear();
@@ -302,10 +302,10 @@ public:
                 const double whole = ExactMath::Floor(left);
                 key.glyph = glyph;
                 key.phase = static_cast<uint8_t>(static_cast<int>((left - whole) * 4.0) & 3);
-                const R::GlyphMask& mask = masks_.Get(key, [&](R::Path& path) { R::GlyphOutline(face->face, glyph, path, R::Matrix::Scale(em, em)); });
+                const R::GlyphCache::Glyph& mask = masks_.Get(key, [&](R::Path& path) { R::GlyphOutline(face->face, glyph, path, R::Matrix::Scale(em, em)); });
                 if (!mask.asPath) {
                     const int x0 = static_cast<int>(whole) + mask.left, y0 = baseline + mask.top;
-                    if (mask.width != 0) painter.Canvas().DrawMask(mask.alpha.data(), mask.stride, { x0, y0, x0 + mask.width, y0 + mask.height }, color);
+                    if (mask.width != 0) painter.Canvas().DrawMask(mask.alpha, (mask.width + 15) & ~15, { x0, y0, x0 + mask.width, y0 + mask.height }, color);
                     pen += face->face.AdvanceWidth(glyph) * unit * stretch;
                     continue;
                 }

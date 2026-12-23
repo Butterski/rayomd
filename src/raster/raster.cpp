@@ -501,6 +501,30 @@ void Rasterizer::Impl::AddSummed(float x0, float y0, float x1, float y1) {
     }
 }
 
+bool Rasterizer::CoverPolygons(const Pt* points, const uint32_t* ends, size_t count, double dx, double dy, int width, int height, uint8_t* alpha, size_t stride) {
+    if (!ResetSmall(RectI{0, 0, width, height})) return false;
+    Impl& r = *impl_;
+    uint32_t at = 0;
+    for (size_t polygon = 0; polygon < count; polygon++) {
+        const uint32_t first = at, end = ends[polygon];
+        if (first == end) continue;
+        // From the last point to the first: the line that closes it. The order of a polygon's lines does not matter.
+        float x = static_cast<float>(points[end - 1].x + dx), y = static_cast<float>(points[end - 1].y + dy);
+        for (; at < end; at++) {
+            const float toX = static_cast<float>(points[at].x + dx), toY = static_cast<float>(points[at].y + dy);
+            r.AddSummed(x, y, toX, toY);
+            x = toX;
+            y = toY;
+        }
+    }
+    const auto coverRow = ActiveKernels().coverRow;
+    for (int row = r.minY; row < r.maxY; row++) {
+        coverRow(r.sums.data() + static_cast<ptrdiff_t>(row) * r.sumStride, alpha + static_cast<size_t>(row) * stride, static_cast<size_t>(width), 0);
+    }
+    r.minY = r.maxY = 0;
+    return true;
+}
+
 void Rasterizer::Impl::SweepSums(uint32_t evenOdd, SpanSink& sink) {
     const auto coverRow = ActiveKernels().coverRow;
     const int first = minY, last = maxY;

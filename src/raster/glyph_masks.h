@@ -3,6 +3,7 @@
 // horizontal phase, slant and stretch: a page's letters are few, and drawing one again is a blend of its mask.
 #pragma once
 
+#include "flatten.h"
 #include "geometry.h"
 #include "path.h"
 
@@ -83,53 +84,108 @@ private:
     std::deque<GlyphKey> order_;   // the oldest first
 };
 
-// One thread's way to a store: the masks it drew last at hand without the store's lock, by the low bits
-// of their key's hash.
-class GlyphCache {
+// The flattened outlines of the letters a thread made masks of last: the same letter a quarter pixel further, which a line
+// of text needs next to surely, takes its lines from here.
+class GlyphLines {
 public:
-    // `cancel`: the build's; what it cuts short is not kept in the store. `slots`: a power of two.
-    GlyphCache(GlyphStore& store, const std::atomic<bool>* cancel, size_t slots) : store_(store), cancel_(cancel), slots_(slots) {}
+    // Adds `outline`, in units of an em with y up, as `key` has it but for its phase. Null for one that MakeGlyphMask
+    // has a case for: empty, large, not finite or with very many lines.
+    struct Shape;
+    const Shape* Add(const GlyphKey& key, const Path& outline);
+    const Shape* Find(const GlyphKey& key) const;
+    // The mask MakeGlyphMask makes of the shape at the phase of `key`.
+    GlyphMask Mask(const Shape& shape, const GlyphKey& key) const;
 
-    // The mask of `key`, valid until the next Release; `outline(path)` draws the glyph when no one has it
-    // yet, in units of an em with y up (an empty path for a glyph without an outline).
-    template <typename Outline>
-    const GlyphMask& Get(const GlyphKey& key, const Outline& outline) {
-        Slot& slot = slots_[GlyphKeyHash()(key) & (slots_.size() - 1)];
-        if (slot.mask == nullptr || !(slot.key == key)) {
-            if (slot.mask != nullptr) {
-                replacedBytes_ += slot.mask->alpha.size();
-                replaced_.push_back(std::move(slot.mask));
-            }
-            slot.key = key;
-            slot.mask = store_.Find(key);
-            if (slot.mask == nullptr) {
-                path_.Clear();
-                outline(path_);
-                GlyphMask made = MakeGlyphMask(path_, key, cancel_);
-                const bool whole = cancel_ == nullptr || !cancel_->load(std::memory_order_relaxed);
-                slot.mask = whole ? store_.Put(key, std::move(made)) : std::make_shared<const GlyphMask>();
-            }
-        }
-        return *slot.mask;
-    }
-    // Lets go of the masks whose places others took since the last call, and what they take until then.
-    void Release() {
-        replaced_.clear();
-        replacedBytes_ = 0;
-    }
-    size_t ReplacedBytes() const { return replacedBytes_; }
+    struct Shape {
+        GlyphKey key;   // its phase 0
+        uint32_t firstPoint = 0, firstEnd = 0, ends = 0;
+        double minX = 0, minY = 0, maxX = 0, maxY = 0;
+    };
 
 private:
-    struct Slot {
+    static size_t Slot(const GlyphKey& key) { return GlyphKeyHash()(key) % kSlots; }
+    static constexpr size_t kSlots = 256;
+
+    std::vector<uint16_t> slots_;     // a shape's place in shapes_ and one, by its key's hash
+    std::vector<Shape> shapes_;
+    std::vector<Pt> points_;
+    std::vector<uint32_t> ends_;      // of a shape's polygons, counted from its first point
+};
+
+// One thread's way to a store: the masks it drew at hand without the store's lock.
+class GlyphCache {
+public:
+    // A mask where it can be drawn from: DisplayList's MaskPlace, but from the pen.
+    struct Glyph {
         GlyphKey key;
-        std::shared_ptr<const GlyphMask> mask;
+        uint64_t id;                // GlyphKeyHash::Mix
+        const uint8_t* alpha;
+        int16_t left, top;
+        uint16_t width, height;     // 0 of an empty glyph
+        uint32_t page;              // the last page that drew it
+        bool asPath;
     };
+
+    // `cancel`: the build's; what it cuts short is not kept in the store.
+    GlyphCache(GlyphStore& store, const std::atomic<bool>* cancel) : store_(store), cancel_(cancel), slots_(1024) {}
+
+    // The mask of `key`, valid until the next call, its bytes until the next Release; `outline(path)` draws the glyph
+    // when no one has it yet, in units of an em with y up (an empty path for a glyph without an outline).
+    template <typename Outline>
+    const Glyph& Get(const GlyphKey& key, const Outline& outline) {
+        const uint64_t id = GlyphKeyHash::Mix(key);
+        size_t slot = static_cast<size_t>(id) & (slots_.size() - 1);
+        for (; slots_[slot] != 0; slot = (slot + 1) & (slots_.size() - 1)) {
+            Glyph& glyph = glyphs_[slots_[slot] - 1];
+            if (glyph.id != id || !(glyph.key == key)) continue;
+            if (glyph.page != page_) Draw(glyph);
+            return glyph;
+        }
+        std::shared_ptr<const GlyphMask> mask = store_.Find(key);
+        if (mask == nullptr) {
+            const GlyphLines::Shape* shape = lines_.Find(key);
+            if (shape == nullptr) {
+                path_.Clear();
+                outline(path_);
+                shape = lines_.Add(key, path_);
+            }
+            GlyphMask made = shape != nullptr ? lines_.Mask(*shape, key) : MakeGlyphMask(path_, key, cancel_);
+            const bool whole = cancel_ == nullptr || !cancel_->load(std::memory_order_relaxed);
+            mask = whole ? store_.Put(key, std::move(made)) : std::make_shared<const GlyphMask>();
+        }
+        return Keep(key, id, slot, std::move(mask));
+    }
+    // The same mask again by its place, `Place` of the one Get gave last, for as long as Generation() stays.
+    const Glyph& At(uint32_t place) {
+        Glyph& glyph = glyphs_[place];
+        if (glyph.page != page_) Draw(glyph);
+        return glyph;
+    }
+    uint32_t Place(const Glyph& glyph) const { return static_cast<uint32_t>(&glyph - glyphs_.data()); }
+    uint32_t Generation() const { return generation_; }
+    // Begins a page: masks drawn before may go.
+    void Release();
+    // What the masks drawn since the last Release take: the same whatever was drawn before it.
+    size_t PageBytes() const { return pageBytes_; }
+
+private:
+    static size_t Bytes(const Glyph& glyph) { return static_cast<size_t>((glyph.width + 15) & ~15) * glyph.height; }
+    void Draw(Glyph& glyph) {
+        glyph.page = page_;
+        pageBytes_ += Bytes(glyph);
+    }
+    const Glyph& Keep(const GlyphKey& key, uint64_t id, size_t slot, std::shared_ptr<const GlyphMask> mask);
 
     GlyphStore& store_;
     const std::atomic<bool>* const cancel_;
-    std::vector<Slot> slots_;
-    std::vector<std::shared_ptr<const GlyphMask>> replaced_;
-    size_t replacedBytes_ = 0;
+    std::vector<uint32_t> slots_;   // a glyph's place in glyphs_ and one, open addressing by its id, at most half full
+    std::vector<Glyph> glyphs_;
+    std::vector<std::shared_ptr<const GlyphMask>> masks_;   // theirs
+    uint32_t page_ = 0;
+    uint32_t generation_ = 1;
+    size_t pageBytes_ = 0;
+    size_t keptBytes_ = 0;
+    GlyphLines lines_;
     Path path_;
 };
 

@@ -13,6 +13,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace TinyPdf::Internal {
 
@@ -52,8 +53,17 @@ public:
     void Release() { masks_.Release(); }
 
 private:
+    // Where the cache has the masks of one-byte codes, at each quarter of a pixel: their place and one, 0 for not known.
+    struct Strike {
+        uint32_t face, size64, slant, generation;
+        uint16_t places[256 * 4];
+    };
+    static constexpr size_t kMaxStrikes = 16;   // 2 KB each: a page's sizes and styles
+    Strike& StrikeOf(const RayoMd::Raster::GlyphKey& key);
+
     const PageFonts& fonts_;
     RayoMd::Raster::GlyphCache masks_;
+    std::vector<Strike> strikes_;
     RayoMd::Raster::Path outline_;
 };
 

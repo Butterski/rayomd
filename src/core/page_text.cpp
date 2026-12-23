@@ -21,8 +21,8 @@ namespace ExactMath = RayoMd::ExactMath;
 constexpr double kMaxMaskSize = 256.0;
 // The masks kept for the process: a page of text shows a few hundred, one of CJK text some thousands.
 constexpr size_t kMaskStoreBytes = size_t(32) << 20;
-// What a page may keep of masks that made room for others before it is drawn.
-constexpr size_t kMaxReplacedBytes = size_t(8) << 20;
+// What the masks of a page that is kept to be drawn in bands may take.
+constexpr size_t kMaxPageMaskBytes = size_t(16) << 20;
 // Where a family has no such face: bold is drawn twice this many points apart, as the PDF's own bold is
 // (PaintText), and italics lean by this much.
 constexpr double kBoldShift = 0.28;
@@ -327,7 +327,24 @@ int PageFonts::Number(std::string_view name) {
     return -1;
 }
 
-PageText::PageText(const PageFonts& fonts, const std::atomic<bool>* cancel) : fonts_(fonts), masks_(MaskStore(), cancel, 2048) {}
+PageText::PageText(const PageFonts& fonts, const std::atomic<bool>* cancel) : fonts_(fonts), masks_(MaskStore(), cancel) {}
+
+// The letters of `key`'s face, size and slant by their codes.
+PageText::Strike& PageText::StrikeOf(const R::GlyphKey& key) {
+    Strike* strike = nullptr;
+    for (Strike& known : strikes_) {
+        if (known.face != key.face || known.size64 != key.size64 || known.slant != key.slant) continue;
+        if (known.generation == masks_.Generation()) return known;
+        strike = &known;
+    }
+    if (strike == nullptr) {
+        if (strikes_.size() == kMaxStrikes) strikes_.clear();
+        strikes_.emplace_back();
+        strike = &strikes_.back();
+    }
+    *strike = Strike{ key.face, key.size64, key.slant, masks_.Generation(), {} };
+    return *strike;
+}
 
 void PageText::Show(ContentPainter& painter, const std::string& bytes) {
     const ContentState& s = painter.State();
@@ -353,6 +370,7 @@ void PageText::Show(ContentPainter& painter, const std::string& bytes) {
         key.slant = static_cast<uint8_t>(masks ? whole : 0.0);
         key.size64 = static_cast<uint32_t>(ExactMath::LlRound(toDevice.a * 64.0));
     }
+    Strike* const strike = masks && !face->wide ? &StrikeOf(key) : nullptr;
     const R::Paint paint = s.FillPaint();
     R::Canvas& canvas = painter.Canvas();
     R::MaskPlace line[64];   // masks not drawn yet
@@ -376,18 +394,21 @@ void PageText::Show(ContentPainter& painter, const std::string& bytes) {
                 if (masked) {
                     const double left = toDevice.e + x * toDevice.a + pass * boldShift;
                     if (!(left > -1e6 && left < 1e6)) break;
-                    const double whole = ExactMath::Floor(left);
+                    int whole = static_cast<int>(left);
+                    whole -= static_cast<double>(whole) > left;
                     key.glyph = glyph;
                     key.phase = static_cast<uint8_t>(static_cast<int>((left - whole) * 4.0) & 3);
-                    const R::GlyphMask& mask = masks_.Get(key, [&](R::Path& path) { face->Outline(glyph, path); });
+                    uint16_t* const place = strike != nullptr ? &strike->places[code * 4 + key.phase] : nullptr;
+                    const R::GlyphCache::Glyph& mask = place != nullptr && *place != 0
+                        ? masks_.At(*place - 1u) : masks_.Get(key, [&](R::Path& path) { face->Outline(glyph, path); });
+                    if (place != nullptr && *place == 0) *place = static_cast<uint16_t>(std::min<uint32_t>(masks_.Place(mask) + 1, 0xFFFF) % 0xFFFF);
                     masked = !mask.asPath;
                     if (masked) {
                         if (mask.width == 0) break;
-                        const int x0 = static_cast<int>(whole) + mask.left, y0 = baseline + mask.top;
+                        const int x0 = whole + mask.left, y0 = baseline + mask.top;
                         if (x0 != static_cast<int16_t>(x0) || y0 != static_cast<int16_t>(y0)) break;   // beyond any page
                         if (placed == std::size(line)) draw();
-                        line[placed++] = { mask.alpha.data(), R::GlyphKeyHash::Mix(key), static_cast<int16_t>(x0), static_cast<int16_t>(y0),
-                                           static_cast<uint16_t>(mask.width), static_cast<uint16_t>(mask.height) };
+                        line[placed++] = { mask.alpha, mask.id, static_cast<int16_t>(x0), static_cast<int16_t>(y0), mask.width, mask.height };
                         continue;
                     }
                 }
@@ -403,8 +424,8 @@ void PageText::Show(ContentPainter& painter, const std::string& bytes) {
     }
     draw();
     R::DisplayList* const list = canvas.Recording();
-    if (list == nullptr) masks_.Release();
-    else if (masks_.ReplacedBytes() > kMaxReplacedBytes) list->Fail();
+    if (list != nullptr && masks_.PageBytes() > kMaxPageMaskBytes) list->Fail();
+    if (list == nullptr || !list->Whole()) masks_.Release();
     painter.textMatrix = R::Matrix::Translate(pen * s.fontSize, 0.0).Multiply(painter.textMatrix);
 }
 
