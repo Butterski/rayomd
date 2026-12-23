@@ -1038,7 +1038,7 @@ bool CheckDocxSvg() {
 }
 
 // A large document's body deflated while it is written (EntryStream, on a helper where the process
-// has a second CPU) zips to the bytes the plain packing gives; so does one no helper took, packed
+// has a second CPU, else on its own thread) zips to the bytes the plain packing gives; so does one no helper took, packed
 // when the package asks for it; an abandoned stream lets its helper go.
 bool CheckDocxStream() {
     std::string markdown;
@@ -1052,8 +1052,7 @@ bool CheckDocxStream() {
     };
     std::vector<PackageEntry> entries;
     if (!Built(markdown, entries, "a body deflated while written")) return false;
-    const bool streams = RayoMd::Thread::UsableCpus() >= 2;
-    if (streams != (entries[2].stream != nullptr)) return Fail("a large body's stream where a CPU is spare");
+    if (entries[2].stream == nullptr) return Fail("a large body's stream");
     std::vector<PackageEntry> plain;
     for (const PackageEntry& entry : entries) {
         plain.emplace_back(entry.name, entry.Bytes(), entry.deflate, entry.shared);
@@ -1062,7 +1061,9 @@ bool CheckDocxStream() {
     std::string streamedZip, plainZip;
     if (!zipped(entries, streamedZip) || !zipped(plain, plainZip) || streamedZip != plainZip)
         return Fail("a body deflated while written differs from one deflated after");
-    if (!streams) return true;
+    if (!TinyPdf::BuildDocx(markdown, TinyPdf::PdfOptions(), streamedZip).Ok() || streamedZip != plainZip)
+        return Fail("a body deflated and forgotten while written");
+    if (RayoMd::Thread::UsableCpus() < 2) return true;
 
     // Every helper busy: the stream waits in the queue, and the package packs it itself.
     struct Hold final : TinyPdf::Internal::HelperJob {
@@ -1091,7 +1092,7 @@ bool CheckDocxStream() {
     if (!held) return Fail("a stream no helper took");
 
     // Abandoned half-way, with its helper waiting for more; what an offer leaves the builder.
-    std::unique_ptr<TinyPdf::Internal::EntryStream> abandoned = TinyPdf::Internal::EntryStream::Start(size_t(1) << 20, nullptr);
+    std::unique_ptr<TinyPdf::Internal::EntryStream> abandoned = TinyPdf::Internal::EntryStream::Start(size_t(1) << 20, nullptr, false);
     if (!abandoned) return Fail("a second stream");
     std::string written(size_t(100) << 10, 'a');
     written += "0123456789abcdef";

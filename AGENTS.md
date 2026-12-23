@@ -408,19 +408,19 @@ while a helper draws its own: on four CPUs a fresh export of a document of 16 di
 A small picture file, and any for a string or standard output, is read straight into the string its entry keeps
 (`ReadResolvedImage`: no zero-filled vector, no copy; tester.md's 260 KB PNG made 17 % of a warm build); a larger one
 is read as the package is written (`Picture::file`, `PackageEntry::file`; `file_pieces.h`).
-From `EntryStream::kStreamFromBytes` (128 KiB) of body, where the process has a CPU to spare, the
-body is deflated while it is written: at a paragraph's end (`EndParagraph`, `OfferBody`) the writer
+From `EntryStream::kStreamFromBytes` (128 KiB) of body, or `kHereStep` (256 KiB) where the process has no CPU to
+spare, the body is deflated while it is written: at a paragraph's end (`EndParagraph`, `OfferBody`) the writer
 hands its buffer to an `EntryStream` (`export_shared.cpp`) a step at a time, keeping the last 16
 bytes it reads back (`AfterTable`, `EndWithParagraph`, `Assemble`'s end test); a helper puts the
 pieces together and compresses each DEFLATE block once its bytes and their look-ahead
-came (`RayoMd::Flate::PartStream`: the blocks `DeflatePart` makes), and the
-package takes the body packed. So everything the body holds at a paragraph's end is final: a
+came (`RayoMd::Flate::PartStream`: the blocks `DeflatePart` makes), or the building thread does (`Here`), and the
+package takes the body packed. What is compressed is forgotten, so that the body takes some 450 KB of memory whatever
+its size, unless the entries' bytes are to be read (`EntriesFor::Reading`: tests, a viewer). So everything the body holds at a paragraph's end is final: a
 writer that goes back over it (a mark it truncates to, bytes it patches) must do so within a
 paragraph, as `AppendOmml` does; the bytes handed over count toward the output limit in
 `Builder::writtenBytes`, as media do (`Stopped` stays as it was: a test of the stream there cost
 lists.md 0.4 % more instructions on one CPU). The bytes are the same on any number of CPUs
-(`CheckDocxStream`, core check 142); on one nothing streams, and a build runs at most 0.3 % more
-instructions. On four CPUs fresh exports of bodies from 470 KB to 2.3 MB took 7 to 26 % less time;
+(`CheckDocxStream`, core check 142). On four CPUs fresh exports of bodies from 470 KB to 2.3 MB took 7 to 26 % less time;
 bodies of about 220 KB that compress 20 to 37 times took up to 10 % more, the helper's start costing
 what their few blocks save.
 WebP images are their alt text.

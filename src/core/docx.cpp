@@ -1075,7 +1075,7 @@ BuildResult Write(ExportParse& parse, std::vector<PackageEntry>& entries, Entrie
     const PdfOptions& options = parse.Options();
     const Colors colors = MakeColors(options);
     const Layout layout = MakeLayout(options);
-    Builder builder(options, colors, layout, parse);
+    Builder builder(options, colors, layout, parse, use == EntriesFor::Reading);
     builder.pictures.keepFiles = use == EntriesFor::Filing;
     Theme theme = MakeTheme(options, builder);
     builder.body = DocumentStart();

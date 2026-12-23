@@ -673,7 +673,8 @@ private:
 // came, and packs the entry once it is complete.
 class EntryStreamJob final : public EntryStream, public HelperJob {
 public:
-    EntryStreamJob(size_t expectedBytes, const std::atomic<bool>* cancel) : cancel_(cancel), expected_(expectedBytes) {}
+    EntryStreamJob(size_t expectedBytes, const std::atomic<bool>* cancel, bool whole)
+        : cancel_(cancel), keeps_(whole), expected_(whole ? expectedBytes : kDropFrom + 3 * kOfferStep) {}
     ~EntryStreamJob() override {
         {
             std::lock_guard<std::mutex> lock(state_);
@@ -710,7 +711,7 @@ public:
             return input_;
         }
         std::unique_lock<std::mutex> lock(state_);
-        moved_.wait(lock, [&] { return head_.empty() ? drained_ || ended_ : ended_; });
+        moved_.wait(lock, [&] { return ended_; });
         return input_;
     }
 
@@ -758,19 +759,22 @@ private:
     }
     void PackPieces();
 
+    // Compressed bytes are forgotten once so many are together: each time what is left moves to the front.
+    static constexpr size_t kDropFrom = size_t(256) << 10;
+
     const std::atomic<bool>* const cancel_;
+    const bool keeps_;
     const size_t expected_;          // room the putting together takes at once
     std::mutex state_;
-    std::condition_variable moved_;   // a piece came, the entry is put together, or abandoned
+    std::condition_variable moved_;   // a piece came, Pack returned, or abandoned
     std::vector<std::string> pieces_;   // handed over, not yet in input_ (under state_)
     size_t size_ = 0;                // bytes handed over: the builder's thread's
     bool complete_ = false;
-    bool drained_ = false;           // complete and all in input_
     bool ended_ = false;             // Pack returned
     bool abandoned_ = false;
     std::atomic<bool> stop_{ false };   // abandoned, for the compressing thread between blocks
     bool claimed_ = false;           // a thread runs Pack
-    std::string input_;              // the entry put together: the claiming thread's alone
+    std::string input_;              // the entry put together, or its end: the claiming thread's alone
     std::string head_;               // what stands before it, there once complete_ is
     bool packedOk_ = false;
     ZipPacked packed_;
@@ -784,6 +788,7 @@ void EntryStreamJob::PackPieces() {
     RayoMd::Flate::PartStream deflate(scratch);
     std::vector<std::string> taken;
     size_t needed = 0;    // the bytes the next block needs
+    size_t forgotten = 0;   // the entry's before input_
     uint32_t crc = 0;
     for (;;) {
         bool complete = false;
@@ -797,38 +802,32 @@ void EntryStreamJob::PackPieces() {
         for (std::string& piece : taken) {
             crc = RayoMd::Crc32(reinterpret_cast<const uint8_t*>(piece.data()), piece.size(), crc);
             input_ += piece;
+            std::string().swap(piece);
+            // A block at a time, so that a cancelled build or an abandoned stream stops it between
+            // blocks; once complete, the last block or two at once.
+            while (input_.size() >= needed) {
+                if (CancelSet(cancel_) || stop_.load(std::memory_order_relaxed)) return;
+                needed = deflate.Take(reinterpret_cast<const uint8_t*>(input_.data()), input_.size());
+            }
+            if (!keeps_ && input_.size() >= kDropFrom) {
+                const size_t dropped = deflate.Drop();
+                input_.erase(0, dropped);
+                needed -= dropped;
+                forgotten += dropped;
+            }
         }
         taken.clear();
         if (complete) {
-            {
-                std::lock_guard<std::mutex> lock(state_);
-                drained_ = true;
-            }
-            moved_.notify_all();
-        }
-        // A block at a time, so that a cancelled build or an abandoned stream stops it between
-        // blocks; once complete, the last block or two at once.
-        const uint8_t* const data = reinterpret_cast<const uint8_t*>(input_.data());
-        while (input_.size() >= needed) {
-            if (CancelSet(cancel_) || stop_.load(std::memory_order_relaxed)) return;
-            needed = deflate.Take(data, input_.size());
-        }
-        if (complete) {
-            deflate.Finish(data, input_.size());
+            deflate.Finish(reinterpret_cast<const uint8_t*>(input_.data()), input_.size());
             break;
         }
     }
-    // As ZipWriter::Pack: deflated where that is smaller (the entry is under kMaxOutputBytes, far
-    // below what the encoder takes).
+    // Deflated, which makes markup smaller at any size (the entry is under kMaxOutputBytes, far below what the
+    // encoder takes).
     packed_.crc = crc;
-    packed_.size = static_cast<uint32_t>(input_.size());
-    if (deflate.Bytes().size() < input_.size() || !head_.empty()) {
-        packed_.method = 8;
-        deflate.Release(packed_.bytes);
-    } else {
-        packed_.method = 0;
-        packed_.bytes = input_;
-    }
+    packed_.size = static_cast<uint32_t>(forgotten + input_.size());
+    packed_.method = 8;
+    deflate.Release(packed_.bytes);
     if (!head_.empty()) {
         PackHead(head_, scratch, packed_);
         input_.insert(0, head_);   // for Whole
@@ -842,7 +841,7 @@ std::unique_ptr<EntryStream> EntryStream::Here(const std::atomic<bool>* cancel, 
     return std::unique_ptr<EntryStream>(new EntryStreamHere(cancel, whole));
 }
 
-std::unique_ptr<EntryStream> EntryStream::Start(size_t expectedBytes, const std::atomic<bool>* cancel) {
+std::unique_ptr<EntryStream> EntryStream::Start(size_t expectedBytes, const std::atomic<bool>* cancel, bool whole) {
     static const unsigned cpus = RayoMd::Thread::UsableCpus();
     // A helper for each stream, on a CPU besides the building thread's, within the pool.
     if (cpus < 2) return nullptr;
@@ -850,7 +849,7 @@ std::unique_ptr<EntryStream> EntryStream::Start(size_t expectedBytes, const std:
         EntryStreamJob::live--;
         return nullptr;
     }
-    std::unique_ptr<EntryStreamJob> job(new EntryStreamJob(expectedBytes, cancel));
+    std::unique_ptr<EntryStreamJob> job(new EntryStreamJob(expectedBytes, cancel, whole));
     RequestHelpers(*job, 1);
     return job;
 }

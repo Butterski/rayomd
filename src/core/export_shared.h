@@ -218,11 +218,12 @@ class EntryStream {
 public:
     // A stream of about `expectedBytes`, when the process has a CPU to spare (one besides the
     // building thread for each stream, within the helper pool); else nullptr, and the entry is
-    // packed with the others, or in a stream of this thread. The helper takes room for the expected bytes at once.
-    static std::unique_ptr<EntryStream> Start(size_t expectedBytes, const std::atomic<bool>* cancel);
-    // A stream that compresses each block on the building thread as its bytes come and then forgets
-    // them, so that the entry takes some 450 KB of memory, whatever its size. With `whole` it
-    // keeps them for Whole. No other part may be packed on the thread before Complete.
+    // packed with the others, or in a stream of this thread. Either kind forgets what it has compressed, so that
+    // the entry takes some 450 KB of memory, whatever its size; with `whole` it keeps the bytes for Whole, for which
+    // the helper takes the expected room at once.
+    static std::unique_ptr<EntryStream> Start(size_t expectedBytes, const std::atomic<bool>* cancel, bool whole);
+    // A stream that compresses each block on the building thread as its bytes come. No other part may be packed on
+    // the thread before Complete.
     static std::unique_ptr<EntryStream> Here(const std::atomic<bool>* cancel, bool whole);
     virtual ~EntryStream() = default;
 
@@ -237,8 +238,8 @@ public:
     virtual void Complete(std::string& rest, std::string&& head = std::string()) = 0;
     // The bytes handed over: the builder's count, without waiting.
     virtual size_t Size() const = 0;
-    // The whole entry once complete: waits until it is put together (puts it together here if no
-    // helper took the stream). Not of a stream that forgets it (Here).
+    // The whole entry once complete: waits until it is packed (packs it here if no
+    // helper took the stream). Not of a stream that forgets it.
     virtual const std::string& Whole() = 0;
     // The entry packed, compressed here if no helper took it; waits for the helper. False once
     // the build was cancelled.
@@ -253,6 +254,8 @@ public:
     // What a builder writes between offers to a stream of its own thread (Here), several blocks: each turn from writing to
     // deflating and back finds the caches cold, which with every block took 3 % more cycles than the memory saved.
     static constexpr size_t kHereStep = size_t(256) << 10;
+    // The most a builder's buffer needs until it goes to a stream: with room for as much it does not move.
+    static constexpr size_t kBuilderRoom = kHereStep + (size_t(224) << 10);
     // What an offer leaves the builder: the end of a paragraph or a table it may still test.
     static constexpr size_t kKeepBytes = 16;
 };

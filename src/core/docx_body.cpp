@@ -37,6 +37,10 @@ namespace {
 // Write: the body's room taken once, bytes a byte of Markdown. An essay takes 1.6, tables and code 5; what is not
 // written costs nothing, where each growth copied the body to pages not touched before.
 constexpr size_t kBodyRoom = 6;
+// Without a CPU to spare a body goes to a stream of this thread from here on: one of less is in the caches whole, and
+// to turn from writing to deflating and back cost 1 to 2 % more cycles than its pages.
+constexpr size_t kHereFrom = size_t(1) << 20;
+constexpr size_t kBlockRoom = size_t(224) << 10;   // what a paragraph may add before it is offered
 // Word refuses hyperlink targets much longer than a browser's 2,083 characters: longer ones keep
 // their text without a link.
 constexpr size_t kMaxLinkBytes = 2048;
@@ -598,7 +602,7 @@ public:
         if (notesInFile != 0) footnoteLabels.reset(new FootnoteLabels(f.notes->numbers));
         RAYOMD_SOURCE(if (b.source != nullptr) nextOffer = SIZE_MAX;)   // the viewer takes the body as it is
         // Unless the body already goes to its stream a piece at a time.
-        if (!b.stream) b.body.reserve(b.body.size() + f.sourceBytes * kBodyRoom);
+        if (!b.stream) b.body.reserve(std::min(b.body.size() + f.sourceBytes * kBodyRoom, std::max(b.body.size(), kHereFrom + kBlockRoom)));
         if (anyContent) pendingBreak = true;   // a book's file begins a page
         pending.push_back(f.top);
         const std::vector<Block>& blocks = *f.blocks;
@@ -882,26 +886,28 @@ public:
     void EndParagraph() { EndParagraph("</w:p>"); }
 
     // A paragraph's end: what the body holds up to here stays as written. From kStreamFromBytes on
-    // the body is handed to a stream (EntryStream) a step at a time, so that its DEFLATE blocks are
-    // made on a helper while the rest is written; a shorter body has too few blocks to pay for the
-    // helper.
+    // the body is handed to a stream (EntryStream) a step at a time: its DEFLATE blocks are made on a
+    // helper while the rest is written, or here while the bytes are in the cache. A shorter body has too
+    // few blocks to pay for either.
     RAYOMD_NOINLINE void OfferBody() {
         if (!b.stream) {
-            // Room for the body the Markdown suggests (four bytes a byte), at least twice what came.
-            size_t source = 0;
-            for (const SourceFile& f : b.files) source += f.sourceBytes;
-            b.stream = EntryStream::Start(std::max(2 * b.body.size(), 4 * source), options.cancel);
-            if (!b.stream) {
-                nextOffer = SIZE_MAX;   // no CPU to spare
-                return;
-            }
+            if (b.body.size() < kHereFrom) b.stream = EntryStream::Start(SourceBytes() * kBodyRoom, options.cancel, b.whole);
+            else b.stream = EntryStream::Here(options.cancel, b.whole);
+        }
+        if (!b.stream) {   // no CPU to spare
+            nextOffer = kHereFrom;
+            return;
         }
         const size_t before = b.body.size();
-        b.stream->Offer(b.body);   // leaves the body its last bytes
+        nextOffer = b.stream->Offer(b.body);   // leaves the body its last bytes
         const size_t taken = before - b.body.size();
         b.streamedBytes += taken;   // the output limit counts them (Stopped)
         quoteEnd = quoteEnd != SIZE_MAX && quoteEnd >= taken ? quoteEnd - taken : SIZE_MAX;
-        nextOffer = b.body.size() + EntryStream::kOfferStep;
+    }
+    size_t SourceBytes() const {
+        size_t bytes = 0;
+        for (const SourceFile& f : b.files) bytes += f.sourceBytes;
+        return bytes;
     }
 
     void WriteParagraph(std::string_view text, uint8_t align) {
@@ -2001,8 +2007,8 @@ public:
     }
 };
 
-Builder::Builder(const PdfOptions& options, const Colors& colors, const Layout& layout, const ExportParse& parse)
-    : pictures(options), footnotes(options.footnotes == FootnotePlacement::Page), impl(new Impl(*this, options, colors, layout, parse)) {
+Builder::Builder(const PdfOptions& options, const Colors& colors, const Layout& layout, const ExportParse& parse, bool keepWhole)
+    : pictures(options), footnotes(options.footnotes == FootnotePlacement::Page), whole(keepWhole), impl(new Impl(*this, options, colors, layout, parse)) {
     files.reserve(parse.files.size());
     for (const ParsedFile& file : parse.files) {
         files.emplace_back(file);

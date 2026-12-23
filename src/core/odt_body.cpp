@@ -29,7 +29,6 @@ namespace {
 // to eight times its Markdown, and past what a stream begins with it is handed on.
 constexpr size_t kMarkupFactor = 8;
 constexpr size_t kMinBodyRoom = size_t(16) << 10;
-constexpr size_t kMaxBodyRoom = EntryStream::kHereStep + (size_t(224) << 10);
 // What a build's formulas may take as MathML; past it they show their TeX.
 constexpr size_t kMaxFormulaBytes = size_t(64) << 20;
 // A formula wider than its line is made smaller to this part of its size, as the PDF's; past it,
@@ -294,7 +293,7 @@ public:
         written.assign(notesInFile, 0);
         std::unique_ptr<FootnoteLabels> footnoteLabels;
         if (notesInFile != 0) footnoteLabels.reset(new FootnoteLabels(f.notes->numbers));
-        if (!b.stream) out->reserve(std::min(out->size() + kMinBodyRoom + f.sourceBytes * kMarkupFactor, kMaxBodyRoom));
+        if (!b.stream) out->reserve(std::min(out->size() + kMinBodyRoom + f.sourceBytes * kMarkupFactor, EntryStream::kBuilderRoom));
         if (anyContent) pendingBreak = Break::Page;   // a book's file begins a page
         pending.push_back(f.top);
         const std::vector<Block>& blocks = *f.blocks;
@@ -783,7 +782,7 @@ public:
     RAYOMD_COLD void OfferBody() {
         b.apart = true;
         if (!b.stream) {
-            if (out->size() < EntryStream::kHereStep) b.stream = EntryStream::Start(kMarkupFactor * SourceBytes(), options.cancel);
+            if (out->size() < EntryStream::kHereStep) b.stream = EntryStream::Start(kMarkupFactor * SourceBytes(), options.cancel, b.whole);
             else b.stream = EntryStream::Here(options.cancel, b.whole);
         }
         if (!b.stream) {   // no CPU to spare

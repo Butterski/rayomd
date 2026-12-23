@@ -100,7 +100,8 @@ struct SourceFile : ParsedFile {
 // bookmarks first, then each file is written in order (Write), after a page break.
 class Builder {
 public:
-    Builder(const PdfOptions& options, const Colors& colors, const Layout& layout, const ExportParse& parse);
+    // `keepWhole`: the body's bytes are read, not just packed (EntryStream::Whole).
+    Builder(const PdfOptions& options, const Colors& colors, const Layout& layout, const ExportParse& parse, bool keepWhole);
     ~Builder();
     Builder(const Builder&) = delete;
     Builder& operator=(const Builder&) = delete;
@@ -136,6 +137,7 @@ public:
     bool tableOfContents = false;
     int contentsTop = 1;
     bool footnotes = false;           // --footnotes=page: notes at the foot of the page, else endnotes
+    const bool whole;
     std::unique_ptr<EntryStream> stream;   // `body` deflated as it is written, or none
 #ifdef RAYOMD_VIEWER
     // Where the text comes from in the Markdown, for BuildDocxEntriesWithSource's build; null else.

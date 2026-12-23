@@ -550,7 +550,7 @@ bool CheckLimits() {
     using TinyPdf::Internal::EntryStream;
     TinyPdf::Internal::ZipPacked packed[3];
     for (int way = 0; way < 3; way++) {
-        std::unique_ptr<EntryStream> stream = way == 0 ? EntryStream::Start(1000, nullptr) : EntryStream::Here(nullptr, way == 1);
+        std::unique_ptr<EntryStream> stream = way == 0 ? EntryStream::Start(1000, nullptr, false) : EntryStream::Here(nullptr, way == 1);
         if (stream == nullptr) stream = EntryStream::Here(nullptr, false);
         std::string piece;
         for (size_t at = 0, step = 50000; at < text.size(); at += step, step = step * 3 % 90001) {
