@@ -2040,6 +2040,7 @@ void SettleMarp(Deck& deck) {
         const std::string_view paginate = value(Key::Paginate);
         const bool hold = paginate == "hold"sv;
         if (!hold && paginate != "skip"sv) number++;
+        slide.skipped = paginate == "skip"sv;
         slide.number = hold || IsTrue(paginate) ? std::max(number, 1u) : 0;
         slide.header = value(Key::Header);
         slide.footer = value(Key::Footer);
@@ -2161,6 +2162,14 @@ void DivideDeck(Deck& deck, std::vector<Block>& blocks, Footnotes& notes) {
     for (size_t index = 0; index < deck.names.size(); index++) {
         deck.names[index] = std::to_string(index + 1);
         deck.anchors[index] = "slide." + deck.names[index];
+    }
+    deck.titled = HasTitleSlide(deck, blocks);
+    deck.title = deck.meta.title;
+    for (size_t index = 0; index < blocks.size() && deck.title.empty(); index++) {
+        if (blocks[index].type != BlockType::Heading) continue;
+        for (const char ch : blocks[index].text) {
+            if (static_cast<unsigned char>(ch) >= 32) deck.title += ch;
+        }
     }
 }
 

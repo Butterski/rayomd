@@ -50,6 +50,7 @@
 #include "../src/core/inline_trace.h"
 #include "../src/core/deck.h"
 #include "../src/core/deck_looks.h"
+#include "../src/core/serif_files.h"
 #include "../src/core/slides.h"
 #include "../src/core/pptx.h"
 #include "../src/core/page_png.h"
@@ -4674,6 +4675,7 @@ bool CheckSourceMap() {
 #include "page_notes_tests.inc"
 #include "slides_tests.inc"
 #include "pptx_tests.inc"
+#include "deck_looks_tests.inc"
 #include "png_tests.inc"
 #include "palette_tests.inc"
 #include "packed_parts_tests.inc"
@@ -4770,6 +4772,7 @@ int main() {
     if (!deck_tests::CheckDecks()) return 144;
     if (!slides_tests::CheckSlides()) return 145;
     if (!pptx_tests::CheckPptx()) return 146;
+    if (!deck_looks_tests::CheckLooks()) return 153;
     if (!png_tests::CheckPng()) return 147;
     if (!html_export_tests::CheckHtmlExport()) return 148;
     if (!odt_tests::CheckOdt()) return 149;

@@ -5,6 +5,7 @@
 
 #include "access_policy.h"
 #include "font_names.h"
+#include "highlight.h"
 #include "inline_markdown.h"
 #include "../common/path.h"
 
@@ -47,9 +48,24 @@ void AppendSolid(std::string& s, uint32_t rgb) {
     Lit(s, "\"/></a:solidFill>");
 }
 
-void AppendBackground(std::string& s, uint32_t rgb) {
+// A ground of one colour, or gaia's two halves.
+void AppendBackground(std::string& s, const DeckColors& colors) {
     Lit(s, "<p:bg><p:bgPr>");
-    AppendSolid(s, rgb);
+    if (colors.hasGradient) {
+        const std::pair<const char*, uint32_t> stops[] = { { "0", colors.background }, { "49900", colors.gradient[0] }, { "50000", colors.background },
+            { "100000", colors.gradient[1] } };
+        Lit(s, "<a:gradFill rotWithShape=\"1\"><a:gsLst>");
+        for (const auto& [place, rgb] : stops) {
+            Lit(s, "<a:gs pos=\"");
+            s += place;
+            Lit(s, "\"><a:srgbClr val=\"");
+            AppendHexColor(s, rgb);
+            Lit(s, "\"/></a:gs>");
+        }
+        Lit(s, "</a:gsLst><a:lin ang=\"2700000\" scaled=\"0\"/></a:gradFill>");
+    } else {
+        AppendSolid(s, colors.background);
+    }
     Lit(s, "<a:effectLst/></p:bgPr></p:bg>");
 }
 
@@ -80,6 +96,7 @@ struct Look {
     DeckLook look = DeckLook::Normal;
     DeckColors colors;
     SlideFrame frame;
+    double pixel = 1.0;
     SlideRect title;
     SlideRect body;
     SlideRect number;
@@ -90,12 +107,13 @@ Look MakeLook(const Deck& deck, DeckLook of, const PdfOptions& options) {
     Slide plain;
     plain.look = of;
     look.look = of;
+    look.pixel = deck.pixel;
     look.colors = ColorsOf(deck, plain, options);
     look.frame = FrameOf(deck, plain, look.colors);
     const SlideRect& main = look.frame.main;
     // Within the slide also where the deck's pixels are large (`canvasWidth`).
-    look.title = { main.x, main.top, main.width, std::min(look.frame.headings[1] * 1.35, main.height * 0.4) };
-    const double below = std::min(look.title.height + look.frame.headingBottom, main.height * 0.6);
+    look.title = { main.x, main.top, main.width, std::min(look.frame.titleLine * deck.pixel, main.height * 0.4) };
+    const double below = std::min(look.title.height + look.frame.style->headingBelow[0] * deck.pixel, main.height * 0.6);
     look.body = { main.x, main.top + below, main.width, main.height - below };
     const double width = std::min(120.0 * deck.pixel, deck.width * 0.25);
     const double height = std::min(32.0 * deck.pixel, deck.height * 0.1);
@@ -119,7 +137,7 @@ void AppendPlaceholders(std::string& s, const Look& look, bool content) {
 }
 
 // A level of a text style: `size` in points, `color` a colour of the theme.
-void AppendLevel(std::string& s, const char* element, double size, bool bold, const char* color, const char* font, int align, const std::string& lang) {
+void AppendLevel(std::string& s, const char* element, double size, double letters, bool bold, const char* color, const char* font, int align, const std::string& lang) {
     s += '<';
     s += element;
     Lit(s, " marL=\"0\" indent=\"0\"");
@@ -132,6 +150,10 @@ void AppendLevel(std::string& s, const char* element, double size, bool bold, co
     }
     Lit(s, " sz=\"");
     AppendUnsigned(s, static_cast<uint64_t>(TextSize(size)));
+    if (letters > 0.0) {
+        Lit(s, "\" spc=\"");
+        AppendUnsigned(s, static_cast<uint64_t>(letters * 100.0 + 0.5));
+    }
     Lit(s, "\" b=\"");
     s += bold ? '1' : '0';
     Lit(s, "\"><a:solidFill><a:schemeClr val=\"");
@@ -148,9 +170,9 @@ void AppendLevel(std::string& s, const char* element, double size, bool bold, co
 }
 
 // The nine levels of a text style, alike but for their elements' digit.
-void AppendLevels(std::string& s, double size, int align, const std::string& lang) {
+void AppendLevels(std::string& s, double size, double letters, int align, const std::string& lang) {
     std::string level;
-    AppendLevel(level, "a:lvl1pPr", size, false, "tx1", "+mn", align, lang);
+    AppendLevel(level, "a:lvl1pPr", size, letters, false, "tx1", "+mn", align, lang);
     const size_t open = 6;                      // the digit in "<a:lvl1pPr"
     const size_t close = level.size() - 5;      // and in "</a:lvl1pPr>"
     for (char digit = '1'; digit <= '9'; digit++) {
@@ -176,7 +198,8 @@ std::string Master(const Look& look, size_t index, const std::string& lang) {
     Lit(s, "<p:sldMaster");
     s += kNamespaces;
     Lit(s, "<p:cSld>");
-    AppendBackground(s, look.colors.background);
+    const DeckStyle& style = *look.frame.style;
+    AppendBackground(s, look.colors);
     s += kTreeStart;
     AppendPlaceholder(s, 2, "Title 1", "type=\"title\"", look.title, kTitleText);
     AppendPlaceholder(s, 3, "Text 2", "type=\"body\" idx=\"1\"", look.body, kBodyText);
@@ -192,11 +215,11 @@ std::string Master(const Look& look, size_t index, const std::string& lang) {
         Lit(s, "\"/>");
     }
     Lit(s, "</p:sldLayoutIdLst><p:txStyles><p:titleStyle>");
-    AppendLevel(s, "a:lvl1pPr", look.frame.headings[1], look.frame.bold, "tx2", "+mj", look.frame.align, lang);
+    AppendLevel(s, "a:lvl1pPr", look.frame.title * look.pixel, style.headingLetters[0] * look.pixel, look.frame.boldTitle, "tx2", "+mj", look.frame.align, lang);
     Lit(s, "</p:titleStyle><p:bodyStyle>");
-    AppendLevels(s, look.frame.body, look.frame.align, lang);
+    AppendLevels(s, style.text * look.pixel, style.letters * look.pixel, look.frame.align, lang);
     Lit(s, "</p:bodyStyle><p:otherStyle>");
-    AppendLevels(s, look.frame.body, 1, lang);
+    AppendLevels(s, style.text * look.pixel, 0.0, 1, lang);
     Lit(s, "</p:otherStyle></p:txStyles></p:sldMaster>");
     return s;
 }
@@ -272,7 +295,7 @@ std::string NotesMaster(const Deck& deck) {
     Lit(s, "<p:notesMaster");
     s += kNamespaces;
     Lit(s, "<p:cSld>");
-    AppendBackground(s, 0xFFFFFF);
+    AppendBackground(s, DeckColors());
     s += kTreeStart;
     // On a page of 540 by 720 points.
     const double width = std::min(432.0, 243.0 * deck.width / deck.height);
@@ -291,7 +314,7 @@ std::string NotesMaster(const Deck& deck) {
     Lit(s, "</p:spTree></p:cSld>");
     s += kColorMap;
     Lit(s, "<p:notesStyle>");
-    AppendLevels(s, 12.0, 1, std::string());
+    AppendLevels(s, 12.0, 0.0, 1, std::string());
     Lit(s, "</p:notesStyle></p:notesMaster>");
     return s;
 }
@@ -354,14 +377,30 @@ std::string Presentation(const Deck& deck, size_t looks, bool notes, const std::
     Lit(s, "\" cy=\"");
     AppendEmu(s, deck.height);
     Lit(s, "\"/><p:notesSz cx=\"6858000\" cy=\"9144000\"/><p:defaultTextStyle>");
-    AppendLevels(s, 18.0, 1, lang);
+    AppendLevels(s, 18.0, 0.0, 1, lang);
     Lit(s, "</p:defaultTextStyle></p:presentation>");
     return s;
 }
 
-// The styles of the slides' tables: borders around every cell, the first row filled.
+// The styles of the slides' tables: their borders, the first row's fill, the stripes.
 std::string TableStyles(const std::vector<TableStyle>& styles) {
     std::string s = kXmlHead;
+    const auto border = [&s](const char* side, long long width, uint32_t rgb) {
+        s += '<';
+        s += side;
+        Lit(s, "><a:ln w=\"");
+        AppendUnsigned(s, static_cast<uint64_t>(width));
+        Lit(s, "\">");
+        AppendSolid(s, rgb);
+        Lit(s, "</a:ln></");
+        s += side;
+        s += '>';
+    };
+    const auto fill = [&s](uint32_t rgb) {
+        Lit(s, "<a:fill>");
+        AppendSolid(s, rgb);
+        Lit(s, "</a:fill>");
+    };
     Lit(s, "<a:tblStyleLst xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" def=\"");
     AppendTableStyleId(s, 0);
     Lit(s, "\">");
@@ -373,21 +412,25 @@ std::string TableStyles(const std::vector<TableStyle>& styles) {
         AppendUnsigned(s, index + 1);
         Lit(s, "\"><a:wholeTbl><a:tcStyle><a:tcBdr>");
         for (const char* side : { "a:left", "a:right", "a:top", "a:bottom", "a:insideH", "a:insideV" }) {
-            s += '<';
-            s += side;
-            Lit(s, "><a:ln w=\"");
-            AppendUnsigned(s, static_cast<uint64_t>(style.line));
-            Lit(s, "\">");
-            AppendSolid(s, style.border);
-            Lit(s, "</a:ln></");
-            s += side;
-            s += '>';
+            const std::string_view name(side + 2);
+            if (style.grid || name == "insideH" || (name == "bottom" && style.lastLine)) border(side, style.line, style.border);
         }
         Lit(s, "</a:tcBdr></a:tcStyle></a:wholeTbl>");
-        if (style.header != kNoFill) {
-            Lit(s, "<a:firstRow><a:tcStyle><a:tcBdr/><a:fill>");
-            AppendSolid(s, style.header);
-            Lit(s, "</a:fill></a:tcStyle></a:firstRow>");
+        if (style.stripe != kNoFill) {
+            const char* const band = style.stripes == 1 ? "a:band1H>" : "a:band2H>";
+            s += '<';
+            s += band;
+            Lit(s, "<a:tcStyle><a:tcBdr/>");
+            fill(style.stripe);
+            Lit(s, "</a:tcStyle></");
+            s += band;
+        }
+        if (style.header != kNoFill || !style.grid) {
+            Lit(s, "<a:firstRow><a:tcStyle><a:tcBdr>");
+            if (!style.grid) border("a:bottom", style.headLine, style.border);
+            Lit(s, "</a:tcBdr>");
+            if (style.header != kNoFill) fill(style.header);
+            Lit(s, "</a:tcStyle></a:firstRow>");
         }
         Lit(s, "</a:tblStyle>");
     }
@@ -455,12 +498,12 @@ std::string ContentTypes(const Deck& deck, const std::vector<Picture>& pictures,
 
 } // namespace
 
-void Pptx::BeginSlide(std::string& xml, uint32_t background, uint32_t masterBackground) {
+void Pptx::BeginSlide(std::string& xml, const DeckColors& colors, uint32_t masterBackground) {
     xml = kXmlHead;
     Lit(xml, "<p:sld");
     xml += kNamespaces;
     Lit(xml, "<p:cSld>");
-    if (background != masterBackground) AppendBackground(xml, background);
+    if (colors.background != masterBackground) AppendBackground(xml, colors);
     // As kTreeStart, whose place and size of nothing a reader takes by itself.
     Lit(xml, "<p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>");
 }
@@ -480,10 +523,26 @@ BuildResult BuildPptxEntries(const std::string& markdown, const PdfOptions& opti
     const KeepSymbolsScope symbols(true);
     const std::vector<Block>& blocks = geometry.blocks;
     const Footnotes& notes = geometry.notes;
-    const auto pictures = std::make_unique<PdfOptions>(*own);
-    DiagramPalette(*deck, pictures->theme.palette);
-    SlideWriter writer(*own, *pictures, *deck, blocks, notes, geometry);
-    if (options.diagrams) writer.pictures.DrawDiagramsAhead(blocks);
+    SlideWriter writer(*own, *deck, blocks, notes, geometry);
+    if (options.diagrams) {
+        // Each in the colours of its slide.
+        std::vector<std::pair<const Block*, PdfTheme::Palette>> diagrams;
+        for (const Slide& slide : deck->slides) {
+            const auto note = [&](const Block& block) {
+                if (block.type != BlockType::Code || block.codeLanguage != kMermaidCode) return;
+                PdfTheme::Palette palette = own->theme.palette;
+                DiagramPalette(ColorsOf(*deck, slide, *own), palette);
+                diagrams.emplace_back(&block, palette);
+            };
+            for (const SlideColumn& column : slide.columns) {
+                for (uint32_t index = column.first; index < column.last; index++) {
+                    note(blocks[index]);
+                    WalkBlocks(blocks[index].children, note);
+                }
+            }
+        }
+        writer.pictures.DrawDiagramsAhead(diagrams);
+    }
 
     std::vector<Look> looks;
     std::vector<size_t> lookOf(deck->slides.size());
@@ -531,7 +590,8 @@ BuildResult BuildPptxEntries(const std::string& markdown, const PdfOptions& opti
     std::vector<Picture>& files = writer.pictures.all;
     if (slides.size() + files.size() + looks.size() * 8 + 16 > kMaxEntries) return { BuildError::OutputTooLarge };
 
-    // The text's font: the theme's by its family, else Arial, which has Helvetica's widths.
+    // The text's font: the theme's by its family, else one every office has, with the widths the layout is
+    // made in: Arial has Helvetica's, Times New Roman Times'.
     std::string font;
     const std::string& fontPath = options.theme.fontPath;
 #ifdef _WIN32
@@ -539,7 +599,7 @@ BuildResult BuildPptxEntries(const std::string& markdown, const PdfOptions& opti
 #else
     if (!fontPath.empty()) font = FileFontFamily(fontPath);
 #endif
-    if (font.empty()) font = "Arial";
+    if (font.empty()) font = deck->theme == DeckTheme::SlidevSeriph ? "Times New Roman" : "Arial";
 
     const std::string& lang = deck->meta.lang;
     const bool tables = !writer.tableStyles.empty();

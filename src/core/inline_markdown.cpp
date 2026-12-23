@@ -1700,8 +1700,8 @@ void NonAsciiCodepoints(std::string_view text, CidList& out) {
     }
 }
 
-WinAnsiReferences::WinAnsiReferences() : previous(tWinAnsiReferences) {
-    tWinAnsiReferences = true;
+WinAnsiReferences::WinAnsiReferences(bool active) : previous(tWinAnsiReferences) {
+    tWinAnsiReferences = active;
 }
 
 WinAnsiReferences::~WinAnsiReferences() {

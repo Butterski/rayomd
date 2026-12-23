@@ -6,6 +6,7 @@
 #include "highlight.h"
 #include "inline_markdown.h"
 #include "math_layout.h"
+#include "math_plain.h"
 #include "math_parser.h"
 #include "omml.h"
 #include "../common/exact_math.h"
@@ -25,19 +26,14 @@ constexpr size_t kMaxLinkBytes = 2048;
 // What a build's formulas may take as Office Math; past it they show their TeX.
 constexpr size_t kMaxOmmlBytes = size_t(64) << 20;
 
-// The renderers' units (slides.cpp): text of 11.5, code of 9.5 and tables of 9.6, a line 1.35 of its
-// text high, and the distances their blocks have.
-constexpr double kText = 11.5;
-constexpr double kCode = 9.5;
-constexpr double kTable = 9.6;
-constexpr double kPitch = 1.35;
-constexpr double kListInset = 16.0;
-constexpr double kListStep = 18.0;
-constexpr double kDigit = 6.4;            // of a list's number, whose text begins this far and 8 after it
-constexpr double kCellPad = 5.0;
-constexpr double kMathSize = 1.08;        // formulas to their text (tiny_pdf.cpp's kMathSizeFactor)
-// Word processors set text of an exact line height lower than the PDF, by about this much of its size.
-constexpr double kLineRise = 0.1;
+// Programs set text of an exact line height with its baseline lower than the PDF's, by more in wider lines:
+// PowerPoint at 0.8 of the height, LibreOffice above it by the letters' depth. How far up a box goes for the
+// middle of the two, in points; down for lines tighter than their letters.
+double Rise(double pitch, double size) {
+    return 0.4 * pitch - 0.4465 * size;
+}
+// The room beside text that is no wider than its box, so that no program breaks a line the layout did not.
+constexpr double kSlackShare = 0.03;
 
 // A run's format. kNone: the colour text has by itself where it stands.
 struct RunProps {
@@ -51,6 +47,7 @@ struct RunProps {
     bool strike = false;
     bool underline = false;
     bool mono = false;
+    int letters = 0;             // the space added to each letter, hundredths of a point
     int8_t script = 0;           // 1 raised, 2 lowered
 };
 
@@ -63,6 +60,7 @@ struct Para {
     uint8_t align = 0;           // 2 centred, 3 right
     int level = 0;
     const char* bullet = nullptr;
+    const char* bulletFont = "Arial";
     int number = 0;              // where PowerPoint counts its automatic number from, 0 for none
 };
 
@@ -78,11 +76,20 @@ struct Box {
 struct BoxStyle {
     int size = 0;                // hundredths of a point
     int pitch = -1;              // the lines' height, likewise; -1 for none
+    int letters = 0;             // the space added to each letter, likewise
     uint32_t color = kNone;
     uint8_t align = 1;           // 2 centred
     bool bold = false;
     bool mono = false;
     int levels = 0;              // of the list style, 0 for none
+};
+
+// What a text box or shape is drawn on: its fill and line, kNone for none, and how round its corners are.
+struct Ground {
+    uint32_t fill = kNone;
+    uint32_t line = kNone;
+    double lineWidth = 0.0;
+    double round = 0.0;          // points
 };
 
 } // namespace
@@ -131,10 +138,15 @@ private:
     // ---- shapes
     uint32_t Id() { return nextId++; }
     void AppendBox(const Box& box);
-    void WriteRect(const Box& box, uint32_t rgb, int alpha = 0);
+    void AppendShape(const Box& box, const Ground& ground);
+    void WriteRect(const Box& box, uint32_t rgb);
+    void WriteShade();
+    void WriteCorner();
+    void WriteQuoteMark(const Box& box, uint32_t rgb, bool end);
+    void WriteThemeEdges();
     void WritePicture(uint32_t picture, const Box& box, std::string_view alt, std::string_view link, const double* crop = nullptr);
     template <typename Content>
-    void WriteText(Kind kind, const Box& box, double insetLeft, double insetTop, double insetRight, uint32_t fill, const BoxStyle& list,
+    void WriteText(Kind kind, const Box& box, double insetLeft, double insetTop, double insetRight, const Ground& ground, const BoxStyle& list,
         const Content& content);
     void AppendListStyle(const BoxStyle& given, const BoxStyle& list);
     template <typename Shape>
@@ -142,6 +154,9 @@ private:
 
     // ---- blocks
     void WriteTitle(const Block& block, const PlacedBlock& place);
+    RunProps HeadingProps(const Block& block, double size) const;
+    Box Deeper(const Box& box, double size) const;
+    Box Roomier(const Box& box, uint8_t align, double size) const;
     size_t WriteFlow(const std::vector<PlacedBlock>& placed, size_t at);
     void WriteCode(const Block& block, const PlacedBlock& place);
     void WriteQuote(const std::vector<PlacedBlock>& placed, size_t at);
@@ -155,10 +170,12 @@ private:
     bool FlowPictures(const Block& block, double inset, int level);
     void FlowImageText(const Block& block, double inset, int level, uint8_t align);
     void FlowBlocks(const std::vector<Block>& list, double inset, int depth);
+    double Room(double width, double size) const { return width * kSlackShare + size; }
     void FlowBlock(const Block& block, double inset, int depth);
     void FlowItem(const Block& block, double inset, int depth);
-    void FlowCode(const Block& block, double inset, int level);
-    void FlowText(std::string_view text, double inset, int level, uint8_t align, double after);
+    double Hanging(const Block& block) const;
+    void WriteAlertTitle(const Block& block, double inset, int level);
+    void FlowText(std::string_view text, double inset, int level, uint8_t align);
     void Begin(const Para& p);
     void End();
     void CodeLines(const Block& block, const Para& line);
@@ -171,7 +188,7 @@ private:
     void WriteTextRun(std::string_view text, const RunProps& props);
     void WriteProperties(const char* element, const RunProps& props);
     void WriteBreak(const RunProps& props);
-    void WriteFormula(std::string_view tex, bool display, bool alone, const RunProps& base);
+    void WriteFormula(std::string_view tex, bool alone, const RunProps& base);
     void WriteNoteNumber(size_t number, const RunProps& base);
     bool SetLink(std::string_view url, RunProps& props);
 
@@ -179,17 +196,34 @@ private:
     void IndexTargets();
     uint32_t SlideOfFragment(std::string_view fragment);
 
-    RunProps Base(double size) const {
+    const DeckStyle& Style() const { return *frame.style; }
+    // The points of a hundredth's worth of `points`.
+    static int Hundredths(double points) { return static_cast<int>(RayoMd::ExactMath::LlRound(points * 100.0)); }
+    // The height of lines of text and of a list's, in points: a quote's have their own.
+    double TextPitch() const { return linePitch > 0.0 ? linePitch : Style().line * scale; }
+    double ItemPitch() const { return linePitch > 0.0 ? linePitch : Style().itemLine * scale; }
+
+    // Text of the theme's size at the scale of the block.
+    RunProps Base() const {
         RunProps props;
-        props.size = TextSize(size * scale);
+        props.size = TextSize(Style().text * scale);
+        props.letters = Hundredths(Style().letters * scale);
         props.color = textColor;
         return props;
     }
-    // The list style of a box whose text is of `size` units at the slide's scale, in lines of its pitch.
-    BoxStyle ListStyle(double size, int levels) const {
+    RunProps CodeBase() const {
+        RunProps props;
+        props.size = TextSize(Style().block * scale);
+        props.mono = true;
+        return props;
+    }
+    // The list style of a box of text of the theme's size.
+    BoxStyle ListStyle(int levels, bool items = false) const {
+        const RunProps base = Base();
         BoxStyle list;
-        list.size = TextSize(size * scale);
-        list.pitch = Pitch(size * kPitch * scale);
+        list.size = base.size;
+        list.letters = base.letters;
+        list.pitch = Pitch(items ? ItemPitch() : TextPitch());
         list.levels = levels;
         return list;
     }
@@ -236,7 +270,11 @@ private:
     std::vector<Inlay> inlays;
 
     // The text being written.
-    double scale = 1.0;          // the points of a unit
+    double scale = 1.0;          // the points of a pixel of the theme's (DeckStyle)
+    uint8_t quoteAlign = 0;      // how a quote's text is aligned, 0 as its box
+    double outdent = 0.0;        // how much further left its box begins than its column, for numbers of many digits
+    double linePitch = 0.0;      // the height of a quote's lines in points, 0 for the style's
+    PdfTheme::Palette palette;   // the slide's diagrams'
     uint32_t textColor = kNone;
     double gap = 0.0;            // the space above the next paragraph, in points
     std::string* out = nullptr;  // the paragraph's runs
@@ -292,20 +330,14 @@ void SlideWriter::Impl::AppendBox(const Box& box) {
     Lit(o, "\"/>");
 }
 
-void AppendFill(std::string& o, uint32_t rgb, int alpha = 0) {
+void AppendFill(std::string& o, uint32_t rgb) {
     if (rgb == kNone) {
         Lit(o, "<a:noFill/>");
         return;
     }
     Lit(o, "<a:solidFill><a:srgbClr val=\"");
     AppendHexColor(o, rgb);
-    if (alpha != 0) {
-        Lit(o, "\"><a:alpha val=\"");
-        AppendUnsigned(o, static_cast<uint64_t>(alpha));
-        Lit(o, "\"/></a:srgbClr></a:solidFill>");
-    } else {
-        Lit(o, "\"/></a:solidFill>");
-    }
+    Lit(o, "\"/></a:solidFill>");
 }
 
 // "<p:cNvPr id="N" name="`name` M"" of a new shape.
@@ -319,15 +351,123 @@ void AppendShapeName(std::string& o, uint32_t id, const char* name) {
     o += '"';
 }
 
-void SlideWriter::Impl::WriteRect(const Box& box, uint32_t rgb, int alpha) {
+// The geometry, fill and line of a shape at `box`.
+void SlideWriter::Impl::AppendShape(const Box& box, const Ground& ground) {
+    std::string& o = part->xml;
+    const double side = std::min(box.width, box.height);
+    if (ground.round > 0.0 && side > 0.0) {
+        Lit(o, "<a:prstGeom prst=\"roundRect\"><a:avLst><a:gd name=\"adj\" fmla=\"val ");
+        AppendUnsigned(o, static_cast<uint64_t>(std::clamp<long long>(RayoMd::ExactMath::LlRound(ground.round / side * 100000.0), 0, 50000)));
+        Lit(o, "\"/></a:avLst></a:prstGeom>");
+    } else {
+        Lit(o, "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>");
+    }
+    AppendFill(o, ground.fill);
+    if (ground.line == kNone) return;
+    Lit(o, "<a:ln w=\"");
+    AppendEmu(o, ground.lineWidth);
+    Lit(o, "\">");
+    AppendFill(o, ground.line);
+    Lit(o, "</a:ln>");
+}
+
+// Of a shape without text: what is between its name and its place, and after its fill.
+constexpr char kShapeMiddle[] = "/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm";
+constexpr char kShapeEnd[] = "<a:ln><a:noFill/></a:ln></p:spPr></p:sp>";
+
+void SlideWriter::Impl::WriteRect(const Box& box, uint32_t rgb) {
     std::string& o = part->xml;
     Lit(o, "<p:sp><p:nvSpPr>");
     AppendShapeName(o, Id(), "Shape");
-    Lit(o, "/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm>");
+    o += kShapeMiddle;
+    o += '>';
     AppendBox(box);
     Lit(o, "</a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>");
-    AppendFill(o, rgb, alpha);
-    Lit(o, "<a:ln><a:noFill/></a:ln></p:spPr></p:sp>");
+    AppendFill(o, rgb);
+    o += kShapeEnd;
+}
+
+// The film over a cover's pictures.
+void SlideWriter::Impl::WriteShade() {
+    std::string& o = part->xml;
+    Lit(o, "<p:sp><p:nvSpPr>");
+    AppendShapeName(o, Id(), "Shade");
+    o += kShapeMiddle;
+    o += '>';
+    AppendBox({ 0.0, 0.0, deck.width, deck.height });
+    Lit(o, "</a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:gradFill><a:gsLst>");
+    for (const bool foot : { false, true }) {
+        Lit(o, "<a:gs pos=\"");
+        o += foot ? "100000" : "0";
+        Lit(o, "\"><a:srgbClr val=\"000000\"><a:alpha val=\"");
+        AppendUnsigned(o, static_cast<uint64_t>((foot ? kShadeFoot : kShadeTop) * 100000.0));
+        Lit(o, "\"/></a:srgbClr></a:gs>");
+    }
+    Lit(o, "</a:gsLst><a:lin ang=\"5400000\" scaled=\"0\"/></a:gradFill>");
+    o += kShapeEnd;
+}
+
+// uncover's corner behind the page number.
+void SlideWriter::Impl::WriteCorner() {
+    std::string& o = part->xml;
+    Lit(o, "<p:sp><p:nvSpPr>");
+    AppendShapeName(o, Id(), "Corner");
+    o += kShapeMiddle;
+    Lit(o, " flipH=\"1\">");
+    AppendBox({ deck.width - frame.corner, deck.height - frame.corner, frame.corner, frame.corner });
+    Lit(o, "</a:xfrm><a:prstGeom prst=\"rtTriangle\"><a:avLst/></a:prstGeom>");
+    AppendFill(o, colors.corner);
+    o += kShapeEnd;
+}
+
+// A quote's mark as the PDF draws it, the one that ends the quote turned upside down.
+void SlideWriter::Impl::WriteQuoteMark(const Box& box, uint32_t rgb, bool end) {
+    const QuoteMark& mark = QuoteMarkOf(deck.theme);
+    std::string& o = part->xml;
+    Lit(o, "<p:sp><p:nvSpPr>");
+    AppendShapeName(o, Id(), "Quote");
+    o += kShapeMiddle;
+    o += end ? " rot=\"10800000\">" : ">";
+    AppendBox(box);
+    Lit(o, "</a:xfrm><a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/><a:rect l=\"0\" t=\"0\" r=\"r\" b=\"b\"/><a:pathLst><a:path w=\"");
+    const auto units = [&o](float value) { AppendUnsigned(o, static_cast<uint64_t>(value * 100.0f + 0.5f)); };
+    units(mark.width);
+    Lit(o, "\" h=\"");
+    units(mark.height);
+    Lit(o, "\">");
+    const float (*point)[2] = mark.points;
+    const auto points = [&](int count) {
+        for (; count > 0; count--, point++) {
+            Lit(o, "<a:pt x=\"");
+            units((*point)[0]);
+            Lit(o, "\" y=\"");
+            units((*point)[1]);
+            Lit(o, "\"/>");
+        }
+    };
+    for (const char* command = mark.commands; *command != '\0'; command++) {
+        switch (*command) {
+        case 'M':
+            Lit(o, "<a:moveTo>");
+            points(1);
+            Lit(o, "</a:moveTo>");
+            break;
+        case 'L':
+            Lit(o, "<a:lnTo>");
+            points(1);
+            Lit(o, "</a:lnTo>");
+            break;
+        case 'C':
+            Lit(o, "<a:cubicBezTo>");
+            points(3);
+            Lit(o, "</a:cubicBezTo>");
+            break;
+        default: Lit(o, "<a:close/>"); break;
+        }
+    }
+    Lit(o, "</a:path></a:pathLst></a:custGeom>");
+    AppendFill(o, rgb);
+    o += kShapeEnd;
 }
 
 // A picture at `box`; `crop`: the shares of it cut at its left, top, right and bottom.
@@ -374,7 +514,7 @@ void SlideWriter::Impl::WritePicture(uint32_t picture, const Box& box, std::stri
 }
 
 // What `shape` writes; where it holds a formula, twice: with Office Math for PowerPoint 2010 and later,
-// and with the formula's TeX for the others, among them LibreOffice.
+// and with its formulas as plain text for the others, among them LibreOffice.
 template <typename Shape>
 void SlideWriter::Impl::WriteVariants(const Shape& shape) {
     std::string& o = part->xml;
@@ -415,11 +555,17 @@ void SlideWriter::Impl::AppendListStyle(const BoxStyle& given, const BoxStyle& l
         o.Int(list.pitch);
         o.Lit("\"/></a:lnSpc>");
         const bool size = list.size != given.size;
-        if (size || list.color != kNone || list.mono) {
+        const bool letters = list.letters != given.letters;
+        if (size || letters || list.color != kNone || list.mono) {
             o.Lit("<a:defRPr");
             if (size) {
                 o.Lit(" sz=\"");
                 o.Int(list.size);
+                o.Byte('"');
+            }
+            if (letters) {
+                o.Lit(" spc=\"");
+                o.Int(list.letters);
                 o.Byte('"');
             }
             o.Byte('>');
@@ -441,8 +587,8 @@ void SlideWriter::Impl::AppendListStyle(const BoxStyle& given, const BoxStyle& l
 // A text box at `box`, its text at the insets (points) from its edges and like `list`, unless it says otherwise;
 // `content` writes the paragraphs. A placeholder's insets are its layout's: none.
 template <typename Content>
-void SlideWriter::Impl::WriteText(Kind kind, const Box& box, double insetLeft, double insetTop, double insetRight, uint32_t fill,
-    const BoxStyle& list, const Content& content) {
+void SlideWriter::Impl::WriteText(Kind kind, const Box& box, double insetLeft, double insetTop, double insetRight,
+    const Ground& ground, const BoxStyle& list, const Content& content) {
     if (kind != Kind::Text) part->content = true;
     const BoxStyle given = kind == Kind::Title ? lookTitle : kind == Kind::Content ? lookBody : BoxStyle();
     const uint32_t savedColor = ownColor;
@@ -457,8 +603,7 @@ void SlideWriter::Impl::WriteText(Kind kind, const Box& box, double insetLeft, d
         AppendBox(box);
         Lit(o, "</a:xfrm>");
         if (kind == Kind::Text) {
-            Lit(o, "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>");
-            AppendFill(o, fill);
+            AppendShape(box, ground);
         }
         if (kind == Kind::Text) {
             Lit(o, "</p:spPr><p:txBody><a:bodyPr wrap=\"square\" lIns=\"");
@@ -515,13 +660,17 @@ void SlideWriter::Impl::Write(size_t index, SlidePart& slidePart) {
     const SlideFrame lookFrame = FrameOf(deck, plain, look);
     lookTitle = lookBody = BoxStyle();
     lookTitle.align = lookBody.align = lookFrame.align == 2 ? 2 : 1;
-    lookTitle.size = TextSize(lookFrame.headings[1]);
-    lookTitle.bold = lookFrame.bold;
-    lookBody.size = TextSize(lookFrame.body);
+    lookTitle.size = TextSize(lookFrame.title * deck.pixel);
+    lookTitle.letters = Hundredths(lookFrame.style->headingLetters[0] * deck.pixel);
+    lookTitle.bold = lookFrame.boldTitle;
+    lookBody.size = TextSize(lookFrame.style->text * deck.pixel);
+    lookBody.letters = Hundredths(lookFrame.style->letters * deck.pixel);
     ownColor = look.roles.text;
     textColor = Named(colors.roles.text);
     frame = FrameOf(deck, current, colors);
-    BeginSlide(part->xml, colors.background, part->masterBackground);
+    palette = options.theme.palette;
+    DiagramPalette(colors, palette);
+    BeginSlide(part->xml, colors, part->masterBackground);
     for (size_t at = 0; at < pictures.size(); at++) {
         if (pictures[at] == kNoPicture) continue;
         const Picture& file = w.pictures.all[pictures[at]];
@@ -540,16 +689,16 @@ void SlideWriter::Impl::Write(size_t index, SlidePart& slidePart) {
             place.height * (1.0 - crop[1] - crop[3]) };
         WritePicture(pictures[at], box, std::string_view(), std::string_view(), crop);
     }
-    if (current.shade && current.pictureShown) WriteRect({ 0.0, 0.0, deck.width, deck.height }, 0x000000, 40000);
+    if (current.shade && current.pictureShown) WriteShade();
     if (!current.link.empty() && !frame.pictures.empty() && frame.pictures.front().width > 0.0) {
         const SlideRect& area = frame.pictures.front();
-        scale = frame.body / kText;
-        const double height = frame.body * kPitch;
-        WriteText(Kind::Text, { area.x, area.top + (area.height - height) * 0.5, area.width, height }, 0.0, 0.0, 0.0, kNone, BoxStyle(), [&]() {
+        scale = deck.pixel;
+        const double height = Style().line * scale;
+        WriteText(Kind::Text, { area.x, area.top + (area.height - height) * 0.5, area.width, height }, 0.0, 0.0, 0.0, Ground(), BoxStyle(), [&]() {
             Para p;
             p.align = 2;
             p.pitch = height;
-            RunProps props = Base(kText);
+            RunProps props = Base();
             const bool linked = SetLink(current.link, props);
             if (!linked) props.color = colors.roles.link;
             Begin(p);
@@ -562,18 +711,42 @@ void SlideWriter::Impl::Write(size_t index, SlidePart& slidePart) {
         SlideText end;
         end.text = "END";
         end.x = deck.width * 0.5;
-        end.size = frame.body;
+        end.size = Style().text * deck.pixel;
+        end.letters = 2.0 * deck.pixel;
         end.baseline = deck.height * 0.5 + end.size * 0.35;
         end.width = deck.width;
         end.align = 2;
         end.rgb = colors.roles.text;
         WriteEdge(end, false);
     }
+    if (frame.corner > 0.0) WriteCorner();
     WriteEdge(frame.header, false);
     WriteEdge(frame.footer, false);
     WriteEdge(frame.number, true);
+    WriteThemeEdges();
     written += part->xml.size();
     part = nullptr;
+}
+
+// A company theme's header and footer where the slide has none of its own.
+void SlideWriter::Impl::WriteThemeEdges() {
+    std::vector<std::string> text;
+    std::vector<SlideText> lines;
+    ThemeEdges(deck, slide, options, frame, colors, text, lines);
+    for (const SlideText& line : lines) {
+        if (line.text != kThemeLogo) {
+            WriteEdge(line, false);
+            continue;
+        }
+        const uint32_t logo = w.pictures.Logo();
+        if (logo == kNoPicture) continue;
+        const Picture& file = w.pictures.all[logo];
+        const double ratio = file.pointWidth > 0.0 ? file.pointWidth / file.pointHeight : static_cast<double>(file.width) / std::max(file.height, 1u);
+        const double width = std::min(kThemeLogoHeight * ratio, line.width);
+        const double height = width / ratio;
+        WritePicture(logo, { line.align == 1 ? line.x : line.align == 2 ? line.x - width * 0.5 : line.x - width,
+            line.baseline - line.size * 0.35 - height * 0.5, width, height }, std::string_view(), std::string_view());
+    }
 }
 
 // A line of the slide's own; its number as a field where it is the slide's place in the deck, which such
@@ -581,9 +754,9 @@ void SlideWriter::Impl::Write(size_t index, SlidePart& slidePart) {
 void SlideWriter::Impl::WriteEdge(const SlideText& text, bool number) {
     if (text.text.empty()) return;
     const bool field = number && deck.slides[slide].number == static_cast<uint32_t>(slide + 1);
-    const double height = text.size * kPitch;
+    const double height = text.size * 1.35;
     const double left = text.align == 2 ? text.x - text.width * 0.5 : text.align == 3 ? text.x - text.width : text.x;
-    const Box box{ left, text.baseline - text.size * (1.0 + kLineRise), text.width, height };
+    const Box box{ left, text.baseline - LineBaseline(height, text.size) - Rise(height, text.size), text.width, height };
     std::string& o = part->xml;
     Lit(o, "<p:sp><p:nvSpPr>");
     AppendShapeName(o, Id(), number ? "Slide Number" : "Text");
@@ -597,6 +770,7 @@ void SlideWriter::Impl::WriteEdge(const SlideText& text, bool number) {
     else Lit(o, "</p:spPr><p:txBody><a:bodyPr wrap=\"square\" lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\"><a:normAutofit/></a:bodyPr>");
     RunProps props;
     props.size = TextSize(text.size);
+    props.letters = Hundredths(text.letters);
     props.color = text.rgb;
     Para p;
     p.align = text.align;
@@ -651,16 +825,8 @@ void SlideWriter::Impl::WriteBlocks() {
             at++;
             break;
         case BlockType::Code: {
-            const uint32_t diagram = place.picture ? w.pictures.Diagram(block.text) : kNoPicture;
+            const uint32_t diagram = place.picture ? w.pictures.Diagram(CodeText(block, codeText), &palette) : kNoPicture;
             if (diagram != kNoPicture) {
-                if (deck.slides[slide].look != deck.look && !options.blackText) {
-                    // On a slide of another look: the ground of the deck's own, which the diagram is drawn for.
-                    Slide plain;
-                    plain.look = deck.look;
-                    const double pad = 8.0 * scale;
-                    WriteRect({ place.x - pad, place.top - pad, place.width + pad * 2.0, place.bottom - place.top + pad * 2.0 },
-                        ColorsOf(deck, plain, options).background);
-                }
                 WritePicture(diagram, { place.x, place.top, place.width, place.bottom - place.top }, block.text, std::string_view());
             } else {
                 WriteCode(block, place);
@@ -677,7 +843,7 @@ void SlideWriter::Impl::WriteBlocks() {
             at++;
             break;
         case BlockType::Rule:
-            WriteRect({ place.x, place.top + 5.0 * scale - 0.4 * scale, place.width, 0.8 * scale }, colors.roles.rule);
+            WriteRect({ place.x, place.top, place.width, place.bottom - place.top }, colors.roles.rule);
             at++;
             break;
         case BlockType::Image: {
@@ -694,11 +860,11 @@ void SlideWriter::Impl::WriteBlocks() {
                 if (shown != kNoPicture) {
                     WritePicture(shown, box, *alt, source->link);
                 } else {
-                    WriteText(Kind::Text, box, 0.0, 0.0, 0.0, kNone, BoxStyle(), [&]() {
+                    WriteText(Kind::Text, box, 0.0, 0.0, 0.0, Ground(), BoxStyle(), [&]() {
                         Para p;
-                        p.pitch = kText * kPitch * scale;
+                        p.pitch = TextPitch();
                         Begin(p);
-                        WriteTextRun(ImageFallbackText(*source, *alt), Base(kText));
+                        WriteTextRun(ImageFallbackText(*source, *alt), Base());
                         End();
                     });
                 }
@@ -733,17 +899,19 @@ int Levels(const Block& block, int depth) {
 
 void SlideWriter::Impl::WriteTitle(const Block& block, const PlacedBlock& place) {
     const double size = place.size;
-    const double rise = size * kLineRise;
+    const double pitch = size * frame.HeadingLine(block.level) / frame.HeadingSize(block.level);
+    const double rise = Rise(pitch, size);
+    const uint8_t align = block.align != 0 ? block.align : frame.align;
+    Box box = Deeper({ place.x, place.top - rise, place.width, place.bottom - place.top + std::max(rise, 0.0) }, size);
+    // A title of one line has room for what other programs' letters are wider.
+    if (frame.wrap) box = Roomier(box, align, size);
     ownColor = look.title;
-    WriteText(Kind::Title, { place.x, place.top - rise, place.width, place.bottom - place.top + rise }, 0.0, 0.0, 0.0, kNone, BoxStyle(), [&]() {
-        RunProps props;
-        props.size = TextSize(size);
-        props.color = Named(block.level == 1 ? colors.title : colors.roles.heading);
-        props.bold = frame.bold;
+    WriteText(Kind::Title, box, 0.0, 0.0, 0.0, Ground(), BoxStyle(), [&]() {
         Para p;
-        p.align = block.align != 0 ? block.align : frame.align;
-        p.pitch = size * kPitch;
+        p.align = align;
+        p.pitch = pitch;
         Begin(p);
+        const RunProps props = HeadingProps(block, size);
         if (block.hasMath) WriteMathText(block.text, props);
         else WriteTextRun(block.text, props);
         End();
@@ -751,62 +919,123 @@ void SlideWriter::Impl::WriteTitle(const Block& block, const PlacedBlock& place)
     ownColor = look.roles.text;
 }
 
+// The runs of a heading of a slide, `size` in points.
+RunProps SlideWriter::Impl::HeadingProps(const Block& block, double size) const {
+    const int level = std::clamp(block.level, 1, 6);
+    RunProps props;
+    props.size = TextSize(size);
+    props.letters = Hundredths(Style().headingLetters[level - 1] * size / Style().headings[level - 1]);
+    props.color = Named(level == 1 ? colors.title : level == 6 ? colors.small : colors.roles.heading);
+    props.bold = frame.HeadingBold(level);
+    return props;
+}
+
+// `box`, of text of `size`, with room below it within the slide: programs make text smaller that is higher than
+// its box by a hair.
+Box SlideWriter::Impl::Deeper(const Box& box, double size) const {
+    return { box.x, box.top, box.width, box.height + std::min(0.3 * size, std::max(deck.height - box.top - box.height, 0.0)) };
+}
+
+// `box`, of text of `size` that is no wider than it, with room beside the text on the side it does not begin at,
+// within the slide.
+Box SlideWriter::Impl::Roomier(const Box& box, uint8_t align, double size) const {
+    const double room = Room(box.width, size);
+    const double before = align == 1 ? 0.0 : std::min(room, box.x);
+    const double after = align == 3 ? 0.0 : std::min(room, std::max(deck.width - box.x - box.width, 0.0));
+    if (align == 2) {
+        const double both = std::min(before, after);
+        return { box.x - both, box.top, box.width + 2.0 * both, box.height };
+    }
+    return { box.x - before, box.top, box.width + before + after, box.height };
+}
+
 // Text blocks of a column that follow each other, from placed[at] on, as one box; the index after them.
 size_t SlideWriter::Impl::WriteFlow(const std::vector<PlacedBlock>& placed, size_t at) {
     const PlacedBlock& first = placed[at];
+    const auto items = [this](const PlacedBlock& place) {
+        const BlockType type = blocks[place.block].type;
+        return type == BlockType::Bullet || type == BlockType::Numbered;
+    };
     double bottom = first.bottom;
     size_t end = at;
+    size_t lists = 0;
+    size_t others = 0;
     for (; end < placed.size(); end++) {
         const PlacedBlock& place = placed[end];
         if (place.nested) continue;
         if (place.block >= blocks.size() || place.column != first.column || place.picture || std::abs(place.x - first.x) > 0.5f ||
-            std::abs(place.width - first.width) > 0.5f) {
-            break;
+            std::abs(place.width - first.width) > 0.5f || place.top < bottom - 0.5f) {
+            if (end > at) break;
         }
         const BlockType type = blocks[place.block].type;
         if (type != BlockType::Paragraph && type != BlockType::Bullet && type != BlockType::Numbered && type != BlockType::Heading &&
             type != BlockType::Anchor && type != BlockType::Image) {
             break;
         }
+        (items(place) ? lists : others)++;
         bottom = place.bottom;
     }
-    const double rise = kText * scale * kLineRise;
     const Kind kind = contentUsed ? Kind::Text : Kind::Content;
     contentUsed = true;
-    const Box box{ first.x, first.top - rise, first.width, bottom - first.top + rise };
     int levels = 1;
     for (size_t index = at; index < end; index++) {
         if (!placed[index].nested) levels = std::max(levels, Levels(blocks[placed[index].block], 0));
     }
-    BoxStyle list = ListStyle(kText, levels);
+    const double size = Style().text * scale;
+    BoxStyle list = ListStyle(levels, lists > others);
     list.align = frame.align == 2 ? 2 : 1;
     list.color = textColor;
-    WriteText(kind, box, 0.0, 0.0, 0.0, kNone, list, [&]() {
+    const double rise = Rise(items(first) ? ItemPitch() : TextPitch(), size);
+    const Box place = Deeper({ first.x, first.top - rise, first.width, bottom - first.top + std::max(rise, 0.0) }, size);
+    // As wide as the column its lines break in, but for a hair; as wide as its text, with room.
+    const double column = first.column < 4 ? (frame.columns && !frame.stacked ? frame.left.width : frame.main.width) : first.width;
+    const bool narrow = first.width < column - 1.0f && !(frame.columns && first.width > frame.left.width - 1.0f);
+    const uint8_t aligned = frame.wrap || items(first) ? 1 : frame.align;
+    Box box = place;
+    if (narrow || frame.wrap) box = Roomier(place, aligned == 2 ? 2 : 1, size);
+    else if (aligned == 1) box.width += std::min(0.15 * size, std::max(deck.width - place.x - place.width, 0.0));
+    for (size_t index = at; index < end; index++) {
+        const Block& block = blocks[placed[index].block];
+        if (!placed[index].nested && items(placed[index])) outdent = std::max(outdent, (Hanging(block) - Style().indent * (block.level + 1)) * scale);
+    }
+    outdent = std::min(outdent, std::max(box.x, 0.0));
+    box.x -= outdent;
+    box.width += outdent;
+    WriteText(kind, box, 0.0, 0.0, 0.0, Ground(), list, [&]() {
         inlays.clear();
         double above = first.top;
         for (size_t index = at; index < end && !Stopped(); index++) {
-            const PlacedBlock& place = placed[index];
-            if (place.nested) continue;
-            const Block& block = blocks[place.block];
+            const PlacedBlock& here = placed[index];
+            if (here.nested) continue;
+            const Block& block = blocks[here.block];
             Hold(placed, index);
-            gap = std::max(0.0, static_cast<double>(place.top) - above);
-            above = place.bottom;
+            gap = std::max(0.0, static_cast<double>(here.top) - above);
+            above = here.bottom;
             const uint8_t align = block.align != 0 ? block.align : frame.align;
             if (block.type == BlockType::Heading) {
-                RunProps props;
-                props.size = TextSize(place.size);
-                props.color = Named(block.level == 1 ? colors.title : colors.roles.heading);
-                props.bold = frame.bold;
                 Para p;
                 p.align = align;
-                p.pitch = place.size * kPitch;
+                p.pitch = here.size * frame.HeadingLine(block.level) / frame.HeadingSize(block.level);
                 p.before = gap;
                 Begin(p);
+                const RunProps props = HeadingProps(block, here.size);
                 if (block.hasMath) WriteMathText(block.text, props);
                 else WriteTextRun(block.text, props);
                 End();
+            } else if (block.type == BlockType::Paragraph && here.lead) {
+                Para p;
+                p.align = align;
+                p.pitch = frame.lead.line * scale;
+                p.before = gap;
+                Begin(p);
+                RunProps props = Base();
+                props.size = TextSize(frame.lead.size * scale);
+                props.bold = frame.lead.bold;
+                props.color = colors.lead;
+                WriteInline(block.text, props);
+                End();
             } else if (block.type == BlockType::Paragraph) {
-                FlowText(block.text, 0.0, 0, align, 5.0);
+                FlowText(block.text, 0.0, 0, align);
             } else if (block.type == BlockType::Image) {
                 FlowImageText(block, 0.0, 0, align);
             } else if (block.type != BlockType::Anchor) {
@@ -815,6 +1044,7 @@ size_t SlideWriter::Impl::WriteFlow(const std::vector<PlacedBlock>& placed, size
         }
     });
     WriteInlays();
+    outdent = 0.0;
     return end;
 }
 
@@ -832,125 +1062,167 @@ void SlideWriter::Impl::WriteInlays() {
 }
 
 void SlideWriter::Impl::WriteCode(const Block& block, const PlacedBlock& place) {
-    // The tile reaches 3 units above the first line and 2 below the last.
-    const Box box{ place.x, place.top - 3.0 * scale, place.width, place.bottom - place.top + 5.0 * scale };
-    BoxStyle list = ListStyle(kCode, 1);
+    const DeckStyle& style = Style();
+    // The tile's edges keep their width where long lines made the code smaller (PlacedBlock::size).
+    const double unit = place.size;
+    const Box box{ place.x, place.top, place.width, place.bottom - place.top };
+    Ground ground;
+    ground.fill = colors.roles.codeTile;
+    ground.round = style.blockRadius * unit;
+    if (style.blockBorder > 0.0f) {
+        ground.line = colors.blockBorder;
+        ground.lineWidth = style.blockBorder * unit;
+    }
+    BoxStyle list;
+    list.size = TextSize(style.block * scale);
+    list.pitch = Pitch(style.blockLine * scale);
+    list.levels = 1;
     list.mono = true;
     if (colors.roles.plainCode != ownColor) list.color = colors.roles.plainCode;
-    WriteText(Kind::Text, box, 8.0 * scale, (3.0 - kCode * kLineRise) * scale, 8.0 * scale, colors.roles.codeTile, list, [&]() {
+    const double padX = std::min(style.blockPadX * unit, box.width * 0.2);
+    const double rise = Rise(style.blockLine * scale, style.block * scale);
+    WriteText(Kind::Text, box, padX, std::max(style.blockPadY * unit - rise, 0.0), padX * 0.5, ground, list, [&]() {
         Para line;
-        line.pitch = kCode * kPitch * scale;
+        line.pitch = style.blockLine * scale;
         gap = 0.0;
         CodeLines(block, line);
     });
 }
 
-// A quote or alert: a box on its fill, its bar at the left; what it holds besides text and pictures is text
-// there too.
+// A quote or alert: a box with its bar at the left, or its marks at both ends; what it holds besides text and
+// pictures is text there too.
 void SlideWriter::Impl::WriteQuote(const std::vector<PlacedBlock>& placed, size_t at) {
     const PlacedBlock& place = placed[at];
     const Block& block = blocks[place.block];
+    const DeckStyle& style = Style();
     const unsigned alert = std::min<unsigned>(block.alert, 7);
-    const Box box{ place.x, place.top - 2.0 * scale, place.width, place.bottom - place.top + 3.0 * scale };
+    const double unit = scale;
+    const Box box{ place.x, place.top, place.width, place.bottom - place.top };
+    const bool barred = style.quote != DeckStyle::Quote::Marks;
+    const double bar = style.quoteBar * unit;
+    const double padX = std::min(style.quotePadX * unit, box.width * 0.2);
+    const double padY = (alert != 0 || style.quote == DeckStyle::Quote::Box ? style.quotePadY : 0.0f) * unit;
+    const uint8_t align = deck.theme == DeckTheme::MarpUncover ? frame.align : 1;
+    Ground ground;
+    if (colors.roles.quoteFill != colors.background) ground.fill = colors.roles.quoteFill;
+    if (style.quote == DeckStyle::Quote::Box) ground.round = 4.0 * unit;
     const uint32_t saved = textColor;
     textColor = kNone;
-    BoxStyle list = ListStyle(kText, Levels(block, 0));
-    if (colors.roles.quoteText != ownColor) list.color = colors.roles.quoteText;
-    WriteText(Kind::Text, box, 14.0 * scale, (2.0 - kText * kLineRise) * scale, 8.0 * scale,
-        colors.roles.quoteFill == colors.background ? kNone : colors.roles.quoteFill, list, [&]() {
-            inlays.clear();
-            Hold(placed, at);
-            gap = 0.0;
-            if (alert != 0) {
-                Para p;
-                p.pitch = kText * kPitch * scale;
-                RunProps props = Base(kText);
-                props.bold = true;
-                props.color = colors.roles.alertTitles[alert];
-                Begin(p);
-                if (block.text.empty()) WriteTextRun(kAlertTitles[alert], props);
-                else WriteRuns(block.text, props);
-                End();
-                if (block.text.empty() || CalloutHasBody(block)) FlowBlocks(block.children, 0.0, 0);
-            } else if (block.children.empty()) {
-                FlowText(block.text, 0.0, 0, 0, 7.0);
-            } else {
-                FlowBlocks(block.children, 0.0, 0);
-            }
-        });
+    scale = unit * style.quoteSize;
+    linePitch = style.quoteLine * unit;
+    BoxStyle list = ListStyle(Levels(block, 0));
+    list.align = align == 2 ? 2 : 1;
+    const uint32_t color = alert != 0 && style.quote == DeckStyle::Quote::Bar ? colors.roles.text : colors.roles.quoteText;
+    if (color != ownColor) list.color = color;
+    const double rise = Rise(linePitch, style.text * scale);
+    // Up above its top where the theme leaves no room above the text.
+    const double up = std::max(rise - padY, 0.0);
+    const Box text = ground.fill == kNone ? Deeper({ box.x, box.top - up, box.width, box.height + up }, style.text * scale) : box;
+    WriteText(Kind::Text, text, bar + padX, std::max(padY - rise, 0.0), align == 2 ? bar + padX : padX * 0.8, ground, list, [&]() {
+        inlays.clear();
+        Hold(placed, at);
+        gap = 0.0;
+        quoteAlign = align;
+        if (alert != 0) {
+            WriteAlertTitle(block, 0.0, 0);
+            if (block.text.empty() || CalloutHasBody(block)) FlowBlocks(block.children, 0.0, 0);
+        } else if (block.children.empty()) {
+            FlowText(block.text, 0.0, 0, align);
+        } else {
+            FlowBlocks(block.children, 0.0, 0);
+        }
+        quoteAlign = 0;
+    });
     textColor = saved;
-    WriteRect({ box.x, box.top, 3.0 * scale, box.height }, alert == 0 ? colors.roles.quoteBar : colors.roles.alerts[alert]);
+    scale = unit;
+    linePitch = 0.0;
+    if (barred) {
+        if (bar > 0.0) WriteRect({ box.x, box.top, bar, box.height }, alert == 0 ? colors.roles.quoteBar : colors.roles.alerts[alert]);
+    } else {
+        const SlideRect mark = QuoteMarkPlace(deck.theme);
+        const uint32_t rgb = alert != 0 ? colors.roles.alerts[alert] : deck.theme == DeckTheme::MarpGaia ? colors.roles.muted : colors.roles.quoteBar;
+        const double width = mark.width * unit;
+        const double height = mark.height * unit;
+        WriteQuoteMark({ box.x + mark.x * unit, box.top + mark.top * unit, width, height }, rgb, false);
+        WriteQuoteMark({ box.x + box.width - mark.x * unit - width, box.top + box.height - mark.top * unit - height, width, height }, rgb, true);
+    }
     WriteInlays();
 }
 
-// Columns of one width; a row as high as the lines its cells take, in shares of the height the layout gave
-// the table.
+// The columns and rows of the layout (SlideTable), in the theme's table style.
 void SlideWriter::Impl::WriteTable(const Block& block, const PlacedBlock& place) {
-    size_t columns = 0;
-    for (const auto& row : block.rows) columns = std::max(columns, row.size());
-    if (columns == 0) return;
-    const double width = static_cast<double>(place.width) / static_cast<double>(columns);
-    const double height = place.bottom - place.top - 3.0 * scale;
-    const double line = kTable * 1.32;
-    std::vector<double> heights;
-    double total = 0.0;
-    for (const auto& row : block.rows) {
-        size_t longest = 0;
-        for (const std::string& cell : row) longest = std::max(longest, cell.size());
-        const double lines = 1.0 + static_cast<double>(static_cast<size_t>(static_cast<double>(longest) * kTable * 0.5 /
-            std::max(16.0, width / scale - kCellPad * 2.0)));
-        heights.push_back(lines * line + kCellPad * 2.0);
-        total += heights.back();
-    }
-    const double stretch = std::max(1.0, height / (total * scale));
-    const TableStyle wanted{ RayoMd::ExactMath::LlRound(0.45 * scale * kEmuPerPoint), colors.roles.border,
-        colors.roles.tableFill == colors.background ? kNoFill : colors.roles.tableFill };
+    const SlideTable& table = geometry.tables[place.table];
+    const size_t columns = table.columns.size();
+    if (columns == 0 || table.rows.size() != block.rows.size()) return;
+    const DeckStyle& style = Style();
+    const auto emu = [](double points) { return RayoMd::ExactMath::LlRound(points * kEmuPerPoint); };
+    TableStyle wanted;
+    wanted.line = std::max<long long>(emu(style.gridLine * scale), 1);
+    wanted.headLine = std::max<long long>(emu(style.headLine * scale), 1);
+    wanted.border = colors.grid;
+    wanted.header = colors.head == colors.background ? kNoFill : colors.head;
+    wanted.stripe = style.stripes == 0 || colors.stripe == colors.background ? kNoFill : colors.stripe;
+    wanted.stripes = style.stripes;
+    wanted.grid = style.grid == DeckStyle::Grid::All;
+    wanted.lastLine = style.lastLine;
     // Tables of a slide have one, and mostly those of its neighbours.
-    size_t style = w.tableStyles.size();
-    for (size_t back = 1; back <= std::min<size_t>(w.tableStyles.size(), 8) && style == w.tableStyles.size(); back++) {
-        const TableStyle& known = w.tableStyles[w.tableStyles.size() - back];
-        if (known.line == wanted.line && known.border == wanted.border && known.header == wanted.header) style -= back;
+    size_t number = w.tableStyles.size();
+    for (size_t back = 1; back <= std::min<size_t>(w.tableStyles.size(), 8) && number == w.tableStyles.size(); back++) {
+        if (w.tableStyles[w.tableStyles.size() - back] == wanted) number -= back;
     }
-    if (style == w.tableStyles.size()) w.tableStyles.push_back(wanted);
+    if (number == w.tableStyles.size()) w.tableStyles.push_back(wanted);
+    double height = 0.0;
+    for (const float row : table.rows) height += row;
+    const double pitch = style.wideTables ? 1.5 * style.text * scale : TextPitch();
+    const double padX = std::min(style.cellPadX * scale, static_cast<double>(place.width) / static_cast<double>(columns) * 0.25);
+    const double padY = std::max(style.cellPadY * scale - Rise(pitch, style.text * scale), 0.0);
+    // The margins of a cell by its alignment: a little less than the theme's beside the end of its text, so
+    // that no program breaks what the layout has on one line.
+    std::string margins[3];
+    for (int align = 0; align < 3; align++) {
+        Lit(margins[align], "</a:txBody><a:tcPr marL=\"");
+        AppendEmu(margins[align], padX * (align == 0 ? 1.0 : align == 1 ? 0.6 : 0.2));
+        Lit(margins[align], "\" marR=\"");
+        AppendEmu(margins[align], padX * (align == 0 ? 0.2 : align == 1 ? 0.6 : 1.0));
+        Lit(margins[align], "\" marT=\"");
+        AppendEmu(margins[align], padY);
+        Lit(margins[align], "\" marB=\"");
+        AppendEmu(margins[align], padY * 0.5);
+        Lit(margins[align], "\"/></a:tc>");
+    }
     WriteVariants([&]() {
         std::string& o = part->xml;
         Lit(o, "<p:graphicFrame><p:nvGraphicFramePr>");
         AppendShapeName(o, Id(), "Table");
         Lit(o, "/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp=\"1\"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm>");
-        AppendBox({ place.x, place.top + 3.0 * scale, place.width, height });
+        AppendBox({ place.x, place.top, place.width, height });
         Lit(o, "</p:xfrm><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/table\"><a:tbl>"
-               "<a:tblPr firstRow=\"1\"><a:tableStyleId>");
-        AppendTableStyleId(o, style);
+               "<a:tblPr firstRow=\"1\"");
+        if (wanted.stripe != kNoFill) Lit(o, " bandRow=\"1\"");
+        Lit(o, "><a:tableStyleId>");
+        AppendTableStyleId(o, number);
         Lit(o, "</a:tableStyleId></a:tblPr><a:tblGrid>");
-        for (size_t column = 0; column < columns; column++) {
+        for (const float width : table.columns) {
             Lit(o, "<a:gridCol w=\"");
             AppendEmu(o, width);
             Lit(o, "\"/>");
         }
         Lit(o, "</a:tblGrid>");
-        // The margins of a cell, the same for all: its borders and the header's fill are the table style's.
-        std::string margins;
-        Lit(margins, "</a:txBody><a:tcPr marL=\"");
-        AppendEmu(margins, kCellPad * scale);
-        Lit(margins, "\" marR=\"");
-        AppendEmu(margins, kCellPad * scale);
-        Lit(margins, "\" marT=\"");
-        AppendEmu(margins, (kCellPad - kTable * kLineRise) * scale);
-        Lit(margins, "\" marB=\"");
-        AppendEmu(margins, (kCellPad - kTable * kLineRise) * scale);
-        Lit(margins, "\"/></a:tc>");
         for (size_t row = 0; row < block.rows.size() && !Stopped(); row++) {
+            const bool head = row == 0;
             Lit(o, "<a:tr h=\"");
-            AppendEmu(o, heights[row] * stretch * scale);
+            AppendEmu(o, table.rows[row]);
             Lit(o, "\">");
             for (size_t column = 0; column < columns; column++) {
                 Lit(o, "<a:tc><a:txBody><a:bodyPr/>");
                 Para p;
                 const int align = column < block.aligns.size() ? block.aligns[column] : -1;
-                p.align = align == 0 ? 2 : align == 1 ? 3 : 0;
-                p.pitch = line * scale;
-                RunProps props = Base(kTable);
-                props.bold = row == 0;
+                const bool middle = align == 0 || (align != 1 && (head ? style.middleHead : style.middleCells));
+                p.align = middle ? 2 : align == 1 ? 3 : 0;
+                p.pitch = pitch;
+                RunProps props = Base();
+                props.bold = head && style.boldHead;
+                if (head) props.color = colors.headText;
                 Begin(p);
                 empty = props;
                 if (column < block.rows[row].size()) {
@@ -958,7 +1230,7 @@ void SlideWriter::Impl::WriteTable(const Block& block, const PlacedBlock& place)
                     else WriteInline(block.rows[row][column], props);
                 }
                 End();
-                o += margins;
+                o += margins[middle ? 1 : align == 1 ? 2 : 0];
             }
             Lit(o, "</a:tr>");
         }
@@ -966,53 +1238,49 @@ void SlideWriter::Impl::WriteTable(const Block& block, const PlacedBlock& place)
     });
 }
 
-// A display formula: Office Math in a box for PowerPoint, and its picture for others; its TeX where it has
+// A display formula: Office Math in a box for PowerPoint, and its picture for others; its text where it has
 // neither.
 void SlideWriter::Impl::WriteFormulaBlock(const Block& block, const PlacedBlock& place) {
     std::string_view tex = block.text;
     while (!tex.empty() && tex.back() == '\n') tex.remove_suffix(1);
+    const double size = Style().text * scale;
     const Box box{ place.x, place.top, place.width, place.bottom - place.top };
-    const OmmlText drawing{ TextSize(kText * scale), colors.roles.text };
+    const OmmlText drawing{ TextSize(size), colors.roles.text };
     std::string office;
     if (ommlBytes < kMaxOmmlBytes && !AppendOmml(office, tex, true, mathParse, &drawing)) office.clear();
     ommlBytes += office.size();
-    const auto source = [&]() {
-        WriteText(Kind::Text, box, 12.0 * scale, 0.0, 12.0 * scale, kNone, BoxStyle(), [&]() {
+    if (office.empty()) {
+        WriteText(Kind::Text, box, 12.0 * scale, 0.0, 12.0 * scale, Ground(), BoxStyle(), [&]() {
             Para p;
-            p.pitch = kCode * kPitch * scale;
-            RunProps props = Base(kCode);
-            props.mono = true;
+            p.pitch = Style().blockLine * scale;
             Begin(p);
-            WriteTextRun(tex, props);
+            WriteTextRun(tex, CodeBase());
             End();
         });
-    };
-    if (office.empty()) {
-        source();
         return;
     }
     std::string& o = part->xml;
     const uint32_t id = nextId;
     Lit(o, "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\">"
            "<mc:Choice xmlns:a14=\"http://schemas.microsoft.com/office/drawing/2010/main\" Requires=\"a14\">");
-    WriteText(Kind::Text, box, 0.0, 0.0, 0.0, kNone, BoxStyle(), [&]() {
+    WriteText(Kind::Text, box, 0.0, 0.0, 0.0, Ground(), BoxStyle(), [&]() {
         Lit(o, "<a:p><a:pPr algn=\"ctr\"/><a14:m xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\">");
         o += office;
         Lit(o, "</a14:m></a:p>");
     });
     Lit(o, "</mc:Choice><mc:Fallback>");
     nextId = id;
-    const MathFormula formula = MathFormula::Layout(tex, kText * kMathSize * scale, true, nullptr, box.width, false, box.height);
+    const MathFormula formula = MathFormula::Layout(tex, size * kSlideMathSize, true, nullptr, box.width, false, box.height);
     std::string svg;
     uint32_t picture = kNoPicture;
     if (!formula.SourceFallback() && formula.EmitSvg(svg, colors.roles.text)) {
         // Its units are points.
-        std::string size = " width=\"";
-        RayoMd::Text::AppendFixed2(size, formula.Width() + 2.0 * formula.SvgOverhang());
-        Lit(size, "pt\" height=\"");
-        RayoMd::Text::AppendFixed2(size, formula.Ascent() + formula.Descent() + 2.0 * formula.SvgPad());
-        Lit(size, "pt\"");
-        svg.insert(4, size);
+        std::string extent = " width=\"";
+        RayoMd::Text::AppendFixed2(extent, formula.Width() + 2.0 * formula.SvgOverhang());
+        Lit(extent, "pt\" height=\"");
+        RayoMd::Text::AppendFixed2(extent, formula.Ascent() + formula.Descent() + 2.0 * formula.SvgPad());
+        Lit(extent, "pt\"");
+        svg.insert(4, extent);
         picture = w.pictures.AddSvg(std::move(svg), true);
     }
     if (picture != kNoPicture) {
@@ -1020,11 +1288,19 @@ void SlideWriter::Impl::WriteFormulaBlock(const Block& block, const PlacedBlock&
         const double fit = std::min(1.0, box.width / file.pointWidth);
         const double width = file.pointWidth * fit;
         const double height = file.pointHeight * fit;
-        // The formula stands on the bottom of its place, the picture's edge below it.
-        const double top = box.top + box.height + formula.SvgPad() * fit - height;
-        WritePicture(picture, { box.x + (box.width - width) * 0.5, top, width, height }, tex, std::string_view());
+        // In the middle of its place, as the layout has it.
+        WritePicture(picture, { box.x + (box.width - width) * 0.5, box.top + (box.height - height) * 0.5, width, height }, tex, std::string_view());
     } else {
-        source();
+        WriteText(Kind::Text, box, 0.0, 0.0, 0.0, Ground(), BoxStyle(), [&]() {
+            Para p;
+            p.align = 2;
+            p.pitch = TextPitch();
+            Begin(p);
+            std::string plain;
+            AppendPlainMath(plain, tex);
+            WriteTextRun(plain, Base());
+            End();
+        });
     }
     Lit(o, "</mc:Fallback></mc:AlternateContent>");
 }
@@ -1032,111 +1308,130 @@ void SlideWriter::Impl::WriteFormulaBlock(const Block& block, const PlacedBlock&
 // The footnotes at the foot of the slide, under their rule, from placed[at] on.
 void SlideWriter::Impl::WriteNotes(const std::vector<PlacedBlock>& placed, size_t at) {
     const PlacedBlock& first = placed[at];
-    WriteRect({ first.x, first.top - 9.25 * scale, first.width / 3.0, 0.5 * scale }, colors.roles.rule);
-    const double full = scale;
-    scale *= kNoteTextFactor;
-    const double rise = kText * scale * kLineRise;
+    // Their scale is their own: kSlideNoteSize of the slide's.
+    const double text = Style().text * scale / kSlideNoteSize;
+    WriteRect({ first.x, first.top - 0.5 * text, first.width / 3.0, std::max(0.04 * text, 0.4) }, colors.roles.rule);
+    const double rise = Rise(TextPitch(), Style().text * scale);
     double bottom = first.bottom;
-    for (size_t index = at; index < placed.size(); index++) {
-        if (!placed[index].nested) bottom = placed[index].bottom;
-    }
     int levels = 1;
     for (size_t index = at; index < placed.size(); index++) {
-        if (!placed[index].nested) levels = std::max(levels, Levels(notes.notes[placed[index].block - blocks.size()], 0));
+        if (placed[index].nested) continue;
+        bottom = placed[index].bottom;
+        levels = std::max(levels, Levels(notes.notes[placed[index].block - blocks.size()], 0));
     }
-    WriteText(Kind::Text, { first.x, first.top - rise, first.width, bottom - first.top + rise }, 0.0, 0.0, 0.0, kNone, ListStyle(kText, levels), [&]() {
+    WriteText(Kind::Text, Deeper({ first.x, first.top - rise, first.width, bottom - first.top + rise }, Style().text * scale), 0.0, 0.0, 0.0, Ground(), ListStyle(levels), [&]() {
         inlays.clear();
+        double above = first.top;
         for (size_t index = at; index < placed.size() && !Stopped(); index++) {
             if (placed[index].nested) continue;
             const size_t number = placed[index].block - blocks.size() + 1;
             const Block& note = notes.notes[number - 1];
             Hold(placed, index);
-            gap = index == at ? 0.0 : 5.0 * full;
+            gap = std::max(0.0, static_cast<double>(placed[index].top) - above);
+            above = placed[index].bottom;
             Para p;
-            p.pitch = kText * kPitch * scale;
+            p.pitch = TextPitch();
             p.before = gap;
             Begin(p);
-            WriteTextRun(std::to_string(number) + ". ", Base(kText));
-            WriteInline(NoteBody(note, number), Base(kText));
+            WriteTextRun(std::to_string(number) + ". ", Base());
+            WriteInline(NoteBody(note, number), Base());
             End();
-            gap = 5.0 * scale;
-            FlowBlocks(note.children, kListStep, 0);
+            for (const Block& child : note.children) {
+                gap = std::max(SpaceAbove(Style(), child), 0.25 * Style().text) * scale;
+                FlowBlock(child, 16.0 * Style().text / 11.5, 0);
+            }
         }
     });
     WriteInlays();
-    scale = full;
 }
 
 // ---------------------------------------------------------------------------------------------
-// Paragraphs of a box: `inset` in units from its text's left edge
+// Paragraphs of a box: `inset` in pixels of the theme's from its text's left edge
 
 void SlideWriter::Impl::FlowBlocks(const std::vector<Block>& list, double inset, int depth) {
+    const Block* before = nullptr;
     for (const Block& block : list) {
         if (Stopped()) return;
+        if (before != nullptr) gap = SpaceBetween(Style(), *before, block) * scale;
         FlowBlock(block, inset, depth);
+        if (block.type != BlockType::Anchor) before = &block;
     }
+}
+
+// An alert's or callout's title, bold in its colour.
+void SlideWriter::Impl::WriteAlertTitle(const Block& block, double inset, int level) {
+    const unsigned alert = std::min<unsigned>(block.alert, 7);
+    RunProps props = Base();
+    props.bold = true;
+    props.color = colors.roles.alertTitles[alert];
+    Para p;
+    p.left = inset * scale;
+    p.level = level;
+    p.align = quoteAlign;
+    p.pitch = TextPitch();
+    p.before = gap;
+    Begin(p);
+    if (block.text.empty()) WriteTextRun(kAlertTitles[alert], props);
+    else WriteRuns(block.text, props);
+    End();
+    gap = 0.0;
 }
 
 void SlideWriter::Impl::FlowBlock(const Block& block, double inset, int depth) {
     const int level = std::min(depth, 8);
     switch (block.type) {
     case BlockType::Heading: {
-        static constexpr double kSizes[7] = { 0, 18, 16, 14, 13, 12, 11.5 };
-        const double size = kSizes[std::clamp(block.level, 1, 6)];
-        RunProps props = Base(size);
-        props.bold = true;
+        const int step = std::clamp(block.level, 1, 6) - 1;
+        const double size = Style().headings[step] * scale;
+        RunProps props = Base();
+        props.size = TextSize(size);
+        props.letters = Hundredths(Style().headingLetters[step] * scale);
+        props.bold = Style().bold;
         Para p;
         p.left = inset * scale;
         p.level = level;
-        p.pitch = size * kPitch * scale;
+        p.align = quoteAlign;
+        p.pitch = Style().headingLines[step] * scale;
         p.before = gap;
         Begin(p);
         if (block.hasMath) WriteMathText(block.text, props);
         else WriteTextRun(block.text, props);
         End();
-        gap = 7.0 * scale;
         break;
     }
     case BlockType::Bullet:
     case BlockType::Numbered: FlowItem(block, inset, depth); break;
     case BlockType::Quote: {
-        const unsigned alert = std::min<unsigned>(block.alert, 7);
-        if (alert != 0) {
-            RunProps props = Base(kText);
-            props.bold = true;
-            props.color = colors.roles.alertTitles[alert];
-            Para p;
-            p.left = (inset + 14.0) * scale;
-            p.level = level;
-            p.pitch = kText * kPitch * scale;
-            p.before = gap;
-            Begin(p);
-            if (block.text.empty()) WriteTextRun(kAlertTitles[alert], props);
-            else WriteRuns(block.text, props);
-            End();
-            gap = 0.0;
-            if (block.text.empty() || CalloutHasBody(block)) FlowBlocks(block.children, inset + 14.0, depth);
+        const double inner = inset + std::max(Style().quotePadX + Style().quoteBar, 8.0f);
+        if (block.alert != 0) {
+            WriteAlertTitle(block, inner, level);
+            if (block.text.empty() || CalloutHasBody(block)) FlowBlocks(block.children, inner, depth);
         } else if (block.children.empty()) {
-            FlowText(block.text, inset + 14.0, level, 0, 7.0);
+            FlowText(block.text, inner, level, quoteAlign);
         } else {
-            FlowBlocks(block.children, inset + 14.0, depth);
+            FlowBlocks(block.children, inner, depth);
         }
         break;
     }
     case BlockType::Code:
-        if (block.codeLanguage != kMermaidCode || !FlowPictures(block, inset, level)) FlowCode(block, inset, level);
+        if (block.codeLanguage != kMermaidCode || !FlowPictures(block, inset, level)) {
+            Para line;
+            line.left = (inset + Style().blockPadX) * scale;
+            line.level = level;
+            line.pitch = Style().blockLine * scale;
+            CodeLines(block, line);
+        }
         break;
     case BlockType::MathBlock: {
         Para p;
         p.left = inset * scale;
         p.level = level;
         p.align = 2;
-        p.pitch = kText * kPitch * scale;
+        p.pitch = TextPitch();
         p.before = gap;
         Begin(p);
-        WriteFormula(block.text, true, true, Base(kText));
+        WriteFormula(block.text, true, Base());
         End();
-        gap = 9.0 * scale;
         break;
     }
     case BlockType::Table:
@@ -1144,25 +1439,24 @@ void SlideWriter::Impl::FlowBlock(const Block& block, double inset, int depth) {
             Para p;
             p.left = inset * scale;
             p.level = level;
-            p.pitch = kText * kPitch * scale;
+            p.pitch = TextPitch();
             p.before = gap;
             Begin(p);
-            RunProps props = Base(kText);
-            props.bold = row == 0;
+            RunProps props = Base();
+            props.bold = row == 0 && Style().boldHead;
             for (size_t column = 0; column < block.rows[row].size(); column++) {
                 if (column > 0) WriteTextRun(" | ", props);
                 if (block.hasMath) WriteMathText(block.rows[row][column], props);
                 else WriteInline(block.rows[row][column], props);
             }
             End();
-            gap = 2.0 * scale;
+            gap = Style().cellPadY * scale;
         }
-        gap = 9.0 * scale;
         break;
     case BlockType::Image:
         if (!FlowPictures(block, inset, level)) FlowImageText(block, inset, level, block.align);
         break;
-    case BlockType::Paragraph: FlowText(block.text, inset, level, block.align, 5.0); break;
+    case BlockType::Paragraph: FlowText(block.text, inset, level, block.align != 0 ? block.align : quoteAlign); break;
     default: break;
     }
 }
@@ -1179,7 +1473,7 @@ bool SlideWriter::Impl::FlowPictures(const Block& block, double inset, int level
     for (size_t index = 0; index < count; index++) {
         const PlacedBlock& place = nested[index];
         const ImageSource* const source = diagram ? nullptr : index == 0 ? block.image.get() : &block.image->row[index - 1];
-        const uint32_t picture = Stopped() ? kNoPicture : diagram ? w.pictures.Diagram(CodeText(block, codeText)) : w.pictures.Show(*source, std::string_view());
+        const uint32_t picture = Stopped() ? kNoPicture : diagram ? w.pictures.Diagram(CodeText(block, codeText), &palette) : w.pictures.Show(*source, std::string_view());
         if (picture == kNoPicture) {
             inlays.resize(first);
             return false;
@@ -1197,7 +1491,6 @@ bool SlideWriter::Impl::FlowPictures(const Block& block, double inset, int level
     p.before = gap;
     Begin(p);
     End();
-    gap = 10.0 * scale;
     return true;
 }
 
@@ -1207,77 +1500,84 @@ void SlideWriter::Impl::FlowImageText(const Block& block, double inset, int leve
     p.left = inset * scale;
     p.level = level;
     p.align = align;
-    p.pitch = kText * kPitch * scale;
+    p.pitch = TextPitch();
     p.before = gap;
     Begin(p);
     const auto item = [&](const ImageSource& source, const std::string& alt) {
-        RunProps props = Base(kText);
+        RunProps props = Base();
         if (!source.link.empty()) SetLink(source.link, props);
         WriteTextRun(ImageFallbackText(source, alt), props);
     };
     item(*block.image, block.text);
     for (const ImageSource& image : block.image->row) {
-        WriteTextRun(" \xC2\xB7 ", Base(kText));
+        WriteTextRun(" \xC2\xB7 ", Base());
         item(image, image.alt);
     }
     End();
-    gap = 5.0 * scale;
 }
 
-void SlideWriter::Impl::FlowText(std::string_view text, double inset, int level, uint8_t align, double after) {
+void SlideWriter::Impl::FlowText(std::string_view text, double inset, int level, uint8_t align) {
     Para p;
     p.left = inset * scale;
     p.level = level;
     p.align = align;
-    p.pitch = kText * kPitch * scale;
+    p.pitch = TextPitch();
     p.before = gap;
     Begin(p);
-    WriteInline(text, Base(kText));
+    WriteInline(text, Base());
     End();
-    gap = after * scale;
 }
 
-// A list item: its marker PowerPoint's own, but for a task's box and a number it would count otherwise.
+// How far before its text the marker of an item begins, in pixels of the theme's.
+double SlideWriter::Impl::Hanging(const Block& block) const {
+    const DeckStyle& style = Style();
+    if (style.indent <= 0.0f) return 0.0;
+    if (block.task != 0) return 1.02 * style.text + style.markerGap;
+    if (block.type == BlockType::Bullet) return 0.903 * style.text + style.markerGap;
+    // With room for programs whose number is a little wider than the layout's.
+    const double digits = static_cast<double>(std::to_string(block.number).size());
+    return (0.556 * digits + 0.8) * style.text + style.letters * (digits + 2.0) + style.markerGap;
+}
+
+// A list item: its marker PowerPoint's own, a task's box among them, but for a number it would count otherwise.
 void SlideWriter::Impl::FlowItem(const Block& block, double inset, int depth) {
     static constexpr char kBullets[3][4] = { "\xE2\x80\xA2", "\xE2\x97\xA6", "\xE2\x96\xAA" };   // • ◦ ▪
-    const double at = inset + kListInset + block.level * kListStep;
-    const int level = std::min(depth + block.level, 8);
+    const DeckStyle& style = Style();
+    const int nesting = depth + block.level;
+    const int level = std::min(nesting, 8);
+    const double at = inset + style.indent * (block.level + 1);
     Para p;
     p.level = level;
-    p.pitch = kText * kPitch * scale;
+    p.pitch = ItemPitch();
     p.before = gap;
     std::string marker;
-    if (block.task != 0) {
-        p.hanging = 13.0;
-        marker = block.task == 2 ? "\xE2\x98\x91 " : "\xE2\x98\x90 ";   // ☑ ☐
+    if (style.indent <= 0.0f) {
+        // A list without markers.
+    } else if (block.task != 0) {
+        p.bullet = block.task == 2 ? "\xE2\x98\x91" : "\xE2\x98\x90";   // ☑ ☐
+        p.bulletFont = "Segoe UI Symbol";
     } else if (block.type == BlockType::Bullet) {
-        p.hanging = kText * 0.75;
-        p.bullet = kBullets[std::min(depth + block.level, 2)];
+        p.bullet = kBullets[style.squares ? 2 : std::min(nesting, 2)];
     } else {
-        p.hanging = 8.0 + kDigit * static_cast<double>(std::to_string(block.number).size());
         const Counter counter = counters[level];
         if (counter.start == 1 && block.number == counter.next) p.number = 1;
         else if (block.number >= 1 && block.number <= 32767 && block.number != counter.start) p.number = block.number;
         else marker = std::to_string(block.number) + ". ";   // it would be counted on, or is no startAt
     }
-    p.left = (at + p.hanging) * scale;
-    p.hanging *= scale;
+    p.left = at * scale;
+    p.hanging = std::min(Hanging(block) * scale, p.left + outdent);
     Begin(p);
     if (p.number != 0) counters[level] = { p.number, static_cast<long long>(block.number) + 1 };
-    if (!marker.empty()) WriteTextRun(marker, Base(kText));
-    WriteInline(block.text, Base(kText));
+    if (!marker.empty()) WriteTextRun(marker, Base());
+    WriteInline(block.text, Base());
     End();
-    gap = 7.0 * scale;
-    FlowBlocks(block.children, at, depth + block.level + 1);
-}
-
-void SlideWriter::Impl::FlowCode(const Block& block, double inset, int level) {
-    Para line;
-    line.left = (inset + 8.0) * scale;
-    line.level = level;
-    line.pitch = kCode * kPitch * scale;
-    CodeLines(block, line);
-    gap = 8.0 * scale;
+    if (block.children.empty()) return;
+    const Block& first = block.children.front();
+    gap = (KindOf(first) == kListKind ? static_cast<double>(style.nestedGap) : std::max(SpaceAbove(style, first), static_cast<double>(style.below[kTextKind]))) * scale;
+    const uint8_t saved = quoteAlign;
+    quoteAlign = 0;
+    FlowBlocks(block.children, at, nesting + 1);
+    quoteAlign = saved;
 }
 
 // Code a paragraph a line, in the colours of its tokens, a diff's added and removed lines on their tint.
@@ -1289,8 +1589,7 @@ void SlideWriter::Impl::CodeLines(const Block& block, const Para& line) {
         codeClasses.resize(text.size());
         ClassifyCode(language, text, codeClasses.data());
     }
-    RunProps props = Base(kCode);
-    props.mono = true;
+    RunProps props = CodeBase();
     for (size_t start = 0; !Stopped();) {
         const size_t end = std::min(text.find('\n', start), text.size());
         Para p = line;
@@ -1322,10 +1621,11 @@ void SlideWriter::Impl::CodeLines(const Block& block, const Para& line) {
 
 void SlideWriter::Impl::Begin(const Para& p) {
     para = p;
+    para.left += outdent;
     runsText.clear();
     out = &runsText;
     paragraphMath = false;
-    empty = Base(kText);
+    empty = Base();
     // Numbers of its level end at a paragraph without one, those of deeper levels at any.
     for (int level = p.number != 0 ? p.level + 1 : p.level; level < 9; level++) counters[level] = Counter();
 }
@@ -1375,7 +1675,9 @@ void SlideWriter::Impl::End() {
                 o.Lit("\"/></a:spcBef>");
             }
             if (para.bullet != nullptr) {
-                o.Lit("<a:buFont typeface=\"Arial\"/><a:buChar char=\"");
+                o.Lit("<a:buFont typeface=\"");
+                o.Bytes(para.bulletFont, std::char_traits<char>::length(para.bulletFont));
+                o.Lit("\"/><a:buChar char=\"");
                 o.Bytes(para.bullet, 3);
                 o.Lit("\"/>");
             } else if (para.number != 0) {
@@ -1407,13 +1709,18 @@ void SlideWriter::Impl::WriteProperties(const char* element, const RunProps& pro
     const bool mono = props.mono && !own.mono;
     const bool colored = props.color != kNone && props.color != ownColor;
     const bool plain = !colored && props.highlight == kNone && !mono && props.link == 0;
-    if (plain && props.size == own.size && props.bold == own.bold && !props.italic && !props.underline && !props.strike && props.script == 0) return;
+    if (plain && props.size == own.size && props.letters == own.letters && props.bold == own.bold && !props.italic && !props.underline && !props.strike && props.script == 0) return;
     XmlTail o(*out);
     o.Byte('<');
     o.Bytes(element, std::char_traits<char>::length(element));
     if (props.size != own.size) {
         o.Lit(" sz=\"");
         o.Int(props.size);
+        o.Byte('"');
+    }
+    if (props.letters != own.letters) {
+        o.Lit(" spc=\"");
+        o.Int(props.letters);
         o.Byte('"');
     }
     if (props.bold != own.bold) {
@@ -1542,7 +1849,7 @@ void SlideWriter::Impl::WriteRun(const InlineRun& run, const RunProps& base) {
     }
     if (run.math == InlineMath::Inline || run.math == InlineMath::Display) {
         const bool display = run.math == InlineMath::Display;
-        WriteFormula(text, display, display && wholeText && runs.runs.size() == 1, base);
+        WriteFormula(text, display && wholeText && runs.runs.size() == 1, base);
         return;
     }
     if (run.lineBreak) {
@@ -1557,8 +1864,21 @@ void SlideWriter::Impl::WriteRun(const InlineRun& run, const RunProps& base) {
     props.script = run.math == InlineMath::Sup ? 1 : run.math == InlineMath::Sub ? 2 : 0;
     if (run.code) {
         props.mono = true;
+        props.letters = 0;
+        props.size = std::max(static_cast<int>(RayoMd::ExactMath::LlRound(props.size * static_cast<double>(Style().codeSize))), 100);
         props.highlight = colors.roles.codeFill;
         if (props.link == 0) props.color = Named(colors.roles.codeText);
+        if (Style().codeWhole && text.find(' ') != std::string_view::npos) {
+            // The theme keeps it on one line.
+            std::string whole;
+            for (const char ch : text) {
+                if (ch == ' ') whole += "\xC2\xA0";
+                else whole += ch;
+            }
+            if ((run.decor & kDecorMark) != 0) props.highlight = colors.roles.mark;
+            WriteTextRun(whole, props);
+            return;
+        }
     }
     if ((run.decor & kDecorMark) != 0) props.highlight = colors.roles.mark;
     WriteTextRun(text, props);
@@ -1569,12 +1889,12 @@ void SlideWriter::Impl::WriteMathText(std::string_view text, const RunProps& bas
     ForEachMathTextSegment(text, [&](std::string_view segment, bool isMath) {
         if (!isMath) WriteTextRun(segment, base);
         else if (segment[0] == kNoteMark) WriteNoteNumber(NoteMarkNumber(segment), base);
-        else WriteFormula(segment, false, false, base);
+        else WriteFormula(segment, false, base);
     });
 }
 
 // `alone`: a display formula with a paragraph of its own, which Office Math has an element for.
-void SlideWriter::Impl::WriteFormula(std::string_view tex, bool display, bool alone, const RunProps& base) {
+void SlideWriter::Impl::WriteFormula(std::string_view tex, bool alone, const RunProps& base) {
     if (ommlBytes < kMaxOmmlBytes) {
         const OmmlText drawing{ base.size, base.color == kNone ? ownColor : base.color };
         const size_t before = out->size();
@@ -1590,13 +1910,10 @@ void SlideWriter::Impl::WriteFormula(std::string_view tex, bool display, bool al
         }
         out->resize(before);
     }
-    RunProps props = base;
-    props.mono = true;
-    const char* const mark = display ? "$$" : "$";
-    std::string source = mark;
-    source += tex;
-    source += mark;
-    WriteTextRun(source, props);
+    // What the formula says, for a program that has no Office Math.
+    std::string plain;
+    AppendPlainMath(plain, tex);
+    WriteTextRun(plain, base);
 }
 
 void SlideWriter::Impl::WriteNoteNumber(size_t number, const RunProps& base) {
@@ -1676,9 +1993,9 @@ uint32_t SlideWriter::Impl::SlideOfFragment(std::string_view fragment) {
     return number > 0 && number <= deck.slides.size() ? static_cast<uint32_t>(number - 1) : kNone;
 }
 
-SlideWriter::SlideWriter(const PdfOptions& options, const PdfOptions& pictureOptions, Deck& deck, const std::vector<Block>& blocks,
+SlideWriter::SlideWriter(const PdfOptions& options, Deck& deck, const std::vector<Block>& blocks,
     const Footnotes& notes, const DeckGeometry& geometry)
-    : pictures(pictureOptions), impl(new Impl(*this, options, deck, blocks, notes, geometry)) {}
+    : pictures(options), impl(new Impl(*this, options, deck, blocks, notes, geometry)) {}
 SlideWriter::~SlideWriter() = default;
 
 void SlideWriter::Write(size_t slide, SlidePart& part) {

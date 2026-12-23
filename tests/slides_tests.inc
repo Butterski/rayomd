@@ -186,8 +186,8 @@ bool CheckPages(const std::string& word) {
         largest = std::max(largest, std::strtod(pages[6].content.c_str() + at + 4, nullptr));
     }
     if (largest < 100.0) return Fail("a heading as wide as its slide");
-    // The picture gave way, not the heading: it keeps its 28.3 points.
-    if (pages[3].content.find("1.89130435") == std::string::npos || Interpret(pages[3].content).images != 1) return Fail("a tall picture is made lower");
+    // The picture gave way, not the heading: it keeps its 37.7 pixels.
+    if (pages[3].content.find(" 28.28 Tf") == std::string::npos || Interpret(pages[3].content).images != 1) return Fail("a tall picture is made lower");
     return true;
 }
 
@@ -208,7 +208,7 @@ bool CheckLongCode(const std::string& word) {
         const TinyPdf::Internal::PlacedBlock& code = geometry.slides[0][1];
         if (code.width != text.width || code.x != text.x || geometry.slides[0][2].top < code.bottom - 0.1f) return Fail("code out of its column");
         sizes[length] = code.scale / text.scale;
-        lines[length] = (code.bottom - code.top) / code.scale / (9.5 * 1.35);   // and the space around them
+        lines[length] = (code.bottom - code.top - 2 * 16.0 * text.scale) / code.scale / 28.35;
     }
     if (sizes[0] != 1.0 || sizes[1] < 0.5 || sizes[1] > 0.95 || std::abs(sizes[2] - 0.5) > 1e-3) {
         return Fail("long code's size: " + std::to_string(sizes[1]) + ", " + std::to_string(sizes[2]));
@@ -255,7 +255,7 @@ bool CheckLinks(const std::string& word) {
     return true;
 }
 
-// Every colour painted is one the slide has: none of the renderers' own is left (slides.cpp's kStyleOperands).
+// Every colour painted is one the slide has.
 bool CheckColors(const std::string& word) {
     using namespace TinyPdf::Internal;
     const std::string body = "# T " + word + "\n\n## H\n\nText `code` <mark>marked</mark> <u>under</u> ~~struck~~ [link](https://e.com) x<sup>2</sup> $y$ note[^1]\n\n- a\n  - b\n    - c\n- [ ] t\n- [x] d\n\n"
@@ -278,7 +278,8 @@ bool CheckColors(const std::string& word) {
         std::vector<Block> blocks = ParseMarkdown(read.text, &notes);
         DivideDeck(read, blocks, notes);
         const DeckColors colors = ColorsOf(read, read.slides[0], options);
-        std::vector<uint32_t> known = { colors.background, colors.title, colors.number };
+        std::vector<uint32_t> known = { 0x000000, colors.background, colors.title, colors.number, colors.small, colors.lead, colors.corner, colors.head, colors.headText,
+            colors.stripe, colors.grid, colors.blockBorder };
         const auto* roles = reinterpret_cast<const uint32_t*>(&colors.roles);
         known.insert(known.end(), roles, roles + sizeof(colors.roles) / sizeof(uint32_t));
         for (const Page& page : Pages(pdf)) {
@@ -328,12 +329,13 @@ bool CheckOptions() {
         std::vector<TinyPdf::SourceBlock> map;
         options.sourceMap = &map;
         const TinyPdf::BuildResult themed = TinyPdf::BuildPdf(deck, options, pdf);
-        if (!themed.Ok() || themed.pages != slides + 1 || map.empty()) return Fail("a theme's cover and footer");
+        // The deck has a title of its own: no cover before it.
+        if (!themed.Ok() || themed.pages != slides || map.empty()) return Fail("a theme's cover and footer");
         const auto inspected = RayoMd::PdfSource::Inspect(pdf, true);
         if (inspected.source != deck) return Fail("the source of a deck embedded");
         uint32_t line = 0;
         for (const TinyPdf::SourceBlock& entry : map) {
-            if (entry.page == 0 || entry.page > slides || entry.page != entry.endPage || entry.top > entry.bottom + 0.01f || entry.firstLine < line || entry.endLine <= entry.firstLine) {
+            if (entry.page >= slides || entry.page != entry.endPage || entry.top > entry.bottom + 0.01f || entry.firstLine < line || entry.endLine <= entry.firstLine) {
                 return Fail("the source map of a deck");
             }
             line = entry.firstLine;
@@ -384,12 +386,12 @@ bool CheckReviewed() {
         if (!TinyPdf::LayOutDeck(markdown, SlideOptions(syntax), made.first, made.second).Ok() || made.second.slides.empty()) made.second.slides.assign(1, {});
         return made.second.slides[0];
     };
-    // Every block of a centred column on one line, whatever its text and list.
+    // Every block of a centred column on one line, whatever its text and list; each list in the middle.
     const auto one = [&](const char* what, SlideSyntax syntax, const std::string& markdown, size_t blocks) {
         const std::vector<PlacedBlock> placed = lay(syntax, markdown);
         if (placed.size() != blocks) return Fail(std::string(what) + ": " + std::to_string(placed.size()) + " blocks");
         for (const PlacedBlock& block : placed) {
-            if (block.x != placed[0].x || block.bottom - block.top > block.scale * 11.5 * 1.8) return Fail(std::string(what) + ": more than a line");
+            if (block.bottom - block.top > block.scale * 56.5) return Fail(std::string(what) + ": more than a line");
         }
         return std::abs(placed[0].x * 2.0 + placed[0].width - 960.0) < 1.0 ? true : Fail(std::string(what) + ": not in the middle");
     };

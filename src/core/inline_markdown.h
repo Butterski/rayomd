@@ -244,7 +244,8 @@ void NonAsciiCodepoints(std::string_view text, CidList& out);
 // codes, the bytes of the standard renderer's text, instead of UTF-8.
 class WinAnsiReferences {
 public:
-    WinAnsiReferences();
+    // With `active` false references are UTF-8 while it lives.
+    explicit WinAnsiReferences(bool active = true);
     ~WinAnsiReferences();
     WinAnsiReferences(const WinAnsiReferences&) = delete;
     WinAnsiReferences& operator=(const WinAnsiReferences&) = delete;

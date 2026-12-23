@@ -58,8 +58,9 @@ public:
     // The picture of an image the document shows (`folder` its file's, in a book), read the first
     // time; each time it cannot be shown counts in `failed`.
     uint32_t Show(const ImageSource& source, std::string_view folder);
-    // A ```mermaid block's diagram, drawn once a source, as an SVG with its PNG.
-    uint32_t Diagram(std::string_view source);
+    // A ```mermaid block's diagram, drawn once a source, as an SVG with its PNG; with `colors`, a slide's,
+    // in those instead of the theme's, once each.
+    uint32_t Diagram(std::string_view source, const PdfTheme::Palette* colors = nullptr);
     // A PNG, JPEG or GIF of a size its header tells, or an SVG (AddSvg).
     uint32_t AddBytes(std::string&& bytes);
     // An SVG as the PNG of the form ConvertSvg makes of it, two pixels a point, naming the SVG, which
@@ -72,6 +73,8 @@ public:
     // the body is written, their SVGs made here once, which Diagram then takes. Only where the
     // process has a CPU to spare: else each is drawn in its turn.
     void DrawDiagramsAhead(const std::vector<Block>& blocks);
+    // The same of blocks each in its slide's colours.
+    void DrawDiagramsAhead(const std::vector<std::pair<const Block*, PdfTheme::Palette>>& diagrams);
 
     // The bytes of all pictures.
     size_t Bytes() const { return bytes_; }
@@ -85,7 +88,8 @@ public:
 private:
     bool Cancelled() const;
     FormRasterizer& Raster();
-    bool DiagramSvg(std::string_view source, std::string& svg);
+    bool DiagramSvg(std::string_view source, const PdfTheme::Palette* colors, std::string& svg);
+    void DrawAhead(const std::vector<std::pair<const Block*, const PdfTheme::Palette*>>& diagrams);
     uint32_t New(size_t size, const char* extension, const char* type, uint32_t width, uint32_t height);
     uint32_t Resolve(const ImageSource& source, std::string_view folder);
 
