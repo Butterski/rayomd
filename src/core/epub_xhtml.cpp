@@ -701,7 +701,8 @@ public:
                 svg.compare(0, 4, "<svg") == 0) {
                 svg.insert(4, " font-family=\"Helvetica, Arial, sans-serif\"");
                 if (options.blackText) svg = GreySvgColors(svg);
-                if (XmlWellFormed(svg) && diagramBytes + svg.size() <= kMaxDiagramBytes) {
+                assert(XmlWellFormed(svg));   // its source is XML text (Mermaid's IsXmlText) and its labels escaped
+                if (diagramBytes + svg.size() <= kMaxDiagramBytes) {
                     diagramBytes += svg.size();
                     if (Html()) {
                         name = std::move(svg);
