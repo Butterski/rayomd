@@ -74,7 +74,7 @@ A short note in about **0.7 ms**, start to exit, as a PDF, EPUB, DOCX, ODT or HT
 <td width="33%" valign="top">
 
 ### Small
-A **1.2 MB** Linux download and a 1.3 MB Windows download. No browser engine, TeX stack or
+A **1.3 MB** Linux download and a 1.5 MB Windows download. No browser engine, TeX stack or
 runtime to install.
 
 </td>
@@ -184,12 +184,12 @@ cmake --build build --config Release
 
 </details>
 
-| Package | Size, 6.1 | For |
+| Package | Size, 6.2 | For |
 |---|---:|---|
-| `rayomd-<version>-linux-x64-static.tar.gz` | 1,537 KB | Linux, recommended: no dependency, the fastest start |
-| `rayomd-<version>-windows-x64.zip` | 1,269 KB | Windows: every CLI mode in one `rayomd.exe` |
-| `rayomd-<version>-linux-x64.tar.gz` | 1,151 KB | Linux: needs only glibc |
-| `rayomd-<version>-linux-x64-curl.tar.gz` | 1,152 KB | Linux with HTTP/HTTPS images through libcurl |
+| `rayomd-<version>-linux-x64-static.tar.gz` | 1,731 KB | Linux, recommended: no dependency, the fastest start |
+| `rayomd-<version>-windows-x64.zip` | 1,460 KB | Windows: every CLI mode in one `rayomd.exe` |
+| `rayomd-<version>-linux-x64.tar.gz` | 1,345 KB | Linux: needs only glibc |
+| `rayomd-<version>-linux-x64-curl.tar.gz` | 1,347 KB | Linux with HTTP/HTTPS images through libcurl |
 
 > [!NOTE]
 > Slides and PPTX, ODT, HTML and PNG output are new in 6.1.0, EPUB and DOCX output in 6.0.0. A version
