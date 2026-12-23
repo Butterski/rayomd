@@ -423,8 +423,8 @@ std::string Settings(const Builder& builder, const Theme& theme) {
 }
 
 // numbering.xml: bullets (•, ◦, ▪ by level, in the text's font) and numbers ("1.", each level its
-// own), 18 points a level as the PDF's lists, and an instance a list, which starts at the list's
-// first number.
+// own), 18 points a level as the PDF's lists; an instance for all lists of bullets and one for each
+// of numbers, which starts at its first.
 std::string Numbering(const Builder& builder) {
     std::string s = kXmlHead;
     Lit(s, "<w:numbering");
@@ -453,22 +453,18 @@ std::string Numbering(const Builder& builder) {
         }
         Lit(s, "</w:abstractNum>");
     }
-    for (size_t index = 0; index < builder.lists.size(); index++) {
-        const ListInstance& list = builder.lists[index];
-        Lit(s, "<w:num w:numId=\"");
-        AppendUnsigned(s, index + 1);
-        Lit(s, "\"><w:abstractNumId w:val=\"");
-        s += list.ordered ? '1' : '0';
-        Lit(s, "\"/>");
-        if (list.ordered) {
-            // Instances of one definition count on from each other unless they start over.
-            Lit(s, "<w:lvlOverride w:ilvl=\"");
-            AppendInt(s, list.level);
-            Lit(s, "\"><w:startOverride w:val=\"");
-            AppendInt(s, list.start);
-            Lit(s, "\"/></w:lvlOverride>");
-        }
-        Lit(s, "</w:num>");
+    Lit(s, "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>");
+    uint32_t id = kBulletList;
+    for (const ListInstance& list : builder.lists) {
+        // Instances of one definition count on from each other unless they start over.
+        XmlTail w(s);
+        w.Lit("<w:num w:numId=\"");
+        w.Unsigned(++id);
+        w.Lit("\"><w:abstractNumId w:val=\"1\"/><w:lvlOverride w:ilvl=\"");
+        w.Int(list.level);
+        w.Lit("\"><w:startOverride w:val=\"");
+        w.Int(list.start);
+        w.Lit("\"/></w:lvlOverride></w:num>");
     }
     Lit(s, "</w:numbering>");
     return s;
@@ -818,7 +814,7 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Layou
     if (body.compare(body.size() - 6, 6, "</w:p>") != 0 && body.compare(body.size() - 6, 6, "<w:p/>") != 0) {
         Lit(builder.body, "<w:p/>");
     }
-    const bool numbering = !builder.lists.empty();
+    const bool numbering = builder.bullets || !builder.lists.empty();
     AppendSection(builder.body, layout, builder, theme);
     Lit(builder.body, "</w:body></w:document>");
     if (builder.stream) builder.stream->Complete(builder.body);   // its helper packs the rest meanwhile

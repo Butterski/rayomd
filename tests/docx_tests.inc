@@ -157,8 +157,8 @@ bool CheckDocxBlocks() {
     for (const char* markup :
          { "<w:pStyle w:val=\"BodyText\"/><w:jc w:val=\"center\"/></w:pPr><w:bookmarkStart w:id=\"0\" w:name=\"_f0\"/>"
            "<w:bookmarkEnd w:id=\"0\"/><w:r><w:t>Centred</w:t>",
-           "<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"1\"/></w:numPr></w:pPr><w:r><w:t>three</w:t>",
-           "<w:numId w:val=\"2\"/></w:numPr></w:pPr><w:r><w:t>nine</w:t>",
+           "<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"2\"/></w:numPr></w:pPr><w:r><w:t>three</w:t>",
+           "<w:numId w:val=\"3\"/></w:numPr></w:pPr><w:r><w:t>nine</w:t>",
            "<w:t xml:space=\"preserve\">\xE2\x98\x90 </w:t></w:r><w:r><w:t>open</w:t>", "\xE2\x98\x91 ",
            "<w:pStyle w:val=\"Quote\"/></w:pPr><w:r><w:t>quoted</w:t>", "<w:tr><w:trPr><w:tblHeader/></w:trPr>",
            "<w:pStyle w:val=\"TableHeading\"/><w:jc w:val=\"center\"/></w:pPr><w:r><w:t>C</w:t>",
@@ -174,7 +174,7 @@ bool CheckDocxBlocks() {
            "<w:hyperlink r:id=\"rId1\" w:history=\"1\">" }) {
         if (!Has(blocks, markup)) return Fail(std::string("block markup: ") + markup);
     }
-    if (!Has(numbering, "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"1\"/><w:lvlOverride w:ilvl=\"0\"><w:startOverride "
+    if (!Has(numbering, "<w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/><w:lvlOverride w:ilvl=\"0\"><w:startOverride "
                         "w:val=\"3\"/></w:lvlOverride></w:num>") ||
         !Has(numbering, "<w:startOverride w:val=\"9\"/>") ||
         !Has(Part(entries, "word/_rels/document.xml.rels"), "Target=\"https://example.com/a?b=1&amp;c=2\" TargetMode=\"External\""))

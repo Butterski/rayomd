@@ -46,10 +46,11 @@ struct Layout {
 };
 Layout MakeLayout(const PdfOptions& options);
 
-// A numbering instance of numbering.xml: a list's w:num, of the bullets' or the numbers' abstract
-// definition, starting at `start` on level `level`.
+// The w:num of every list of bullets: they look alike, as Word's own lists of bullets share theirs.
+constexpr uint32_t kBulletList = 1;
+
+// A numbered list's w:num in numbering.xml, starting at `start` on level `level`.
 struct ListInstance {
-    bool ordered = false;
     int level = 0;
     int start = 1;
 };
@@ -76,6 +77,7 @@ struct WrittenBlock {
     bool breakLeft = false;        // and left that to the next one
     bool afterTable = false;       // stood below a table
     bool math = false;
+    bool bullets = false;          // has a list of bullets
     bool own = false;              // depends on more: a note, a picture, a table of contents
 };
 #endif
@@ -112,7 +114,8 @@ public:
     std::string notes;                // the notes' <w:endnote> (<w:footnote>) elements
     Relationships bodyRelationships, noteRelationships;
     PictureStore pictures;            // word/media/imageN.ext
-    std::vector<ListInstance> lists;  // w:num 1, 2, ... in order
+    std::vector<ListInstance> lists;  // w:num kBulletList + 1, + 2, ... in order
+    bool bullets = false;             // a list of bullets was written
     std::vector<SourceFile> files;
     uint32_t noteCount = 0;           // the notes Word numbers (<w:endnote w:id="1"> ...)
     bool math = false;                // a formula was written as OMML (settings.xml's m:mathPr)

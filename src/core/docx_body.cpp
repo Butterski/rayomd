@@ -367,6 +367,8 @@ public:
         bookmarks += was->bookmarks;
         b.ommlBytes += was->omml;
         b.math = was->math;
+        b.bullets = b.bullets || was->bullets;
+        step.bullets = was->bullets;
         pendingBreak = was->breakLeft;
         anyContent = true;
         const size_t next = at + was->blocks;
@@ -947,10 +949,16 @@ public:
     }
 
     // ---- lists ----------------------------------------------------------------------------------
-    // A numbering instance of numbering.xml (w:numId, from 1).
-    uint32_t NewList(bool ordered, int level, int start) {
-        b.lists.push_back({ ordered, level, start });
-        return static_cast<uint32_t>(b.lists.size());
+    // The numbering instance (w:numId) of a list of bullets.
+    uint32_t Bullets() {
+        b.bullets = true;
+        RAYOMD_SOURCE(step.bullets = true;)
+        return kBulletList;
+    }
+    // A new one of numbers.
+    uint32_t NewList(int level, int start) {
+        b.lists.push_back({ level, start });
+        return kBulletList + static_cast<uint32_t>(b.lists.size());
     }
 
     // Consecutive items of one kind as one list, its items numbered paragraphs at the list's level;
@@ -964,12 +972,12 @@ public:
         size_t end = begin + 1;
         while (end < blocks.size() && blocks[end].type == first.type && (blocks[end].task != 0) == task) end++;
         const int level = std::min(ctx.listLevel + 1, 8);
-        uint32_t numId = task ? 0 : NewList(ordered, level, ordered ? first.number : 1);
+        uint32_t numId = task ? 0 : ordered ? NewList(level, first.number) : Bullets();
         long long expected = first.number;
         for (size_t at = begin; at < end && !Stopped(); at++) {
             const Block& item = blocks[at];
             RAYOMD_SOURCE(if (at > begin && item.sourceLine != kNoSourceLine) EnterSource(&item);)
-            if (ordered && item.number != expected) numId = NewList(true, level, item.number);
+            if (ordered && item.number != expected) numId = NewList(level, item.number);
             expected = static_cast<long long>(item.number) + 1;
             Para p;
             p.style = ctx.note ? NoteTextStyle(b.footnotes) : "ListParagraph";

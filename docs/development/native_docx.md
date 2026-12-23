@@ -81,7 +81,7 @@ fa, he and ur). Properties that would write no text are left out. `app.xml` name
 |---|---|
 | headings | styles `Heading1`..`Heading6` (Word's "heading N", `w:outlineLvl` N−1, the PDF's sizes and spacing); a bookmark `_hN` around the text, to which GitHub's slugs (`HeadingSlug`) resolve |
 | paragraphs | style `BodyText`; centred and right alignment as `w:jc` |
-| lists | `numbering.xml`: one definition of bullets (•, ◦, ▪ by depth, in the text font) and one of numbers, an instance (`w:num`) a list with `w:startOverride` at its first number; a numbered item whose number does not follow the one before starts an instance at its number, so every item shows the number the PDF shows; nine levels; an item's other blocks at its text's edge |
+| lists | `numbering.xml`: one definition of bullets (•, ◦, ▪ by depth, in the text font) and one of numbers; all lists of bullets share an instance (`w:num` 1), a numbered list has its own with `w:startOverride` at its first number; a numbered item whose number does not follow the one before starts an instance at its number, so every item shows the number the PDF shows; nine levels; an item's other blocks at its text's edge |
 | task lists | ☐ U+2610 and ☑ U+2611 and a space before the text, in the text font, without a list marker |
 | quotes | a quote of paragraphs as paragraphs in style `Quote`, the bar a left border on the quote's fill; a quote that holds other blocks (lists, code, tables, quotes) as a one-cell table whose left border is the bar, its paragraphs in `QuoteText`, so the bar stays beside the indents |
 | GitHub alerts, Obsidian callouts | the same in the alert's colour, under its title in bold (kept with what follows) |
