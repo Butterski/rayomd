@@ -408,6 +408,11 @@ bool CheckFaces() {
     // Code of narrow and wide letters is as wide.
     const Slides code(Marp("default", "\xC5\xBC `iiii`x `WWWW`x\n"), 0.75);
     if (code.pages.size() != 1 || code.pdf.find("/FlateDecode") != std::string::npos) return Fail("a deck of code");
+    // Code made smaller until its longest line fits has it on one, where that ends in a token of one character too.
+    const Slides fitted(Marp("default", "```js\nlet x = " + std::string(110, 'a') + ";\nlet y;\n```\n"), 0.75);
+    std::map<int, int> lines;   // by baseline
+    for (const Run& run : fitted.Of(0)) lines[static_cast<int>(run.baseline + 0.5)]++;
+    if (lines.size() != 2) return Fail("code made smaller to fit: " + std::to_string(lines.size()) + " lines for 2");
     // PNG pages draw the same fonts.
     struct Pages final : TinyPdf::PngPages {
         bool Page(size_t, size_t, const std::string& png) override { return !(bytes = png).empty(); }

@@ -1380,7 +1380,7 @@ SlideFlow::CodeSize SlideFlow::Source(std::string_view code, uint8_t language, c
     uint32_t at = piece.begin;        // of line `reached`, once it is asked for
     uint32_t reached = piece.first;
     for (uint32_t index = piece.first; index < piece.last; index++) {
-        if (!draw_ && left + padX + codeLines_[index] * size + 1e-3 < right) {
+        if (!draw_ && left + padX + codeLines_[index] * size <= right + kSame) {
             y += line;                // it does not break, wherever its colours change
             continue;
         }
@@ -1461,7 +1461,8 @@ uint32_t SlideFlow::CodeLine(const CodePiece& piece, uint32_t at, double left, d
         }
         x += wide;
         run = stop;
-        if (run < end && x + 1e-3 >= right - Measure(shown.substr(run, NextCharacter(shown, run) - run), kFaceCode) * size) {
+        // The next character has no room left on it.
+        if (run < end && x + Measure(shown.substr(run, NextCharacter(shown, run) - run), kFaceCode) * size > right + kSame) {
             y += line;
             x = left;
         }
