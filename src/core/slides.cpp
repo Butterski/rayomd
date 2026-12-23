@@ -36,7 +36,9 @@ bool IsItem(const Block& block) {
 class DeckRenderer final : public SlidePictures {
 public:
     DeckRenderer(const SlideHost& host, Deck& deck, const PdfOptions& options, DeckGeometry* geometry)
-        : h(host), deck_(deck), options_(options), geometry_(geometry), flow_(host.fonts, *this, host.footnotes, options, geometry != nullptr ? geometry->plainMath : nullptr) {}
+        : h(host), deck_(deck), options_(options), geometry_(geometry), flow_(host.fonts, *this, host.footnotes, options, geometry != nullptr ? geometry->plainMath : nullptr) {
+        flow_.linked = geometry == nullptr;
+    }
 
     bool Render();
 
@@ -65,7 +67,7 @@ private:
 
     void LayOut();
     double LayOutIn(int columns, bool more);
-    void Lay(double shrink, int columns);
+    void Lay(double shrink, int columns, bool draw);
     void LayPart(Part& part, int columns);
     uint32_t LayItems(uint32_t first, uint32_t last, const FlowBox& box, int columns);
     void LayBlock(uint32_t index, const Block* before, const FlowBox& box);
@@ -432,12 +434,15 @@ double DeckRenderer::LayOutIn(int columns, bool more) {
     cap_ = kFar;
     const double available = frame_.main.height;
     double shrink = 1.0;
+    // A slide that is as wide as its text, or has lists so, asks for the lines' ends in each layout; else the first,
+    // which fits most slides, and the one that is shown are drawn.
+    const bool ends = frame_.wrap || (frame_.align == 2 && deck_.syntax == SlideSyntax::Slidev);
     double before = 0.0;       // the last layout's shrink and height
     double usedBefore = 0.0;
     double used = 0.0;
     bool capped = false;
     for (int layout = 1;; layout++) {
-        Lay(shrink, columns);
+        Lay(shrink, columns, ends || (geometry_ == nullptr && layout == 1 && columns == 1));
         used = Used();
         if (layout == 1 && used <= frame_.most + 0.01) break;
         if (layout == 1 && more && parts_.size() == 1 && !flow_.wrapped && available < used * kColumnsBelow * 0.9) return 0.0;
@@ -457,17 +462,21 @@ double DeckRenderer::LayOutIn(int columns, bool more) {
         usedBefore = used;
         shrink = std::clamp(next, std::max(shrink * 0.25, kLeastScale), shrink * 0.98);
     }
+    if (geometry_ == nullptr && !flow_.Drawing()) {
+        Lay(shrink, columns, true);
+        used = Used();
+    }
     const bool whole = shrink == 1.0 && used <= frame_.most + 0.01;
     PlaceParts(whole ? std::max(available, used) : available, used);
     return used > available && !whole ? shrink * available / used : shrink;
 }
 
-void DeckRenderer::Lay(double shrink, int columns) {
+void DeckRenderer::Lay(double shrink, int columns, bool draw) {
     for (const uint32_t note : notes_) noted_[note] = false;
     notes_.clear();
     placed_.clear();
     parts_.clear();
-    flow_.Begin(deck_, frame_, colors_);
+    flow_.Again(draw);
     if (geometry_ != nullptr) geometry_->tables.resize(tables_);
     unit_ = frame_.pixel * slide_->zoom * shrink;
     titleUnit_ = std::max(unit_, frame_.pixel * std::min(1.0, static_cast<double>(slide_->zoom)) * kTitleFloor);
@@ -646,12 +655,13 @@ void DeckRenderer::LayBlock(uint32_t index, const Block* before, const FlowBox& 
         const int level = std::clamp(block.level, 1, 6);
         const double unit = index == title_ ? titleUnit_ : unit_;
         const bool bold = frame_.HeadingBold(level);
+        const uint32_t rgb = level == 1 ? colors_.title : level == 6 ? colors_.small : colors_.roles.heading;
         double size = frame_.HeadingSize(level) * unit;
         double line = frame_.HeadingLine(level) * unit;
         if (block.sourceLine != kNoSourceLine && deck_.IsFit(block.sourceLine)) {
             // As wide as the column, at most four fifths of its height; a little less than all of it, as its
             // words are measured one by one.
-            const double whole = flow_.HeadingWidth(block, 100.0, bold) * 0.01;
+            const double whole = flow_.HeadingWidth(block, 100.0, bold, rgb) * 0.01;
             const double pitch = line / size;
             if (whole > 0.0) size = std::min(box.width * 0.999 / whole, frame_.main.height * 0.8 / pitch);
             line = size * pitch;
@@ -661,7 +671,7 @@ void DeckRenderer::LayBlock(uint32_t index, const Block* before, const FlowBox& 
             box.left -= 0.05 * size;
             box.width += 0.05 * size;
         }
-        flow_.Heading(block, box, size, line, bold, level == 1 ? colors_.title : level == 6 ? colors_.small : colors_.roles.heading);
+        flow_.Heading(block, box, size, line, bold, rgb);
         Note(index, box, top).size = static_cast<float>(size);
         NotePlaces(index, true);
         return;

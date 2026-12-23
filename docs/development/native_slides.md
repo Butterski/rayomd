@@ -172,11 +172,19 @@ colours in Marp's gaia and uncover.
 ## Layout (`src/core/slides.h`, `slides.cpp`, `slide_flow.h`, `slide_flow.cpp`)
 
 `SlideFlow` lays blocks out in points as a list of what is drawn where (`SlideItem`): text in the theme's faces,
-rectangles, marks, pictures, formulas. Nothing is written while a slide is laid out, so one laid out again or moved
-to the slide's middle costs no drawing; `SlidePainter` then writes the page's operators in the slide's final
-colours. `SlideFonts` measures and writes the text: `StandardSlideFonts` in WinAnsiEncoding, `UnicodeSlideFonts`
+rectangles, marks, pictures, formulas. Nothing is written while a slide is laid out, so one moved to the slide's
+middle costs no drawing; `SlidePainter` then writes the page's operators in the slide's final colours. `SlideFonts` measures and writes the text: `StandardSlideFonts` in WinAnsiEncoding, `UnicodeSlideFonts`
 (`tiny_pdf.cpp`) in the document's TrueType faces. The renderers of ordinary pages draw nothing of a slide; they
 hold its pages, links, marks and pictures (`SlideHost`).
+
+A slide that is too full is laid out up to five times, as often again for each number of columns its lists are tried in.
+What does not change with the scale is done once a slide (`KeepAs`, `KeepCode`, `TablePiece`): its texts are parsed
+and cut into words whose widths are whole units of 1/1000 em (`AddWords`, with `MeasureWords` of `word_bounds.h`), code is
+measured line by line, table columns by their cells. A layout asks for the texts in the same order as those before it, by which it finds them.
+Only a layout that is drawn (`Again`) places words and makes items: the first of a PDF's slide, which fits most, and the
+last. The others count lines (`CountLines`): from where the words would stand were the text one line, a line's end is
+found near where the line before ended. A PPTX never draws, but for slides whose place depends on their widest line. Both
+ways must give the same heights: core check 145 compares them (`CheckFlow`).
 
 Lines break at blanks, behind a hyphen between letters and between brackets `](`, as browsers break them; a word wider
 than its line is cut. A blank before code is the text's. Code whose lines are too long for its column is drawn

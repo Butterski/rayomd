@@ -2119,6 +2119,10 @@ that.
 Each was measured, lost, and is described in full in the
 [Performance History](https://github.com/Butterski/rayomd/wiki/Performance-History).
 
+Slides laid out again (2026-12-23):
+- `slide_flow.cpp` at `-O2`: 33 KB for 2 % of a PPTX's instructions. The last paragraph's and run's properties of a PPTX
+  kept and written again where the next has the same: 0.5 to 2 % more instructions, also in tables.
+
 Packages and PNG pages (2026-12-22):
 - The parts' matcher: 32-byte SSE2 steps (its gain over the PDF's encoder fell from 13.8 to 4.7 %), stopping at a match
   "good enough" (24 to 64 bytes: no time, up to 0.6 % larger), two candidates without a branch, blocks smaller for XML

@@ -1206,7 +1206,10 @@ Important image/link details:
 - `src/core/slide_flow.h` and `src/core/slide_flow.cpp`
   A slide's blocks as items in points (`SlideFlow`: words, lines, lists, quotes, code, tables, formulas, pictures),
   what writes them as a page's operators (`SlidePainter`), and the fonts both see (`SlideFonts`,
-  `StandardSlideFonts`: Helvetica or Times, and Courier, in WinAnsiEncoding). Built at `-O2`; core check 153.
+  `StandardSlideFonts`: Helvetica or Times, and Courier, in WinAnsiEncoding). A slide's texts are read once and broken
+  again by each of its layouts; one that is not drawn (`Again`) only counts lines (`CountLines`), so a change to how
+  lines break (`Lines`, `PlaceWord`, `CutWord`) needs its twin there (`CheckFlow`). Built at `-Os`; core checks 145
+  and 153.
 
 - `src/core/font_families.h` and `src/core/font_families.cpp`
   Where the common systems keep sans, serif and monospaced families that look like the standard fonts

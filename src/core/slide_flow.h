@@ -4,10 +4,11 @@
 
 // The content of a slide laid out and painted in its theme's look (deck_looks.h): text in runs with the
 // theme's faces, sizes, colours and spaces between letters, lists, quotes, code, tables, formulas and
-// pictures, as a list of what is drawn where, in points. A slide laid out again, smaller, or a column moved
-// down to the slide's middle draws nothing twice; a PPTX, which only asks where the blocks are, draws
-// nothing. Text is UTF-8; SlideFonts measures and writes it in the document's fonts. Built at -O2: every
-// character of a deck passes it.
+// pictures, as a list of what is drawn where, in points. A slide too full is laid out several times: its texts
+// are read once, as words and their widths in the font's units, which every layout breaks into lines at its own
+// scale; only one that is drawn makes the list, so a PPTX, which asks where the blocks are, has none. Text is
+// UTF-8; SlideFonts measures and writes it in the document's fonts. Built at -Os: -O2 took 33 KB for 2 % of a
+// PPTX's instructions.
 
 #include "deck_looks.h"
 #include "math_layout.h"
@@ -178,6 +179,10 @@ public:
 
     // Forgets all for a slide of `frame` in `colors`, both kept by the caller while it is laid out.
     void Begin(const Deck& deck, const SlideFrame& frame, const DeckColors& colors);
+    // Begins a layout of the slide: the same blocks in the same order as those before it. Without `draw` only the
+    // heights, the places and the numbers of the notes referred to are of use: no items, links and other marks.
+    void Again(bool draw);
+    bool Drawing() const { return draw_; }
 
     // Lays a block out from `y` on, without the spaces around it.
     void Add(const Block& block, const FlowBox& box);
@@ -189,8 +194,8 @@ public:
     void Paragraph(const std::string& text, const FlowBox& box, double size, double line, bool bold);
     // Footnote `number`: its number and text, then its blocks.
     void Note(size_t number, const FlowBox& box);
-    // The width of a heading in `size` on one line.
-    double HeadingWidth(const Block& block, double size, bool bold);
+    // The width of a heading in `size` on one line; Heading lays it out next.
+    double HeadingWidth(const Block& block, double size, bool bold, uint32_t rgb);
 
     // What has been laid out so far.
     struct Point {
@@ -208,6 +213,7 @@ public:
     double y = 0.0;                        // down from the column's top
     double cap = 0.0;                      // how high a picture may be
     bool wrapped = false;                  // a line was broken because it was full
+    bool linked = true;                    // links are asked for
     std::vector<SlideItem> items;
     std::vector<SlideLink> links;
     std::vector<SlideMark> marks;
@@ -229,36 +235,141 @@ private:
         bool heading = false;
         bool cell = false;
     };
-    struct Word;
-    struct Placed {
-        size_t word;
-        double x;
+    // What the words of a stretch of text have in common at any scale.
+    struct Run {
+        enum : uint8_t { kUnderline = 1, kStrike = 2, kMarked = 4 };
+        enum Script : uint8_t { kLevel, kRaised, kLowered };
+        enum Size : uint8_t { kText, kCode, kHeadingCode };
+        double width = 0.0;       // a formula's
+        uint32_t first = 0;       // its words
+        uint32_t last = 0;
+        uint32_t rgb = 0;
+        uint32_t tile = 0;        // the code it is, 0 for none
+        uint32_t tex = 0;         // a formula's in tex_, also of one that shows its source
+        uint32_t texSize = 0;
+        int url = -1;
+        int formula = -1;
+        int note = 0;
+        uint8_t face = 0;
+        uint8_t decor = 0;
+        Script script = kLevel;
+        Size size = kText;
+        bool spaced = false;      // with the theme's space at each letter
+        bool display = false;
     };
+    struct Word {
+        enum : uint8_t { kTouches = 1, kWhole = 2, kBreak = 4, kLead = 8, kTrail = 16, kWide = 32 };
+        uint32_t begin;           // in SlideFlow::text
+        uint32_t end;
+        uint32_t from;            // the units of the words of its run before it and of the blanks between them
+        uint32_t units;           // its width in 1/1000 em
+        uint32_t run;
+        uint32_t blank : 26;      // the run of the blank before it; kNoBlank for none
+        uint32_t flags : 6;       // kWide: not ASCII alone
+    };
+    // A text as words, read once for all layouts of its slide.
+    struct Piece {
+        const char* key;          // the text it is
+        uint32_t size;
+        uint32_t first, last;     // words_
+        uint32_t firstRun, lastRun;
+        bool counted;             // CountLines can tell its lines
+        bool strung;              // strung_ has its runs
+        bool formulas;
+        double most;              // of a table's cell: the width it would take, to the text's size
+    };
+    // A table likewise: its cells, and what its columns need and would take, to the text's size.
+    struct TablePiece {
+        const Block* key;
+        uint32_t cells;           // the first one's text in pieces_
+        uint32_t count;
+        uint32_t widths;          // columnWidths_[widths, + 2 * columns), those they need first
+    };
+    // A block of code likewise.
+    struct CodePiece {
+        const char* key;
+        uint32_t size;
+        uint32_t first, last;     // codeLines_
+        double widest;            // in em
+        uint32_t begin;           // its text in SlideFlow::text, kNoBlank until it is asked for
+        uint32_t classes;         // in classes_
+        uint8_t language;
+    };
+    // A run at the scale of a layout: its size, the space at each letter, its blank's width and the room beside the
+    // first and the last word of a tile.
+    struct Sized {
+        double size, letters, space, edge;
+    };
+    // Where a run stands were its text one line, and the rest, all to the text's size: true for every layout.
+    struct Strung {
+        double start, end;
+        double unit;              // the width of a unit of its words
+        double letters, edge;
+    };
+    // The room a word takes.
+    struct WordExtent {
+        double space, lead, width, trail;
+        double Whole() const { return lead + width + trail; }
+    };
+    // A word, or a part of one, on the line.
+    struct Placed {
+        uint32_t word;
+        uint32_t begin, end;
+        bool lead, trail;
+        double x, width;
+    };
+    static constexpr uint32_t kNoBlank = (1u << 26) - 1;
+    static constexpr uint32_t kSplit = kNoBlank - 1;   // none, but a line may end there (BreakIn)
+    static constexpr uint32_t kMaxRuns = kSplit;
 
     double Measure(std::string_view text, uint8_t face) const;
     double MeasureFirst(std::string_view text, uint8_t face) const;
+    uint32_t Units(std::string_view text, uint8_t face, bool& wide) const;
     double Letters(std::string_view text, double letters) const;
     Look TextLook(const FlowBox& box) const;
     float CodePad(const Look& look) const { return look.heading ? std::min(style_->codePadX, 0.2f) : style_->codePadX; }
     void Text(std::string_view text, const Look& look, double left, double width);
     // ---- words
+    uint32_t Keep(std::string_view text, const Look& look, double width);
+    template <typename Read>
+    uint32_t KeepAs(const char* key, size_t size, const Look& look, double width, const Read& read);
     void Parse(std::string_view text, const Look& look, double width);
     void ParseLine(std::string_view text, const Look& look, double width);
-    void AddWords(std::string_view text, const Word& like);
-    void AddWord(std::string_view text, Word word);
+    uint32_t AddRun(const Run& run);
+    void AddWords(std::string_view text, const Run& like);
+    void Join(Word& word);
+    void AddWord(std::string_view text, uint32_t run, bool whole);
+    bool LayFormula(Run& run, std::string_view tex, const Look& look, double width);
     void AddFormula(std::string_view tex, bool display, const Look& look, double width);
+    bool FormulasAgain(const Piece& piece, const Look& look, double width);
     void AddReference(int note, std::string_view label, const Look& look);
     int Url(std::string_view url);
     // ---- lines
-    void Lines(size_t first, size_t last, const Look& look, double left, double width);
-    void PlaceWord(size_t word, const Look& look, double left, double width);
+    Sized SizeOf(const Run& run, const Look& look) const;
+    void SizeRuns(const Piece& piece, const Look& look);
+    void StringRuns(Piece& piece, const Look& look);
+    WordExtent ExtentOf(const Word& word) const;
+    bool CountLines(Piece& piece, const Look& look, double width);
+    void Lines(Piece& piece, const Look& look, double left, double width);
+    void PlaceWord(uint32_t word, const WordExtent& extent, const Look& look, double left, double width);
+    void CutWord(uint32_t word, const WordExtent& extent, const Look& look, double left, double width);
+    void RoomFor(const Run& run, const Look& look, double& above, double& below) const;
     void Flush(const Look& look, double left, double width);
-    void WidthsOf(size_t first, size_t last, double& least, double& most) const;
+    void DrawLine(const Look& look, double start, double baseline, double top);
+    void WidthsOf(Piece& piece, const Look& look, double& least, double& most);
     // ---- blocks
     void Item(const Block& block, const FlowBox& box);
+    void DrawMarker(const Block& block, const Look& look, double left, double unit, int depth, size_t at);
     void Quote(const Block& block, const FlowBox& box);
     void Code(const Block& block, const FlowBox& box);
-    double Source(std::string_view code, uint8_t language, const FlowBox& box, uint32_t tile);
+    struct CodeSize {
+        double fit;               // how much smaller it is than the theme's
+        double width;             // of its tile
+    };
+    CodeSize Source(std::string_view code, uint8_t language, const FlowBox& box, uint32_t tile);
+    CodePiece& KeepCode(std::string_view code, uint8_t language);
+    void ShowCode(CodePiece& piece, std::string_view code);
+    uint32_t CodeLine(const CodePiece& piece, uint32_t at, double left, double right, double line, double size);
     void Table(const Block& block, const FlowBox& box);
     void Formula(const Block& block, const FlowBox& box);
     void Images(const Block& block, const FlowBox& box);
@@ -266,6 +377,8 @@ private:
     bool Diagram(const Block& block, const FlowBox& box);
     // Notes where `block`, begun at `top`, was laid out; `index` its place, taken before what is in it.
     void MarkPlace(const Block& block, const FlowBox& box, size_t index, double top);
+    // A new item, which goes nowhere in a layout that is not drawn.
+    SlideItem& NewItem() { return draw_ ? items.emplace_back() : nowhere_ = SlideItem(); }
     SlideItem& Tile(double x, double top, double width, double height, uint32_t rgb, double round = 0.0);
 
     SlideFonts& fonts_;
@@ -277,37 +390,35 @@ private:
     const DeckStyle* style_ = nullptr;
     const SlideFrame* frame_ = nullptr;
     const DeckColors* colors_ = nullptr;
+    bool draw_ = true;
+    SlideItem nowhere_;
 
+    // The slide's texts, in the order a layout asks for them, and the next one.
+    std::vector<Piece> pieces_;
+    std::vector<CodePiece> codes_;
+    std::vector<TablePiece> tablePieces_;
+    size_t next_ = 0;
+    size_t nextCode_ = 0;
+    size_t nextTable_ = 0;
     std::vector<Word> words_;
-    std::vector<Placed> line_;
+    std::vector<Run> runs_;
+    std::vector<Strung> strung_;           // of the runs with the same number
+    std::string tex_;
+    std::vector<double> codeLines_;        // the width of each line of code, in em
+    std::vector<double> columnWidths_;
+    std::vector<uint8_t> classes_;         // of the characters of code that is highlighted
+    std::vector<uint32_t> prefix_, bounds_;   // MeasureWords'
+    std::vector<SharedUrl> urls_;
+
+    std::vector<Sized> sized_;             // of the text being broken into lines, from its first run on
+    uint32_t sizedFrom_ = 0;
+    std::vector<Placed> line_;             // in a layout that is not drawn the formulas alone
+    bool lineUsed_ = false;
     double lineEnd_ = 0.0;
     double firstBaseline_ = 0.0;           // of the last text
-    std::vector<SharedUrl> urls_;
-    double blank_ = -1.0;                  // the space before the next word, below 0 for none
+    uint32_t blank_ = kNoBlank;            // the run of the space before the next word, or kSplit
     bool broken_ = true;                   // the next word begins a line
     uint32_t tile_ = 0;
-    float codePad_ = 0.0f;                 // beside the code of the text being parsed, a share of its size
-    std::vector<uint8_t> classes_, lineClasses_;
-};
-
-struct SlideFlow::Word {
-    enum : uint8_t { kTouches = 1, kWhole = 2, kBreak = 4, kDisplay = 8, kUnderline = 16, kStrike = 32, kMarked = 64 };
-    uint32_t begin = 0;       // in SlideFlow::text
-    uint32_t end = 0;
-    double width = 0.0;
-    double space = 0.0;       // the blank before it
-    double lead = 0.0;        // the room of a tile's edge before and after it
-    double trail = 0.0;
-    double size = 0.0;
-    double rise = 0.0;
-    double letters = 0.0;
-    uint32_t rgb = 0;
-    uint32_t tile = 0;        // the code it is a word of, 0 for none
-    int url = -1;
-    int formula = -1;
-    int note = 0;
-    uint8_t face = 0;
-    uint8_t flags = 0;
 };
 
 // Writes what a flow holds, or a line of a slide's own, as a page's operators; one a page, which it leaves

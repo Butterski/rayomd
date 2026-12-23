@@ -472,6 +472,87 @@ bool CheckGeometry() {
     });
 }
 
+class NoPictures final : public TinyPdf::Internal::SlidePictures {
+public:
+    bool Image(const TinyPdf::Internal::ImageSource&, TinyPdf::Internal::SlideImage&) override { return false; }
+    bool Diagram(std::string_view, TinyPdf::Internal::SlideImage&) override { return false; }
+};
+
+// A slide's texts are read once for all of its layouts, and one that is not drawn only counts lines: at every scale
+// and width that gives what a flow gives that reads them anew and draws.
+bool CheckFlow() {
+    using namespace TinyPdf::Internal;
+    static constexpr const char* kPieces[] = { "word ", "a ", "hyphen-ated ", "typo\xE2\x80\x94graphy ", "**bold** ", "*it*al ", "`code` ", "`two words` ", "H~~2~~O ",
+        "$x^2$ ", "$\\frac{a}{\\frac{b}{c}}$, ", "[a link](https://example.org) ", "f(x)[1](2) ", "note[^1] ", "longlonglonglonglonglonglonglonglonglonglonglonglong ", "wide", "x<br>y ",
+        "**touch**`ing`*words*-together, ", "\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87 ", "  ", "<sup>up</sup> ", "<mark>marked words</mark> ", "$$\\sum_i i$$ ", "\\\n" };
+    uint32_t seed = 1;
+    const auto random = [&seed](uint32_t below) {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 16) % below;
+    };
+    const auto some = [&](uint32_t most) {
+        std::string text = "t";
+        for (uint32_t count = random(most); count > 0; count--) text += kPieces[random(std::size(kPieces))];
+        return text;
+    };
+    for (int round = 0; round < 60; round++) {
+        std::string markdown = "# " + some(6) + "\n\n" + some(60) + "\n\n- " + some(20) + "\n  - " + some(9) + "\n\n> " + some(20) + "\n\n|a|" + some(4) + "|\n|-|:-:|\n";
+        for (int row = 0; row < 4; row++) markdown += "|" + some(5) + "|" + some(12) + "|\n";
+        markdown += "\n```c\nint a = " + std::string(random(120), '1') + ";\n\tb();\n```\n\n[^1]: " + some(9) + "\n";
+        for (const char* theme : { "default", "gaia", "uncover" }) {
+            Deck deck;
+            const TinyPdf::PdfOptions options = SlideOptions(TinyPdf::SlideSyntax::Marp);
+            if (!ReadDeck("---\nmarp: true\ntheme: " + std::string(theme) + "\n---\n\n" + markdown, options, deck)) return Fail("a deck for the flow");
+            const SlideTextScope slideText;
+            Footnotes notes;
+            std::vector<Block> blocks = ParseMarkdown(deck.text, &notes);
+            DivideDeck(deck, blocks, notes);
+            const DeckColors colors = ColorsOf(deck, deck.slides[0], options);
+            const SlideFrame frame = FrameOf(deck, deck.slides[0], colors);
+            StandardSlideFonts fonts(false);
+            NoPictures pictures;
+            SlideFlow kept(fonts, pictures, notes, options, nullptr);
+            kept.Begin(deck, frame, colors);
+            for (int layout = 0; layout < 6; layout++) {
+                FlowBox box;
+                box.width = 60.0 + random(900);
+                box.unit = 0.05 + 0.01 * random(100);
+                SlideFlow anew(fonts, pictures, notes, options, nullptr);
+                anew.Begin(deck, frame, colors);
+                kept.Again(layout % 3 == 2);
+                for (SlideFlow* flow : { &anew, &kept }) {
+                    flow->cap = 500.0;
+                    flow->Add(blocks, box);
+                    if (!notes.notes.empty()) flow->Note(1, box);
+                }
+                const auto fail = [&](const char* what) { return Fail(std::string(what) + " of a flow laid out again, theme " + theme + ", width " + std::to_string(box.width) + ", unit " + std::to_string(box.unit) + ":\n" + markdown); };
+                if (kept.y != anew.y || kept.wrapped != anew.wrapped) return fail("the height");
+                const auto numbers = [](const SlideFlow& flow) {
+                    std::vector<int> found;
+                    for (const SlideMark& mark : flow.marks) {
+                        if (mark.kind == SlideMark::Kind::Reference) found.push_back(mark.number);
+                    }
+                    return found;
+                };
+                if (numbers(kept) != numbers(anew)) return fail("the notes");
+                const auto same = [](double a, double b) { return std::abs(a - b) < 1e-9 * (1.0 + std::abs(a)); };
+                if (!std::equal(kept.places.begin(), kept.places.end(), anew.places.begin(), anew.places.end(), [&](const FlowPlace& a, const FlowPlace& b) {
+                        return a.block == b.block && a.inside == b.inside && a.top == b.top && a.bottom == b.bottom && same(a.x, b.x) && same(a.width, b.width);
+                    })) {
+                    return fail("the places");
+                }
+                if (kept.Drawing() && !std::equal(kept.items.begin(), kept.items.end(), anew.items.begin(), anew.items.end(), [&](const SlideItem& a, const SlideItem& b) {
+                        return a.kind == b.kind && a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height && a.rgb == b.rgb && a.face == b.face &&
+                            (a.kind != SlideItem::Kind::Text || kept.text.substr(a.begin, a.end - a.begin) == anew.text.substr(b.begin, b.end - b.begin));
+                    })) {
+                    return fail("the items");
+                }
+            }
+        }
+    }
+    return true;
+}
+
 bool CheckSlides() {
     for (const std::string& word : { std::string(), std::string("Za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87"), std::string("\xC3\xA9t\xC3\xA9"), std::string(kUnicode) }) {
         if (!CheckPages(word) || !CheckLongCode(word) || !CheckLinks(word) || !CheckColors(word)) {
@@ -479,7 +560,7 @@ bool CheckSlides() {
             return false;
         }
     }
-    return CheckOptions() && CheckReviewed() && CheckSessions() && CheckGeometry();
+    return CheckFlow() && CheckOptions() && CheckReviewed() && CheckSessions() && CheckGeometry();
 }
 
 } // namespace slides_tests
