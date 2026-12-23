@@ -765,15 +765,19 @@ public:
         paragraphMath = false;
     }
 
-    void EndParagraph() {
+    // Ends the paragraph with `end`: "</w:p>", what its container ends with after it.
+    template <size_t N>
+    void EndParagraph(const char (&end)[N]) {
         {
             XmlTail w(*out);
             if (paragraphMath && !paragraphText) w.Lit("<w:r><w:t>\xE2\x80\x8B</w:t></w:r>");
             paragraphMath = false;
-            w.Lit("</w:p>");
+            w.Lit(end);
         }
         if (b.body.size() >= nextOffer && out == &b.body) OfferBody();
     }
+
+    void EndParagraph() { EndParagraph("</w:p>"); }
 
     // A paragraph's end: what the body holds up to here stays as written. From kStreamFromBytes on
     // the body is handed to a stream (EntryStream) a step at a time, so that its DEFLATE blocks are
@@ -1132,7 +1136,8 @@ public:
 
     // ---- tables ---------------------------------------------------------------------------------
     // Columns of equal width across the text, as the PDF draws them; the header row repeats on each
-    // page; cell alignment by column.
+    // page; cell alignment by column. The layout is fixed, so w:tblGrid alone gives the widths: a cell
+    // that repeated its column's (w:tcW) was a quarter of a table's markup.
     void WriteTable(const Block& block) {
         if (block.rows.empty()) return;
         size_t columns = 0;
@@ -1179,36 +1184,54 @@ public:
             else Lit(*out, "<w:tr>");
             const std::vector<std::string>& cells = block.rows[row];
             for (size_t c = 0; c < columns; c++) {
-                {
-                    XmlTail w(*out);
-                    w.Lit("<w:tc><w:tcPr><w:tcW w:w=\"");
-                    w.Int(column);
-                    w.Lit("\" w:type=\"dxa\"/>");
-                    if (header) {
-                        w.Lit("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"");
-                        w.Hex(colors.tableFill);
-                        w.Lit("\"/>");
-                    }
-                    w.Lit("</w:tcPr>");
-                }
                 const int align = c < block.aligns.size() ? block.aligns[c] : -1;
-                Para p;
-                p.style = header ? "TableHeading" : "TableText";
-                p.align = align == 0 ? 2 : align == 1 ? 3 : 0;
                 RAYOMD_SOURCE(if (b.source != nullptr && c < cells.size()) b.source->Cell(row, c, cells[c], block.hasMath);)
-                StartParagraph(p);
+                if (header) {
+                    {
+                        XmlTail w(*out);
+                        w.Lit("<w:tc><w:tcPr><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"");
+                        w.Hex(colors.tableFill);
+                        w.Lit("\"/></w:tcPr>");
+                    }
+                    Para p;
+                    p.style = "TableHeading";
+                    p.align = align == 0 ? 2 : align == 1 ? 3 : 0;
+                    StartParagraph(p);
+                } else {
+                    StartCell(align);
+                }
                 if (c < cells.size()) {
                     if (block.hasMath) WriteMathText(cells[c], RunProps());
                     else WriteInlineText(cells[c], RunProps());
                 }
-                EndParagraph();
-                XmlTail w(*out);
-                w.Lit("</w:tc>");
+                EndParagraph("</w:p></w:tc>");
             }
             Lit(*out, "</w:tr>");
         }
         Lit(*out, "</w:tbl>");
         ctx = saved;
+    }
+
+    // A cell below the header row and its paragraph: markup of three kinds, by the column's alignment
+    // (Block::aligns). The header row before it took the bookmarks and the page break that waited.
+    void StartCell(int align) {
+#ifdef RAYOMD_VIEWER
+        if (b.source != nullptr) {
+            Lit(*out, "<w:tc>");
+            Para p;
+            p.style = "TableText";
+            p.align = align == 0 ? 2 : align == 1 ? 3 : 0;
+            StartParagraph(p);
+            return;
+        }
+#endif
+        XmlTail w(*out);
+        w.Lit("<w:tc><w:p><w:pPr><w:pStyle w:val=\"TableText\"/>");
+        if (align == 0) w.Lit("<w:jc w:val=\"center\"/>");
+        else if (align == 1) w.Lit("<w:jc w:val=\"right\"/>");
+        w.Lit("</w:pPr>");
+        paragraphText = false;
+        paragraphMath = false;
     }
 
     // ---- table of contents ----------------------------------------------------------------------
