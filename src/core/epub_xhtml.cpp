@@ -178,62 +178,7 @@ void AppendUrlPart(std::string& out, std::string_view text) {
     }
 }
 
-// The dots of a URL's path segment that is no name: 1 for ".", 2 for "..", each also as "%2e"; 0 for
-// any other.
-int DotSegment(std::string_view segment) {
-    int dots = 0;
-    for (size_t at = 0; at < segment.size(); dots++) {
-        if (segment[at] == '.') at++;
-        else if (segment.size() - at >= 3 && segment[at] == '%' && segment[at + 1] == '2' && (segment[at + 2] | 0x20) == 'e') at += 3;
-        else return 0;
-    }
-    return dots <= 2 ? dots : 0;
-}
-
-// `url`, a relative one of a file in `folder`, a URL's path without dots but in front, as it is from
-// where that path begins. What would then read as more than a path ("x:y", "//x") begins with "./".
-std::string UrlAboveFolder(std::string_view folder, std::string_view url) {
-    const std::string_view path = url.substr(0, url.find_first_of("?#"));
-    std::vector<std::string_view> segments;
-    for (size_t at = 0; at <= folder.size();) {
-        const size_t end = std::min(folder.find('/', at), folder.size());
-        segments.push_back(folder.substr(at, end - at));
-        at = end + 1;
-    }
-    for (size_t at = 0; at <= path.size();) {
-        const size_t end = std::min(path.find('/', at), path.size());
-        const std::string_view segment = path.substr(at, end - at);
-        const int dots = DotSegment(segment);
-        if (dots == 2 && !segments.empty() && DotSegment(segments.back()) != 2) segments.pop_back();
-        else if (dots != 1) segments.push_back(segment);
-        if (dots != 0 && end == path.size()) segments.push_back({});   // a folder: "x/.." is "./"
-        at = end + 1;
-    }
-    std::string joined;
-    joined.reserve(folder.size() + url.size() + 3);
-    if (segments[0].empty() || segments[0].find(':') != std::string_view::npos) joined = "./";
-    for (size_t k = 0; k < segments.size(); k++) {
-        if (k > 0) joined += '/';
-        joined += segments[k];
-    }
-    joined += url.substr(path.size());
-    return joined;
-}
-
 } // namespace
-
-std::string PathInBook(const std::string& path, const std::string& directory) {
-    std::string root = directory.empty() ? "." : directory;
-    RayoMd::File::Normalize(root);
-    RayoMd::File::Path absolute;
-    if (!RayoMd::File::IsAbsolute(std::string_view(root)) || RayoMd::File::IsAbsolute(std::string_view(path)) ||
-        !RayoMd::File::Absolute(RayoMd::File::PathFromUtf8(path), absolute)) {
-        return RayoMd::File::RelativePath(path, root);
-    }
-    std::string whole = RayoMd::File::PathToUtf8(absolute);
-    RayoMd::File::Normalize(whole);
-    return RayoMd::File::RelativePath(whole, root);
-}
 
 class Builder::Impl {
 public:
@@ -244,7 +189,7 @@ public:
     const PdfOptions& options;
     const ExportParse& parse;
     LocalImagePolicy policy;
-    std::string folder;   // LinkFolder of the file being written
+    std::string folder;   // ExportParse::LinkFolder of the file being written
     UrlFetchBudget urlBudget;
     InlineRuns runs;
 
@@ -436,7 +381,7 @@ public:
         file = index;
         SourceFile& f = b.files[index];
         if (parse.book != nullptr) policy.SetChapter(f.path);   // as the PDF does, for every file
-        if (parse.book != nullptr && Html()) folder = LinkFolder(f);
+        if (parse.book != nullptr && Html()) folder = parse.LinkFolder(f.bookIndex);
         const size_t noteCount = f.notes != nullptr ? f.notes->notes.size() : 0;
         queued.assign(noteCount, false);
         referenced.assign(noteCount, false);
@@ -1210,22 +1155,6 @@ public:
         }
         out->Lit("\">");
         return true;
-    }
-
-    // The folder of a book's file `f` in the book's, as a URL's path; empty for one right in it.
-    std::string LinkFolder(const SourceFile& f) const {
-        const std::string path = PathInBook(parse.bookPaths[f.bookIndex], parse.book->directory);
-        std::string url;
-        for (const char c : RayoMd::File::ParentOf(std::string_view(path))) {
-            if (c == '%') Lit(url, "%25");
-            else if (c == '?') Lit(url, "%3F");
-            else if (c == '#') Lit(url, "%23");
-#ifdef _WIN32
-            else if (c == '\\') url += '/';
-#endif
-            else url += c;
-        }
-        return url;
     }
 
     bool AppendHref(std::string_view url) {

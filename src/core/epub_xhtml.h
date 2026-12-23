@@ -84,8 +84,6 @@ struct SourceFile : ParsedFile {
 };
 // What a ContentsEntry has as its heading to link to the top of `file`.
 const char* PageKey(const SourceFile& file);
-// `path`, normalized, relative to the book's `directory`; it begins with ".." outside of it.
-std::string PathInBook(const std::string& path, const std::string& directory);
 
 // Writes the chapters of a build. Its files' headings, HTML ids and notes become targets first,
 // then each file is written in order (Write), beginning a chapter.

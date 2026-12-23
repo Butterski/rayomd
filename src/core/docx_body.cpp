@@ -176,6 +176,7 @@ public:
     bool pendingBreak = false;        // the next paragraph starts a page
     std::vector<uint32_t> pending;    // bookmarks for the start of the next paragraph
     bool contentsWritten = false;
+    std::string folder;               // a book's: that of the file being written in the book's (LinkFolder)
 
     // The container the blocks being written are in.
     struct Context {
@@ -584,7 +585,10 @@ public:
         out = &b.body;
         rels = &b.bodyRelationships;
         ctx = Context();
-        if (parse.book != nullptr) b.pictures.SetChapter(f.path);   // as the PDF does, for every file
+        if (parse.book != nullptr) {
+            b.pictures.SetChapter(f.path);   // as the PDF does, for every file
+            folder = parse.LinkFolder(f.bookIndex);
+        }
         const size_t notesInFile = f.notes != nullptr ? f.notes->notes.size() : 0;
         labels.assign(notesInFile, 0);
         wordIds.assign(notesInFile, 0);
@@ -1946,8 +1950,8 @@ public:
     }
 
     // ---- links ----------------------------------------------------------------------------------
-    // Writes "<w:hyperlink ...>" and returns true, or nothing when `url` leads nowhere the document
-    // has or Word opens.
+    // Writes "<w:hyperlink ...>" and returns true, or nothing when `url` leads nowhere the document has or
+    // Word opens. A relative one leads to the file beside the DOCX, as the Markdown's does.
     bool OpenLink(std::string_view url) {
         if (url.empty()) return false;
         uint32_t target = kNone;
@@ -1971,7 +1975,10 @@ public:
             w.Lit("\">");
             return true;
         }
-        if (url[0] == '#' || !HasScheme(url) || !UsableAuthority(url)) return false;
+        if (url[0] == '#') return false;
+        std::string beside;
+        if (!HasScheme(url)) url = beside = FileLink(folder, url);
+        if (url.empty() || !UsableAuthority(url)) return false;
         // What counts is the target as written, up to three bytes a byte.
         if (url.size() > kMaxLinkBytes || (url.size() > kMaxLinkBytes / 3 && ExternalUrlSize(url) > kMaxLinkBytes)) return false;
         if (afterDisplay) ContinueSentence();

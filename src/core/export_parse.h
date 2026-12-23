@@ -59,6 +59,10 @@ public:
     // The options of the build: the caller's, a book's without what books do not take.
     const PdfOptions& Options() const { return bookOptions_ ? *bookOptions_ : options_; }
 
+    // The folder of a book's file (its index in Book::chapters) in the book's, as a URL's path; empty
+    // for one right in it.
+    std::string LinkFolder(size_t bookIndex) const;
+
     static constexpr uint32_t kNoFile = 0xFFFFFFFFu;
 
     std::vector<ParsedFile> files;          // the document, or a book's files in order (not its parts)
@@ -96,6 +100,17 @@ private:
     Footnotes notes_;
     BookFiles bookFiles_;
 };
+
+// `path`, normalized, relative to a book's `directory`; it begins with ".." outside of it.
+std::string PathInBook(const std::string& path, const std::string& directory);
+// `url`, a relative one of a file in `folder`, a URL's path without dots but in front, as it is from
+// where that path begins. What would then read as more than a path ("x:y", "//x") begins with "./".
+std::string UrlAboveFolder(std::string_view folder, std::string_view url);
+// Where a link of a DOCX or ODT to a file beside the Markdown ("notes/a.md#part", "../b.pdf") leads from the
+// output, which stands where the document or the book does; `folder` is the linking file's
+// (LinkFolder). Empty for what names no such file: "?query", "//host/path", which Windows opens on
+// the network, and URLs with a scheme.
+std::string FileLink(std::string_view folder, std::string_view url);
 
 // A theme's field of a header or footer in pieces, at most `limit` bytes of text (the PDF's
 // FieldBytes of a line, a page number one): {title}, {author}, {subject} and {date} the document's,

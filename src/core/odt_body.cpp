@@ -172,6 +172,7 @@ public:
     bool contentsWritten = false;
     size_t filledEnd = 0;             // where in `body` the last quote or code block of paragraphs ended
     size_t boxStart = SIZE_MAX;       // and where the last quote's box began
+    std::string folder;               // a book's: that of the file being written in the book's (LinkFolder)
     size_t nextOffer = EntryStream::kStreamFromBytes;   // the body's size at which OfferBody runs next
 
     // The automatic styles written so far, by what they are (AutoStyle).
@@ -288,6 +289,7 @@ public:
         const SourceFile& f = b.files[index];
         ctx = Context();
         if (parse.book != nullptr) b.pictures.SetChapter(f.path);   // as the PDF does, for every file
+        if (parse.book != nullptr) folder = parse.LinkFolder(f.bookIndex);
         const size_t notesInFile = f.notes != nullptr ? f.notes->notes.size() : 0;
         written.assign(notesInFile, 0);
         std::unique_ptr<FootnoteLabels> footnoteLabels;
@@ -1711,7 +1713,8 @@ public:
 
     // ---- links ----------------------------------------------------------------------------------
     // Writes the start of a link, "<text:a ...>" (around a picture "<draw:a ...>"), and returns true,
-    // or nothing when `url` leads nowhere the document has or a reader opens.
+    // or nothing when `url` leads nowhere the document has or a reader opens. A relative one leads to the
+    // file beside the ODT, as the Markdown's does.
     bool OpenLink(std::string_view url, bool picture) {
         if (url.empty()) return false;
         uint32_t target = kNone;
@@ -1726,7 +1729,12 @@ public:
                 if (target == kNone) target = b.files[index].top;
             }
         }
-        if (target == kNone && (url[0] == '#' || !HasScheme(url) || !UsableAuthority(url))) return false;
+        std::string beside;
+        if (target == kNone) {
+            if (url[0] == '#') return false;
+            if (!HasScheme(url)) url = beside = FileLink(folder, url);
+            if (url.empty() || !UsableAuthority(url)) return false;
+        }
         GoOn();
         if (picture) Lit(*out, "<draw:a xlink:type=\"simple\" xlink:href=\"");
         else Lit(*out, "<text:a xlink:type=\"simple\" xlink:href=\"");
@@ -1734,6 +1742,8 @@ public:
             *out += '#';
             *out += targets[target];
         } else {
+            // A path is one from within the package, as in a folder.
+            if (!beside.empty() && beside[0] != '/') Lit(*out, "../");
             AppendExternalUrl(*out, url);
         }
         if (picture) Lit(*out, "\">");

@@ -170,8 +170,8 @@ bool CheckDocxBlocks() {
            "<w:rStyle w:val=\"VerbatimChar\"/></w:rPr><w:t>c</w:t>",
            "<w:t xml:space=\"preserve\"> line</w:t></w:r><w:r><w:br/></w:r><w:r><w:t xml:space=\"preserve\">break </w:t>",
            "<w:hyperlink w:anchor=\"_a0\"><w:r><w:rPr><w:rStyle w:val=\"Hyperlink\"/></w:rPr><w:t>to here</w:t>",
-           "</w:hyperlink><w:r><w:t xml:space=\"preserve\"> </w:t></w:r><w:r><w:t>away</w:t></w:r>",
-           "<w:hyperlink r:id=\"rId1\" w:history=\"1\">" }) {
+           "<w:hyperlink r:id=\"rId1\" w:history=\"1\"><w:r><w:rPr><w:rStyle w:val=\"Hyperlink\"/></w:rPr><w:t>away</w:t>",
+           "<w:hyperlink r:id=\"rId2\" w:history=\"1\">" }) {
         if (!Has(blocks, markup)) return Fail(std::string("block markup: ") + markup);
     }
     if (!Has(numbering, "<w:num w:numId=\"2\"><w:abstractNumId w:val=\"1\"/><w:lvlOverride w:ilvl=\"0\"><w:startOverride "
@@ -1190,6 +1190,20 @@ bool CheckDocxLooks() {
             std::vector<std::string>{ "1F2A37", "0B3D91", "2E383F", "1F2A37" } ||
         !Has(Part(entries, "word/document.xml"), "<m:r><w:rPr><w:color w:val=\"1F2A37\"/></w:rPr><m:t>a</m:t></m:r>"))
         return Fail("formulas in a theme's colours");
+
+    // Relative links lead to the files beside the DOCX, a book's from their own folder; the network's do not.
+    if (!Built("[a](notes/a%20b.md#part) [b](../b.pdf) [c](//host/share) [d](?q) [e](x&y:z)\n", entries, "relative links") ||
+        DocxChecks::ElementValues(Part(entries, "word/_rels/document.xml.rels"), "Relationship", "Target") !=
+            std::vector<std::string>{ "styles.xml", "settings.xml", "notes/a%20b.md#part", "../b.pdf", "./x&amp;y:z" } ||
+        epub_tests::Occurrences(Part(entries, "word/_rels/document.xml.rels"), "TargetMode=\"External\"") != 3)
+        return Fail("relative links");
+    TinyPdf::Book book;
+    book.directory = "/b";
+    book.chapters.push_back({ "# One\n\n[a](a.txt) [b](../c.txt)\n", "/b/sub/one.md", "", 0, false });
+    if (!TinyPdf::Internal::BuildBookDocxEntries(book, TinyPdf::PdfOptions(), entries).Ok() || !DocxChecks::Problems(entries).empty() ||
+        !Has(Part(entries, "word/_rels/document.xml.rels"), "Target=\"sub/a.txt\"") ||
+        !Has(Part(entries, "word/_rels/document.xml.rels"), "Target=\"c.txt\""))
+        return Fail("a book's relative links");
 
     return true;
 }

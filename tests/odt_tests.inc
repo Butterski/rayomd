@@ -134,7 +134,7 @@ bool CheckText() {
            "<text:span text:style-name=\"Highlight\">m</text:span>", "<text:span text:style-name=\"Subscript\">2</text:span>",
            // A second blank in a row is an element: XML's readers drop it.
            "<text:span text:style-name=\"Source_20_Text\">c <text:s/>d</text:span>", "line<text:line-break/>break ",
-           "xlink:href=\"#_a0\"", "</text:a> away <text:a ", "xlink:href=\"https://example.com/a?b=1&amp;c=2\"",
+           "xlink:href=\"#_a0\"", "xlink:href=\"../other.md\" text:style-name=\"Internet_20_link\" text:visited-style-name=\"Visited_20_Internet_20_Link\">away</text:a> <text:a ", "xlink:href=\"https://example.com/a?b=1&amp;c=2\"",
            "<text:span text:style-name=\"Source_20_Link\">k</text:span>", "<text:p text:style-name=\"Horizontal_20_Line\">",
            "<text:tab/><text:span text:style-name=\"Code4\">if</text:span>", "<text:s text:c=\"8\"/>y" }) {
         if (!Has(text, markup)) return Fail(std::string("text markup: ") + markup);
@@ -697,7 +697,17 @@ bool CheckLooks() {
         !Has(File(entries, "Formula1/content.xml"), "<annotation encoding=\"StarMath 5.0\">color rgb 31 42 55 {a}</annotation>"))
         return Fail("formulas in a theme's colours");
 
-    return true;
+    // Relative links lead from the package, as if it were a folder, to the files beside the ODT.
+    if (!Built("[a](notes/a%20b.md#part) [b](../b.pdf) [c](//host/share) [d](?q) [e](/root)\n", entries, "relative links") ||
+        OdtChecks::ElementValues(File(entries, "content.xml"), "text:a", "xlink:href") !=
+            std::vector<std::string>{ "../notes/a%20b.md#part", "../../b.pdf", "/root" })
+        return Fail("relative links");
+    TinyPdf::Book book;
+    book.directory = "/b";
+    book.chapters.push_back({ "# One\n\n[a](a.txt) [b](../c.txt)\n", "/b/sub/one.md", "", 0, false });
+    return (TinyPdf::Internal::BuildBookOdtEntries(book, TinyPdf::PdfOptions(), entries).Ok() && OdtChecks::Problems(entries).empty() &&
+            OdtChecks::ElementValues(File(entries, "content.xml"), "text:a", "xlink:href") == std::vector<std::string>{ "../sub/a.txt", "../c.txt" }) ||
+        Fail("a book's relative links");
 }
 
 bool CheckOdt() {
