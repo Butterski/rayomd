@@ -70,6 +70,7 @@ private:
     void Lay(double shrink, int columns, bool draw);
     void LayPart(Part& part, int columns);
     uint32_t LayItems(uint32_t first, uint32_t last, const FlowBox& box, int columns);
+    void Fit(const SlideFlow::Point& from, size_t first, double right);
     void LayBlock(uint32_t index, const Block* before, const FlowBox& box);
     void LayNotes();
     double Used() const;
@@ -103,6 +104,7 @@ private:
     double cap_ = kFar;                  // how high a picture may be, in points
     uint8_t part_ = 0;
     bool columned_ = false;              // a list of it is long enough for columns
+    double listRight_ = 0.0;   // where the lists in columns of the part being laid out end
     std::vector<uint32_t> notes_;        // the footnotes it refers to first, in the order found
     std::vector<bool> noted_;            // those of the slides so far
     std::unordered_map<const ImageSource*, SlideImage> images_;       // resolved once each
@@ -500,6 +502,8 @@ void DeckRenderer::LayPart(Part& part, int columns) {
     part.pictures = flow_.pictureRows.size();
     flow_.y = 0.0;
     flow_.wrapped = false;
+    flow_.fitRight = frame_.wrap ? part.box.width : 0.0;
+    listRight_ = 0.0;
     flow_.cap = std::min(cap_, part.box.height);
     FlowBox box;
     box.width = part.box.width;
@@ -538,14 +542,25 @@ void DeckRenderer::LayPart(Part& part, int columns) {
     part.foot = style.outerSpace && before != nullptr ? SpaceBelow(style, *before) * unit_ : 0.0;
     part.used = flow_.y + part.foot;
     if (frame_.wrap) {
-        const double extent = flow_.wrapped ? part.box.width : std::min(flow_.Extent(part.from), part.box.width);
-        flow_.Stretch(part.from, extent);
+        const double extent = flow_.wrapped ? part.box.width : std::min(std::max(flow_.Extent(part.from), listRight_), part.box.width);
+        Fit(part.from, part.placed, extent);
         part.shift = std::max(0.0, (part.box.width - extent) * 0.5);
-        // An item of a list in columns is as wide as its column.
-        for (size_t at = part.placed; at < placed_.size(); at++) {
-            PlacedBlock& place = placed_[at];
-            if (!place.picture && !place.nested) place.width = std::min(place.width, static_cast<float>(extent) - place.x);
-        }
+        flow_.fitRight = 0.0;
+    }
+}
+
+// What was laid out since `from`, and noted from placed_[first] on, is in a column that ends at `right`.
+void DeckRenderer::Fit(const SlideFlow::Point& from, size_t first, double right) {
+    flow_.Fit(from, right);
+    for (size_t at = first; at < placed_.size(); at++) {
+        PlacedBlock& place = placed_[at];
+        if (place.hold.kind == FlowHold::Kind::None) continue;
+        double x = place.x;
+        double width = place.width;
+        place.hold.Apply(right, x, width);
+        place.x = static_cast<float>(x);
+        place.width = static_cast<float>(width);
+        place.hold = FlowHold();
     }
 }
 
@@ -563,7 +578,13 @@ uint32_t DeckRenderer::LayItems(uint32_t first, uint32_t last, const FlowBox& bo
     FlowBox inner = box;
     inner.align = 1;
     if (columns > 1) inner.width = (box.width - gap * (columns - 1)) / columns;
+    // Slidev's text in the middle has its lists there too; Marp's themes leave them at the left.
+    const bool middle = box.align == 2 && !frame_.wrap && deck_.syntax == SlideSyntax::Slidev;
+    const bool own = middle || (frame_.wrap && columns > 1);   // its columns are as wide as its widest item
+    const double outer = flow_.fitRight;
+    if (own) flow_.fitRight = inner.left + inner.width;
     const SlideFlow::Point start = flow_.Here();
+    const size_t noted = placed_.size();
     const double top = flow_.y;
     std::vector<Chunk> chunks;
     const bool wrapped = std::exchange(flow_.wrapped, false);
@@ -574,16 +595,15 @@ uint32_t DeckRenderer::LayItems(uint32_t first, uint32_t last, const FlowBox& bo
         LayBlock(index, nullptr, inner);
         chunks.back().bottom = flow_.y;
     }
-    if (frame_.wrap && columns > 1) flow_.Stretch(start, box.left + inner.width);
-    // Slidev's text in the middle has its lists there too; Marp's themes leave them at the left.
-    const bool middle = box.align == 2 && !frame_.wrap && deck_.syntax == SlideSyntax::Slidev;
+    flow_.fitRight = outer;
     if (columns == 1 && !middle) {
         flow_.wrapped = flow_.wrapped || wrapped;
         return last;
     }
     // A list with a line that is full is as wide as it may be.
-    const double extent = middle && !flow_.wrapped ? std::min(flow_.Extent(start) - box.left, inner.width) : inner.width;
+    const double extent = own && !flow_.wrapped ? std::min(flow_.Extent(start) - box.left, inner.width) : inner.width;
     flow_.wrapped = flow_.wrapped || wrapped;
+    if (own) Fit(start, noted, box.left + extent);
     std::vector<size_t> ends;            // of the columns, in chunks
     if (columns > 1) {
         // The lowest height that takes no more columns.
@@ -611,6 +631,7 @@ uint32_t DeckRenderer::LayItems(uint32_t first, uint32_t last, const FlowBox& bo
     }
     const double wide = extent * static_cast<double>(ends.size()) + gap * static_cast<double>(ends.size() - 1);
     const double left = middle ? std::max(0.0, (box.width - wide) * 0.5) : 0.0;
+    listRight_ = std::max(listRight_, box.left + wide);
     double bottom = top;
     size_t begin = 0;
     for (size_t column = 0; column < ends.size(); column++) {
@@ -624,7 +645,6 @@ uint32_t DeckRenderer::LayItems(uint32_t first, uint32_t last, const FlowBox& bo
             place.x += static_cast<float>(dx);
             place.top += static_cast<float>(dy);
             place.bottom += static_cast<float>(dy);
-            if (!place.picture && !place.nested) place.width = static_cast<float>(extent);
         }
         bottom = std::max(bottom, chunks[end - 1].bottom + dy);
         begin = end;
@@ -635,7 +655,8 @@ uint32_t DeckRenderer::LayItems(uint32_t first, uint32_t last, const FlowBox& bo
 
 PlacedBlock& DeckRenderer::Note(uint32_t block, const FlowBox& box, double top) {
     placed_.push_back({ block, part_, false, false, false, static_cast<float>(box.left), static_cast<float>(top), static_cast<float>(box.width),
-        static_cast<float>(flow_.y), static_cast<float>(box.unit), 0.0f, 0, box.rgb, 0, nullptr });
+        static_cast<float>(flow_.y), static_cast<float>(box.unit), 0.0f, 0, box.rgb, 0, nullptr, FlowHold() });
+    if (flow_.fitRight > 0.0) placed_.back().hold = { FlowHold::Kind::Stretch, flow_.fitRight - (box.left + box.width) };
     return placed_.back();
 }
 
@@ -644,7 +665,7 @@ void DeckRenderer::NotePlaces(uint32_t block, bool nested) {
     for (const FlowPlace& place : flow_.places) {
         placed_.push_back({ block, part_, place.picture, nested, false, static_cast<float>(place.x), static_cast<float>(place.top),
             static_cast<float>(place.width), static_cast<float>(place.bottom), static_cast<float>(place.unit), static_cast<float>(place.edge),
-            static_cast<uint32_t>(tables_ + place.table), place.rgb, place.inside, place.block });
+            static_cast<uint32_t>(tables_ + place.table), place.rgb, place.inside, place.block, place.hold });
     }
     flow_.places.clear();
 }

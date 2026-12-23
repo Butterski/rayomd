@@ -291,6 +291,51 @@ bool CheckSizes() {
     return grounds >= 2 && beside > 400.0 ? true : Fail("the grounds of code and a quote in a list: " + std::to_string(grounds));
 }
 
+// The blocks of a slide that is as wide as its content, against where Slidev 53.5.2 has them in Chromium.
+bool CheckFitted() {
+    using namespace TinyPdf::Internal;
+    const std::string markdown = "---\nlayout: center\n---\n\n# Energy\n\n$$E = mc^2$$\n\n---\nlayout: center\n---\n\n# A quote\n\n> Short words\n\n---\nlayout: center\n---\n\n"
+        "# A rule\n\n***\n\nText below\n\n---\nlayout: center\n---\n\n# In a list\n\n- an item\n\n  $$E = mc^2$$\n\n- another\n\n  > quoted\n\n---\nclass: text-center\n---\n\n"
+        "# Centred text\n\n- an item\n\n  $$E = mc^2$$\n\n---\nlayout: center\n---\n\n| a | b |\n|---|---|\n| c | d |\n\n<p align=\"center\">x</p>\n\nA line that is the widest\n";
+    Deck deck;
+    DeckGeometry geometry;
+    if (!TinyPdf::LayOutDeck(markdown, SlideOptions(), deck, geometry).Ok() || geometry.slides.size() != 6) return Fail("slides as wide as their content");
+    const double pixel = 960.0 / 980.0;
+    // Of the slide's block of a type, or of one inside of its items: from, to, in Slidev's pixels.
+    const auto at = [&](size_t slide, BlockType type) {
+        std::pair<double, double> found(-1.0, -1.0);
+        for (const PlacedBlock& place : geometry.slides[slide]) {
+            const BlockType kind = place.inner != nullptr ? place.inner->type : geometry.blocks[place.block].type;
+            if (kind == type) found = { place.x / pixel, (place.x + place.width) / pixel };
+        }
+        return found;
+    };
+    const struct {
+        size_t slide;
+        BlockType type;
+        double from, to;     // Slidev's
+    } cases[] = {
+        { 0, BlockType::MathBlock, 434.5, 545.5 }, { 1, BlockType::Quote, 426.8, 553.1 }, { 2, BlockType::Rule, 441.8, 538.2 },
+        { 3, BlockType::MathBlock, 455.8, 547.1 }, { 3, BlockType::Quote, 455.8, 547.1 },
+    };
+    for (const auto& c : cases) {
+        const std::pair<double, double> place = at(c.slide, c.type);
+        // Its letters are Avenir's or Nunito's, and as wide as Helvetica's to a few pixels.
+        if (!Near(place.first, c.from, 4.0) || !Near(place.second, c.to, 4.0) || !Near(place.first + place.second, c.from + c.to, 3.0)) {
+            return Fail("slide " + std::to_string(c.slide + 1) + " as wide as its content: from " + std::to_string(place.first) + " to " + std::to_string(place.second));
+        }
+    }
+    // The formula of a list in centred text is in its middle, and a table no wider than its cells.
+    const std::pair<double, double> centred = at(4, BlockType::MathBlock), table = at(5, BlockType::Table), line = at(5, BlockType::Paragraph);
+    if (!Near((centred.first + centred.second) * 0.5, 501.4, 1.0) || centred.second > 560.0) return Fail("a formula in a list in centred text");
+    if (table.second - table.first > 80.0 || !Near(table.first, line.first, 0.1) || !Near((line.first + line.second) * 0.5, 490.0, 0.5)) return Fail("a table on a slide as wide as its content");
+    const Slides drawn(markdown, pixel);
+    const Run x = drawn.Find(5, "x");
+    if (!Near(x.x + 0.25 * 17.6, 490.0, 1.0)) return Fail("a centred line on a slide as wide as its content: " + std::to_string(x.x));
+    const pptx_tests::Package slides(markdown);
+    return slides.problem.empty() ? true : Fail(slides.problem);
+}
+
 // A deck's own header, footer and number instead of a company theme's; neither on its title; the theme's cover only
 // before a deck without a title of its own.
 bool CheckEdges() {
@@ -507,7 +552,7 @@ bool CheckRoom() {
 }
 
 bool CheckLooksOfThemes() {
-    return CheckType() && CheckTables() && CheckQuotes() && CheckSizes() && CheckEdges() && CheckSerif() && CheckColors() && CheckPptxLooks();
+    return CheckType() && CheckTables() && CheckQuotes() && CheckSizes() && CheckFitted() && CheckEdges() && CheckSerif() && CheckColors() && CheckPptxLooks();
 }
 
 bool CheckLooks() {

@@ -191,7 +191,9 @@ than its line is cut. A blank before code is the text's. Code whose lines are to
 smaller, to half its size at most, before its lines break (`Source`), as Marp's themes shrink it.
 
 Where the slide is as wide as its content (Slidev's `center`) and for lists in centred text, what was laid out at the
-left is moved by half of what its widest line leaves (`Extent`). Images inside of lists, quotes and footnotes have
+left is moved by half of what its widest line leaves (`Extent`). What depends on that width itself waits for it
+(`SlideFlow::fitRight`, `FlowHold`, `Fit`), as in a browser: a formula and other centred lines are in the middle of the block, the
+grounds of code and quotes and a rule go on to its edge, each within its own margins; in a list in columns to the column's. Images inside of lists, quotes and footnotes have
 the size those of a slide have.
 
 A slide too high for its content box is laid out again, at most five times: first with its pictures and

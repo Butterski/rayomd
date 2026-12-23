@@ -14,6 +14,7 @@
 #include "../common/text_utils.h"
 
 #include <algorithm>
+#include <utility>
 #include <cstring>
 
 #if RAYOMD_TEXT_SSE2
@@ -178,6 +179,8 @@ void SlideFlow::Again(bool draw) {
     next_ = nextCode_ = nextTable_ = 0;
     y = 0.0;
     wrapped = false;
+    fitRight = 0.0;
+    held_.clear();
     items.clear();
     links.clear();
     marks.clear();
@@ -269,12 +272,21 @@ void SlideFlow::Move(const Point& from, const Point& to, double dx, double dy) {
     Place(from, to, 1.0, dx, dy);
 }
 
-void SlideFlow::Stretch(const Point& from, double right) {
-    for (size_t at = from.items; at < items.size(); at++) {
-        SlideItem& item = items[at];
-        if (item.stretch) item.width = std::max(right - item.x, 0.0);
-        item.stretch = false;
+void SlideFlow::Fit(const Point& from, double right) {
+    while (!held_.empty() && held_.back().from.items >= from.items) {
+        const Held& held = held_.back();
+        for (size_t at = held.from.items; at < held.to.items; at++) held.hold.Apply(right, items[at].x, items[at].width);
+        for (size_t at = held.from.links; at < held.to.links; at++) held.hold.Apply(right, links[at].x, links[at].width);
+        held_.pop_back();
     }
+}
+
+void SlideFlow::HoldLine(const Point& from, uint8_t align, double right, double beside) {
+    if (draw_) held_.push_back({ from, Here(), { align == 2 ? FlowHold::Kind::Middle : FlowHold::Kind::Right, right + beside } });
+}
+
+void SlideFlow::HoldGround(size_t first, size_t count, double beside) {
+    if (draw_) held_.push_back({ { first, 0, 0 }, { first + count, 0, 0 }, { FlowHold::Kind::Stretch, beside } });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -894,7 +906,10 @@ void SlideFlow::Flush(const Look& look, double left, double width) {
         const double at = y + above + baseline;
         if (firstBaseline_ < 0.0) firstBaseline_ = at;
         const uint8_t align = centred ? 2 : look.align;
-        DrawLine(look, left + (align >= 2 ? std::max(width - lineEnd_, 0.0) * (align == 2 ? 0.5 : 1.0) : 0.0), at, y + above);
+        const double free = align >= 2 && fitRight == 0.0 ? std::max(width - lineEnd_, 0.0) * (align == 2 ? 0.5 : 1.0) : 0.0;
+        const Point from = Here();
+        DrawLine(look, left + free, at, y + above);
+        if (align >= 2 && fitRight > 0.0) HoldLine(from, align, left + lineEnd_, Beside(left, width));
     }
     y += above + look.line + below;
     line_.clear();
@@ -1065,7 +1080,9 @@ void SlideFlow::Add(const Block& block, const FlowBox& box) {
     case BlockType::Table: Table(block, own); break;
     case BlockType::Rule: {
         const double height = std::max(style_->rule * box.unit, 0.4);
-        Tile(box.left, y, box.width, height, colors_->roles.rule).stretch = true;
+        const bool fitted = frame_->wrap && fitRight > 0.0;
+        if (fitted) HoldGround(items.size(), 1, Beside(box.left, box.width));
+        Tile(box.left, y, fitted ? 0.0 : box.width, height, colors_->roles.rule);
         y += height;
         break;
     }
@@ -1085,6 +1102,7 @@ void SlideFlow::MarkPlace(const Block& block, const FlowBox& box, size_t index, 
     place.bottom = y;
     place.unit = place.edge = box.unit;
     place.rgb = box.rgb;
+    if (fitRight > 0.0) place.hold = { FlowHold::Kind::Stretch, Beside(box.left, box.width) };
 }
 
 void SlideFlow::Heading(const Block& block, const FlowBox& box, double size, double line, bool bold, uint32_t rgb) {
@@ -1270,12 +1288,14 @@ void SlideFlow::Quote(const Block& block, const FlowBox& box) {
     fill.x = box.left;
     fill.y = top;
     fill.width = box.width;
+    if (frame_->wrap && fitRight > 0.0) {
+        fill.width = std::max(Extent({ under + 2, 0, 0 }), inner.left) + padX - box.left;
+        HoldGround(under, 1, Beside(box.left, box.width));
+    }
     fill.height = height;
-    fill.stretch = true;
     if (style.quote == DeckStyle::Quote::Box) fill.round = 4.0 * unit;
     items[under] = fill;
     if (roles.quoteFill == colors_->background) items[under].height = 0.0;
-    fill.stretch = false;
     fill.width = std::max(bar, 0.4);
     fill.round = 0.0;
     fill.rgb = alert != 0 ? roles.alerts[alert] : roles.quoteBar;
@@ -1373,9 +1393,12 @@ SlideFlow::CodeSize SlideFlow::Source(std::string_view code, uint8_t language, c
     const double left = box.left;
     double width = box.width;
     if (frame_->wrap) width = std::min(box.width, piece.widest * size + 2.0 * padX);
+    const bool fitted = frame_->wrap && fitRight > 0.0;
     const double top = y;
     const size_t under = items.size();
-    if (draw_) items.resize(under + 1 + (style.blockBorder > 0.0f ? 1 : 0));
+    const size_t grounds = 1 + (style.blockBorder > 0.0f ? 1 : 0);
+    if (draw_) items.resize(under + grounds);
+    if (fitted) HoldGround(under, grounds, Beside(left, box.width));
     y += padY;
     const double right = left + padX + room;
     if (draw_ && piece.begin == kNoBlank) ShowCode(piece, code);
@@ -1392,7 +1415,8 @@ SlideFlow::CodeSize SlideFlow::Source(std::string_view code, uint8_t language, c
         const size_t tint = items.size();
         const uint8_t first = language != 0 && text[at] != '\n' ? classes_[piece.classes + at - piece.begin] : static_cast<uint8_t>(kCodePlain);
         const bool tinted = first == kCodeInserted || first == kCodeDeleted;
-        if (tinted) Tile(left, y, width, line, first == kCodeInserted ? colors_->roles.inserted : colors_->roles.deleted).stretch = frame_->wrap;
+        if (tinted && fitted) HoldGround(tint, 1, Beside(left, box.width));
+        if (tinted) Tile(left, y, width, line, first == kCodeInserted ? colors_->roles.inserted : colors_->roles.deleted);
         const double lineTop = y;
         at = CodeLine(piece, at, left + padX, right, line, size);
         reached = index + 1;
@@ -1408,7 +1432,6 @@ SlideFlow::CodeSize SlideFlow::Source(std::string_view code, uint8_t language, c
     fill.width = width;
     fill.height = y - top;
     fill.round = style.blockRadius * unit;
-    fill.stretch = frame_->wrap;
     items[under] = fill;
     if (style.blockBorder > 0.0f) {
         fill.kind = SlideItem::Kind::Frame;
@@ -1487,13 +1510,15 @@ void SlideFlow::Formula(const Block& block, const FlowBox& box) {
         MarkPlace(block, box, index, top);
         return;
     }
+    const Point from = Here();
     SlideItem& item = NewItem();
     item.kind = SlideItem::Kind::Formula;
     item.begin = static_cast<uint32_t>(formulas.size());
     item.rgb = box.rgb;
-    item.x = box.left + (box.width - formula.Width()) * 0.5;
+    item.x = box.left + (fitRight > 0.0 ? 0.0 : (box.width - formula.Width()) * 0.5);
     item.y = y + pad + formula.Ascent();
     item.width = formula.Width();
+    if (fitRight > 0.0) HoldLine(from, 2, box.left + formula.Width(), Beside(box.left, box.width));
     y += formula.Ascent() + formula.Descent() + 2.0 * pad;
     formulas.push_back(std::move(formula));
     MarkPlace(block, box, index, top);
@@ -1598,11 +1623,13 @@ void SlideFlow::Table(const Block& block, const FlowBox& box) {
         most[column] += edges;
     }
     const double outer = style.grid == DeckStyle::Grid::All ? rule : 0.0;
-    const std::vector<double> widths = ColumnWidths(least, most, std::max(box.width - outer, 1.0), style.wideTables);
+    const std::vector<double> widths = ColumnWidths(least, most, std::max(box.width - outer, 1.0), style.wideTables && !(frame_->wrap && fitRight > 0.0));
     double width = outer;
     for (const double column : widths) width += column;
-    const double free = std::max(box.width - width, 0.0);
+    const double free = fitRight > 0.0 ? 0.0 : std::max(box.width - width, 0.0);
     const double left = box.left + (box.align == 2 ? free * 0.5 : box.align == 3 ? free : 0.0);
+    const Point from = Here();
+    const double columnFit = std::exchange(fitRight, 0.0);   // its own columns have their widths
 
     size_t cell = cells;
     const double top = y;
@@ -1659,6 +1686,12 @@ void SlideFlow::Table(const Block& block, const FlowBox& box) {
     MarkPlace(block, box, index, top);
     places[index].x = left;
     places[index].width = width;
+    fitRight = columnFit;
+    if (box.align >= 2 && fitRight > 0.0) {
+        const double beside = Beside(box.left, box.width);
+        HoldLine(from, box.align, left + width, beside);
+        places[index].hold = { box.align == 2 ? FlowHold::Kind::Middle : FlowHold::Kind::Right, left + width + beside };
+    }
     places[index].table = static_cast<uint32_t>(tables.size());
     tables.push_back(std::move(table));
 }
@@ -1703,7 +1736,10 @@ void SlideFlow::Images(const Block& block, const FlowBox& box) {
             height = std::max(height, shown[last].height);
             last++;
         }
-        double x = box.left + (box.align >= 2 ? (box.width - width) * (box.align == 2 ? 0.5 : 1.0) : 0.0);
+        const bool held = box.align >= 2 && fitRight > 0.0;
+        double x = box.left + (box.align >= 2 && !held ? (box.width - width) * (box.align == 2 ? 0.5 : 1.0) : 0.0);
+        const double right = x + width;
+        const Point from = Here();
         for (; first < last; first++) {
             const Shown& one = shown[first];
             SlideItem& item = NewItem();
@@ -1720,9 +1756,11 @@ void SlideFlow::Images(const Block& block, const FlowBox& box) {
             place.top = item.y;
             place.width = item.width;
             place.bottom = item.y + item.height;
+            if (held) place.hold = { box.align == 2 ? FlowHold::Kind::Middle : FlowHold::Kind::Right, right + Beside(box.left, box.width) };
             if (draw_ && linked && !one.source->link.empty()) links.push_back({ item.x, item.y, item.width, item.height, SharedUrl(one.source->link) });
             x += one.width + gap;
         }
+        if (held) HoldLine(from, box.align, right, Beside(box.left, box.width));
         pictureRows.push_back(height);
         y += height + (last < shown.size() ? gap : 0.0);
     }
@@ -1760,10 +1798,14 @@ bool SlideFlow::Diagram(const Block& block, const FlowBox& box) {
     if (!(fit > 0.0)) return false;
     width *= fit;
     height *= fit;
+    const Point from = Here();
     SlideItem& item = NewItem();
     item.kind = SlideItem::Kind::Image;
     item.begin = static_cast<uint32_t>(image.index);
-    item.x = box.left + (frame_->wrap && box.align < 2 ? 0.0 : (box.width - width) * 0.5);
+    const bool middle = !frame_->wrap || box.align >= 2;
+    const bool held = middle && fitRight > 0.0;
+    item.x = box.left + (middle && !held ? (box.width - width) * 0.5 : 0.0);
+    if (held) HoldLine(from, 2, box.left + width, Beside(box.left, box.width));
     item.y = y;
     item.width = width;
     item.height = height;
@@ -1775,6 +1817,8 @@ bool SlideFlow::Diagram(const Block& block, const FlowBox& box) {
     places.back().picture = true;
     places.back().x = item.x;
     places.back().width = item.width;
+    places.back().hold = {};
+    if (held) places.back().hold = { FlowHold::Kind::Middle, box.left + width + Beside(box.left, box.width) };
     return true;
 }
 

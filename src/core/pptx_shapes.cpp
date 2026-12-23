@@ -1272,7 +1272,9 @@ void SlideWriter::Impl::WriteFormulaBlock(const Block& block, const PlacedBlock&
     std::string_view tex = block.text;
     while (!tex.empty() && tex.back() == '\n') tex.remove_suffix(1);
     const double size = Style().text * scale;
-    const Box box{ place.x, place.top, place.width, place.bottom - place.top };
+    Box box{ place.x, place.top, place.width, place.bottom - place.top };
+    // Where its place is as wide as the content of the slide or the list, that may be the formula alone.
+    if (frame.wrap || (frame.align == 2 && place.nested)) box = Roomier(box, 2, size);
     const uint32_t color = textColor == kNone ? ownColor : textColor;
     const OmmlText drawing{ TextSize(size), color };
     std::string office;
