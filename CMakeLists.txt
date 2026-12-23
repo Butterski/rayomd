@@ -225,7 +225,8 @@ endfunction()
 # the image encoder's threads only hand out segments that flate.cpp compresses, and the command
 # lines parse their arguments, list a batch and write its report once per run (--bench and
 # --serve only call the engine in their loops), and a BuildSession compares and replays its tape
-# a run of blocks at a time (copies, not per-byte work). Optimize these translation units for package size
+# a run of blocks at a time (copies, not per-byte work). The Bidirectional Algorithm runs once a paragraph of text
+# that has right-to-left letters. Optimize these translation units for package size
 # while leaving the performance-critical renderer and parser on the normal release flags.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     set_source_files_properties(
@@ -284,6 +285,8 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/slides.cpp
         src/core/slide_flow.cpp
         src/core/font_families.cpp
+        src/core/unicode_props.cpp
+        src/core/bidi.cpp
         src/core/epub.cpp
         src/core/epub_xhtml.cpp
         src/core/html_export.cpp
@@ -422,7 +425,9 @@ set(RAYOMD_CORE_SOURCES
     src/common/file_pieces.cpp
     src/core/math_text.cpp
     src/core/math_plain.cpp
-    src/core/table_columns.cpp)
+    src/core/table_columns.cpp
+    src/core/unicode_props.cpp
+    src/core/bidi.cpp)
 # The page layout and what only it needs: the core is compiled whole for the formats made of pages
 # (PDF, PPTX, PNG) and without these for the others. A unit EPUB calls stays shared.
 set(RAYOMD_PDF_ONLY_SOURCES
@@ -449,7 +454,9 @@ set(RAYOMD_PDF_ONLY_SOURCES
     src/core/font_families.cpp
     src/core/math_text.cpp
     src/core/math_plain.cpp
-    src/core/table_columns.cpp)
+    src/core/table_columns.cpp
+    src/core/unicode_props.cpp
+    src/core/bidi.cpp)
 # What the outputs without a layout of their own share (the parse, XML and ZIP), then what some of
 # them do, then each format's own, after the shared sources: the PDF build's link order stays as it
 # was. A unit in several lists is compiled once (REMOVE_DUPLICATES, below).

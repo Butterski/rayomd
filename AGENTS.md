@@ -940,6 +940,23 @@ Important image/link details:
   splits a line of highlighted code into runs of one colour sixteen characters a step (AVX2, else
   the loop `SplitColorRunsScalar`) for both renderers' `PaintCodeLine`; core check 134.
 
+- `src/core/bidi.h` and `src/core/bidi.cpp`
+  The Unicode Bidirectional Algorithm (UAX #9, complete: explicit embeddings, overrides and isolates to depth 125,
+  bracket pairs): `Bidi::Resolve` gives a paragraph's levels, `LineLevels` rule L1 for a line of it, `Order` rule L2. Linear in
+  the text, whatever it is. Three passes a sequence: W1 to W4, W5 to W7, N1 to I2, with N0 between where there are neutrals.
+  Core check 161: a digest of every sequence of up to four classes, pinned where it was equal to `BidiTest.txt` line by line,
+  picked lines of `BidiCharacterTest.txt`, the standard's examples, sentences. A changed digest is a broken rule, not a
+  new pin. Built at `-Os`.
+
+- `src/core/unicode_props.h` and `src/core/unicode_props.cpp`
+  What right-to-left text needs to know of characters: `Bidi_Class`, `Joining_Type` (one lookup in three small tables, no
+  search), mirrors, brackets, combining classes and the compositions of Hebrew and Arabic. The tables,
+  `src/core/unicode_props.inc` (8 KB), are generated.
+
+- `scripts/generate_unicode_props.py`
+  Makes them from the Unicode Character Database (version and SHA-256 of each file in the script; `--fetch` downloads them);
+  `--check` compiles the lookups and compares every code point with the database. The Unicode License is in `NOTICE`.
+
 - `src/common/file_io.cpp`
   Whole-file reads and writes through C stdio (`RayoMd::File`), wide paths on Windows. On POSIX,
   `WriteAll` overwrites an existing file in place and cuts it to size (no `O_TRUNC`): truncating
