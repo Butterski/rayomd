@@ -48,7 +48,6 @@ struct RowBits {
 struct RowFacts {
     size_t first = 0;   // the first byte that is not zero, and one past the last; equal in a blank row
     size_t last = 0;
-    bool repeats = false;   // every byte is that of the row above
 };
 
 inline uint64_t ValidBits(size_t at, size_t size) { return size - at >= 64 ? ~uint64_t(0) : (uint64_t(1) << (size - at)) - 1; }
@@ -59,7 +58,6 @@ template <typename Step>
 inline __attribute__((always_inline)) RowFacts ReadRowWith(const uint8_t* row, const uint8_t* above, size_t size, uint64_t* left, uint64_t* same,
                                                            const Step& step) {
     RowFacts facts;
-    uint64_t differs = 0;
     bool found = false;
     for (size_t at = 0, word = 0; at < size; at += 64, word++) {
         const uint64_t valid = ValidBits(at, size);
@@ -67,7 +65,6 @@ inline __attribute__((always_inline)) RowFacts ReadRowWith(const uint8_t* row, c
         step(row + at, above + at, l, a, zero);
         left[word] = l & valid;
         same[word] = a & valid;
-        differs |= ~a & valid;
         const uint64_t set = ~zero & valid;
         if (set != 0) {
             if (!found) facts.first = at + static_cast<size_t>(__builtin_ctzll(set));
@@ -75,7 +72,6 @@ inline __attribute__((always_inline)) RowFacts ReadRowWith(const uint8_t* row, c
             facts.last = at + 64 - static_cast<size_t>(__builtin_clzll(set));
         }
     }
-    facts.repeats = differs == 0;
     return facts;
 }
 
@@ -117,7 +113,6 @@ __attribute__((target("avx2"))) inline uint64_t EqualAvx2(const __m256i (&v)[2],
 __attribute__((target("avx2"))) RowFacts ReadRowAvx2(const uint8_t* row, const uint8_t* above, size_t size, uint64_t* left, uint64_t* same) {
     alignas(32) static const uint8_t kZeros[64] = {};
     RowFacts facts;
-    uint64_t differs = 0;
     bool found = false;
     for (size_t at = 0, word = 0; at < size; at += 64, word++) {
         const uint64_t valid = ValidBits(at, size);
@@ -126,7 +121,6 @@ __attribute__((target("avx2"))) RowFacts ReadRowAvx2(const uint8_t* row, const u
         const uint64_t a = EqualAvx2(v, above + at);
         left[word] = EqualAvx2(v, row + at - 1) & valid;
         same[word] = a & valid;
-        differs |= ~a & valid;
         const uint64_t set = ~EqualAvx2(v, kZeros) & valid;
         if (set != 0) {
             if (!found) facts.first = at + static_cast<size_t>(__builtin_ctzll(set));
@@ -134,7 +128,6 @@ __attribute__((target("avx2"))) RowFacts ReadRowAvx2(const uint8_t* row, const u
             facts.last = at + 64 - static_cast<size_t>(__builtin_clzll(set));
         }
     }
-    facts.repeats = differs == 0;
     return facts;
 }
 #endif
@@ -276,8 +269,7 @@ public:
                 drawn_ = next_ + 1;
                 continue;
             }
-            const RowFacts facts = readRow(row, above ? above : row, rowBytes_, work_.bits.left.data(), work_.bits.above.data());
-            if (above != nullptr && facts.repeats && static_cast<size_t>(row - above) + rowBytes_ <= kWindow) {
+            if (above != nullptr && static_cast<size_t>(row - above) + rowBytes_ <= kWindow && std::memcmp(row, above, rowBytes_) == 0) {
                 // PNG's filter Up makes zeros of it; `above` stays within reach of the next row.
                 PutZeros();
                 *token_++ = Flate::LiteralToken(2);
@@ -285,14 +277,16 @@ public:
                 row[0] = 2;
                 std::memset(row + 1, 0, rowBytes_ - 1);
                 zeros_ = rowBytes_ - 1;
+                SumRepeated();
             } else {
+                const RowFacts facts = readRow(row, above ? above : row, rowBytes_, work_.bits.left.data(), work_.bits.above.data());
                 const size_t reach = above != nullptr && static_cast<size_t>(row - above) <= kWindow ? static_cast<size_t>(row - above) : 0;
                 if (repeats == nullptr) Row<false>(row, facts, reach, nullptr);
                 else Row<true>(row, facts, reach, repeats->Row(static_cast<int>(next_)));
                 above = row;
                 drawn_ = next_ + 1;
+                Sum(row);
             }
-            Sum(row);
         }
     }
 
@@ -445,6 +439,14 @@ private:
     void Sum(const uint8_t* row) {
         SumZeros(next_);
         adler_ = Flate::Adler32(row, rowBytes_, adler_);
+        summed_ = next_ + 1;
+    }
+
+    // The same past a row that repeats the one above: a 2 and zeros.
+    void SumRepeated() {
+        SumZeros(next_);
+        const uint64_t low = ((adler_ & 0xFFFF) + 2) % 65521;
+        adler_ = static_cast<uint32_t>(((adler_ >> 16) + rowBytes_ * low) % 65521 << 16 | low);
         summed_ = next_ + 1;
     }
 
