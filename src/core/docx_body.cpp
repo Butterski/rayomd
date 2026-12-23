@@ -2033,6 +2033,17 @@ void Builder::WriteContentsPage() {
     impl->WriteContentsField();
 }
 
+void Builder::MarkEnd() {
+    std::string mark = "<w:bookmarkStart w:id=\"";
+    AppendUnsigned(mark, impl->bookmarks);
+    Lit(mark, "\" w:name=\"_end\"/><w:bookmarkEnd w:id=\"");
+    AppendUnsigned(mark, impl->bookmarks++);
+    Lit(mark, "\"/>");
+    // Endnotes stand after the text, the last of them last.
+    if (noteCount != 0 && !footnotes) notes.insert(notes.rfind("</w:endnote>"), mark);
+    else body += mark;
+}
+
 void Builder::WritePicture(std::string& out, Relationships& rels, uint32_t picture, double width, double height) {
     const long long cx = std::max(1LL, RayoMd::ExactMath::LlRound(width * kEmuPerPoint));
     const long long cy = std::max(1LL, RayoMd::ExactMath::LlRound(height * kEmuPerPoint));

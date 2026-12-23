@@ -113,6 +113,8 @@ public:
     // An inline picture `width` by `height` points into `out`, a part whose relationships are `rels`
     // (a header's, the body's).
     void WritePicture(std::string& out, Relationships& rels, uint32_t picture, double width, double height);
+    // The bookmark "_end" where the document ends: its page is the number of the text's pages after a cover.
+    void MarkEnd();
 
     // What the build made.
     std::string body;                 // the document: the build puts its head first, the body follows

@@ -526,17 +526,23 @@ std::string Footer() {
 }
 
 // A theme's field of a header or footer (BandPieces): {page} Word's PAGE field, {pages} NUMPAGES, or
-// SECTIONPAGES after a cover, which the PDF's count leaves out (a field LibreOffice does not compute).
+// SECTIONPAGES after a cover, which the PDF's count leaves out. LibreOffice does not compute that one and
+// shows its result, which here is another field, the number of the page where the text ends
+// (Builder::MarkEnd); Word puts its own in place of it.
 void AppendBandField(std::string& s, std::string_view field, const ExportParse& parse, bool cover, size_t limit) {
+    constexpr std::string_view kResult = "<w:r><w:t>1</w:t></w:r></w:fldSimple>";
     for (const BandPiece& piece : BandPieces(field, parse, limit)) {
         if (piece.kind == BandPiece::Text) {
             Lit(s, "<w:r><w:t xml:space=\"preserve\">");
             AppendXmlText(s, piece.text);
             Lit(s, "</w:t></w:r>");
+        } else if (piece.kind == BandPiece::Pages && cover) {
+            Lit(s, "<w:fldSimple w:instr=\" SECTIONPAGES \"><w:fldSimple w:instr=\" PAGEREF _end \">");
+            s += kResult;
+            Lit(s, "</w:fldSimple>");
         } else {
-            Lit(s, "<w:fldSimple w:instr=\" ");
-            s += piece.kind == BandPiece::Page ? "PAGE" : cover ? "SECTIONPAGES" : "NUMPAGES";
-            Lit(s, " \"><w:r><w:t>1</w:t></w:r></w:fldSimple>");
+            s += piece.kind == BandPiece::Page ? "<w:fldSimple w:instr=\" PAGE \">" : "<w:fldSimple w:instr=\" NUMPAGES \">";
+            s += kResult;
         }
     }
 }
@@ -831,12 +837,17 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Layou
     if (body.compare(body.size() - 6, 6, "</w:p>") != 0 && body.compare(body.size() - 6, 6, "<w:p/>") != 0) {
         Lit(builder.body, "<w:p/>");
     }
+    const PdfTheme& t = options.theme;
+    bool pages = false;
+    for (const std::string* field : { &t.headerLeft, &t.headerCenter, &t.headerRight, &t.footerLeft, &t.footerCenter, &t.footerRight }) {
+        pages = pages || field->find("{pages}") != std::string::npos;
+    }
+    if (theme.cover && pages) builder.MarkEnd();   // what AppendBandField's field counts to
     const bool numbering = builder.bullets || !builder.lists.empty();
     AppendSection(builder.body, layout, builder, theme);
     Lit(builder.body, "</w:body></w:document>");
     if (builder.stream) builder.stream->Complete(builder.body);   // its helper packs the rest meanwhile
     // The header and footer, before the pictures move into the package.
-    const PdfTheme& t = options.theme;
     Relationships headerRelationships, footerRelationships;
     std::string header, footer;
     if (theme.header) {

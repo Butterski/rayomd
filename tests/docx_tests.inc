@@ -685,7 +685,9 @@ bool CheckDocxTheme() {
         coverSection < document.find("<w:t>H</w:t>") && document.find("<w:pStyle w:val=\"Title\"/>") < coverSection &&
         Has(document, "The &lt;Title&gt;</w:t>") && Has(document, ">Sub</w:t>") && Has(document, "<w:framePr w:w=\"9740\"") &&
         Has(document, "<w:pgNumType w:start=\"1\"/></w:sectPr></w:body>") &&
-        Has(Part(entries, "word/footer1.xml"), "<w:fldSimple w:instr=\" SECTIONPAGES \">") &&
+        // LibreOffice shows the result of a field it does not compute: one that it does.
+        Has(Part(entries, "word/footer1.xml"), "<w:fldSimple w:instr=\" SECTIONPAGES \"><w:fldSimple w:instr=\" PAGEREF _end \">") &&
+        Has(document, "<w:bookmarkEnd w:id=\"2\"/><w:sectPr>") &&
         epub_tests::Occurrences(document, "<w:drawing>") == 1;
     covered.theme.logoPath = (folder / "no such logo.png").string();
     result = Entries(front, entries, covered);
@@ -1205,7 +1207,12 @@ bool CheckDocxLooks() {
         !Has(Part(entries, "word/_rels/document.xml.rels"), "Target=\"c.txt\""))
         return Fail("a book's relative links");
 
-    return true;
+    // The page that a cover's {pages} counts to is that of the last endnote.
+    theme.theme.cover = true;
+    theme.theme.footerRight = "{pages}";
+    return (Built("Text[^1].\n\n[^1]: Note.\n", entries, "the end of the notes", theme) &&
+            Has(Part(entries, "word/endnotes.xml"), "w:name=\"_end\"/>") && !Has(Part(entries, "word/document.xml"), "w:name=\"_end\"/>")) ||
+        Fail("the end of a document with notes");
 }
 
 bool CheckDocx() {
