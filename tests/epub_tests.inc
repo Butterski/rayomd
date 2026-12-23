@@ -328,6 +328,19 @@ bool CheckXmlTextUtf8() {
         }
         return true;
     };
+    // Each byte that is not copied at each place of texts of 1 to 40 bytes, a second one behind it: what a step
+    // of 16 leaves is looked at in steps that overlap.
+    for (size_t size = 1; size <= 40; size++) {
+        for (size_t at = 0; at < size; at++) {
+            for (const char special : { '&', '<', '>', '"', '\t', '\x02', '\x7F', '\xC3', '~', ' ' }) {
+                std::string text(size, 'a');
+                text[at] = special;
+                if (!check(text)) return Fail("XML text: a short text against the byte-by-byte escaping");
+                text[size - 1 - at / 2] = '&';
+                if (!check(text)) return Fail("XML text: a short text against the byte-by-byte escaping");
+            }
+        }
+    }
     const std::string cjk = "\xE6\x98\xA5\xE7\x9C\xA0\xE4\xB8\x8D\xE8\xA7\x89\xE6\x99\x93";   // 春眠不觉晓
     for (unsigned lead = 0x80; lead <= 0xFF; lead++) {
         // Sequences of 1 + `tail` bytes: every combination of `after` for the bytes after the lead.
