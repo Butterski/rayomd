@@ -4803,6 +4803,8 @@ bool CheckSourceMap() {
 } // namespace
 
 int main(int argc, char** argv) {
+    // makepkg and other builders set it, and packages without a date of their own then have that one: the tests expect none.
+    epub_tests::SetEnvironment("SOURCE_DATE_EPOCH", "");
     if (argc == 3 && std::string_view(argv[1]) == "--packed-parts") return packed_parts_tests::Write(argv[2]);
     if (!CheckFormatter()) return 1;
     if (!CheckClassicMarkdownPhaseOne()) return 48;

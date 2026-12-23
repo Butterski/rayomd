@@ -958,20 +958,17 @@ bool CheckEpubContract() {
     TinyPdf::BuildResult result;
     const TinyPdf::PdfOptions defaults;
     // dcterms:modified: the front matter's date, else SOURCE_DATE_EPOCH, else 2000-01-01.
-    const char* const epochSet = std::getenv("SOURCE_DATE_EPOCH");
-    const std::string epochSaved = epochSet != nullptr ? epochSet : "";
     const auto modified = [&entries](const std::string& markdown) {
         if (!Entries(markdown, entries).Ok()) return std::string();
         const std::string& opf = *Find(entries, "OEBPS/content.opf");
         const size_t at = opf.find("\"dcterms:modified\">");
         return at == std::string::npos ? std::string() : opf.substr(at + 19, 20);
     };
-    SetEnvironment("SOURCE_DATE_EPOCH", "");
     const std::string undated = modified("Text\n");
     SetEnvironment("SOURCE_DATE_EPOCH", "86400");
     const std::string epoch = modified("Text\n");
     const std::string dated = modified("---\ndate: 2024-02-29\n---\nText\n");
-    SetEnvironment("SOURCE_DATE_EPOCH", epochSaved);
+    SetEnvironment("SOURCE_DATE_EPOCH", "");
     if (undated != "2000-01-01T00:00:00Z" || epoch != "1970-01-02T00:00:00Z" || dated != "2024-02-29T00:00:00Z")
         return Fail("dcterms:modified from the date, SOURCE_DATE_EPOCH or 2000-01-01");
 

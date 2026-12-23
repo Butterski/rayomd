@@ -75,16 +75,12 @@ bool CheckPackage() {
         zip.compare(26, 51, std::string("\x08\0\0\0mimetype", 12) + "application/vnd.oasis.opendocument.text") != 0)
         return Fail("mimetype at the start of the ZIP");
 
-    // Metadata; the front matter's date, SOURCE_DATE_EPOCH, 2000.
-    const char* const epochSet = std::getenv("SOURCE_DATE_EPOCH");
-    const std::string epochSaved = epochSet != nullptr ? epochSet : "";
-    epub_tests::SetEnvironment("SOURCE_DATE_EPOCH", "");
+    // Metadata; the front matter's date, else 2000.
     const bool dated = Built("---\ntitle: T & U\nauthor: A; B\nsubject: S\nkeywords: [k1, k2]\nlang: pl-PL\ndate: 2024-02-29\n---\n# H\n",
                              entries, "metadata");
     const std::string meta = File(entries, "meta.xml"), styles = File(entries, "styles.xml");
     const bool undated = Built("Text\n", entries, "undated");
     const std::string plain = File(entries, "meta.xml");
-    epub_tests::SetEnvironment("SOURCE_DATE_EPOCH", epochSaved);
     if (!dated || !undated) return false;
     for (const char* value : { "<meta:generator>RayoMD/0.0.0</meta:generator>", "<dc:title>T &amp; U</dc:title>", "<dc:subject>S</dc:subject>",
                                "<dc:creator>A; B</dc:creator>", "<meta:keyword>k1</meta:keyword><meta:keyword>k2</meta:keyword>",
