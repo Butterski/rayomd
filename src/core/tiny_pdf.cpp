@@ -14971,6 +14971,7 @@ RAYOMD_COLD static bool BuildDeck(const std::string& markdown, const PdfOptions&
     BuildResult& stats, uint32_t& missingCharacters, BuildExtras& extras) {
     Internal::Deck& deck = *extras.deck;
     if (!Internal::ReadDeck(markdown, options, deck)) return CancelBuild();
+    const Internal::SlideTextScope slideText;
     std::vector<Block> ownBlocks;
     Internal::Footnotes ownNotes;
     std::vector<Block>& blocks = extras.geometry != nullptr ? extras.geometry->blocks : ownBlocks;

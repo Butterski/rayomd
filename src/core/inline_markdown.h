@@ -168,6 +168,20 @@ private:
     bool previous;
 };
 bool KeepSymbols();
+// Text for slides (slides.h) on this thread while one lives. The parse keeps the inline Markdown of headings, and of
+// a table with formulas or footnotes, which documents show without it: a heading's text is then its Markdown
+// (DivideDeck makes it plain and keeps the Markdown), and no table has Block::hasMath.
+class SlideTextScope {
+public:
+    SlideTextScope();
+    ~SlideTextScope();
+    SlideTextScope(const SlideTextScope&) = delete;
+    SlideTextScope& operator=(const SlideTextScope&) = delete;
+
+private:
+    const bool previous;
+};
+bool InSlideText();
 // recognizeMath == false keeps every '$' and "\(" literal. It exists for text that has
 // already been through the inline parser once and is only being re-read as plain text.
 //

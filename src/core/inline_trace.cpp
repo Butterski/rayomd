@@ -13,6 +13,8 @@
 #define NormalizeSymbols TracedNormalizeSymbols
 #define KeepSymbolsScope TracedKeepSymbolsScope
 #define KeepSymbols TracedKeepSymbols
+#define SlideTextScope TracedSlideTextScope
+#define InSlideText TracedInSlideText
 #define ParseInlineSpans TracedParseInlineSpans
 #define PlainInline TracedPlainInline
 #define ParseInlineRuns TracedParseInlineRuns

@@ -1942,31 +1942,65 @@ void ApplyHead(const std::vector<YamlEntry>& head, Deck& deck) {
 // ---------------------------------------------------------------------------------------------
 // After the parse
 
-// What the text of an image's source says of its size, and page breaks within a block.
-void SettleBlock(const Deck& deck, Block& block) {
-    const auto settle = [&deck](ImageSource& image) {
-        const size_t mark = image.src.rfind(kSizeMark);
-        if (mark == std::string::npos) return;
-        size_t number = 0;
-        for (size_t at = mark + kSizeMark.size(); at < image.src.size() && IsDigit(image.src[at]) && number < deck.imageSizes.size(); at++) {
-            number = number * 10 + static_cast<size_t>(image.src[at] - '0');
-        }
-        image.src.resize(mark);
-        if (number >= deck.imageSizes.size()) return;
-        const auto [width, height] = deck.imageSizes[number];
-        // As an <img>'s: points at 0.75 a pixel, or a share of the text's width.
-        image.widthPercent = width < 0.0f;
-        image.widthHint = width < 0.0f ? -width : width * 0.75f;
-        image.heightHint = std::max(height, 0.0f) * 0.75f;
-    };
-    if (block.image != nullptr) {
-        settle(*block.image);
-        for (ImageSource& image : block.image->row) settle(image);
+// What the text of an image's source says of its size.
+void SettleImage(const Deck& deck, ImageSource& image) {
+    const size_t mark = image.src.rfind(kSizeMark);
+    if (mark == std::string::npos) return;
+    size_t number = 0;
+    for (size_t at = mark + kSizeMark.size(); at < image.src.size() && IsDigit(image.src[at]) && number < deck.imageSizes.size(); at++) {
+        number = number * 10 + static_cast<size_t>(image.src[at] - '0');
     }
+    image.src.resize(mark);
+    if (number >= deck.imageSizes.size()) return;
+    const auto [width, height] = deck.imageSizes[number];
+    // As an <img>'s: points at 0.75 a pixel, or a share of the text's width.
+    image.widthPercent = width < 0.0f;
+    image.widthHint = width < 0.0f ? -width : width * 0.75f;
+    image.heightHint = std::max(height, 0.0f) * 0.75f;
+}
+
+// A heading as the parse under SlideTextScope leaves it: its Markdown into Block::rows where it is more than its
+// text, which then is what it shows, with formulas and the numbers of footnotes as the parser writes them.
+void SettleHeading(const Footnotes& notes, Block& block) {
+    if (!block.rows.empty() || !NeedsInlineParse(block.text, RayoMd::Text::kByteSymbolLead)) return;
+    ScratchRuns scratch;
+    const InlineRuns& runs = scratch.Runs();
+    ParseInlineRuns(block.text, scratch.Runs());
+    std::string shown;
+    for (const InlineRun& run : runs.runs) {
+        const std::string_view text = runs.Text(run);
+        const bool boxed = run.math == InlineMath::Inline || run.math == InlineMath::Display || run.math == InlineMath::Note;
+        if (boxed) shown += kMathTextOpen;
+        if (run.math == InlineMath::Note) {
+            const auto found = notes.numbers.find(NormalizeReferenceLabel(text));
+            shown += kNoteMark;
+            shown += std::to_string(found != notes.numbers.end() ? found->second : 0);
+        } else {
+            for (const char ch : text) {
+                if (ch != kMathTextOpen && ch != kMathTextClose) shown += ch;
+            }
+        }
+        if (boxed) shown += kMathTextClose;
+        block.hasMath = block.hasMath || boxed;
+    }
+    const std::string_view plain = Trim(shown);
+    if (runs.runs.size() == 1 && runs.runs[0].urlEnd == runs.runs[0].urlBegin && plain == block.text) return;
+    block.rows = TableRows(1, {});
+    block.rows.AddCell(block.text);
+    block.text = std::string(plain);
+}
+
+// Sizes of images, page breaks within a block, headings' texts.
+void SettleBlock(const Deck& deck, const Footnotes& notes, Block& block) {
+    if (block.image != nullptr) {
+        SettleImage(deck, *block.image);
+        for (ImageSource& image : block.image->row) SettleImage(deck, image);
+    }
+    if (block.type == BlockType::Heading && InSlideText()) SettleHeading(notes, block);
     if (block.children.empty()) return;
     block.children.erase(std::remove_if(block.children.begin(), block.children.end(),
         [](const Block& child) { return child.type == BlockType::PageBreak; }), block.children.end());
-    for (Block& child : block.children) SettleBlock(deck, child);
+    for (Block& child : block.children) SettleBlock(deck, notes, child);
 }
 
 // Lines of a text by number, asked in ascending order.
@@ -2136,8 +2170,11 @@ bool ReadDeck(const std::string& markdown, const PdfOptions& options, Deck& deck
 }
 
 void DivideDeck(Deck& deck, std::vector<Block>& blocks, Footnotes& notes) {
-    for (Block& block : blocks) SettleBlock(deck, block);
-    for (Block& note : notes.notes) SettleBlock(deck, note);
+    {
+        const FootnoteLabels labels(notes.numbers);
+        for (Block& block : blocks) SettleBlock(deck, notes, block);
+        for (Block& note : notes.notes) SettleBlock(deck, notes, note);
+    }
     std::vector<bool> breaks;
     if (deck.syntax != SlideSyntax::Slidev) {
         breaks.assign(blocks.size(), false);

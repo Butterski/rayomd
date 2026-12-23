@@ -36,7 +36,7 @@ bool IsItem(const Block& block) {
 class DeckRenderer final : public SlidePictures {
 public:
     DeckRenderer(const SlideHost& host, Deck& deck, const PdfOptions& options, DeckGeometry* geometry)
-        : h(host), deck_(deck), options_(options), geometry_(geometry), flow_(host.fonts, *this, host.footnotes, options) {}
+        : h(host), deck_(deck), options_(options), geometry_(geometry), flow_(host.fonts, *this, host.footnotes, options, geometry != nullptr ? geometry->plainMath : nullptr) {}
 
     bool Render();
 
@@ -74,7 +74,7 @@ private:
     void PlaceParts(double available, double used);
     void Keep();
     PlacedBlock& Note(uint32_t block, const FlowBox& box, double top);
-    void NotePictures(uint32_t block, size_t from, bool nested);
+    void NotePlaces(uint32_t block, bool nested);
     size_t Page() const { return h.pageStarts.size() - 1; }
 
     const SlideHost& h;
@@ -444,6 +444,7 @@ void DeckRenderer::Lay(double shrink, int columns) {
         LayPart(part, columns);
     }
     LayNotes();
+    if (geometry_ != nullptr) geometry_->tables.insert(geometry_->tables.end(), flow_.tables.begin(), flow_.tables.end());
 }
 
 void DeckRenderer::LayPart(Part& part, int columns) {
@@ -494,7 +495,7 @@ void DeckRenderer::LayPart(Part& part, int columns) {
         flow_.Stretch(part.from, extent);
         part.shift = std::max(0.0, (part.box.width - extent) * 0.5);
         for (size_t at = part.placed; at < placed_.size(); at++) {
-            if (!placed_[at].picture) placed_[at].width = static_cast<float>(extent);
+            if (!placed_[at].picture && !placed_[at].nested) placed_[at].width = static_cast<float>(extent);
         }
     }
 }
@@ -573,7 +574,7 @@ uint32_t DeckRenderer::LayItems(uint32_t first, uint32_t last, const FlowBox& bo
             place.x += static_cast<float>(dx);
             place.top += static_cast<float>(dy);
             place.bottom += static_cast<float>(dy);
-            if (!place.picture) place.width = static_cast<float>(extent);
+            if (!place.picture && !place.nested) place.width = static_cast<float>(extent);
         }
         bottom = std::max(bottom, chunks[end - 1].bottom + dy);
         begin = end;
@@ -584,18 +585,18 @@ uint32_t DeckRenderer::LayItems(uint32_t first, uint32_t last, const FlowBox& bo
 
 PlacedBlock& DeckRenderer::Note(uint32_t block, const FlowBox& box, double top) {
     placed_.push_back({ block, part_, false, false, false, static_cast<float>(box.left), static_cast<float>(top), static_cast<float>(box.width),
-        static_cast<float>(flow_.y), static_cast<float>(box.unit), 0.0f, 0 });
+        static_cast<float>(flow_.y), static_cast<float>(box.unit), 0.0f, 0, box.rgb, 0, nullptr });
     return placed_.back();
 }
 
-// The pictures laid out since item `from`.
-void DeckRenderer::NotePictures(uint32_t block, size_t from, bool nested) {
-    for (size_t at = from; at < flow_.items.size(); at++) {
-        const SlideItem& item = flow_.items[at];
-        if (item.kind != SlideItem::Kind::Image) continue;
-        placed_.push_back({ block, part_, true, nested, false, static_cast<float>(item.x), static_cast<float>(item.y), static_cast<float>(item.width),
-            static_cast<float>(item.y + item.height), static_cast<float>(unit_), 0.0f, 0 });
+// What the flow has laid out of block `block` besides its text (FlowPlace), and keeps no longer.
+void DeckRenderer::NotePlaces(uint32_t block, bool nested) {
+    for (const FlowPlace& place : flow_.places) {
+        placed_.push_back({ block, part_, place.picture, nested, false, static_cast<float>(place.x), static_cast<float>(place.top),
+            static_cast<float>(place.width), static_cast<float>(place.bottom), static_cast<float>(place.unit), static_cast<float>(place.edge),
+            static_cast<uint32_t>(tables_ + place.table), place.rgb, place.inside, place.block });
     }
+    flow_.places.clear();
 }
 
 void DeckRenderer::LayBlock(uint32_t index, const Block* before, const FlowBox& column) {
@@ -603,7 +604,6 @@ void DeckRenderer::LayBlock(uint32_t index, const Block* before, const FlowBox& 
     FlowBox box = column;
     if (block.align != 0 && block.type != BlockType::Table) box.align = block.align;
     const double top = flow_.y;
-    const size_t from = flow_.items.size();
     if (block.type == BlockType::Heading) {
         const int level = std::clamp(block.level, 1, 6);
         const double unit = index == title_ ? titleUnit_ : unit_;
@@ -625,38 +625,26 @@ void DeckRenderer::LayBlock(uint32_t index, const Block* before, const FlowBox& 
         }
         flow_.Heading(block, box, size, line, bold, level == 1 ? colors_.title : level == 6 ? colors_.small : colors_.roles.heading);
         Note(index, box, top).size = static_cast<float>(size);
+        NotePlaces(index, true);
         return;
     }
     if (block.type == BlockType::Paragraph && frame_.lead.shown && before != nullptr && before->type == BlockType::Heading && before->level == 1) {
         box.rgb = colors_.lead;
         flow_.Paragraph(block.text, box, frame_.lead.size * unit_, frame_.lead.line * unit_, frame_.lead.bold);
         Note(index, box, top).lead = true;
+        NotePlaces(index, true);
         return;
     }
     flow_.Add(block, box);
-    const bool picture = block.type == BlockType::Image || (block.type == BlockType::Code && block.codeLanguage == kMermaidCode);
-    if (picture && flow_.items.size() > from && flow_.items[from].kind == SlideItem::Kind::Image) {
-        NotePictures(index, from, false);
+    if (!flow_.places.empty() && flow_.places.front().block == &block) {
+        // Images, a diagram, code, a quote, a table: the flow has told where it stands itself.
+        const size_t first = placed_.size();
+        NotePlaces(index, true);
+        for (size_t at = first; at < placed_.size() && placed_[at].inner == &block; at++) placed_[at].nested = false;
         return;
     }
-    PlacedBlock& place = Note(index, box, top);
-    if (block.type == BlockType::Code) {
-        place.size = place.scale;
-        place.scale *= static_cast<float>(flow_.codeFit);
-        // Its tile, which may be narrower than the column.
-        place.x = static_cast<float>(flow_.items[from].x);
-        place.width = static_cast<float>(flow_.items[from].width);
-    } else if (block.type == BlockType::Table && geometry_ != nullptr) {
-        place.table = static_cast<uint32_t>(geometry_->tables.size());
-        double wide = 0.0;
-        for (const float width : flow_.table.columns) wide += width;
-        const double free = std::max(0.0, box.width - wide);
-        const uint8_t align = block.align != 0 ? block.align : box.align;
-        place.x += static_cast<float>(align == 2 ? free * 0.5 : align == 3 ? free : 0.0);
-        place.width = static_cast<float>(wide);
-        geometry_->tables.push_back(flow_.table);
-    }
-    if (!block.children.empty()) NotePictures(index, from, true);
+    Note(index, box, top);
+    NotePlaces(index, true);
 }
 
 // The notes the slide refers to first, below its last column under a short rule, and those they refer to.
@@ -692,11 +680,10 @@ void DeckRenderer::LayNotes() {
     for (size_t at = 0; at < notes_.size(); at++) {
         if (at > 0) flow_.y += 0.25 * text;
         const double top = flow_.y;
-        const size_t first = flow_.items.size();
         const uint32_t block = static_cast<uint32_t>(h.blocks.size() + notes_[at]);
         flow_.Note(notes_[at] + 1, box);
         Note(block, box, top);
-        NotePictures(block, first, true);
+        NotePlaces(block, true);
         find();
     }
     // They stand where the column begins also when what is above them stands in its middle.

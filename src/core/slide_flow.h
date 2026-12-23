@@ -14,6 +14,7 @@
 #include "shared_url.h"
 #include "../common/compiler.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -138,6 +139,19 @@ struct SlideMark {
     double top;
 };
 
+// What stands inside of a block besides text, where it has been laid out, in the order it was: an image of a row, or a
+// block in a list item, a quote or a note that is no text. A PPTX, whose text holds none of them, has shapes there.
+struct FlowPlace {
+    const Block* block = nullptr;
+    uint32_t inside = 0;                 // how many of those after it are in it
+    bool picture = false;                // it is an image or a diagram, drawn
+    double x = 0.0, top = 0.0, width = 0.0, bottom = 0.0;
+    double unit = 1.0;                   // the points of a pixel of the theme's: of its text
+    double edge = 1.0;                   // and of its edges (code made smaller to fit)
+    uint32_t rgb = 0;                    // of its text
+    uint32_t table = 0;                  // a table's among SlideFlow::tables
+};
+
 // The widths of a table's columns and the heights of its rows, in points at the block's scale of 1.
 struct SlideTable {
     std::vector<float> columns;
@@ -157,8 +171,10 @@ struct FlowBox {
 
 class SlideFlow {
 public:
-    SlideFlow(SlideFonts& fonts, SlidePictures& pictures, const Footnotes& notes, const PdfOptions& options)
-        : fonts_(fonts), pictures_(pictures), notes_(notes), highlight_(options.highlightCode) {}
+    // `plainMath`: appends a formula as plain text, where columns are to have room for that too (a PPTX's), or null.
+    SlideFlow(SlideFonts& fonts, SlidePictures& pictures, const Footnotes& notes, const PdfOptions& options,
+        void (*plainMath)(std::string& out, std::string_view tex))
+        : fonts_(fonts), pictures_(pictures), notes_(notes), highlight_(options.highlightCode), plainMath_(plainMath) {}
 
     // Forgets all for a slide of `frame` in `colors`, both kept by the caller while it is laid out.
     void Begin(const Deck& deck, const SlideFrame& frame, const DeckColors& colors);
@@ -198,8 +214,8 @@ public:
     std::vector<double> pictureRows;         // the heights of the lines of pictures
     std::vector<MathFormula> formulas;
     std::string text;
-    double codeFit = 1.0;                  // how much smaller the last block of code was set than it should be
-    SlideTable table;                      // the last table
+    std::vector<FlowPlace> places;         // the caller's to clear
+    std::vector<SlideTable> tables;
 
 private:
     // How text is set, in points.
@@ -210,7 +226,8 @@ private:
         uint32_t rgb = 0;
         uint8_t face = 0;
         uint8_t align = 1;
-        bool plain = false;    // no Markdown: a heading's or a cell's text with formulas and note marks
+        bool heading = false;
+        bool cell = false;
     };
     struct Word;
     struct Placed {
@@ -222,6 +239,7 @@ private:
     double MeasureFirst(std::string_view text, uint8_t face) const;
     double Letters(std::string_view text, double letters) const;
     Look TextLook(const FlowBox& box) const;
+    float CodePad(const Look& look) const { return look.heading ? std::min(style_->codePadX, 0.2f) : style_->codePadX; }
     void Text(std::string_view text, const Look& look, double left, double width);
     // ---- words
     void Parse(std::string_view text, const Look& look, double width);
@@ -240,18 +258,21 @@ private:
     void Item(const Block& block, const FlowBox& box);
     void Quote(const Block& block, const FlowBox& box);
     void Code(const Block& block, const FlowBox& box);
-    void Source(std::string_view code, uint8_t language, const FlowBox& box, uint32_t tile);
+    double Source(std::string_view code, uint8_t language, const FlowBox& box, uint32_t tile);
     void Table(const Block& block, const FlowBox& box);
     void Formula(const Block& block, const FlowBox& box);
     void Images(const Block& block, const FlowBox& box);
     void ImageText(const Block& block, const FlowBox& box);
     bool Diagram(const Block& block, const FlowBox& box);
+    // Notes where `block`, begun at `top`, was laid out; `index` its place, taken before what is in it.
+    void MarkPlace(const Block& block, const FlowBox& box, size_t index, double top);
     SlideItem& Tile(double x, double top, double width, double height, uint32_t rgb, double round = 0.0);
 
     SlideFonts& fonts_;
     SlidePictures& pictures_;
     const Footnotes& notes_;
     const bool highlight_;
+    void (*const plainMath_)(std::string& out, std::string_view tex);
     const Deck* deck_ = nullptr;
     const DeckStyle* style_ = nullptr;
     const SlideFrame* frame_ = nullptr;
@@ -265,6 +286,7 @@ private:
     double blank_ = -1.0;                  // the space before the next word, below 0 for none
     bool broken_ = true;                   // the next word begins a line
     uint32_t tile_ = 0;
+    float codePad_ = 0.0f;                 // beside the code of the text being parsed, a share of its size
     std::vector<uint8_t> classes_, lineClasses_;
 };
 

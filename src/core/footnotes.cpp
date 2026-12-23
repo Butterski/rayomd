@@ -145,6 +145,17 @@ private:
 
     void Settle(Block& block) {
         block.notesPending = 0;
+        if (InSlideText()) {
+            // Slides show the Markdown; only its references are counted here.
+            bool special = false;
+            if (block.type == BlockType::Heading) Visible(block.text, special);
+            for (const TableRows::Row row : block.rows) {
+                for (const std::string_view cell : row) {
+                    if (MayBeSpecial(cell)) Visible(cell, special);
+                }
+            }
+            return;
+        }
         if (block.type == BlockType::Heading) {
             block.text = Visible(block.text, block.hasMath);
             return;

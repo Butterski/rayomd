@@ -47,6 +47,7 @@ struct RunProps {
     bool strike = false;
     bool underline = false;
     bool mono = false;
+    bool heading = false;        // it is of a heading, whose code has a size of its own
     int letters = 0;             // the space added to each letter, hundredths of a point
     int8_t script = 0;           // 1 raised, 2 lowered
 };
@@ -159,15 +160,16 @@ private:
     Box Roomier(const Box& box, uint8_t align, double size) const;
     size_t WriteFlow(const std::vector<PlacedBlock>& placed, size_t at);
     void WriteCode(const Block& block, const PlacedBlock& place);
-    void WriteQuote(const std::vector<PlacedBlock>& placed, size_t at);
+    void WriteQuote(const Block& block, const PlacedBlock& place);
     void WriteTable(const Block& block, const PlacedBlock& place);
     void WriteFormulaBlock(const Block& block, const PlacedBlock& place);
     void WriteNotes(const std::vector<PlacedBlock>& placed, size_t at);
 
     // ---- paragraphs of a box
-    void Hold(const std::vector<PlacedBlock>& placed, size_t at);
+    void Hold(const PlacedBlock& place, const PlacedBlock* end);
     void WriteInlays();
-    bool FlowPictures(const Block& block, double inset, int level);
+    bool FlowInlay(const Block& block, double inset, int level);
+    bool WriteDiagram(const Block& block, const PlacedBlock& place);
     void FlowImageText(const Block& block, double inset, int level, uint8_t align);
     void FlowBlocks(const std::vector<Block>& list, double inset, int depth);
     double Room(double width, double size) const { return width * kSlackShare + size; }
@@ -184,11 +186,11 @@ private:
     void WriteInline(std::string_view text, const RunProps& base);
     void WriteRuns(std::string_view text, const RunProps& base);
     void WriteRun(const InlineRun& run, const RunProps& base);
-    void WriteMathText(std::string_view text, const RunProps& base);
     void WriteTextRun(std::string_view text, const RunProps& props);
     void WriteProperties(const char* element, const RunProps& props);
     void WriteBreak(const RunProps& props);
     void WriteFormula(std::string_view tex, bool alone, const RunProps& base);
+    void WritePlainFormula(std::string_view tex, const RunProps& base);
     void WriteNoteNumber(size_t number, const RunProps& base);
     bool SetLink(std::string_view url, RunProps& props);
 
@@ -257,17 +259,13 @@ private:
     std::unordered_map<uint32_t, uint32_t> slideLinks;   // the relationships to other slides
     size_t written = 0;          // the bytes of the slides before
 
-    // The pictures inside of the block being written, in the order the layout drew them (PlacedBlock::nested),
-    // and those its text has passed: a blank line as high keeps their room, and they stand there after the box.
-    struct Inlay {
-        uint32_t picture;
-        Box box;
-        std::string_view alt;
-        std::string_view link;
-    };
+    // What the block being written holds besides text (PlacedBlock::nested), in the order the layout drew it, and
+    // what its text has passed: a blank line as high keeps its room, and it stands there as shapes of its own after
+    // the box.
     const PlacedBlock* nested = nullptr;
     const PlacedBlock* nestedEnd = nullptr;
-    std::vector<Inlay> inlays;
+    std::vector<const PlacedBlock*> inlays;
+    size_t rowImage = 0;         // of the row of images being written
 
     // The text being written.
     double scale = 1.0;          // the points of a pixel of the theme's (DeckStyle)
@@ -821,19 +819,13 @@ void SlideWriter::Impl::WriteBlocks() {
             at = WriteFlow(placed, at);
             break;
         case BlockType::Quote:
-            WriteQuote(placed, at);
+            WriteQuote(block, place);
             at++;
             break;
-        case BlockType::Code: {
-            const uint32_t diagram = place.picture ? w.pictures.Diagram(CodeText(block, codeText), &palette) : kNoPicture;
-            if (diagram != kNoPicture) {
-                WritePicture(diagram, { place.x, place.top, place.width, place.bottom - place.top }, block.text, std::string_view());
-            } else {
-                WriteCode(block, place);
-            }
+        case BlockType::Code:
+            if (!WriteDiagram(block, place)) WriteCode(block, place);
             at++;
             break;
-        }
         case BlockType::MathBlock:
             WriteFormulaBlock(block, place);
             at++;
@@ -911,9 +903,7 @@ void SlideWriter::Impl::WriteTitle(const Block& block, const PlacedBlock& place)
         p.align = align;
         p.pitch = pitch;
         Begin(p);
-        const RunProps props = HeadingProps(block, size);
-        if (block.hasMath) WriteMathText(block.text, props);
-        else WriteTextRun(block.text, props);
+        WriteInline(HeadingMarkdown(block), HeadingProps(block, size));
         End();
     });
     ownColor = look.roles.text;
@@ -927,6 +917,7 @@ RunProps SlideWriter::Impl::HeadingProps(const Block& block, double size) const 
     props.letters = Hundredths(Style().headingLetters[level - 1] * size / Style().headings[level - 1]);
     props.color = Named(level == 1 ? colors.title : level == 6 ? colors.small : colors.roles.heading);
     props.bold = frame.HeadingBold(level);
+    props.heading = true;
     return props;
 }
 
@@ -1008,7 +999,7 @@ size_t SlideWriter::Impl::WriteFlow(const std::vector<PlacedBlock>& placed, size
             const PlacedBlock& here = placed[index];
             if (here.nested) continue;
             const Block& block = blocks[here.block];
-            Hold(placed, index);
+            Hold(here, placed.data() + placed.size());
             gap = std::max(0.0, static_cast<double>(here.top) - above);
             above = here.bottom;
             const uint8_t align = block.align != 0 ? block.align : frame.align;
@@ -1018,9 +1009,7 @@ size_t SlideWriter::Impl::WriteFlow(const std::vector<PlacedBlock>& placed, size
                 p.pitch = here.size * frame.HeadingLine(block.level) / frame.HeadingSize(block.level);
                 p.before = gap;
                 Begin(p);
-                const RunProps props = HeadingProps(block, here.size);
-                if (block.hasMath) WriteMathText(block.text, props);
-                else WriteTextRun(block.text, props);
+                WriteInline(HeadingMarkdown(block), HeadingProps(block, here.size));
                 End();
             } else if (block.type == BlockType::Paragraph && here.lead) {
                 Para p;
@@ -1048,17 +1037,53 @@ size_t SlideWriter::Impl::WriteFlow(const std::vector<PlacedBlock>& placed, size
     return end;
 }
 
-// The block at placed[at] is written next, with the pictures the layout drew inside of it.
-void SlideWriter::Impl::Hold(const std::vector<PlacedBlock>& placed, size_t at) {
-    nested = placed.data() + at + 1;
-    for (nestedEnd = nested; nestedEnd != placed.data() + placed.size() && nestedEnd->nested; nestedEnd++) {}
+// The block at `place` is written next, with what the layout has inside of it, all before `end`.
+void SlideWriter::Impl::Hold(const PlacedBlock& place, const PlacedBlock* end) {
+    nested = nestedEnd = &place + 1;
+    if (place.nested) nestedEnd += place.inside;
+    else while (nestedEnd != end && nestedEnd->nested) nestedEnd++;
 }
 
-// The pictures of a box's text, once the box is written.
+// What a box's text has passed, once the box is written.
 void SlideWriter::Impl::WriteInlays() {
     nested = nestedEnd = nullptr;
-    for (const Inlay& inlay : inlays) WritePicture(inlay.picture, inlay.box, inlay.alt, inlay.link);
+    const std::vector<const PlacedBlock*> all = std::move(inlays);
     inlays.clear();
+    const double savedScale = scale;
+    const uint32_t savedColor = textColor;
+    for (size_t at = 0; at < all.size() && !Stopped(); at++) {
+        const PlacedBlock& place = *all[at];
+        const Block& block = *place.inner;
+        scale = place.scale;
+        textColor = Named(place.rgb);
+        switch (block.type) {
+        case BlockType::Image: {
+            // Those of a row follow each other.
+            const size_t image = at > 0 && all[at - 1]->inner == &block ? ++rowImage : (rowImage = 0);
+            const ImageSource& source = image == 0 ? *block.image : block.image->row[image - 1];
+            const uint32_t shown = w.pictures.Show(source, std::string_view());
+            if (shown != kNoPicture) WritePicture(shown, { place.x, place.top, place.width, place.bottom - place.top }, image == 0 ? block.text : source.alt, source.link);
+            break;
+        }
+        case BlockType::Code:
+            if (!WriteDiagram(block, place)) WriteCode(block, place);
+            break;
+        case BlockType::Quote: WriteQuote(block, place); break;
+        case BlockType::Table: WriteTable(block, place); break;
+        case BlockType::MathBlock: WriteFormulaBlock(block, place); break;
+        default: break;
+        }
+    }
+    scale = savedScale;
+    textColor = savedColor;
+}
+
+// The diagram a ```mermaid block was laid out as; false where it is code.
+bool SlideWriter::Impl::WriteDiagram(const Block& block, const PlacedBlock& place) {
+    const uint32_t diagram = place.picture ? w.pictures.Diagram(CodeText(block, codeText), &palette) : kNoPicture;
+    if (diagram == kNoPicture) return false;
+    WritePicture(diagram, { place.x, place.top, place.width, place.bottom - place.top }, block.text, std::string_view());
+    return true;
 }
 
 void SlideWriter::Impl::WriteCode(const Block& block, const PlacedBlock& place) {
@@ -1089,11 +1114,8 @@ void SlideWriter::Impl::WriteCode(const Block& block, const PlacedBlock& place) 
     });
 }
 
-// A quote or alert: a box with its bar at the left, or its marks at both ends; what it holds besides text and
-// pictures is text there too.
-void SlideWriter::Impl::WriteQuote(const std::vector<PlacedBlock>& placed, size_t at) {
-    const PlacedBlock& place = placed[at];
-    const Block& block = blocks[place.block];
+// A quote or alert: a box with its bar at the left, or its marks at both ends.
+void SlideWriter::Impl::WriteQuote(const Block& block, const PlacedBlock& place) {
     const DeckStyle& style = Style();
     const unsigned alert = std::min<unsigned>(block.alert, 7);
     const double unit = scale;
@@ -1120,7 +1142,7 @@ void SlideWriter::Impl::WriteQuote(const std::vector<PlacedBlock>& placed, size_
     const Box text = ground.fill == kNone ? Deeper({ box.x, box.top - up, box.width, box.height + up }, style.text * scale) : box;
     WriteText(Kind::Text, text, bar + padX, std::max(padY - rise, 0.0), align == 2 ? bar + padX : padX * 0.8, ground, list, [&]() {
         inlays.clear();
-        Hold(placed, at);
+        Hold(place, geometry.slides[slide].data() + geometry.slides[slide].size());
         gap = 0.0;
         quoteAlign = align;
         if (alert != 0) {
@@ -1226,8 +1248,7 @@ void SlideWriter::Impl::WriteTable(const Block& block, const PlacedBlock& place)
                 Begin(p);
                 empty = props;
                 if (column < block.rows[row].size()) {
-                    if (block.hasMath) WriteMathText(block.rows[row][column], props);
-                    else WriteInline(block.rows[row][column], props);
+                    WriteInline(block.rows[row][column], props);
                 }
                 End();
                 o += margins[middle ? 1 : align == 1 ? 2 : 0];
@@ -1245,7 +1266,8 @@ void SlideWriter::Impl::WriteFormulaBlock(const Block& block, const PlacedBlock&
     while (!tex.empty() && tex.back() == '\n') tex.remove_suffix(1);
     const double size = Style().text * scale;
     const Box box{ place.x, place.top, place.width, place.bottom - place.top };
-    const OmmlText drawing{ TextSize(size), colors.roles.text };
+    const uint32_t color = textColor == kNone ? ownColor : textColor;
+    const OmmlText drawing{ TextSize(size), color };
     std::string office;
     if (ommlBytes < kMaxOmmlBytes && !AppendOmml(office, tex, true, mathParse, &drawing)) office.clear();
     ommlBytes += office.size();
@@ -1273,7 +1295,7 @@ void SlideWriter::Impl::WriteFormulaBlock(const Block& block, const PlacedBlock&
     const MathFormula formula = MathFormula::Layout(tex, size * kSlideMathSize, true, nullptr, box.width, false, box.height);
     std::string svg;
     uint32_t picture = kNoPicture;
-    if (!formula.SourceFallback() && formula.EmitSvg(svg, colors.roles.text)) {
+    if (!formula.SourceFallback() && formula.EmitSvg(svg, color)) {
         // Its units are points.
         std::string extent = " width=\"";
         RayoMd::Text::AppendFixed2(extent, formula.Width() + 2.0 * formula.SvgOverhang());
@@ -1296,9 +1318,7 @@ void SlideWriter::Impl::WriteFormulaBlock(const Block& block, const PlacedBlock&
             p.align = 2;
             p.pitch = TextPitch();
             Begin(p);
-            std::string plain;
-            AppendPlainMath(plain, tex);
-            WriteTextRun(plain, Base());
+            WritePlainFormula(tex, Base());
             End();
         });
     }
@@ -1326,7 +1346,7 @@ void SlideWriter::Impl::WriteNotes(const std::vector<PlacedBlock>& placed, size_
             if (placed[index].nested) continue;
             const size_t number = placed[index].block - blocks.size() + 1;
             const Block& note = notes.notes[number - 1];
-            Hold(placed, index);
+            Hold(placed[index], placed.data() + placed.size());
             gap = std::max(0.0, static_cast<double>(placed[index].top) - above);
             above = placed[index].bottom;
             Para p;
@@ -1393,97 +1413,37 @@ void SlideWriter::Impl::FlowBlock(const Block& block, double inset, int depth) {
         p.align = quoteAlign;
         p.pitch = Style().headingLines[step] * scale;
         p.before = gap;
+        props.heading = true;
         Begin(p);
-        if (block.hasMath) WriteMathText(block.text, props);
-        else WriteTextRun(block.text, props);
+        WriteInline(HeadingMarkdown(block), props);
         End();
         break;
     }
     case BlockType::Bullet:
     case BlockType::Numbered: FlowItem(block, inset, depth); break;
-    case BlockType::Quote: {
-        const double inner = inset + std::max(Style().quotePadX + Style().quoteBar, 8.0f);
-        if (block.alert != 0) {
-            WriteAlertTitle(block, inner, level);
-            if (block.text.empty() || CalloutHasBody(block)) FlowBlocks(block.children, inner, depth);
-        } else if (block.children.empty()) {
-            FlowText(block.text, inner, level, quoteAlign);
-        } else {
-            FlowBlocks(block.children, inner, depth);
-        }
-        break;
-    }
+    case BlockType::Quote:
     case BlockType::Code:
-        if (block.codeLanguage != kMermaidCode || !FlowPictures(block, inset, level)) {
-            Para line;
-            line.left = (inset + Style().blockPadX) * scale;
-            line.level = level;
-            line.pitch = Style().blockLine * scale;
-            CodeLines(block, line);
-        }
-        break;
-    case BlockType::MathBlock: {
-        Para p;
-        p.left = inset * scale;
-        p.level = level;
-        p.align = 2;
-        p.pitch = TextPitch();
-        p.before = gap;
-        Begin(p);
-        WriteFormula(block.text, true, Base());
-        End();
-        break;
-    }
-    case BlockType::Table:
-        for (size_t row = 0; row < block.rows.size() && !Stopped(); row++) {
-            Para p;
-            p.left = inset * scale;
-            p.level = level;
-            p.pitch = TextPitch();
-            p.before = gap;
-            Begin(p);
-            RunProps props = Base();
-            props.bold = row == 0 && Style().boldHead;
-            for (size_t column = 0; column < block.rows[row].size(); column++) {
-                if (column > 0) WriteTextRun(" | ", props);
-                if (block.hasMath) WriteMathText(block.rows[row][column], props);
-                else WriteInline(block.rows[row][column], props);
-            }
-            End();
-            gap = Style().cellPadY * scale;
-        }
-        break;
+    case BlockType::MathBlock:
+    case BlockType::Table: FlowInlay(block, inset, level); break;
     case BlockType::Image:
-        if (!FlowPictures(block, inset, level)) FlowImageText(block, inset, level, block.align);
+        if (!FlowInlay(block, inset, level)) FlowImageText(block, inset, level, block.align);
         break;
     case BlockType::Paragraph: FlowText(block.text, inset, level, block.align != 0 ? block.align : quoteAlign); break;
     default: break;
     }
 }
 
-// The images of `block`, or the diagram, where the layout drew them inside of an item or a quote: a blank line
-// as high keeps their room in the text. False where it drew none: their text stands for them.
-bool SlideWriter::Impl::FlowPictures(const Block& block, double inset, int level) {
-    const bool diagram = block.type == BlockType::Code;
-    const size_t count = diagram ? 1 : 1 + block.image->row.size();
-    if (static_cast<size_t>(nestedEnd - nested) < count) return false;
-    const size_t first = inlays.size();
+// `block`, which the text around it does not hold: a blank line as high keeps the room the layout gave it. False
+// where that drew none of its images: their text stands for them.
+bool SlideWriter::Impl::FlowInlay(const Block& block, double inset, int level) {
+    if (nested == nestedEnd || nested->inner != &block) return false;
     double top = nested->top;
     double bottom = nested->bottom;
-    for (size_t index = 0; index < count; index++) {
-        const PlacedBlock& place = nested[index];
-        const ImageSource* const source = diagram ? nullptr : index == 0 ? block.image.get() : &block.image->row[index - 1];
-        const uint32_t picture = Stopped() ? kNoPicture : diagram ? w.pictures.Diagram(CodeText(block, codeText), &palette) : w.pictures.Show(*source, std::string_view());
-        if (picture == kNoPicture) {
-            inlays.resize(first);
-            return false;
-        }
-        top = std::min<double>(top, place.top);
-        bottom = std::max<double>(bottom, place.bottom);
-        inlays.push_back({ picture, { place.x, place.top, place.width, place.bottom - place.top }, diagram || index == 0 ? block.text : source->alt,
-            diagram ? std::string_view() : std::string_view(source->link) });
+    for (; nested != nestedEnd && nested->inner == &block; nested += nested->inside + 1) {
+        top = std::min<double>(top, nested->top);
+        bottom = std::max<double>(bottom, nested->bottom);
+        inlays.push_back(nested);
     }
-    nested += count;
     Para p;
     p.left = inset * scale;
     p.level = level;
@@ -1865,7 +1825,8 @@ void SlideWriter::Impl::WriteRun(const InlineRun& run, const RunProps& base) {
     if (run.code) {
         props.mono = true;
         props.letters = 0;
-        props.size = std::max(static_cast<int>(RayoMd::ExactMath::LlRound(props.size * static_cast<double>(Style().codeSize))), 100);
+        if (props.heading) props.bold = false;   // as the PDF's, which has no bold code
+        props.size = std::max(static_cast<int>(RayoMd::ExactMath::LlRound(props.size * static_cast<double>(props.heading ? Style().headingCode : Style().codeSize))), 100);
         props.highlight = colors.roles.codeFill;
         if (props.link == 0) props.color = Named(colors.roles.codeText);
         if (Style().codeWhole && text.find(' ') != std::string_view::npos) {
@@ -1882,15 +1843,6 @@ void SlideWriter::Impl::WriteRun(const InlineRun& run, const RunProps& base) {
     }
     if ((run.decor & kDecorMark) != 0) props.highlight = colors.roles.mark;
     WriteTextRun(text, props);
-}
-
-// Heading and cell text with formulas (Block::hasMath): plain text, formulas and note marks.
-void SlideWriter::Impl::WriteMathText(std::string_view text, const RunProps& base) {
-    ForEachMathTextSegment(text, [&](std::string_view segment, bool isMath) {
-        if (!isMath) WriteTextRun(segment, base);
-        else if (segment[0] == kNoteMark) WriteNoteNumber(NoteMarkNumber(segment), base);
-        else WriteFormula(segment, false, base);
-    });
 }
 
 // `alone`: a display formula with a paragraph of its own, which Office Math has an element for.
@@ -1910,10 +1862,19 @@ void SlideWriter::Impl::WriteFormula(std::string_view tex, bool alone, const Run
         }
         out->resize(before);
     }
-    // What the formula says, for a program that has no Office Math.
-    std::string plain;
-    AppendPlainMath(plain, tex);
-    WriteTextRun(plain, base);
+    WritePlainFormula(tex, base);
+}
+
+// What a formula says, for a program that has no Office Math.
+void SlideWriter::Impl::WritePlainFormula(std::string_view tex, const RunProps& base) {
+    std::vector<MathRun> pieces;
+    AppendMathRuns(pieces, tex);
+    for (const MathRun& piece : pieces) {
+        RunProps props = base;
+        props.italic = base.italic || piece.italic;
+        if (piece.script != 0) props.script = piece.script;
+        WriteTextRun(piece.text, props);
+    }
 }
 
 void SlideWriter::Impl::WriteNoteNumber(size_t number, const RunProps& base) {

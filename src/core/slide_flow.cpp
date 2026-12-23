@@ -141,6 +141,8 @@ void SlideFlow::Begin(const Deck& deck, const SlideFrame& frame, const DeckColor
     marks.clear();
     pictureRows.clear();
     formulas.clear();
+    places.clear();
+    tables.clear();
     text.clear();
     urls_.clear();
     words_.clear();
@@ -281,8 +283,7 @@ void SlideFlow::AddWords(std::string_view run, const Word& like) {
         at = end;
     }
     if (like.tile == 0 || words_.size() == first) return;
-    const double edge = (style_->codePadX + style_->codeMargin) * like.size;
-    words_[first].lead = words_.back().trail = edge;
+    words_[first].lead = words_.back().trail = (codePad_ + style_->codeMargin) * like.size;
 }
 
 void SlideFlow::AddFormula(std::string_view tex, bool display, const Look& look, double width) {
@@ -294,6 +295,11 @@ void SlideFlow::AddFormula(std::string_view tex, bool display, const Look& look,
     if (!formula.Empty() && !formula.SourceFallback() && formula.Width() <= width) {
         word.formula = static_cast<int>(formulas.size());
         word.width = formula.Width();
+        if (look.cell && plainMath_ != nullptr) {
+            std::string plain;
+            plainMath_(plain, tex);
+            word.width = std::max(word.width, Measure(plain, look.face) * look.size);
+        }
         if (display) word.flags |= Word::kDisplay;
         formulas.push_back(std::move(formula));
         AddWord(std::string_view(), word);
@@ -335,24 +341,11 @@ void SlideFlow::ParseLine(std::string_view line, const Look& look, double width)
     plain.rgb = look.rgb;
     plain.letters = look.letters;
     plain.face = look.face;
-    if (look.plain) {
-        ForEachMathTextSegment(line, [&](std::string_view segment, bool isMath) {
-            if (!isMath) {
-                AddWords(segment, plain);
-            } else if (segment[0] == kNoteMark) {
-                int number = 0;
-                for (const char ch : segment.substr(1)) number = number < 100000000 && ch >= '0' && ch <= '9' ? number * 10 + (ch - '0') : 0;
-                AddReference(number, segment.substr(1), look);
-            } else {
-                AddFormula(segment, false, look, width);
-            }
-        });
-        return;
-    }
     if (!NeedsInlineParse(line, RayoMd::Text::kByteSymbolLead)) {
         AddWords(line, plain);
         return;
     }
+    codePad_ = CodePad(look);
     ScratchRuns scratch;
     InlineRuns& runs = scratch.Runs();
     ParseInlineRuns(line, runs);
@@ -393,7 +386,7 @@ void SlideFlow::ParseLine(std::string_view line, const Look& look, double width)
         }
         if (run.code) {
             word.face = kFaceCode;
-            word.size *= style_->codeSize;
+            word.size *= look.heading ? style_->headingCode : style_->codeSize;
             word.letters = 0.0;
             word.rgb = colors_->roles.codeText;
             word.tile = ++tile_;
@@ -552,7 +545,7 @@ void SlideFlow::Flush(const Look& look, double left, double width) {
             size_t end = index + 1;
             while (end < line_.size() && words_[line_[end].word].tile == word.tile) end++;
             const Word& final = words_[line_[end - 1].word];
-            const double pad = style_->codePadX * word.size;
+            const double pad = CodePad(look) * word.size;
             const double from = x - (word.lead > 0.0 ? pad : 0.0);
             const double to = start + line_[end - 1].x + final.width + (final.trail > 0.0 ? pad : 0.0);
             Tile(from, at - word.rise - (0.833 + style_->codePadY) * word.size, to - from, (1.133 + 2.0 * style_->codePadY) * word.size,
@@ -679,6 +672,18 @@ void SlideFlow::Add(const Block& block, const FlowBox& box) {
     }
 }
 
+void SlideFlow::MarkPlace(const Block& block, const FlowBox& box, size_t index, double top) {
+    FlowPlace& place = places[index];
+    place.block = &block;
+    place.inside = static_cast<uint32_t>(places.size() - index - 1);
+    place.x = box.left;
+    place.top = top;
+    place.width = box.width;
+    place.bottom = y;
+    place.unit = place.edge = box.unit;
+    place.rgb = box.rgb;
+}
+
 void SlideFlow::Heading(const Block& block, const FlowBox& box, double size, double line, bool bold, uint32_t rgb) {
     const int level = std::clamp(block.level, 1, 6);
     Look look;
@@ -688,10 +693,10 @@ void SlideFlow::Heading(const Block& block, const FlowBox& box, double size, dou
     look.rgb = rgb;
     look.face = bold ? kFaceBold : 0;
     look.align = box.align;
-    look.plain = true;
+    look.heading = true;
     if (block.text.empty()) return;
     marks.push_back({ SlideMark::Kind::Heading, level, block.text, y });
-    Text(block.text, look, box.left, box.width);
+    Text(HeadingMarkdown(block), look, box.left, box.width);
 }
 
 double SlideFlow::HeadingWidth(const Block& block, double size, bool bold) {
@@ -700,10 +705,10 @@ double SlideFlow::HeadingWidth(const Block& block, double size, bool bold) {
     look.face = bold ? kFaceBold : 0;
     const int level = std::clamp(block.level, 1, 6);
     look.letters = style_->headingLetters[level - 1] * size / style_->headings[level - 1];
-    look.plain = true;
+    look.heading = true;
     const size_t first = words_.size();
     const size_t length = text.size();
-    Parse(block.text, look, 1e9);
+    Parse(HeadingMarkdown(block), look, 1e9);
     double least = 0.0;
     double most = 0.0;
     WidthsOf(first, words_.size(), least, most);
@@ -811,6 +816,8 @@ void SlideFlow::Quote(const Block& block, const FlowBox& box) {
     const double padX = std::min(style.quotePadX * unit, box.width * 0.2);
     const double padY = (alert != 0 || style.quote == DeckStyle::Quote::Box ? style.quotePadY : 0.0f) * unit;
     const double top = y;
+    const size_t index = places.size();
+    places.emplace_back();
     const size_t under = items.size();
     items.resize(under + 2);   // what lies under its text: patched below
     FlowBox inner = box;
@@ -826,7 +833,6 @@ void SlideFlow::Quote(const Block& block, const FlowBox& box) {
         Look look = TextLook(inner);
         look.rgb = roles.alertTitles[alert];
         look.face = kFaceBold;
-        look.plain = block.text.empty();
         Text(block.text.empty() ? std::string_view(kAlertTitles[alert]) : std::string_view(block.text), look, inner.left, inner.width);
         if (block.text.empty() || CalloutHasBody(block)) Add(block.children, inner);
     } else if (block.children.empty()) {
@@ -835,6 +841,7 @@ void SlideFlow::Quote(const Block& block, const FlowBox& box) {
         Add(block.children, inner);
     }
     y += padY;
+    MarkPlace(block, box, index, top);
     const double height = y - top;
     if (atEnds) {
         const SlideRect place = QuoteMarkPlace(deck_->theme);
@@ -871,12 +878,21 @@ void SlideFlow::Quote(const Block& block, const FlowBox& box) {
 }
 
 void SlideFlow::Code(const Block& block, const FlowBox& box) {
-    Source(block.text, highlight_ && block.codeLanguage != kMermaidCode ? block.codeLanguage : 0, box, colors_->roles.codeTile);
+    const double top = y;
+    const size_t under = items.size();
+    const size_t index = places.size();
+    places.emplace_back();
+    const double fit = Source(block.text, highlight_ && block.codeLanguage != kMermaidCode ? block.codeLanguage : 0, box, colors_->roles.codeTile);
+    MarkPlace(block, box, index, top);
+    // Its tile, which may be narrower than the column.
+    places[index].x = items[under].x;
+    places[index].width = items[under].width;
+    places[index].unit = box.unit * fit;
 }
 
 // Lines of code on `tile`. Those too long for the column make it smaller, to half its size at most, as Marp's
-// themes do, before they break.
-void SlideFlow::Source(std::string_view code, uint8_t language, const FlowBox& box, uint32_t tile) {
+// themes do, before they break. How much smaller it is.
+double SlideFlow::Source(std::string_view code, uint8_t language, const FlowBox& box, uint32_t tile) {
     const DeckStyle& style = *style_;
     const double unit = box.unit;
     const double padX = std::min(style.blockPadX * unit, box.width * 0.2);
@@ -903,9 +919,9 @@ void SlideFlow::Source(std::string_view code, uint8_t language, const FlowBox& b
         from = text.size();
     }
     double size = style.block * unit;
-    codeFit = widest * size > room ? std::max(0.5, room / (widest * size)) : 1.0;
-    size *= codeFit;
-    const double line = style.blockLine * unit * codeFit;
+    const double fit = widest * size > room ? std::max(0.5, room / (widest * size)) : 1.0;
+    size *= fit;
+    const double line = style.blockLine * unit * fit;
     const double left = box.left;
     double width = box.width;
     if (frame_->wrap) width = std::min(box.width, widest * size + 2.0 * padX);
@@ -986,6 +1002,7 @@ void SlideFlow::Source(std::string_view code, uint8_t language, const FlowBox& b
         fill.extra = style.blockBorder * unit;
         items[under + 1] = fill;
     }
+    return fit;
 }
 
 void SlideFlow::Formula(const Block& block, const FlowBox& box) {
@@ -993,9 +1010,13 @@ void SlideFlow::Formula(const Block& block, const FlowBox& box) {
     while (!tex.empty() && Blank(tex.back())) tex.remove_suffix(1);
     const double size = style_->text * box.unit;
     const double pad = 0.2 * size;
+    const double top = y;
+    const size_t index = places.size();
+    places.emplace_back();
     MathFormula formula = MathFormula::Layout(tex, size * kSlideMathSize, true, fonts_.math, box.width, false, std::max(cap - 2.0 * pad, size));
     if (formula.Empty() || formula.SourceFallback() || formula.Width() > box.width) {
         Source(tex, 0, box, colors_->roles.codeTile);
+        MarkPlace(block, box, index, top);
         return;
     }
     SlideItem& item = items.emplace_back();
@@ -1007,6 +1028,7 @@ void SlideFlow::Formula(const Block& block, const FlowBox& box) {
     item.width = formula.Width();
     y += formula.Ascent() + formula.Descent() + 2.0 * pad;
     formulas.push_back(std::move(formula));
+    MarkPlace(block, box, index, top);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1040,9 +1062,10 @@ std::vector<double> ColumnWidths(const std::vector<double>& least, const std::ve
 void SlideFlow::Table(const Block& block, const FlowBox& box) {
     const DeckStyle& style = *style_;
     const size_t count = block.rows.Columns();
-    table.columns.clear();
-    table.rows.clear();
     if (count == 0) return;
+    SlideTable table;
+    const size_t index = places.size();
+    places.emplace_back();
     const double unit = box.unit;
     const double rule = style.gridLine * unit;
     double padX = style.cellPadX * unit;
@@ -1050,7 +1073,7 @@ void SlideFlow::Table(const Block& block, const FlowBox& box) {
     padX = std::min(padX, box.width / static_cast<double>(count) * 0.25);
     Look look = TextLook(box);
     if (box.line <= 0.0 && style.wideTables) look.line = 1.5 * look.size;   // Slidev's cells are no paragraphs
-    look.plain = block.hasMath;
+    look.cell = true;
 
     // The words of all cells, then the columns' widths, then the cells' lines.
     const size_t kept = words_.size();
@@ -1125,6 +1148,11 @@ void SlideFlow::Table(const Block& block, const FlowBox& box) {
     }
     for (const double column : widths) table.columns.push_back(static_cast<float>(column));
     words_.resize(kept);
+    MarkPlace(block, box, index, top);
+    places[index].x = left;
+    places[index].width = width;
+    places[index].table = static_cast<uint32_t>(tables.size());
+    tables.push_back(std::move(table));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1177,6 +1205,13 @@ void SlideFlow::Images(const Block& block, const FlowBox& box) {
             item.y = y + height - one.height;
             item.width = one.width;
             item.height = one.height;
+            FlowPlace& place = places.emplace_back();
+            place.block = &block;
+            place.picture = true;
+            place.x = item.x;
+            place.top = item.y;
+            place.width = item.width;
+            place.bottom = item.y + item.height;
             if (!one.source->link.empty()) links.push_back({ item.x, item.y, item.width, item.height, SharedUrl(one.source->link) });
             x += one.width + gap;
         }
@@ -1228,7 +1263,13 @@ bool SlideFlow::Diagram(const Block& block, const FlowBox& box) {
     item.width = width;
     item.height = height;
     pictureRows.push_back(height);
+    const double top = y;
     y += height;
+    places.emplace_back();
+    MarkPlace(block, box, places.size() - 1, top);
+    places.back().picture = true;
+    places.back().x = item.x;
+    places.back().width = item.width;
     return true;
 }
 

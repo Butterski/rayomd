@@ -42,6 +42,7 @@ struct DeckStyle {
 
     float codeSize, codePadX, codePadY, codeMargin, codeRadius;   // code in text: shares of its size; the radius in pixels
     bool codeWhole;                                               // it is not broken at its blanks
+    float headingCode;                                            // its size in a heading, likewise a share
     float block, blockLine, blockPadX, blockPadY, blockRadius, blockBorder;   // blocks of code
 
     Quote quote;

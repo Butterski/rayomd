@@ -1947,6 +1947,20 @@ bool KeepSymbols() {
     return t_keepSymbols;
 }
 
+static thread_local bool t_slideText = false;
+
+SlideTextScope::SlideTextScope() : previous(t_slideText) {
+    t_slideText = true;
+}
+
+SlideTextScope::~SlideTextScope() {
+    t_slideText = previous;
+}
+
+bool InSlideText() {
+    return t_slideText;
+}
+
 bool PlainInline(std::string_view input) {
     return FindStops(input, 0) == input.size();
 }

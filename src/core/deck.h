@@ -149,9 +149,14 @@ inline bool BuildsDeck(const std::string& markdown, const PdfOptions& options) {
 // Reads the deck in the syntax options.slides names or `markdown` shows; false once options.cancel is
 // set. Slidev's `src` slides are read from the folder of options.sourcePath.
 bool ReadDeck(const std::string& markdown, const PdfOptions& options, Deck& deck);
+// The inline Markdown of a heading's text (Block::text shows none), which DivideDeck keeps in Block::rows where it
+// says more than the text.
+inline std::string_view HeadingMarkdown(const Block& heading) {
+    return heading.rows.empty() ? std::string_view(heading.text) : heading.rows[0][0];
+}
 // Which of `blocks`, the parse of deck.text with its `notes`, stand on which slide (slides, columns, names), and
 // what the pass told of them: images take their sizes, and page breaks inside lists, quotes and footnotes go,
-// which would end a slide's page. The blocks at the top level stay where they are; contents, page breaks and
+// which would end a slide's page. Under SlideTextScope headings get their plain text here. The blocks at the top level stay where they are; contents, page breaks and
 // separators are in no column. May run again, on this parse or another of the same text.
 void DivideDeck(Deck& deck, std::vector<Block>& blocks, Footnotes& notes);
 

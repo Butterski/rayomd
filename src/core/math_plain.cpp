@@ -7,12 +7,20 @@
 #include "math_parser.h"
 #include "math_text.h"
 
+#include <algorithm>
 #include <cstdint>
 
 namespace TinyPdf::Internal {
 namespace {
 
-constexpr uint8_t kFontBold = 3;   // MathNode::aux of the glyphs \mathbb outlines
+constexpr uint8_t kFontItalic = 2;   // MathNode::aux of variables
+constexpr uint8_t kFontBold = 3;     // and of the glyphs \mathbb outlines
+
+// What Writer puts around the runs of AppendMathRuns: the start of one in italics, raised or lowered, and its end.
+constexpr char kItalicRun = '\x11';
+constexpr char kRaisedRun = '\x12';
+constexpr char kLoweredRun = '\x13';
+constexpr char kRunEnd = '\x14';
 
 // The character of `cp` raised or lowered; 0 when Unicode has none.
 uint32_t Superscript(uint32_t cp) {
@@ -89,7 +97,8 @@ uint32_t Next(std::string_view text, size_t& at) {
 
 class Writer {
 public:
-    explicit Writer(const MathParseResult& parsed) : p_(parsed) {}
+    // With `runs` the marks above are in the text.
+    explicit Writer(const MathParseResult& parsed, bool runs = false) : p_(parsed), runs_(runs), italics_(runs) {}
 
     std::string Formula() {
         std::string text;
@@ -112,7 +121,7 @@ private:
         if (!out.empty() && out.back() != ' ' && out.back() != '(' && out.back() != '[' && out.back() != '{') out += ' ';
     }
 
-    void List(uint16_t head, std::string& out) const {
+    void List(uint16_t head, std::string& out) {
         bool name = false;   // an operator's name or a fraction wants a blank before what it is applied to
         for (uint16_t at = head; at != 0; at = N(at).next) {
             const MathNode& n = N(at);
@@ -134,19 +143,23 @@ private:
 
     // Whether what comes next would run into a word or a closed term.
     static bool IsWordEnd(const std::string& out) {
-        const unsigned char last = static_cast<unsigned char>(out.back());
+        size_t at = out.size() - 1;
+        while (at > 0 && out[at] == kRunEnd) at--;
+        const unsigned char last = static_cast<unsigned char>(out[at]);
         return last >= 0x80 || last == ')' || (last >= '0' && last <= '9') || ((last | 0x20) >= 'a' && (last | 0x20) <= 'z');
     }
 
-    void Item(const MathNode& n, std::string& out) const {
+    void Item(const MathNode& n, std::string& out) {
         switch (n.kind) {
         case MathNodeKind::Glyph:
         case MathNodeKind::Composite: Symbol(n, out); break;
         case MathNodeKind::TextRun:
+            if (italics_ && n.aux == kFontItalic) out += kItalicRun;
             for (const char c : Bytes(n)) {
                 const uint32_t cp = MathGlyphUnicode(n.aux - 1, static_cast<unsigned char>(c));
                 AppendUtf8(out, cp != 0 ? cp : 0xFFFD);
             }
+            if (italics_ && n.aux == kFontItalic) out += kRunEnd;
             break;
         case MathNodeKind::Fallback: out += Bytes(n); break;
         case MathNodeKind::Space:
@@ -218,7 +231,7 @@ private:
         if (n.flags & kAtomNegated) out += "\xCC\xB8";
     }
 
-    static void Symbol(const MathNode& n, std::string& out) {
+    void Symbol(const MathNode& n, std::string& out) const {
         uint32_t cp = n.kind == MathNodeKind::Composite ? MathCompositeUnicode(n.a) : MathGlyphUnicode(n.aux - 1, n.a);
         if (cp == 0) cp = 0xFFFD;
         if (n.kind == MathNodeKind::Glyph && (n.flags & kGlyphOutline) && n.aux == kFontBold && DoubleStruck(cp) != 0) {
@@ -230,8 +243,12 @@ private:
                 return;
             }
         }
+        const bool letter = italics_ && n.kind == MathNodeKind::Glyph && n.aux == kFontItalic &&
+            (((cp | 0x20) >= 'a' && (cp | 0x20) <= 'z') || (cp >= 0x3B1 && cp <= 0x3F5));
+        if (letter) out += kItalicRun;
         AppendUtf8(out, cp);
         Negate(n, out);
+        if (letter) out += kRunEnd;
     }
 
     static void Trim(std::string& out) {
@@ -240,9 +257,12 @@ private:
 
     // The list at `head` with a combining mark on it if it is one letter: over several the mark
     // would sit on the last alone.
-    void Marked(uint16_t head, const char* mark, std::string& out) const {
+    void Marked(uint16_t head, const char* mark, std::string& out) {
         std::string base;
+        const bool italics = italics_;
+        italics_ = false;
         List(head, base);
+        italics_ = italics;
         size_t end = 0;
         if (!base.empty()) Next(base, end);
         out += base;
@@ -251,7 +271,7 @@ private:
 
     // What stands in a fraction or under a root: in brackets if it is a sum or, but for a numerator
     // (`product`), more than one letter or number: "n(n + 1)/2", "1/(2a)".
-    void Term(uint16_t head, bool product, std::string& out) const {
+    void Term(uint16_t head, bool product, std::string& out) {
         std::string term;
         List(head, term);
         Trim(term);
@@ -261,6 +281,8 @@ private:
         bool lastDigit = false;
         for (size_t at = 0; at < term.size();) {
             const uint32_t cp = Next(term, at);
+            if (cp == static_cast<unsigned char>(kRaisedRun) || cp == static_cast<unsigned char>(kLoweredRun)) at = std::min(term.find(kRunEnd, at), term.size());
+            if (cp >= static_cast<unsigned char>(kItalicRun) && cp <= static_cast<unsigned char>(kRunEnd)) continue;
             if (cp == '(') depth++;
             if (cp == ')') depth--;
             if (cp == ' ' && depth == 0) plain = false;
@@ -270,7 +292,7 @@ private:
             if (!mark && !(digit && atoms > 0 && lastDigit)) atoms++;
             lastDigit = digit;
         }
-        const bool differential = term.size() == 2 && term[0] == 'd';   // dx
+        const bool differential = (runs_ ? atoms == 2 : term.size() == 2) && term[term[0] == kItalicRun ? 1 : 0] == 'd';   // dx
         if (plain && (product || differential || atoms <= 1)) out += term;
         else out.append(1, '(').append(term).append(1, ')');
     }
@@ -282,11 +304,22 @@ private:
 
     using Shift = uint32_t (*)(uint32_t);
 
-    void Script(uint16_t head, char mark, Shift shift, std::string& out) const {
+    void Script(uint16_t head, char mark, Shift shift, std::string& out) {
         if (head == 0) return;
         std::string text;
+        const bool runs = runs_;
+        const bool italics = italics_;
+        runs_ = italics_ = false;
         List(head, text);
+        runs_ = runs;
+        italics_ = italics;
         Trim(text);
+        if (runs && !text.empty()) {
+            out += mark == '^' ? kRaisedRun : kLoweredRun;
+            out += text;
+            out += kRunEnd;
+            return;
+        }
         Raised(text, mark, shift, out);
     }
 
@@ -318,7 +351,7 @@ private:
     }
 
     // Rows after "; ", their cells after ", ".
-    void Array(const MathNode& n, std::string& out) const {
+    void Array(const MathNode& n, std::string& out) {
         out += DelimiterText(n.a & 0xFF);
         for (uint16_t row = n.child[0]; row != 0; row = N(row).next) {
             if (row != n.child[0]) out += "; ";
@@ -332,6 +365,8 @@ private:
     }
 
     const MathParseResult& p_;
+    bool runs_;
+    bool italics_;
 };
 
 } // namespace
@@ -343,6 +378,32 @@ void AppendPlainMath(std::string& out, std::string_view tex) {
     if (!parsed.sourceFallback && parsed.root != 0) text = Writer(parsed).Formula();
     if (text.empty()) out += tex;
     else out += text;
+}
+
+void AppendMathRuns(std::vector<MathRun>& out, std::string_view tex) {
+    MathParseResult parsed;
+    ParseMath(tex, false, true, parsed);
+    std::string text;
+    if (!parsed.sourceFallback && parsed.root != 0) text = Writer(parsed, true).Formula();
+    if (text.empty()) {
+        out.push_back({ std::string(tex) });
+        return;
+    }
+    for (size_t at = 0; at < text.size();) {
+        const char mark = text[at];
+        MathRun run;
+        if (mark == kItalicRun || mark == kRaisedRun || mark == kLoweredRun) {
+            run.italic = mark == kItalicRun;
+            run.script = mark == kRaisedRun ? 1 : mark == kLoweredRun ? 2 : 0;
+            at++;
+        }
+        const size_t end = std::min(text.find_first_of("\x11\x12\x13\x14", at), text.size());
+        run.text = text.substr(at, end - at);
+        at = end < text.size() && text[end] == kRunEnd ? end + 1 : end;
+        if (run.text.empty()) continue;
+        if (!out.empty() && out.back().italic == run.italic && out.back().script == run.script) out.back().text += run.text;
+        else out.push_back(std::move(run));
+    }
 }
 
 std::string PlainText(std::string_view text) {

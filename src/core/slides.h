@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace TinyPdf::Internal {
@@ -25,7 +26,8 @@ struct PlacedBlock {
     uint32_t block;
     uint8_t column;      // among the slide's, in the order SlideSlot has them
     bool picture;        // an image or a diagram, drawn; else text, also what stands for one
-    bool nested;         // a picture inside of the block before it: a list item's, a quote's, a footnote's
+    bool nested;         // inside of the block before it that is not: what an item, a quote or a footnote holds besides
+                         // text (FlowPlace)
     bool lead;           // the paragraph after a title, set as SlideFrame::lead
     float x;
     float top;
@@ -34,12 +36,24 @@ struct PlacedBlock {
     float scale;         // the points of a pixel of the theme's (DeckStyle), of a block of code perhaps fewer
     float size;          // a heading's text size in points; of a block of code the points of a pixel of its edges
     uint32_t table;      // a table's number in DeckGeometry::tables
+    uint32_t rgb;        // of a nested block's text
+    uint32_t inside;     // how many of the nested ones after it are in it
+    const Block* inner;  // a nested block, one of DeckGeometry::blocks' or notes'
+};
+
+// A slide's header and footer in the lines they take (EdgeLine).
+struct SlideEdges {
+    std::vector<std::string> header, footer;
 };
 
 // The blocks of each slide, for a PPTX: then no PDF is made of the layout.
 struct DeckGeometry {
     std::vector<std::vector<PlacedBlock>> slides;
+    std::vector<SlideEdges> edges;
     std::vector<SlideTable> tables;
+    // Appends a formula as plain text, which the PPTX shows where a program knows no other (AppendPlainMath): tables have
+    // room for it.
+    void (*plainMath)(std::string& out, std::string_view tex) = nullptr;
     // The deck's parse, which the PPTX is made of and `block` counts in.
     std::vector<Block> blocks;
     Footnotes notes;

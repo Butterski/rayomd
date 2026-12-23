@@ -447,6 +447,7 @@ static void AppendWithoutMathTextBytes(std::string& out, std::string_view text) 
 
 std::string StripInlineMarkdownKeepMath(std::string_view input, bool& hasMath) {
     hasMath = false;
+    if (InSlideText()) return ToString(TrimView(input));   // a heading of a slide keeps its Markdown
     if (!MayContainMath(input)) return StripInlineMarkdown(input);
     ScratchRuns scratch;
     const InlineRuns& runs = scratch.Runs();
@@ -1104,7 +1105,7 @@ static std::string JoinTrimmedLines(const std::vector<LineInfo>& infos, size_t f
 // Parks the formula cells of a table's row `row`, its Markdown `line`, in `special`, as visible text
 // with their formulas. Only a line with '$' or "\(" can hold one.
 static void FindTableMath(std::string_view line, size_t row, const TableRows& rows, std::vector<TableRows::Special>& special) {
-    if (!MayContainMath(line)) return;
+    if (!MayContainMath(line) || InSlideText()) return;
     const TableRows::Row cells = rows[row];
     for (size_t column = 0; column < cells.size(); column++) {
         bool hasMath = false;

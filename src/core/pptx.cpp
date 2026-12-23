@@ -8,6 +8,7 @@
 #include "font_names.h"
 #include "highlight.h"
 #include "inline_markdown.h"
+#include "math_plain.h"
 #include "../common/path.h"
 
 #include <algorithm>
@@ -666,11 +667,13 @@ BuildResult BuildPptxEntries(const std::string& markdown, const PdfOptions& opti
     if (own->slides == SlideSyntax::Auto || own->slides == SlideSyntax::Off) own->slides = SlideSyntax::On;
     const auto deck = std::make_unique<Deck>();
     DeckGeometry geometry;
+    geometry.plainMath = &AppendPlainMath;
     BuildResult result = LayOutDeck(markdown, *own, *deck, geometry);
     if (!result.Ok()) return result;
 
     // Status symbols as written, also in the text's inline Markdown: PowerPoint's fonts have them.
     const KeepSymbolsScope symbols(true);
+    const SlideTextScope slideText;
     const std::vector<Block>& blocks = geometry.blocks;
     const Footnotes& notes = geometry.notes;
     SlideWriter writer(*own, *deck, blocks, notes, geometry);
