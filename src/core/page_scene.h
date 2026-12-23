@@ -51,6 +51,7 @@ struct PageScene {
     std::vector<ScenePage> pages;
     std::vector<PageImage> images;
     DocumentFont fonts[4];           // the regular, bold, italic and bold italic TrueType fonts; no regular one: the standard fonts
+    bool serif = false;              // pages name Times' faces, /S1, /S2, /S4 and /S5
     DocumentFont (*fallback)() = nullptr;   // a font for the standard fonts where the system has no faces like them
 };
 

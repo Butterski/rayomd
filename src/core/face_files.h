@@ -7,6 +7,7 @@
 
 #include "../common/file_io.h"
 #include "../raster/sfnt.h"
+#include "serif_files.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -40,7 +41,6 @@ std::unique_ptr<FaceFile> OpenFaceFile(const std::string& path);
 // The regular face of the first of the system's sans families that opens, Helvetica's look first
 // (Liberation Sans, Arial), and the paths of the family's faces: regular, bold, italic, bold italic,
 // which need not all be there. Null, with no paths, when the system has none of them.
-enum FaceStyle : size_t { kRegularFace, kBoldFace, kItalicFace, kBoldItalicFace, kFaceStyles };
 std::unique_ptr<FaceFile> OpenSystemSans(std::string (&paths)[kFaceStyles]);
 // A monospaced face, Courier's advances first (Liberation Mono, Courier New); null when there is none.
 std::unique_ptr<FaceFile> OpenSystemMono();

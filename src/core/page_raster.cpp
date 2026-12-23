@@ -574,7 +574,7 @@ public:
             // No font at all: only pages that show nothing in a standard font can be drawn.
             if (fallback.font == nullptr && NeedsStandardFont(scene)) return { BuildError::FontUnavailable };
         }
-        const PageFonts fonts(scene.fonts, fallback);
+        const PageFonts fonts(scene.fonts, fallback, scene.serif);
         return PageJob(scene, fonts, options_, pages_).Run();
     }
 

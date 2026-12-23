@@ -22,17 +22,18 @@ class PageFonts {
 public:
     // `document`: the regular, bold, italic and bold italic fonts of a document in TrueType fonts, the
     // regular one null for a document in the standard fonts. Those are drawn in the system's faces that
-    // look like them, or in `fallback` where it has none (null: they are then not drawn).
-    PageFonts(const DocumentFont (&document)[4], const DocumentFont& fallback);
+    // look like them, or in `fallback` where it has none (null: they are then not drawn). `serif`: the pages
+    // name Times' faces too.
+    PageFonts(const DocumentFont (&document)[4], const DocumentFont& fallback, bool serif);
     ~PageFonts();
     PageFonts(const PageFonts&) = delete;
     PageFonts& operator=(const PageFonts&) = delete;
 
-    // Whether the system has a face for the standard fonts.
+    // Whether the system has a face for the standard fonts; one of its sans family stands in for Times.
     static bool SystemHasFaces();
 
     // The number of the font a page names: /F1 to /F5, /FN (Helvetica in a document of TrueType
-    // fonts) and a formula's /M1 to /M5; -1 for any other.
+    // fonts), a formula's /M1 to /M5, and /S1, /S2, /S4 and /S5, Times' faces (slides); -1 for any other.
     static int Number(std::string_view name);
 
 private:

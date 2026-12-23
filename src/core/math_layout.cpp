@@ -1911,6 +1911,10 @@ double StandardTextWidth(std::string_view text, double size, StandardTextFont fo
     return static_cast<double>(units) * size / 1000.0;
 }
 
+const uint16_t* StandardTextWidths(bool serif, unsigned style) {
+    return serif ? kTimesTextWidths[style & 3] : kStandardTextWidths[style & 1];
+}
+
 static constexpr std::array<StandardWordAdvances, 3> MakeStandardWordAdvances() {
     std::array<StandardWordAdvances, 3> tables{};
     for (size_t font = 0; font < tables.size(); ++font) {

@@ -155,23 +155,26 @@ struct PageFonts::LatinFaces {
     std::unique_ptr<FaceFile> files[kCount];
     R::FontFace own;   // of a document's font
 
-    // Helvetica's, Helvetica-Bold's and Courier's advances by code.
-    static const uint16_t (&Advances())[3][256] {
+    // The advances by code of Helvetica's faces and Courier, or of Times'.
+    static const uint16_t (&Advances(bool serif, size_t style))[256] {
         static const struct Table {
-            uint16_t advances[3][256];
+            uint16_t advances[2][kCount][256] = {};
             Table() {
-                for (int font = 0; font < 3; font++) {
-                    for (int code = 0; code < 256; code++) {
-                        const char text = static_cast<char>(code);
-                        advances[font][code] = static_cast<uint16_t>(ExactMath::LlRound(
-                            StandardTextWidth(std::string_view(&text, 1), 1000.0, static_cast<StandardTextFont>(font))));
+                static constexpr unsigned kStyles[kCount] = { 0, 1, 0, 2, 3 };   // the bold and italic bits
+                for (int family = 0; family < 2; family++) {
+                    for (size_t style = 0; style < kCount; style++) {
+                        const uint16_t* const widths = StandardTextWidths(family == 1, kStyles[style]);
+                        for (int code = 32; code < 256; code++) {
+                            const uint16_t width = widths[code - 32];
+                            advances[family][style][code] = style == kMono && width != 0 ? static_cast<uint16_t>(600) : width;
+                        }
                     }
                 }
             }
         } table;
-        return table.advances;
+        return table.advances[serif][style];
     }
-    static size_t AdvancesOf(size_t style) { return style == kMono ? 2 : style == kBold || style == kBoldItalic ? 1 : 0; }
+    bool serif = false;   // Times' advances
 
     // The code point of a WinAnsi code, 0 for one without a glyph.
     static uint32_t CodePoint(int code) {
@@ -193,7 +196,7 @@ struct PageFonts::LatinFaces {
         face.sfnt = sfnt;
         face.cff = cff;
         face.glyphs = glyphs[style];
-        face.advances = Advances()[AdvancesOf(style)];
+        face.advances = Advances(serif, style);
         double wanted = 0.0, has = 0.0;
         for (int code = 0; code < 256; code++) {
             const uint32_t codePoint = CodePoint(code);
@@ -213,14 +216,16 @@ struct PageFonts::LatinFaces {
     }
 
     // The faces of the system's files; false when it has no sans family.
-    bool Load() {
+    bool Load(bool times) {
+        serif = times;
         std::string paths[kFaceStyles];
-        files[kRegular] = OpenSystemSans(paths);
+        if (times && FindSystemSerif(paths)) files[kRegular] = OpenFaceFile(paths[kRegularFace]);
+        if (files[kRegular] == nullptr) files[kRegular] = OpenSystemSans(paths);
         if (files[kRegular] == nullptr) return false;
         files[kBold] = OpenFaceFile(paths[kBoldFace]);
         files[kItalic] = OpenFaceFile(paths[kItalicFace]);
         files[kBoldItalic] = OpenFaceFile(paths[kBoldItalicFace]);
-        files[kMono] = OpenSystemMono();
+        if (!times) files[kMono] = OpenSystemMono();
         for (size_t style = 0; style < kCount; style++) {
             // Without a file of its own a style is drawn in the nearest there is.
             const FaceFile* file = files[style].get();
@@ -232,7 +237,7 @@ struct PageFonts::LatinFaces {
                 file = files[style == kBoldItalic && files[kBold] != nullptr ? kBold : kRegular].get();
             }
             const R::FontFace& sfnt = file->face;
-            Set(style, static_cast<uint32_t>(1 + style), &sfnt, nullptr,
+            Set(style, static_cast<uint32_t>((times ? 11 : 1) + style), &sfnt, nullptr,
                 [&](uint32_t codePoint) { return sfnt.GlyphForCodePoint(codePoint); },
                 [&](uint32_t, uint16_t glyph) { return static_cast<double>(sfnt.AdvanceWidth(glyph)) / sfnt.UnitsPerEm(); });
         }
@@ -257,17 +262,27 @@ struct PageFonts::LatinFaces {
     static const LatinFaces* System() {
         static const LatinFaces* const system = [] {
             auto* const read = new LatinFaces;
-            if (read->Load()) return static_cast<const LatinFaces*>(read);
+            if (read->Load(false)) return static_cast<const LatinFaces*>(read);
             delete read;
             return static_cast<const LatinFaces*>(nullptr);
         }();
         return system;
     }
+    // The same of Times', for a deck in a serif theme.
+    static const LatinFaces* Times() {
+        static const LatinFaces* const times = [] {
+            auto* const read = new LatinFaces;
+            if (read->Load(true)) return static_cast<const LatinFaces*>(read);
+            delete read;
+            return static_cast<const LatinFaces*>(nullptr);
+        }();
+        return times;
+    }
 };
 
 // The faces by PageFonts::Number.
 struct PageFonts::Faces {
-    enum : int { kText = 0, kHelvetica = 5, kMath = 6, kCount = kMath + kMathFontCount };
+    enum : int { kText = 0, kHelvetica = 5, kMath = 6, kTimes = kMath + kMathFontCount, kCount = kTimes + 5 };
 
     Face owned[kCount];                  // the document's and the formulas'
     const Face* shown[kCount] = {};
@@ -275,9 +290,9 @@ struct PageFonts::Faces {
     std::unique_ptr<LatinFaces> latin;   // the standard fonts drawn in the document's kind of font
 };
 
-PageFonts::PageFonts(const DocumentFont (&document)[4], const DocumentFont& fallback) : faces_(new Faces) {
+PageFonts::PageFonts(const DocumentFont (&document)[4], const DocumentFont& fallback, bool serif) : faces_(new Faces) {
     Faces& f = *faces_;
-    // Face numbers: 1 to 5 the system's, 6 to 10 the formulas', then eight for each load of a font.
+    // Face numbers: 1 to 5 the system's, 6 to 10 the formulas', 11 to 15 the system's serifs, then eight for each load of a font.
     const auto idOf = [](const DocumentFont& font) { return static_cast<uint32_t>(16 + font.load * 8); };
     for (int face = 0; face < kMathFontCount; face++) {
         Face& math = f.owned[Faces::kMath + face];
@@ -292,6 +307,12 @@ PageFonts::PageFonts(const DocumentFont (&document)[4], const DocumentFont& fall
         latin = f.latin.get();
     }
     if (latin != nullptr) f.shown[Faces::kHelvetica] = &latin->faces[LatinFaces::kRegular];
+    if (serif) {
+        const LatinFaces* const times = LatinFaces::Times();
+        for (size_t style = 0; style < LatinFaces::kCount; style++) {
+            if (times != nullptr || latin != nullptr) f.shown[Faces::kTimes + style] = &(times != nullptr ? times : latin)->faces[style];
+        }
+    }
     if (document[0].font == nullptr) {
         for (size_t style = 0; latin != nullptr && style < LatinFaces::kCount; style++) f.shown[Faces::kText + style] = &latin->faces[style];
         return;
@@ -323,6 +344,7 @@ int PageFonts::Number(std::string_view name) {
     if (name.size() != 2) return -1;
     if (name[0] == 'F' && name[1] >= '1' && name[1] <= '5') return Faces::kText + (name[1] - '1');
     if (name == "FN") return Faces::kHelvetica;
+    if (name[0] == 'S' && name[1] >= '1' && name[1] <= '5') return Faces::kTimes + (name[1] - '1');
     if (name[0] == 'M' && name[1] >= '1' && name[1] <= '5') return Faces::kMath + (name[1] - '1');
     return -1;
 }

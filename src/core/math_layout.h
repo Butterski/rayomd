@@ -91,6 +91,10 @@ struct StandardWordAdvances {
 };
 extern const std::array<StandardWordAdvances, 3> kStandardWordAdvances;
 
+// The advances of codes 32 to 255 in WinAnsiEncoding of the standard text font in `style`, 1 bold and 2
+// italic: Times' faces, or Helvetica's, whose italics are as wide as its upright ones.
+const uint16_t* StandardTextWidths(bool serif, unsigned style);
+
 // ---- fallback for characters the standard fonts cannot show --------------------------------
 // The Unicode renderer provides one, and the standard renderer for Latin text. The struct and
 // its context must outlive every MathFormula laid out with it. `measure` is called during
