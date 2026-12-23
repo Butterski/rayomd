@@ -3,8 +3,8 @@
 RayoMD reads slide decks written in **Marp's** and in **Slidev's** Markdown and draws a page, a slide
 or an image each: a PDF of slides, a PPTX ([native_pptx.md](native_pptx.md)), PNGs
 ([native_png.md](native_png.md)). There is no browser and no CSS: the tools' built-in themes are tables
-of type sizes, distances and colours, and the renderers that draw the pages of an ordinary PDF draw the
-text of a slide.
+of type sizes, distances and colours read off the tools' own style sheets, and a slide's text is laid out
+by them.
 
 This file is the engineering contract. Keep it accurate when the reader, the layouts or the options
 change.
@@ -19,7 +19,9 @@ change.
 | `--no-slides` (`Off`) | pages | slides |
 
 EPUB, DOCX, ODT and HTML read a deck as an ordinary document. PDF/UA has no slides: with `--pdfua` a
-deck is pages. A book is never slides.
+deck is pages. A book is never slides. A file exported as pages that shows Slidev's own Markdown (a front
+matter after the first with `layout` or `transition`, a line `::right::`, outside of code) has the command lines
+say so on standard error: "looks like a Slidev deck; --slides makes slides of it" (`LooksLikeSlidev`).
 
 The syntax, unless it is given: a front matter with `marp` is Marp's; one with `layout`, `transition`,
 `mdc`, `colorSchema`, `canvasWidth`, `aspectRatio`, `routerMode`, `drawings`, `highlighter` or
@@ -114,34 +116,78 @@ Components are left out and what they hold stays; every step of an animation is 
 list of the slides' titles, go to `#slide.3`, which no heading's anchor can be; `<Youtube>` and `<Tweet>` are links. `/picture.png` is
 `public/picture.png`. `<<< @/file` stays text.
 
-## Layout (`src/core/slides.h`, `slides.cpp`, `deck_looks.h`, `deck_looks.cpp`)
+## The themes (`src/core/deck_looks.h`, `deck_looks.cpp`)
 
 A slide is 540 points high and 960 (16:9), 720 (4:3) or 540 times the aspect ratio wide. A CSS pixel is
-0.75 points in Marp's decks and the width over `canvasWidth` in Slidev's. `deck_looks.cpp` has the themes:
-the sizes of text and headings, the distances, the colours of both looks (`FrameOf`, `ColorsOf`).
+0.75 points in Marp's decks and the width over `canvasWidth` in Slidev's. `DeckStyle` has a theme's type and
+spaces in those pixels, with what its style sheet gives in `em` worked out; `FrameOf` the parts of a slide by its
+layout, `ColorsOf` the colours of a look. The spaces above and below blocks collapse as margins do
+(`SpaceBetween`).
 
-A renderer lays a column out in its own units, text of 11.5 points on a page as large as the column divided
-by the slide's scale S, under one `cm` that is written once the column is done (`WritePlace`). Lists, tables,
-code, formulas, quotes and paragraphs are those of any PDF; headings, pictures and diagrams are placed by
-`slides.cpp`, in the theme's sizes. The renderers write the style's colour operands; `RecolorContent`
-(`print_colors.h`) turns each into the slide's colour over the same bytes (`kStyleOperands` lists them all;
-a new colour in the renderers goes there too, or core check 145 fails).
+| | default | gaia | uncover | Slidev's default, seriph |
+|---|---|---|---|---|
+| text, its line | 29, 43.5 | 35, 47.25 | 40, 56 | 17.6, 24 |
+| space at each letter | | 1.25 | 3 (small headings 2 and 1) | |
+| level 1 and 2 headings | 46.4, 37.7 bold | 63, 52.5 bold | 80, 68 bold | 36, 30 regular; 60 and 96 by layout |
+| lists: indent, space between items | 58, 7.25 | 40, 10.5 | 40, none; as wide as they are, in the middle | 22.9, none in lines of 31.7; square bullets |
+| code in text | 85 % on a round tile | 80 % on dark, never broken | 100 % on pale | 90 % on pale |
+| code | 24.65 in a frame | 24.5 on dark | 28 on pale | 12, Vitesse's colours |
+| quotes | grey, a bar | marks at both ends | 90 %, centred, large pale marks | 80 % on a tile with a thin bar |
+| tables | a grid, every second row tinted | a solid head, the odd rows tinted | centred, open: 3 below the head, 1 between rows | rules below rows, a regular head, as wide as the column |
+| besides | | two faint halves behind it | a corner behind the number | the paragraph after a title at half its colour; statements and facts bold; links in the text's colour over dashes; a cover's picture darker towards its foot; `layout: none` in a browser's bare 16 |
 
-Code whose lines are too long for its column is drawn smaller, to half its size at most, before its lines
-break (`LayCode`), as Marp's themes shrink it. The content box of `uncover` ends at the slide's header, footer
-and number where it has one.
+A table's text has the size of the slide's, its columns the widths their cells take on one line; one wider than
+its place gives each column what its longest word needs and shares the rest (`ColumnWidths`).
 
-Where the text stands in the middle (`uncover`, Slidev's `center`), the column is as wide as its widest line, list
-item, code, formula or picture (`WidestLine`), so that lists keep one left edge. Images inside of lists, quotes and
-footnotes have the size those of a slide have and stand at the left of their text (`SizeNested`).
+seriph is set in Times, one of the standard fonts (`/S1`, `/S2`, `/S4`, `/S5`). Where a deck needs a TrueType font it
+is a serif family of the system's that has all of its characters (`FindSystemSerif`: Liberation Serif, Times New
+Roman, DejaVu Serif, Noto Serif, FreeSerif), else the font any document gets.
 
-A slide too high for its content box is laid out again, at most four times: first with its pictures and
-diagrams lower by what is missing, when they keep 0.3 of their height; else at a smaller scale; what is still
-too high then is scaled as it stands. Footnotes stand at the foot of the slide that refers to them first.
+Alerts are GitHub's in every theme, with the theme's bar or marks in their colour. The colours of code and of
+alerts' titles have a contrast of 4.5 on gaia's grounds; on its blue (`class: gaia`), where no colour has, the
+titles are the text's.
 
-Diagrams are drawn in the deck's own look; on a slide of another look they stand on that look's ground. A
-company theme (`--theme`) gives slides its font, its colours in the normal look, its header, footer, logo and
-cover. `--black-text` draws every slide in the normal look on white, in greys. The page options (style, margin,
+What the themes have and these slides leave out: web fonts (Helvetica stands for every sans, Times for PT Serif),
+shadows, `:marker` colours, upper-case level 6 headings, the colours of emphasis in headings, and highlight.js's
+colours in Marp's gaia and uncover.
+
+## Layout (`src/core/slides.h`, `slides.cpp`, `slide_flow.h`, `slide_flow.cpp`)
+
+`SlideFlow` lays blocks out in points as a list of what is drawn where (`SlideItem`): text in the theme's faces,
+rectangles, marks, pictures, formulas. Nothing is written while a slide is laid out, so one laid out again or moved
+to the slide's middle costs no drawing; `SlidePainter` then writes the page's operators in the slide's final
+colours. `SlideFonts` measures and writes the text: `StandardSlideFonts` in WinAnsiEncoding, `UnicodeSlideFonts`
+(`tiny_pdf.cpp`) in the document's TrueType faces. The renderers of ordinary pages draw nothing of a slide; they
+hold its pages, links, marks and pictures (`SlideHost`).
+
+Lines break at blanks, behind a hyphen between letters and between brackets `](`, as browsers break them; a word wider
+than its line is cut. A blank before code is the text's. Code whose lines are too long for its column is drawn
+smaller, to half its size at most, before its lines break (`Source`), as Marp's themes shrink it.
+
+Where the slide is as wide as its content (Slidev's `center`) and for lists in centred text, what was laid out at the
+left is moved by half of what its widest line leaves (`Extent`). Images inside of lists, quotes and footnotes have
+the size those of a slide have.
+
+A slide too high for its content box is laid out again, at most five times: first with its pictures and
+diagrams lower by what is missing, when they keep 0.3 of their height; else smaller; what is still
+too high then is scaled as it stands. Its title gets no smaller than 0.7 of its size. Where the text would be
+under 0.55 of the theme's, a list of eight items or more stands in two or three columns, whichever gives the larger
+text (`LayItems`). `uncover`'s text may reach past the lines of its header and footer at the theme's size, as
+Marp's does; text made smaller stays between them. Footnotes stand at the foot of the slide that refers to them
+first.
+
+The film over a cover's picture gets darker from top to foot (`Shade`): a picture of two by 52 pixels in a PDF, whose
+drawings have no opacity that changes, bands of 10 points in PNG pages where those end between pixels.
+
+Diagrams are drawn in dark colours wherever the slide's ground is dark (`DiagramPalette`), each slide for itself.
+
+A company theme (`--theme`) gives slides its font, its colours in the normal look, and its header, footer and logo in
+the type of the deck's theme (`ThemeEdges`): where the slide has none of its own, so a deck's `header` replaces the
+theme's, its `footer` or page number the theme's footer. A deck's title slide and those with `paginate: skip`
+have neither. The theme's cover comes only before a deck without a title slide of its own (`HasTitleSlide`: a `lead`,
+`cover` or `intro` slide, or a level 1 heading with at most two paragraphs or pictures).
+
+`--black-text` draws every slide in the normal look on white, in greys. The page options (style, margin,
 `--page-size`, `--toc`, `--number-headings`, `--page-break-before`, `--footnotes=page`) do nothing on slides;
 `--page-numbers` numbers every slide that has no number of its own.
 

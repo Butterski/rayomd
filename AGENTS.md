@@ -424,24 +424,25 @@ option, is a page a slide in a PDF and as PNGs; a PPTX is always slides. `ReadDe
 the source once: what Marp and Slidev mean beyond Markdown (separators, directives, front matters, slots,
 pictures behind a slide, components) leaves the text or is rewritten in place, and is kept by line; one parse
 serves the deck, and `DivideDeck` divides its top-level blocks by `Block::sourceLine`. `RenderDeck`
-(`slides.cpp`) has the unchanged renderers lay each column out in their own units (11.5 pt text) under one
-`cm` patched afterwards, through `DeckLayout<R>::Call` in `tiny_pdf.cpp`, as `NoteHost` is the page notes' way;
-a slide too high is laid out again smaller. `RecolorContent` then turns the renderers' colour operands into the
-slide's over the same bytes: a new colour operand in a renderer goes into `kStyleOperands`, or core check 145
-fails. Whatever a build has beside its text and options comes through one pointer, `BuildExtras` (a deck; its
+(`slides.cpp`) lays each slide's columns out through `SlideFlow` (`slide_flow.cpp`) in the theme's `DeckStyle`
+(`deck_looks.cpp`, read off the tools' style sheets) as a list of items, a slide too high again smaller, and
+`SlidePainter` writes them in their final colours; the renderers of ordinary pages draw nothing of a slide, they only
+hold its pages, links, marks and images (`SlideHost`, `DeckLayout<R>::Call` in `tiny_pdf.cpp`). A new `BlockType` or
+field of `Block` that shows needs its place in `SlideFlow::Add` and in `pptx_shapes.cpp`. Text is UTF-8 throughout;
+`SlideFonts` writes it in the standard fonts (Times for seriph) or the document's. Core check 153
+(`tests/deck_looks_tests.inc`) measures the looks from the PDF's operators and the PPTX's XML.
+Whatever a build has beside its text and options comes through one pointer, `BuildExtras` (a deck and its parse; its
 `geometry`, for a PPTX's layout; `pages`, for PNG), tested once: every other document keeps its code path and
 bytes. `BuildsDeck` looks at the first byte of every document; keep it so.
 PPTX output (`BuildPptx`; `--format=pptx` or an output named `.pptx`; contract and limits:
 `docs/development/native_pptx.md`) lays the deck out as the PDF's slides (`LayOutDeck`, whose `DeckGeometry` has
 the one parse and says where each block of it stands; no PDF is made and images are read for their size alone,
 `ImageBytes::Sized`) and writes each slide's blocks as PowerPoint's own shapes at those places (`pptx_shapes.cpp`):
-text boxes, lists, tables, pictures from the shared `PictureStore`, notes, a master and theme a look of the deck. The
-layout draws a copy of that parse in its fonts' encoding: a new field of `Block` or `ImageSource` goes into `DeckCopy`
-(`slides.cpp`). A formula is Office Math
-(`AppendOmml` with an `OmmlText`) in `mc:AlternateContent` with a picture, or in text its TeX, for readers without
-it. A slide's part is final once written and goes to a `PackAhead` (`export_shared.h`), which deflates it on a helper
-or, on one CPU, at once, and gives its buffer to a later slide. With a `geometry` nothing is drawn that no place
-depends on, and a block's operators go once it is laid out (`slides.cpp`).
+text boxes, lists, tables, pictures from the shared `PictureStore`, notes, a master and theme a look of the deck. A
+formula is Office Math
+(`AppendOmml` with an `OmmlText`) in `mc:AlternateContent` with a picture, or in text as plain text
+(`math_plain.h`), for readers without it. A slide's part is final once written and goes to a `PackAhead` (`export_shared.h`), which deflates it on a helper
+or, on one CPU, at once, and gives its buffer to a later slide.
 Every PPTX passes `PptxChecks::Problems` (`tests/pptx_checks.h`) in the tests and the `builddeck` fuzz target,
 and the Open XML SDK's validator and LibreOffice in CI. No book is a PPTX.
 PNG pages (`BuildPng`, `BuildBookPng` into a `PngPages`; `--format=png` or an output named `.png`; contract:
@@ -752,8 +753,6 @@ Important image/link details:
   heap from the first use, as an outcome depends only on those bytes); only a new one is parsed
   (`Operator`, cold). `PrintColorsScalar`, byte by byte without the memo, is the reference the
   tests hold the vector scans to (`CheckRewriteScans`) and the scan of streams under 64 bytes.
-  `RecolorContent` is the same scan for slides: an `rg` or `RG` whose operands are a table's entry byte for byte
-  gets the entry's colour over them, with as many decimals as fit (`OperandColor`, `slides.cpp`'s `Operands`).
   Built at `-O2`. README.md: 3.9 % more instructions with the flag (18.8 % in 5.2.1).
 
 - `src/core/svg.h` and `src/core/svg.cpp`
@@ -1151,15 +1150,23 @@ Important image/link details:
   in, directives and front matters through `YamlEntries` of `front_matter.cpp`, imported files through a `Vault`)
   into text for the parser and what a slide has besides, `DivideDeck` divides the parse into slides and columns;
   every search ahead is bounded or its failure remembered (core check 144 times hostile decks). `deck_looks.cpp`
-  has the tools' built-in themes as tables: type and distances (`FrameOf`), colours of both looks (`ColorsOf`),
-  pictures in their part of a slide (`PlacePicture`). Built at `-Os`.
+  has the tools' built-in themes as tables in their CSS pixels: type and spaces (`DeckStyle`, `SpaceBetween`), the
+  parts of a slide (`FrameOf`), colours of both looks (`ColorsOf`), pictures in their part (`PlacePicture`), a company
+  theme's header and footer on slides (`ThemeEdges`), quote marks as paths. Built at `-Os`.
 
 - `src/core/slides.h` and `src/core/slides.cpp`
-  Slides laid out and drawn (`RenderDeck`), one copy for both renderers behind `SlideHost`: columns in the
-  renderers' units, headings, pictures and diagrams placed here in the theme's sizes, code smaller before it breaks
-  (`LayCode`), footnotes at a slide's foot, another layout when it is too high, `cm` and colours written at the end,
-  links, marks and source map entries moved with it; for a PPTX where each block stands (`DeckGeometry`). Built at
-  `-Os`; core check 145.
+  Slides laid out and drawn (`RenderDeck`), one copy for both builders behind `SlideHost`: a slide's columns, its
+  title's floor, long lists in columns, another layout when it is too high, footnotes at its foot, background,
+  pictures and edges, links, marks and source map entries; for a PPTX where each block stands (`DeckGeometry`). Built
+  at `-Os`; core check 145.
+
+- `src/core/slide_flow.h` and `src/core/slide_flow.cpp`
+  A slide's blocks as items in points (`SlideFlow`: words, lines, lists, quotes, code, tables, formulas, pictures),
+  what writes them as a page's operators (`SlidePainter`), and the fonts both see (`SlideFonts`,
+  `StandardSlideFonts`: Helvetica or Times, and Courier, in WinAnsiEncoding). Built at `-O2`; core check 153.
+
+- `src/core/serif_files.h` and `src/core/serif_files.cpp`
+  The files of the system's first serif family: decks in seriph that need a TrueType font, and Times in PNG pages.
 
 - `src/core/export_parse.h`, `src/core/export_parse.cpp`, `src/core/style_colors.h`,
   `src/core/style_colors.cpp`, `src/core/picture_store.h`, `src/core/picture_store.cpp`, `src/core/opc.h`,

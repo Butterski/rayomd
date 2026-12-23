@@ -655,7 +655,7 @@ network (UNC, WebDAV, mapped network drive) and device paths are refused. See
 [Themes](https://github.com/Butterski/rayomd/wiki/Themes). An EPUB or an HTML page takes a theme's
 colours and cover, and its fonts with `--embed-fonts` where their licence allows it; a DOCX or an
 ODT its font by name (the files with `--embed-fonts`), colours, header and footer, logo and cover;
-slides its font and colours, those of a PDF its header, footer and cover too.
+slides its font, colours, header and footer, and those of a PDF without a title slide its cover.
 
 The theme's Rayo palette colours diagrams and the document's own parts: `--rayo-*` keys whose
 names other Rayo tools share. `--rayo-fg` (body text, list bullets, table cells, diagram labels),
@@ -794,8 +794,9 @@ names; an ordinary document without `---` rules is divided at its headings of le
 `--no-slides` prints a deck as pages.
 
 RayoMD draws the tools' built-in themes itself, with no browser and no Node.js: Marp's default, gaia
-and uncover, Slidev's default and seriph, and their dark looks. A slide with too much on it is made
-smaller until it fits. Code, tables, formulas, Mermaid diagrams, alerts, footnotes and links between
+and uncover, Slidev's default and seriph, and their dark looks, in the tools' own sizes, spaces and
+table, quote and list styles. A slide with too much on it is made smaller until it fits, a long list
+set in columns first. Code, tables, formulas, Mermaid diagrams, alerts, footnotes and links between
 slides work as in any document.
 
 - **Marp**: directives for the deck or, with `_`, for one slide (`theme`, `size`, `class`,
@@ -812,7 +813,7 @@ slides work as in any document.
 Style sheets, theme packages, image filters and Vue components are not read; the contract is
 [`native_slides.md`](docs/development/native_slides.md), and for PowerPoint files
 [`native_pptx.md`](docs/development/native_pptx.md). A theme (`--theme`) gives slides a company's
-font and colours.
+font and colours, and its header and footer where the deck sets none.
 
 ```markdown
 ---
@@ -1029,7 +1030,7 @@ malformed math degrade to readable fallbacks instead of failing the export. By f
   PDF does; formulas are Office Math built from their TeX's structure, and a diagram's PNG for
   older readers sets its text in a system font at Helvetica's widths.
 - **Slides**: Marp's and Slidev's built-in themes only, drawn from their sizes and colours, not their
-  style sheets; no CSS, animations, or Vue components. A book is never slides, and slides have no
+  style sheets, in Helvetica or, for seriph, Times; no CSS, animations, or Vue components. A book is never slides, and slides have no
   PDF/UA tags. In a PPTX, text in scripts Arial lacks may break its lines elsewhere.
 - **ODT**: the reader lays the text out, so lines and pages break where it breaks them. The frame of
   a formula is measured for LibreOffice; another reader may set the formula in it a little narrower
