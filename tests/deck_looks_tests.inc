@@ -253,7 +253,42 @@ bool CheckSizes() {
     const Slides deck(list, 0.75);
     const Run first = deck.Find(0, "1."), last = deck.Find(0, "24.");
     if (first.x < 0.0 || last.x < first.x + 300.0 || last.baseline > 720.0) return Fail("a numbered list in columns");
-    return slides_tests::Inside("a long list", deck.pages[0]);
+    if (!slides_tests::Inside("a long list", deck.pages[0])) return false;
+    // On a slide that is as wide as its content each column has its own: a box ends where the next one begins, and so does
+    // the ground of what stands in an item.
+    std::string middle = "---\ntheme: default\nlayout: center\n---\n\n# In the middle\n\n- first\n\n  ```\n  a\n  ```\n- second\n\n  > a quote\n";
+    for (int item = 3; item <= 26; item++) middle += "- item " + std::to_string(item) + "\n";
+    middle += "- the last one\n";
+    const pptx_tests::Package slides(middle);
+    if (!slides.problem.empty()) return Fail("a list in columns on a slide as wide as its content: " + slides.problem);
+    std::vector<std::pair<double, double>> boxes;   // from and to, of the list's
+    const std::string slide = slides.Slide(1);
+    for (size_t shape = slide.find("<p:sp>"); shape != std::string::npos; shape = slide.find("<p:sp>", shape + 1)) {
+        const std::string text = slide.substr(shape, slide.find("</p:sp>", shape) - shape);
+        if (text.find(">first<") == std::string::npos && text.find(">the last one<") == std::string::npos) continue;
+        const double from = std::atof(text.c_str() + text.find("<a:off x=\"") + 10), wide = std::atof(text.c_str() + text.find("<a:ext cx=\"") + 11);
+        boxes.emplace_back(from / 12700.0, (from + wide) / 12700.0);
+    }
+    // A box has a little room beside its text, more than the gap.
+    if (boxes.size() != 2 || boxes[1].first < boxes[0].first + 100.0 || boxes[0].second > boxes[1].first + 15.0) return Fail("the boxes of a list's columns");
+    const Slides drawn(middle, 1.0);
+    const double beside = drawn.Find(0, "the last one").x;
+    size_t grounds = 0;   // with round corners: "x y m x y l ... f"
+    std::istringstream content(drawn.pages[0].content);
+    for (std::string line; std::getline(content, line);) {
+        if (line.find(" m ") == std::string::npos || line.find(" c ") == std::string::npos) continue;
+        std::istringstream words(line);
+        std::vector<double> numbers;
+        double right = 0.0;
+        for (std::string word; words >> word;) {
+            if ((word[0] < '0' || word[0] > '9') && word[0] != '.') numbers.clear();
+            else numbers.push_back(std::atof(word.c_str()));
+            if (numbers.size() % 2 == 1) right = std::max(right, numbers.back());
+        }
+        grounds++;
+        if (right > beside) return Fail("the ground of an item's code or quote under the next column: to " + std::to_string(right));
+    }
+    return grounds >= 2 && beside > 400.0 ? true : Fail("the grounds of code and a quote in a list: " + std::to_string(grounds));
 }
 
 // A deck's own header, footer and number instead of a company theme's; neither on its title; the theme's cover only

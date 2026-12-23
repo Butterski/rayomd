@@ -207,8 +207,8 @@ public:
     void Move(const Point& from, const Point& to, double dx, double dy);
     // As if made `scale` times as large around (0, 0), then moved.
     void Place(const Point& from, const Point& to, double scale, double dx, double dy);
-    // The items since `from` that stretch, to `width`.
-    void Stretch(const Point& from, double width);
+    // The items since `from` that stretch, to end at `right`; they do so once.
+    void Stretch(const Point& from, double right);
 
     double y = 0.0;                        // down from the column's top
     double cap = 0.0;                      // how high a picture may be

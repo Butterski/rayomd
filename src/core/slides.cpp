@@ -541,8 +541,10 @@ void DeckRenderer::LayPart(Part& part, int columns) {
         const double extent = flow_.wrapped ? part.box.width : std::min(flow_.Extent(part.from), part.box.width);
         flow_.Stretch(part.from, extent);
         part.shift = std::max(0.0, (part.box.width - extent) * 0.5);
+        // An item of a list in columns is as wide as its column.
         for (size_t at = part.placed; at < placed_.size(); at++) {
-            if (!placed_[at].picture && !placed_[at].nested) placed_[at].width = static_cast<float>(extent);
+            PlacedBlock& place = placed_[at];
+            if (!place.picture && !place.nested) place.width = std::min(place.width, static_cast<float>(extent) - place.x);
         }
     }
 }
@@ -572,6 +574,7 @@ uint32_t DeckRenderer::LayItems(uint32_t first, uint32_t last, const FlowBox& bo
         LayBlock(index, nullptr, inner);
         chunks.back().bottom = flow_.y;
     }
+    if (frame_.wrap && columns > 1) flow_.Stretch(start, box.left + inner.width);
     // Slidev's text in the middle has its lists there too; Marp's themes leave them at the left.
     const bool middle = box.align == 2 && !frame_.wrap && deck_.syntax == SlideSyntax::Slidev;
     if (columns == 1 && !middle) {

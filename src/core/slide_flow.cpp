@@ -269,9 +269,11 @@ void SlideFlow::Move(const Point& from, const Point& to, double dx, double dy) {
     Place(from, to, 1.0, dx, dy);
 }
 
-void SlideFlow::Stretch(const Point& from, double width) {
+void SlideFlow::Stretch(const Point& from, double right) {
     for (size_t at = from.items; at < items.size(); at++) {
-        if (items[at].stretch) items[at].width = width;
+        SlideItem& item = items[at];
+        if (item.stretch) item.width = std::max(right - item.x, 0.0);
+        item.stretch = false;
     }
 }
 
