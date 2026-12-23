@@ -24,6 +24,19 @@ constexpr uint8_t kLengthExtra[kLengthSymbols] = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 1,
 constexpr uint8_t kPrecodeOrder[kPrecodeSymbols] = { 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 };
 constexpr uint8_t kPrecodeExtra[kPrecodeSymbols] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 7 };
 
+// The longest codes, and what is put between two Flushes: each sum within BitWriter's kPutBits. A pair of tokens is
+// measured as it is written (EmitTokensImpl).
+constexpr unsigned kMaxCode = 15, kMaxPrecode = 7;
+constexpr unsigned kMaxLengthExtra = 5, kMaxDistanceExtra = 13, kMaxPrecodeExtra = 7;
+constexpr unsigned kPrecodeLengthsAtOnce = 8;
+static_assert(kMaxCode + kMaxLengthExtra + kMaxCode + kMaxDistanceExtra <= kPutBits, "a match");
+static_assert(2 * kMaxCode <= kPutBits, "two literals; the end of the block is one code");
+static_assert(3 + 8 + kMaxLengthExtra + 5 + kMaxDistanceExtra <= kPutBits, "a fixed block's header and a match");
+static_assert(3 + 5 + 5 + 4 <= kPutBits, "a dynamic block's header");
+static_assert(kPrecodeLengthsAtOnce * 3 <= kPutBits, "lengths of the code of code lengths");
+static_assert((kMaxPrecode + kMaxPrecodeExtra) <= kPutBits, "code lengths");
+static_assert(3 + 7 + 2 * 16 <= kPutBits, "a stored block's header: its kind, up to a byte's end, its size twice");
+
 constexpr unsigned DistanceExtra(unsigned symbol) { return symbol < 4 ? 0 : symbol / 2 - 1; }
 
 // One past the longest match of a length symbol: 258 has one of its own, so 284 ends at 257.
@@ -212,7 +225,7 @@ inline __attribute__((always_inline)) void EmitTokensImpl(BitWriter& target, con
         unsigned width, nextWidth;
         const uint64_t bits = TokenBits(tokens[index], entries, width);
         const uint64_t nextBits = TokenBits(tokens[index + 1], entries, nextWidth);
-        if (width + nextWidth <= 56) {   // with 7 pending a whole word is not reached, whose shift out is none
+        if (width + nextWidth <= kPutBits) {
             writer.Put(bits | nextBits << width, width + nextWidth);
         } else {
             writer.Put(bits, width);
@@ -321,8 +334,8 @@ void EmitBlock(BitWriter& writer, const uint8_t* data, size_t size, const uint32
 
     uint8_t litLength[kLitLenSymbols];
     uint8_t distanceLength[kDistanceSymbols];
-    BuildLengths(litFreq, literals, kLitLenSymbols, 15, litLength);
-    BuildLengths(distanceFreq, distances, kDistanceSymbols, 15, distanceLength);
+    BuildLengths(litFreq, literals, kLitLenSymbols, kMaxCode, litLength);
+    BuildLengths(distanceFreq, distances, kDistanceSymbols, kMaxCode, distanceLength);
     const unsigned litCount = literals.symbols[literals.count - 1] + 1u;   // 257 at least: the end of the block's
     const unsigned distanceCount = distances.symbols[distances.count - 1] + 1u;
 
@@ -374,7 +387,7 @@ void EmitBlock(BitWriter& writer, const uint8_t* data, size_t size, const uint32
     endRun();
     uint8_t precodeLength[kPrecodeSymbols];
     Used precodes(precodeFreq, kPrecodeSymbols);
-    BuildLengths(precodeFreq, precodes, kPrecodeSymbols, 7, precodeLength);
+    BuildLengths(precodeFreq, precodes, kPrecodeSymbols, kMaxPrecode, precodeLength);
     unsigned precodeCount = kPrecodeSymbols;
     while (precodeCount > 4 && precodeLength[kPrecodeOrder[precodeCount - 1]] == 0) precodeCount--;
     uint64_t dynamicBits = 3 + 5 + 5 + 4 + 3 * (uint64_t)precodeCount + extraBits;
@@ -414,7 +427,7 @@ void EmitBlock(BitWriter& writer, const uint8_t* data, size_t size, const uint32
     writer.Flush();
     for (unsigned index = 0; index < precodeCount; index++) {
         writer.Put(precodeLength[kPrecodeOrder[index]], 3);
-        if (index % 8 == 7) writer.Flush();
+        if (index % kPrecodeLengthsAtOnce == kPrecodeLengthsAtOnce - 1) writer.Flush();
     }
     writer.Flush();
     for (unsigned index = 0; index < itemCount; index++) {

@@ -2124,6 +2124,88 @@ bool Inflates(std::string_view packed, const std::string& expected) {
         ((uint32_t)trailer[0] << 24 | (uint32_t)trailer[1] << 16 | (uint32_t)trailer[2] << 8 | trailer[3]) == (b << 16 | a);
 }
 
+// The block writer alone (flate_block.h), after each number of bits a block before may leave: blocks in the fixed code
+// that start with every pair of far matches, blocks whose codes are 15 bits long with the most extra bits, matches and
+// pairs of literals, in the order of their widths and in none, and stored ones all inflate.
+bool CheckBlockWriter() {
+    using namespace RayoMd::Flate;
+    uint64_t seed = 88172645463325252ull;
+    const auto next = [&](uint64_t below) {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        return (seed >> 11) % below;
+    };
+    std::string noise(33000, '\0');
+    for (char& c : noise) c = (char)next(256);
+    constexpr uint32_t kWideLengths[] = { 131, 163, 195, 227 }, kWideDistances[] = { 24577, 16385, 12289, 8193 };
+    constexpr uint32_t kLengths[] = { 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23 };
+    enum Kind { FixedMatches, WideMatches, WideLiterals, Stored, Kinds };
+    for (unsigned pending = 0; pending <= kPendingBits; pending++) {
+        for (int kind = 0; kind < Kinds; kind++) {
+            for (int trial = 0; trial < (kind == FixedMatches ? 200 : 6); trial++) {
+                std::string plain, packed(200000, '\0');
+                BitWriter writer{ reinterpret_cast<uint8_t*>(&packed[0]) };
+                std::vector<uint32_t> tokens;
+                const auto literals = [&](uint8_t first, uint8_t second) {
+                    tokens.push_back(first | (uint32_t)second << 9);
+                    plain += (char)first;
+                    plain += (char)second;
+                };
+                const auto match = [&](uint32_t length, uint32_t distance) {
+                    tokens.push_back(MatchToken(length, DistanceToken(distance)));
+                    for (; length > 0; length--) plain += plain[plain.size() - distance];
+                };
+                const auto end = [&](const uint8_t* data, size_t size, bool last) {
+                    EmitBlock(writer, data, size, tokens.data(), tokens.size(), last);
+                    tokens.clear();
+                };
+                // As much as the furthest match reaches, stored, then a fixed block: 10 bits, 8 or 9 a literal.
+                for (size_t at = 0; at < noise.size(); at += 2) literals((uint8_t)noise[at], (uint8_t)noise[at + 1]);
+                end(reinterpret_cast<const uint8_t*>(noise.data()), noise.size(), false);
+                const unsigned longer = (pending + 6) % 8;
+                for (unsigned k = 0; k < 4; k++) literals(2 * k < longer ? 200 : 65, 2 * k + 1 < longer ? 200 : 65);
+                end(nullptr, 0, false);
+                if (writer.count != pending) {
+                    std::cerr << "a fixed block leaves " << writer.count << " bits, not " << pending << std::endl;
+                    return false;
+                }
+                const size_t from = plain.size();
+                if (kind == FixedMatches) {
+                    for (int k = 0; k < 4; k++) match(3 + (uint32_t)next(256), 8193 + (uint32_t)next(24576));
+                } else if (kind == Stored) {
+                    for (size_t at = 0; at < 300; at += 2) literals((uint8_t)next(256), (uint8_t)next(256));
+                } else {
+                    // Fibonacci counts, the rarest first: codes as long as they may be.
+                    std::vector<unsigned> order;
+                    for (unsigned symbol = 0, count = 1, previous = 0; symbol < 18; symbol++, std::swap(count, previous), count += previous) {
+                        order.insert(order.end(), count, symbol);
+                    }
+                    if (trial > 0) for (size_t i = order.size(); i > 1; i--) std::swap(order[i - 1], order[next(i)]);
+                    for (const unsigned symbol : order) {
+                        if (kind == WideLiterals) literals((uint8_t)(40 + symbol), (uint8_t)(40 + symbol));
+                        // Each a length and a distance symbol of its own, the rarest those with the most extra bits.
+                        else if (symbol < 4) match(kWideLengths[symbol] + (uint32_t)next(27), kWideDistances[symbol] + (uint32_t)next(4096));
+                        else match(kLengths[symbol - 4], 1u << (17 - symbol));
+                    }
+                }
+                end(kind == Stored ? reinterpret_cast<const uint8_t*>(plain.data()) + from : nullptr, plain.size() - from, true);
+                writer.Put(0, 7);   // the last byte's bits
+                writer.Flush();
+                packed.resize((size_t)(writer.out - reinterpret_cast<uint8_t*>(&packed[0])));
+                std::string framed = "\x78\x01" + packed;
+                const uint32_t sum = Adler32(reinterpret_cast<const uint8_t*>(plain.data()), plain.size());
+                for (int shift = 24; shift >= 0; shift -= 8) framed.push_back((char)(sum >> shift));
+                if (!Inflates(framed, plain)) {
+                    std::cerr << "a block of kind " << kind << " after " << pending << " bits does not inflate" << std::endl;
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
 // --compress: every content stream, font program and CMap is FlateDecode where that makes it
 // smaller and inflates to what the uncompressed PDF has, the font keeping its own size as
 // /Length1; a stream compression cannot shrink stays as it is. Output does not depend on what
@@ -2274,37 +2356,6 @@ bool CheckCompression() {
                 std::cerr << "PartStream without its past differs for " << input.size() << " bytes" << std::endl;
                 return false;
             }
-        }
-    }
-    // A last block of a few far matches, in the fixed code: whatever bits the block before left over, all of
-    // them are written.
-    for (int trial = 0; trial < 64; trial++) {
-        std::string input(33000, '\0');
-        std::vector<uint32_t> tokens;
-        for (size_t i = 0; i < input.size(); i += 2) {
-            input[i] = (char)('0' + next() % 64);
-            input[i + 1] = (char)('0' + next() % 64);
-            tokens.push_back((uint8_t)input[i] | (uint32_t)(uint8_t)input[i + 1] << 9);
-        }
-        std::string raw(60000, '\0');
-        RayoMd::Flate::BitWriter writer{ reinterpret_cast<uint8_t*>(&raw[0]) };
-        RayoMd::Flate::EmitBlock(writer, nullptr, input.size(), tokens.data(), tokens.size(), false);
-        tokens.clear();
-        for (int copy = 0; copy < 4; copy++) {
-            const uint32_t length = 19 + (uint32_t)(next() % 24), distance = 16385 + (uint32_t)(next() % 16384);
-            input += input.substr(input.size() - distance, length);
-            tokens.push_back(RayoMd::Flate::MatchToken(length, RayoMd::Flate::DistanceToken(distance)));
-        }
-        RayoMd::Flate::EmitBlock(writer, nullptr, 0, tokens.data(), tokens.size(), true);
-        writer.Put(0, 7);   // the last byte's bits
-        writer.Flush();
-        raw.resize((size_t)(writer.out - reinterpret_cast<uint8_t*>(&raw[0])));
-        std::string framed = "\x78\x01" + raw;
-        const uint32_t sum = RayoMd::Flate::Adler32(reinterpret_cast<const uint8_t*>(input.data()), input.size());
-        for (int shift = 24; shift >= 0; shift -= 8) framed.push_back((char)(sum >> shift));
-        if (!Inflates(framed, input)) {
-            std::cerr << "a last block of far matches does not inflate" << std::endl;
-            return false;
         }
     }
     // What cannot be compressed, a few bytes past its last whole block: nothing is written past the room promised.
@@ -4670,7 +4721,7 @@ int main() {
     if (!CheckTableHeaderRepeat()) return 86;
     if (!CheckPageSize()) return 87;
     if (!CheckReportJson()) return 88;
-    if (!CheckCompression()) return 89;
+    if (!CheckBlockWriter() || !CheckCompression()) return 89;
     if (!CheckTheme()) return 90;
     if (!CheckPdfA()) return 91;
     if (!CheckFootnotes()) return 92;

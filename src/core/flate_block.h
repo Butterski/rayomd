@@ -119,9 +119,11 @@ inline uint32_t* PutLiterals(uint32_t* token, const uint8_t* in, size_t from, si
     return token;
 }
 
-// Writes bits from the least significant on, as DEFLATE wants. At most 55 bits are pending
-// before a Flush (7 left over and a 48-bit match), which stores eight bytes at once: the output
-// has eight bytes of slack.
+// Writes bits from the least significant on, as DEFLATE wants. A Flush stores eight bytes at once, so the output has
+// eight bytes of slack, and leaves at most kPendingBits. Until the next one at most kPutBits may be put: with a
+// whole word pending it would shift by 64, which leaves the word as it is.
+constexpr unsigned kPendingBits = 7;
+constexpr unsigned kPutBits = 63 - kPendingBits;
 struct BitWriter {
     uint8_t* out;
     uint64_t buffer = 0;
@@ -141,7 +143,8 @@ struct BitWriter {
 
 // One block of the `size` input bytes at `data`, parsed into `tokens`: stored, with the fixed or with a
 // dynamic code, whichever takes the fewest bits (on a tie in that order). The output has room for the
-// smallest of them and the writer's slack. Without `data` never stored.
+// smallest of them and the writer's slack. Without `data` never stored. `writer` has at most kPendingBits pending,
+// before and after.
 void EmitBlock(BitWriter& writer, const uint8_t* data, size_t size, const uint32_t* tokens, size_t count, bool last);
 
 // The same block in the fixed code, whatever another would take: at most 9 bits a byte of the input, and 10.
