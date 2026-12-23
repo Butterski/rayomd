@@ -428,7 +428,10 @@ private:
             budget.cancel = options_.cancel;
             canvas.SetBudget(&budget);
             for (const std::string_view layer : { content, page.layers[1], page.layers[2] }) {
-                if (!layer.empty()) ContentPainter(host, canvas, budget, base).Run(layer);
+                if (layer.empty()) continue;
+                ContentPainter painter(host, canvas, budget, base);
+                painter.SnapBoxes();
+                painter.Run(layer);
             }
             canvas.SetBudget(nullptr);
             return !CancelSet(options_.cancel);

@@ -706,6 +706,7 @@ void Canvas::Draw(const DisplayList& list) {
         case Kind::Path:
             FillPath(list.shapes_[call.first].path, list.shapes_[call.first].matrix, call.rule, Paint::Solid(call.color));
             break;
+        case Kind::Rect: FillRect(list.rects_[call.first], call.color); break;
         case Kind::Picture: {
             const DisplayList::Picture& picture = list.pictures_[call.first];
             DrawImage(*picture.image, picture.matrix, picture.opacity, picture.smooth);
@@ -732,8 +733,13 @@ RectI Canvas::ClipBounds() const {
 
 void Canvas::FillRect(RectI rect, uint32_t color) {
     Impl& c = *impl_;
-    if (c.list) return c.list->Fail();
     const RectI r = rect.Intersect(c.Clip().rect);
+    if (c.list) {
+        if (r.Empty() || c.Stopped()) return;
+        c.list->Add({DisplayList::Kind::Rect, FillRule::NonZero, color, r.y0, r.y1, c.list->rects_.size(), 0});
+        if (c.list->Whole()) c.list->rects_.push_back(rect);
+        return;
+    }
     if (r.Empty() || !c.Spend(Impl::Area(r))) return;
     c.Mark(r.y0, r.Height(), r.x0, r.Width());
     const size_t w = static_cast<size_t>(r.Width());

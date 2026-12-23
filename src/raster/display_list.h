@@ -59,7 +59,7 @@ private:
     friend class Canvas;
     friend class LetterRepeats;
 
-    enum class Kind : uint8_t { Masks, Path, Picture, ClipRect, ClipPath, PopClip };
+    enum class Kind : uint8_t { Masks, Path, Rect, Picture, ClipRect, ClipPath, PopClip };
     struct Call {
         Kind kind;
         FillRule rule;

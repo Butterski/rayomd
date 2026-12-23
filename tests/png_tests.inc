@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Needs <filesystem>, <fstream>, <mutex>, <string>, <vector>, epub_tests::TempFolder, parse_limits_tests::Bounded, ../src/core/flate.h,
-// ../src/core/page_png.h, ../src/core/png_codec.h, ../src/raster/glyph_masks.h, ../src/raster/jpeg.h, ../src/raster/jpeg_kernels.h,
+// ../src/core/content_painter.h, ../src/core/page_png.h, ../src/core/png_codec.h, ../src/raster/canvas.h, ../src/raster/glyph_masks.h, ../src/raster/jpeg.h, ../src/raster/jpeg_kernels.h,
 // ../src/common/crc32.h, Build's RAYOMD_TEST_SOURCE_DIR.
 // PNG pages: the JPEG decoder and its kernels, the page's PNG writer against the pixels it was given, and the
 // pages of documents, decks and books: their sizes, what stands on them, their order, cancellation.
@@ -281,6 +281,122 @@ bool CheckPageImages() {
     return true;
 }
 
+// ---- shapes --------------------------------------------------------------------------------------------
+// The coverage of a sweep, row by row.
+struct CoverageSink final : RayoMd::Raster::SpanSink {
+    CoverageSink(int width, int height) : stride(width), alpha(static_cast<size_t>(width * height)) {}
+    void Span(int y, int x0, int width, const uint8_t* row) override { std::copy_n(row, width, alpha.begin() + y * stride + x0); }
+    int stride;
+    std::vector<uint8_t> alpha;
+};
+
+// Boxes, which have a sweep of their own, against the same with a slanted line beside them, which has not.
+bool CheckBoxes() {
+    using namespace RayoMd::Raster;
+    constexpr int kWidth = 340, kCompared = 300, kHeight = 90;
+    Random random;
+    Rasterizer raster;
+    for (int round = 0; round < 400; round++) {
+        Path boxes;
+        for (uint32_t box = 1 + random(12); box > 0; box--) {
+            const auto part = [&](uint32_t below) { return static_cast<float>(random(below * 64)) / 64.0f; };
+            const float x = part(280) - 10.0f, y = part(100) - 5.0f, w = random(4) ? part(60) : 1.0f, h = random(4) ? part(60) : 0.5f;
+            boxes.AddRect(random(3) ? x : 40.0f, random(3) ? y : 20.0f, std::min(w, 290.0f - x), random(2) ? h : -h);
+        }
+        Path beside = boxes;
+        beside.MoveTo(310.0f, 0.0f);
+        beside.LineTo(330.0f, 90.0f);
+        beside.LineTo(310.0f, 90.0f);
+        beside.Close();
+        for (const FillRule rule : { FillRule::NonZero, FillRule::EvenOdd }) {
+            CoverageSink apart(kWidth, kHeight), cells(kWidth, kHeight);
+            raster.Reset({ 0, 0, kWidth, kHeight });
+            raster.AddPath(boxes, Matrix());
+            raster.Sweep(rule, apart);
+            raster.Reset({ 0, 0, kWidth, kHeight });
+            raster.AddPath(beside, Matrix());
+            raster.Sweep(rule, cells);
+            for (int y = 0; y < kHeight; y++) {
+                if (!std::equal(&apart.alpha[static_cast<size_t>(y * kWidth)], &apart.alpha[static_cast<size_t>(y * kWidth + kCompared)], &cells.alpha[static_cast<size_t>(y * kWidth)])) {
+                    return Fail("boxes " + std::to_string(round) + " swept apart, row " + std::to_string(y));
+                }
+            }
+        }
+    }
+    return true;
+}
+
+// A letter's mask from its kept lines against the one from its outline.
+bool CheckLetterLines() {
+    using namespace RayoMd::Raster;
+    Path ring;
+    ring.MoveTo(0.05f, 0.35f);
+    ring.CubicTo(0.05f, 0.9f, 0.7f, 0.9f, 0.7f, 0.35f);
+    ring.QuadTo(0.4f, -0.45f, 0.05f, 0.35f);
+    ring.Close();
+    ring.MoveTo(0.2f, 0.35f);
+    ring.QuadTo(0.4f, 0.0f, 0.55f, 0.35f);
+    ring.LineTo(0.3f, 0.6f);
+    GlyphLines lines;
+    GlyphKey key;
+    for (uint32_t round = 0; round < 700; round++) {   // more than are kept
+        key.glyph = static_cast<uint16_t>(round);
+        key.size64 = 300 + round * 9;
+        key.slant = static_cast<uint8_t>(round % 3 * 10);
+        for (key.phase = 0; key.phase < 4; key.phase++) {
+            const GlyphLines::Shape* shape = lines.Find(key);
+            if ((shape != nullptr) != (key.phase != 0)) return Fail("a letter's lines are not kept");
+            if (shape == nullptr) shape = lines.Add(key, ring);
+            if (shape == nullptr) return Fail("a letter without lines");
+            const GlyphMask kept = lines.Mask(*shape, key), made = MakeGlyphMask(ring, key);
+            if (kept.alpha != made.alpha || kept.left != made.left || kept.top != made.top || kept.width != made.width || kept.height != made.height) {
+                return Fail("letter " + std::to_string(round) + " from its lines");
+            }
+        }
+    }
+    return true;
+}
+
+// Boxes on whole pixels: cells whose shared border is written a hundredth of a point apart, a rule, and bars that
+// overlap a little.
+bool CheckSnappedBoxes() {
+    using namespace RayoMd::Raster;
+    struct Host final : TinyPdf::Internal::ContentHost {
+        int Font(std::string_view) override { return -1; }
+        void ShowText(TinyPdf::Internal::ContentPainter&, const std::string&) override {}
+        void Draw(TinyPdf::Internal::ContentPainter&, std::string_view) override {}
+    } host;
+    constexpr int kSide = 200;
+    for (int place = 0; place < 60; place++) {
+        const auto number = [](int hundredths) { return std::to_string(hundredths / 100) + (hundredths % 100 < 10 ? ".0" : ".") + std::to_string(hundredths % 100); };
+        const int y = 2000 + place * 3, x = 1000 + place * 7;
+        const std::string content = "0.45 w " + number(x) + " " + number(y) + " 30 20 re S " + number(x + 3001) + " " + number(y + 1) + " 30 19.99 re S " +
+            number(x) + " " + number(y + 2999) + " m " + number(x + 6000) + " " + number(y + 2999) + " l S " +
+            number(x) + " " + number(y + 4000) + " 3 9.31 re f " + number(x) + " " + number(y + 4929) + " 3 9.31 re f";
+        std::vector<uint32_t> pixels(static_cast<size_t>(kSide * kSide), 0xFFFFFFFFu);
+        Canvas canvas(Surface{ pixels.data(), kSide, kSide, kSide });
+        WorkBudget budget;
+        TinyPdf::Internal::ContentPainter painter(host, canvas, budget, Matrix{ 2, 0, 0, 2, 0, 0 });
+        painter.SnapBoxes();
+        if (!painter.Run(content)) return Fail("boxes not drawn");
+        const auto dark = [&](int column, int row, int right, int down) {   // from there on, or -1 for a shade between
+            int count = 0;
+            for (; column < kSide && row < kSide; column += right, row += down) {
+                const uint32_t pixel = pixels[static_cast<size_t>(row * kSide + column)];
+                if (pixel != 0xFFFFFFFFu && pixel != 0xFF000000u) return -1;
+                count += pixel == 0xFF000000u;
+            }
+            return count;
+        };
+        const int middle = (y + 1000) / 50, left = x / 50;
+        if (dark(0, middle, 1, 0) != 3) return Fail("the borders of two cells at " + number(x));
+        if (dark(left + 30, 0, 0, 1) != 3 || dark(left + 90, 0, 0, 1) != 3) return Fail("the borders and the rule at " + number(y));
+        const int bar = dark(left + 3, middle + 50, 0, 1);
+        if (bar != 37 && bar != 38) return Fail("two bars with a seam at " + number(y));
+    }
+    return true;
+}
+
 // ---- builds --------------------------------------------------------------------------------------------
 // The pages of a build, each once, the first after all others.
 class Pages final : public TinyPdf::PngPages {
@@ -535,7 +651,7 @@ bool CheckStops() {
 }
 
 bool CheckPng() {
-    return CheckJpeg() && CheckPageWriter() && CheckPageImages() && CheckDocuments() && CheckShared() && CheckDecksAndBooks() && CheckStops();
+    return CheckJpeg() && CheckBoxes() && CheckLetterLines() && CheckSnappedBoxes() && CheckPageWriter() && CheckPageImages() && CheckDocuments() && CheckShared() && CheckDecksAndBooks() && CheckStops();
 }
 
 } // namespace png_tests

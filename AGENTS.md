@@ -1243,6 +1243,7 @@ Important image/link details:
 - `src/core/content_painter.h` and `src/core/content_painter.cpp`
   Draws content streams of the engine's own operators on `src/raster/`'s canvas (`ContentPainter`): the forms of
   DOCX's, PPTX's and ODT's pictures and the pages of PNG output, whose hosts (`ContentHost`) draw text and images.
+  A page's upright boxes and rules go on whole pixels (`SnapBoxes`); a form's keep their places.
   Built at `-O2`.
 
 - `src/core/form_raster.h` and `src/core/form_raster.cpp`
@@ -1283,7 +1284,7 @@ Important image/link details:
   each row it draws on (`TrackRows`), TrueType outlines (`sfnt.cpp`, `glyf.cpp`; PostScript ones are read in
   `cff.cpp`), every step bounded by a `WorkBudget` (segments and the rows they cross,
   pixels painted, dash pieces, the cancel flag). For PNG pages and pictures also letters as kept masks
-  (`glyph_masks.cpp`), a palette of at most 256 colours that a canvas draws in (`palette.cpp`: coverage in 32 steps,
+  (`glyph_masks.cpp`: lines flattened once for a letter's four phases, `GlyphLines`), a palette of at most 256 colours that a canvas draws in (`palette.cpp`: coverage in 32 steps,
   a ramp a colour over another, which entry a colour gets a matter of what was asked before), drawings kept and drawn
   a band at a time, with where their letters repeat (`display_list.cpp`), small shapes' coverage summed as their lines
   come (`Rasterizer::ResetSmall`, flattened in place by `flatten.h`), and a

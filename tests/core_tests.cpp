@@ -20,6 +20,7 @@
 #include "../src/core/rayomd_pdf_source.h"
 #include "../src/core/pdfa.h"
 #include "../src/core/highlight.h"
+#include "../src/core/content_painter.h"
 #include "../src/core/contents.h"
 #include "../src/core/front_matter.h"
 #include "../src/core/dialect.h"

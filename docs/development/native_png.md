@@ -58,8 +58,11 @@ page (`--page-size=WIDTHxauto`) is as high as what stands on it.
    pages and for the pictures of DOCX, PPTX and ODT (`form_raster.cpp`): `q Q cm`, paths, fills, strokes and
    clips, colours, line styles, `gs`, `sh`, text and `Do`. Text and `Do` go to a host. A clip to a rectangle on
    whole pixels, as every picture behind a slide has, needs no mask.
-3. **Text** (`page_text.h`). A letter up to 256 pixels an em is a mask (`raster/glyph_masks.h`), at quarter-pixel
-   places along the line and whole pixels across it, leaning ones too; larger, turned and outlined letters
+   On a page, not in a picture's form, upright boxes and straight rules stand on whole pixels (`SnapBoxes`), as in
+   poppler: a filled box's edges at the nearest, a border or a rule at least one pixel thick, as thick wherever it
+   stands and in its full colour, and an edge that two boxes share, written a hundredth of a point apart, on one.
+3. **Text** (`page_text.h`). A letter up to 256 pixels an em is a mask (`raster/glyph_masks.h`), at the nearest quarter
+   of a pixel along the line and whole pixels across it, leaning ones too; larger, turned and outlined letters
    are paths. Masks are kept for the process (32 MiB), so a document's second page, and a batch's second
    file, blend what the first drew. The pen moves by the advances the PDF gives a viewer.
 4. **Pictures** (`PageImages` in `page_raster.cpp`). A picture is read at the level its place asks for: halved as
