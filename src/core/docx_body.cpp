@@ -33,7 +33,9 @@
 namespace TinyPdf::Internal::Docx {
 namespace {
 
-constexpr size_t kReserveFromBytes = size_t(256) << 10;   // Write: the body's room taken once
+// Write: the body's room taken once, bytes a byte of Markdown. An essay takes 1.6, tables and code 5; what is not
+// written costs nothing, where each growth copied the body to pages not touched before.
+constexpr size_t kBodyRoom = 6;
 // Word refuses hyperlink targets much longer than a browser's 2,083 characters: longer ones keep
 // their text without a link.
 constexpr size_t kMaxLinkBytes = 2048;
@@ -536,9 +538,8 @@ public:
         std::unique_ptr<FootnoteLabels> footnoteLabels;
         if (notesInFile != 0) footnoteLabels.reset(new FootnoteLabels(f.notes->numbers));
         RAYOMD_SOURCE(if (b.source != nullptr) nextOffer = SIZE_MAX;)   // the viewer takes the body as it is
-        // WordprocessingML is several times its Markdown: from 256 KiB of it room is taken once,
-        // unless the body already goes to its stream a piece at a time.
-        if (f.sourceBytes >= kReserveFromBytes && !b.stream) b.body.reserve(b.body.size() + f.sourceBytes * 4);
+        // Unless the body already goes to its stream a piece at a time.
+        if (!b.stream) b.body.reserve(b.body.size() + f.sourceBytes * kBodyRoom);
         if (anyContent) pendingBreak = true;   // a book's file begins a page
         pending.push_back(f.top);
         const std::vector<Block>& blocks = *f.blocks;
