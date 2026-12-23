@@ -30,6 +30,9 @@ private:
 constexpr size_t kMaxKeptBytes = size_t(8) << 20;
 constexpr size_t kMaxKeptGlyphs = 16384;
 constexpr size_t kMaxShapePoints = 4096;
+// How far a letter's line may stray from its curve, in pixels: as FreeType's. A fifth, as other shapes have it, takes
+// 0.6 % of the ink of text and up to 50 of 255 from a pixel.
+constexpr float kLetterTolerance = 0.0625f;
 
 Matrix GlyphMatrix(const GlyphKey& key) {
     const double size = key.size64 / 64.0;
@@ -96,7 +99,7 @@ GlyphMask MakeGlyphMask(const Path& outline, const GlyphKey& key, const std::ato
     budget.geometry = uint64_t(1) << 18;
     rasterizer.SetBudget(&budget);
     rasterizer.ResetSmall(box);
-    rasterizer.AddPath(outline, m);
+    rasterizer.AddPath(outline, m, kLetterTolerance);
     MaskSink sink(mask, box);
     rasterizer.Sweep(FillRule::NonZero, sink);
     rasterizer.SetBudget(nullptr);
@@ -137,7 +140,7 @@ const GlyphLines::Shape* GlyphLines::Add(const GlyphKey& key, const Path& outlin
         void To(Pt p) { points.push_back(p); }
         void End(bool) { ends.push_back(static_cast<uint32_t>(points.size() - first)); }
     } visitor{points_, ends_, points_.size()};
-    WalkFlattened(outline, m, kFlattenTolerance, visitor, nullptr);
+    WalkFlattened(outline, m, kLetterTolerance, visitor, nullptr);
     shape.ends = static_cast<uint32_t>(ends_.size()) - shape.firstEnd;
     if (points_.size() - shape.firstPoint > kMaxShapePoints) return nullptr;   // the next Add lets them go
     shapes_.push_back(shape);
