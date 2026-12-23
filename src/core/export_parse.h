@@ -75,8 +75,7 @@ public:
     std::vector<std::string> bookPaths;     // its files' paths, normalized
     std::vector<uint32_t> sourceOfBookFile; // Book::chapters index -> files index, kNoFile for a part
     bool contentsPage = false;              // the table of contents has a page of its own (a book's --toc)
-    bool rightLetters = false;              // some of the text may run from the right (text_way.h), and
-    bool fromRight = false;                 // the document does: its language or its first letter
+    bool fromRight = false;                 // its text runs from the right (text_way.h): its language, else its first letter
 
 #ifdef RAYOMD_VIEWER
     // For a viewer's builds (docx.h's BuildDocxEntriesWithSource): the text of a document, null for a

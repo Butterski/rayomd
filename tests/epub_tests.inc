@@ -1057,7 +1057,8 @@ bool CheckEpubContract() {
         Find(entries, "OEBPS/content.opf")->find("<spine toc=\"ncx\" page-progression-direction=\"rtl\">") == std::string::npos ||
         Find(entries, "OEBPS/nav.xhtml")->find("<body dir=\"rtl\">\n<nav ") == std::string::npos ||
         Find(entries, "OEBPS/c0001.xhtml")->find("<body dir=\"rtl\">\n<h1") == std::string::npos ||
-        Find(entries, "OEBPS/style.css")->find("border-inline-start-width") == std::string::npos)
+        Find(entries, "OEBPS/style.css")->find("border-inline-start-width") == std::string::npos ||
+        Find(entries, "OEBPS/style.css")->find("direction") != std::string::npos)   // epubcheck's CSS-001
         return Fail("a document from the right");
     if (!Entries("# A\n\n> " + shin + "\n", entries).Ok() || !CheckEntries(entries, "a Hebrew quote") ||
         Find(entries, "OEBPS/content.opf")->find("<spine toc=\"ncx\">") == std::string::npos ||

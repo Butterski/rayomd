@@ -279,7 +279,6 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/font_names.cpp
         src/core/math_text.cpp
         src/core/math_plain.cpp
-        src/core/text_way.cpp
         src/core/deck.cpp
         src/core/deck_looks.cpp
         src/core/slides.cpp
@@ -340,6 +339,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/xml_check.cpp src/raster/kernels.cpp src/core/form_raster.cpp src/core/png_codec.cpp src/raster/raster.cpp
         src/raster/canvas.cpp src/raster/display_list.cpp src/raster/palette.cpp src/common/base64.cpp src/core/content_painter.cpp src/core/page_text.cpp
         src/core/page_raster.cpp src/core/page_png.cpp src/core/indexed_png.cpp src/raster/glyph_masks.cpp src/raster/jpeg.cpp src/raster/jpeg_kernels.cpp src/core/table_columns.cpp
+        src/core/table_words.cpp src/core/text_way.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-O2>")
     # The command lines' terminate handler rethrows the exception it reports.
     set_source_files_properties(src/cli/terminate.cpp PROPERTIES COMPILE_OPTIONS "-fexceptions;$<$<CONFIG:Release>:-Os>")
@@ -487,7 +487,7 @@ set(RAYOMD_RASTER_CORE_SOURCES
     src/core/image_encoder.cpp
     src/core/inflate.cpp
     src/core/image_cache.cpp)
-set(RAYOMD_XHTML_SOURCES src/core/epub_xhtml.cpp)   # EPUB, HTML
+set(RAYOMD_XHTML_SOURCES src/core/epub_xhtml.cpp src/core/table_words.cpp)   # EPUB, HTML
 set(RAYOMD_OPC_SOURCES src/core/opc.cpp src/core/omml.cpp)   # DOCX, PPTX
 set(RAYOMD_OFFICE_SOURCES   # DOCX, PPTX, ODT
     src/core/form_raster.cpp

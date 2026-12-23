@@ -12,8 +12,10 @@
 #include "math_layout.h"
 #include "mermaid.h"
 #include "svg.h"
+#include "table_words.h"
 #include "text_way.h"
 #include "xml_check.h"
+#include "../common/compiler.h"
 #include "../common/exact_math.h"
 #include "../common/file_io.h"
 #include "../common/path.h"
@@ -55,17 +57,10 @@ constexpr size_t kJoinedBytes = 12;         // the longest text on each side of 
 constexpr double kSmallPage = 340.0;        // pixels between the margins of a phone's page
 constexpr double kTextColumn = 700.0;       // and, about, between those of a window's
 constexpr double kWideFormula = 20.0;       // em of a formula that has no room there
-// Cells of a table: the letters of a word that may be broken anywhere, the bytes of one of sentences, and those of a
-// number with its unit, which stays on its line.
-constexpr size_t kLongWord = 24;
-constexpr size_t kProseCell = 60;
-constexpr size_t kUnitCell = 16, kReaderUnitCell = 8;
-constexpr size_t kReaderLongWord = 20;
-// What a table needs, in em of its text: its columns' longest words, each counted as at most kWholeWord, and the padding
-// of a cell in each. It is a `wide` one when that is more than a browser's column and a sheet of paper have or, in an
-// EPUB, a phone's page of large text (290 pixels at 0.9 of 24). With more than kManyColumns its cells stand closer.
-constexpr double kWholeWord = 12.5, kReaderWholeWord = 11.0;
-constexpr double kPageWidth = 44.0, kReaderPageWidth = 12.5;
+// What a browser's column and a sheet of paper have for a table, and an EPUB's page: a phone's of large text (290 pixels
+// at 0.9 of 24). A table that needs more is a `wide` one, whose cells stand closer with more than kManyColumns.
+constexpr TablePage kPage{ 44.0, 12.5, 10.0, 16 };
+constexpr TablePage kReaderPage{ 12.5, 11.0, 8.0, 8 };
 constexpr double kCellPadding = 1.15, kCloseCellPadding = 0.45;   // AppendWideTables has them
 constexpr size_t kManyColumns = 6;
 
@@ -277,7 +272,7 @@ public:
     size_t formulaBytes = 0;
     std::vector<uint8_t> codeClasses;
     std::string codeText;   // a code block's text with CRLF line ends made LF
-    std::vector<double> columnWidths;   // a wide table's: em of each column's longest word
+    TableWords words;       // of the table being written
 
     // Whether writing ends: the build was cancelled, or the chapters and media written so far
     // passed kMaxOutputBytes, long before the ZIP would refuse them. Notes which in the builder's
@@ -547,16 +542,23 @@ public:
         return align == 2 ? " class=\"c\"" : align == 3 ? " class=\"r\"" : "";
     }
 
-    // The way of an element whose text's is `way`, as its dir attribute where what is around it runs the other: what is
-    // in it then runs so (fromRight).
+    // Writes the dir attribute of an element whose text runs `way`, where what is around it runs the other: what is in the
+    // element does too from here on. Returns the way around it, which fromRight takes again behind it.
     bool Direct(TextWay way) {
-        if (way == TextWay::None || (way == TextWay::Right) == fromRight) return fromRight;
+        const bool around = fromRight;
+        if (way == TextWay::None || (way == TextWay::Right) == around) return around;
+        fromRight = !around;
         b.turned = true;
-        out->Bytes(way == TextWay::Right ? " dir=\"rtl\"" : " dir=\"ltr\"");
-        return way == TextWay::Right;
+        out->Bytes(fromRight ? " dir=\"rtl\"" : " dir=\"ltr\"");
+        return around;
     }
-    void Direct(std::string_view text) {
-        if (parse.rightLetters) Direct(WayOf(text, fromRight));
+    RAYOMD_HOT_INLINE bool Direct(std::string_view text) {
+        return OfThisWay(text) ? fromRight : DirectText(text);
+    }
+    RAYOMD_NOINLINE bool DirectText(std::string_view text) { return Direct(WayOf(text, fromRight)); }
+    // Whether text runs as what is around it by its first letter, as most does.
+    bool OfThisWay(std::string_view text) const {
+        return !fromRight && !text.empty() && static_cast<unsigned char>((text[0] | 0x20) - 'a') < 26;
     }
 
     void WriteHeading(const Block& block) {
@@ -566,7 +568,7 @@ public:
         const auto target = headingTargets.find(block.text.data());
         if (target != headingTargets.end()) Place(target->second);
         out->Bytes(AlignClass(block.align));
-        Direct(block.text);
+        const bool around = Direct(block.text);
         out->Byte('>');
         const auto number = parse.numbers.find(block.text.data());
         if (number != parse.numbers.end()) {
@@ -579,24 +581,25 @@ public:
         out->Lit("</h");
         out->Byte(level);
         out->Lit(">\n");
+        fromRight = around;
     }
 
     void WriteParagraph(std::string_view text, uint8_t align) {
         out->Lit("<p");
         out->Bytes(AlignClass(align));
-        Direct(text);
+        const bool around = Direct(text);
         out->Byte('>');
         WriteInlineText(text);
         out->Lit("</p>\n");
+        fromRight = around;
     }
 
     void WriteQuote(const Block& block) {
-        const bool around = fromRight;
-        const TextWay way = !parse.rightLetters ? TextWay::None
-            : block.alert == 0 && block.children.empty() ? WayOf(std::string_view(block.text), fromRight) : WayOf(block.children, fromRight);
+        const TextWay way = block.alert == 0 && block.children.empty() ? WayOf(std::string_view(block.text), fromRight)
+                                                                       : WayOf(block.children, fromRight);
         if (block.alert == 0) {
             out->Lit("<blockquote");
-            fromRight = Direct(way);
+            const bool around = Direct(way);
             out->Lit(">\n");
             if (block.children.empty()) {
                 if (!block.text.empty()) WriteParagraph(block.text, 0);
@@ -611,7 +614,7 @@ public:
         out->Lit("<div class=\"alert a");
         out->Byte(static_cast<char>('0' + alert));
         out->Byte('"');
-        fromRight = Direct(way);
+        const bool around = Direct(way);
         out->Lit(" role=\"note\"><p class=\"alert-title\">");
         if (block.text.empty()) out->Bytes(kAlertTitles[alert]);
         else WriteRuns(block.text);   // a callout's title: its emphasis, links and note references
@@ -628,15 +631,11 @@ public:
         const bool ordered = numbered(first);
         size_t end = begin + 1;
         while (end < blocks.size() && blocks[end].type == first.type && numbered(blocks[end]) == ordered) end++;
-        const bool around = fromRight;
-        const TextWay way = parse.rightLetters ? WayOf(first, fromRight) : TextWay::None;
+        out->Bytes(ordered ? "<ol" : "<ul");
+        const bool around = Direct(OfThisWay(first.text) ? TextWay::None : WayOf(first, fromRight));
         if (!ordered) {
-            out->Lit("<ul");
-            fromRight = Direct(way);
             out->Lit(">\n");
         } else {
-            out->Lit("<ol");
-            fromRight = Direct(way);
             if (first.number != 1) {
                 out->Lit(" start=\"");
                 out->Int(first.number);
@@ -663,8 +662,7 @@ public:
                 out->Int(item.number);
                 out->Byte('"');
             }
-            const bool list = fromRight;
-            if (parse.rightLetters && at != begin) fromRight = Direct(WayOf(item, fromRight));
+            const bool list = Direct(at == begin || OfThisWay(item.text) ? TextWay::None : WayOf(item, fromRight));
             out->Byte('>');
             expected = static_cast<long long>(item.number) + 1;
             // The box hangs where a bullet stands.
@@ -683,10 +681,20 @@ public:
         return end;
     }
 
+    // An element of code, up to its first '>': code runs from the left wherever it is. By the attribute, as an EPUB's style
+    // sheet must not say it.
+    template <size_t N>
+    void OpenCode(const char (&tag)[N]) {
+        out->Lit(tag);
+        if (fromRight) out->Lit(" dir=\"ltr\"");
+        out->Byte('>');
+    }
+
     void WriteCode(const Block& block) {
         const std::string_view text = CodeText(block, codeText);
         if (block.codeLanguage == kMermaidCode && options.diagrams && WriteDiagram(text)) return;
-        out->Lit("<pre class=\"code\"><code>");
+        OpenCode("<pre class=\"code\"");
+        out->Lit("<code>");
         const uint8_t language = block.codeLanguage;
         if (language != 0 && language != kMermaidCode && options.highlightCode && !text.empty()) {
             WriteHighlighted(text, language);
@@ -792,7 +800,8 @@ public:
             out->Lit("</p>\n");
             return;
         }
-        out->Lit("<pre class=\"math-source\"><code>");
+        OpenCode("<pre class=\"math-source\"");
+        out->Lit("<code>");
         out->Text(block.text);
         out->Lit("</code></pre>\n");
     }
@@ -802,24 +811,37 @@ public:
         // Words stay whole while they fit a page side by side. A table that needs more takes the room beside the text
         // from a browser's window, and scrolls; on paper and in a reading system it gets smaller letters, and long words
         // break in columns that have room for a part of them.
-        const double width = TableWidth(block.rows);
-        const bool wide = width > (Html() ? kPageWidth : kReaderPageWidth);
+        const TablePage& page = Html() ? kPage : kReaderPage;
+        const bool many = block.rows.Columns() > kManyColumns;
+        words.Read(block.rows, page, many ? kCloseCellPadding : kCellPadding);
+        const bool wide = words.Width() > page.width;
         if (wide) {
-            out->Bytes(block.rows[0].size() > kManyColumns ? "<div class=\"wide many\" style=\"--t:" : "<div class=\"wide\" style=\"--t:");
-            AppendDecimal3(*out, width);
+            out->Bytes(many ? "<div class=\"wide many\" style=\"--t:" : "<div class=\"wide\" style=\"--t:");
+            AppendDecimal3(*out, words.Width());
             out->Lit("\">\n");
         }
-        const bool around = fromRight;
         out->Lit("<table");
-        if (parse.rightLetters) fromRight = Direct(WayOf(block, fromRight));
+        const std::string_view text = block.rows.Text();
+        const bool ways = fromRight || (words.Foreign() && MayRunFromRight(text));   // whether a cell may run another way
+        const bool breaks = text.find('\n') != std::string_view::npos;
+        const bool around = Direct(ways ? WayOf(block, fromRight) : TextWay::None);
         out->Lit(">\n<thead><tr>");
-        WriteRow(block, 0, wide ? columnWidths.data() : nullptr);
+        const TableRows::Row header = block.rows[0];
+        for (size_t column = 0; column < header.size(); column++) {
+            out->Lit("<th");
+            OpenCell(words.Notes(0)[column], words.Align(column), wide ? words.Width(column) : 0.0);
+            const bool table = ways ? Direct(header[column]) : fromRight;
+            out->Byte('>');
+            WriteCell(block, header[column], breaks, true);
+            out->Lit("</th>");
+            fromRight = table;
+        }
         out->Lit("</tr></thead>\n");
         if (block.rows.size() > 1) {
             out->Lit("<tbody>\n");
             for (size_t row = 1; row < block.rows.size() && !Stopped(); row++) {
                 out->Lit("<tr>");
-                WriteRow(block, row, nullptr);
+                WriteRow(block, row, ways, breaks);
                 out->Lit("</tr>\n");
             }
             out->Lit("</tbody>\n");
@@ -829,156 +851,48 @@ public:
         if (wide) out->Lit("</div>\n");
     }
 
-    // `widths`: of a wide table's header, the em its columns need.
-    void WriteRow(const Block& block, size_t row, const double* widths) {
+    void WriteRow(const Block& block, size_t row, bool ways, bool breaks) {
         const TableRows::Row cells = block.rows[row];
-        const char kind = row == 0 ? 'h' : 'd';
+        const uint8_t* const noted = words.Notes(row);
         for (size_t column = 0; column < cells.size(); column++) {
-            const int align = block.rows.Align(column);
-            out->Lit("<t");
-            out->Byte(kind);
-            // w: one with a word its column must not be as wide as; p: one of more text than a narrow column should hold;
-            // k: a number and its unit.
             const std::string_view cell = cells[column];
-            size_t letters = kLongWord - 1;
-            const bool longWord = cell.size() >= kLongWord && !LongestWord(cell, letters, kLongWord).empty();
-            const bool prose = Html() && cell.size() >= kProseCell;
-            if (longWord || prose || align == 0 || align == 1) {
-                out->Lit(" class=\"");
-                if (longWord) out->Lit("w ");
-                if (prose) out->Lit("p ");
-                if (align == 1 && NumberWithUnit(cell)) out->Lit("k ");
-                if (align == 0) out->Byte('c');
-                else if (align == 1) out->Byte('r');
-                else out->Cut(out->Size() - 1);
-                out->Byte('"');
-            }
-            if (widths != nullptr) {
-                out->Lit(" style=\"--w:");
-                AppendDecimal3(*out, widths[column]);
-                out->Byte('"');
-            }
-            Direct(cell);
+            out->Lit("<td");
+            const int align = words.Align(column);
+            if (noted[column] != 0 || align != -1) OpenCell(noted[column], align, 0.0);
+            const bool table = ways ? Direct(cell) : fromRight;
             out->Byte('>');
-            if (block.hasMath) WriteMathText(cell, row == 0);
-            else WriteInlineText(cell);
-            out->Lit("</t");
-            out->Byte(kind);
-            out->Byte('>');
+            WriteCell(block, cell, breaks, false);
+            out->Lit("</td>");
+            fromRight = table;
         }
     }
 
-    // Whether a right-aligned cell is short, with a digit and a blank ("1 480 KB").
-    bool NumberWithUnit(std::string_view cell) const {
-        if (cell.size() > (Html() ? kUnitCell : kReaderUnitCell)) return false;
-        bool digit = false, blank = false;
-        for (const char c : cell) {
-            digit = digit || (c >= '0' && c <= '9');
-            blank = blank || c == ' ';
+    // `width`: of a wide table's header, what its column needs.
+    RAYOMD_NOINLINE void OpenCell(unsigned noted, int align, double width) {
+        // w: one with a word its column must not be as wide as; p: one of more text than a narrow column should hold;
+        // k: a number and its unit.
+        if (!Html()) noted &= ~TableWords::kProse;
+        if (noted != 0 || align == 0 || align == 1) {
+            out->Lit(" class=\"");
+            if (noted & TableWords::kLongWord) out->Lit("w ");
+            if (noted & TableWords::kProse) out->Lit("p ");
+            if (noted & TableWords::kUnit) out->Lit("k ");
+            if (align == 0) out->Byte('c');
+            else if (align == 1) out->Byte('r');
+            else out->Cut(out->Size() - 1);
+            out->Byte('"');
         }
-        return digit && blank;
+        if (width != 0.0) {
+            out->Lit(" style=\"--w:");
+            AppendDecimal3(*out, width);
+            out->Byte('"');
+        }
     }
 
-    // The cell's longest word if it has more letters than `most`, which then has them, `enough` at most; else empty.
-    // Looks at one byte in so many and from there back to the blank before it, so at a few in a cell of short words.
-    static std::string_view LongestWord(std::string_view cell, size_t& most, size_t enough) {
-        std::string_view longest;
-        for (size_t start = 0; most < enough && start + most < cell.size();) {
-            size_t at = start + most;
-            while (at > start && cell[at] != ' ') at--;
-            if (cell[at] == ' ') {
-                start = at + 1;
-                continue;
-            }
-            const size_t end = std::min(cell.find(' ', start + most), cell.size());
-            const std::string_view word = cell.substr(start, end - start);
-            const size_t letters = LettersOf(word, enough);
-            if (letters > most) {
-                most = letters;
-                longest = word;
-            }
-            start = end + 1;
-        }
-        return longest;
-    }
-    // Where what begins at word[at] and does not show ends, a link's target or an HTML tag; `at` where nothing does.
-    static size_t HiddenEnd(std::string_view word, size_t at) {
-        const char c = word[at], next = at + 1 < word.size() ? word[at + 1] : '\0';
-        if (c == ']' && next == '(') return std::min(word.find(')', at), word.size());
-        if (c != '<' || !(next == '/' || ((next | 0x20) >= 'a' && (next | 0x20) <= 'z'))) return at;
-        const size_t close = word.find('>', at);
-        return close == std::string_view::npos ? at : close;
-    }
-    // The letters of a word, `enough` at most: the most of them in a row that no line may end between. Ideographs part
-    // at any place.
-    static size_t LettersOf(std::string_view word, size_t enough) {
-        size_t most = 0, letters = 0;
-        for (size_t at = 0; at < word.size() && most < enough; at++) {
-            const unsigned char c = static_cast<unsigned char>(word[at]);
-            const size_t end = c == ']' || c == '<' ? HiddenEnd(word, at) : at;
-            if (end != at) {
-                at = end;
-                if (c == ']') letters = 0;
-            } else if (c >= 0xE3 && c < 0xEE) {
-                letters = 0;
-            } else if ((c & 0xC0) != 0x80) {
-                most = std::max(most, ++letters);
-            }
-        }
-        return most;
-    }
-    // The em they are wide in Helvetica, and a little for wider fonts.
-    static double WidthOf(std::string_view word, bool bold) {
-        const uint16_t* const advances = StandardTextWidths(false, bold ? 1 : 0);
-        unsigned most = 0, width = 0;
-        bool code = false;
-        for (size_t at = 0; at < word.size(); at++) {
-            const unsigned char c = static_cast<unsigned char>(word[at]);
-            const size_t end = HiddenEnd(word, at);
-            if (end != at) {
-                at = end;
-                if (c == ']') width = 0;
-                continue;
-            }
-            if (c >= 0xE3 && c < 0xEE) width = 0;
-            else if (c == '`') width += 135;   // its padding
-            else if (c >= 0xC0) width += 560;
-            else if (c >= ' ' && c < 0x7F && (code || c != '*')) width += code ? 540 : advances[c - ' '];
-            code = code != (c == '`');
-            most = std::max(most, width);
-        }
-        return most * 0.00106 + 0.1;
-    }
-
-    // The em a table needs (kPageWidth), those of its columns in columnWidths; 0 where so few columns always fit.
-    double TableWidth(const TableRows& rows) {
-        const size_t columns = rows[0].size(), enough = Html() ? kLongWord : kReaderLongWord;
-        const double whole = Html() ? kWholeWord : kReaderWholeWord, padding = columns > kManyColumns ? kCloseCellPadding : kCellPadding;
-        double width = static_cast<double>(columns) * padding;
-        if (static_cast<double>(columns) * whole + width <= (Html() ? kPageWidth : kReaderPageWidth)) return 0.0;
-        columnWidths.clear();
-        for (size_t column = 0; column < columns; column++) {
-            const bool units = rows.Align(column) == 1;
-            size_t most = 0;
-            std::string_view word = LongestWord(rows[0][column], most, enough), unit;
-            double needed = word.empty() ? 0.0 : WidthOf(word, true);
-            word = {};
-            for (size_t row = 1; row < rows.size() && most < enough; row++) {
-                if (column >= rows[row].size()) continue;
-                const std::string_view cell = rows[row][column];
-                if (cell.size() <= most) continue;
-                const std::string_view longer = LongestWord(cell, most, enough);
-                if (!longer.empty()) word = longer;
-                if (cell.size() >= kProseCell) needed = std::max(needed, Html() ? 10.0 : 8.0);   // the first .p's
-                else if (units && cell.size() > unit.size() && NumberWithUnit(cell)) unit = cell;
-            }
-            for (const std::string_view text : { word, unit }) {
-                if (!text.empty()) needed = std::max(needed, WidthOf(text, false));
-            }
-            columnWidths.push_back(std::min(static_cast<int>(needed * 10.0 + 0.999) / 10.0, whole));
-            width += columnWidths.back();
-        }
-        return width;
+    RAYOMD_HOT_INLINE void WriteCell(const Block& block, std::string_view cell, bool breaks, bool bold) {
+        if (block.hasMath) WriteMathText(cell, bold);
+        else if (breaks) WriteInlineText(cell);
+        else WriteRuns(cell);
     }
 
     void WriteContents() {
@@ -1284,7 +1198,7 @@ public:
             const bool display = run.math == InlineMath::Display;
             if (display) out->Lit("<span class=\"md\">");
             if (!WriteFormula("", text, display, false)) {
-                out->Lit("<code>");
+                OpenCode("<code");
                 out->Text(display ? "$$" : "$");
                 out->Text(text);
                 out->Text(display ? "$$" : "$");
@@ -1312,8 +1226,8 @@ public:
             const size_t most = Html() ? kKeptCode : kReaderKeptCode;
             if (text.size() > most) WriteLongCode(text, most);
             else {
-                if (text.find_first_of("-/") != std::string_view::npos) out->Lit("<code class=\"k\">");
-                else out->Lit("<code>");
+                if (text.find_first_of("-/") != std::string_view::npos) OpenCode("<code class=\"k\"");
+                else OpenCode("<code");
                 out->Text(text);
             }
             out->Lit("</code>");
@@ -1344,7 +1258,7 @@ public:
 
     // Code that lines may break, but not after the dashes of its options ("--page-size=A5").
     void WriteLongCode(std::string_view text, size_t most) {
-        out->Lit("<code>");
+        OpenCode("<code");
         size_t written = 0;
         for (size_t at = 0; at < text.size();) {   // where a word begins
             const size_t end = std::min(text.find(' ', at), text.size());
@@ -1375,7 +1289,8 @@ public:
             }
             const auto formula = [&] {
                 if (WriteFormula("", segment, false, bold)) return;
-                out->Lit("<code>$");
+                OpenCode("<code");
+                out->Byte('$');
                 out->Text(segment);
                 out->Lit("$</code>");
             };
@@ -1933,8 +1848,9 @@ void AppendStyleSheet(std::string& css, const Colors& c, const std::string& font
         }
     }
     if (turned) {
-        // The sides turn with text that runs from the right, but not in code and drawings.
-        css += "pre, code, svg { direction: ltr; unicode-bidi: isolate; } pre { text-align: left; } th { text-align: start; }\n"
+        // The sides turn with text that runs from the right, but not in drawings, whose text an image has for itself.
+        if (!reader) Lit(css, "svg { direction: ltr; }\n");
+        css += "th { text-align: start; }\n"
                "blockquote, .alert { border-width: 0; border-inline-start-width: 0.26em; }\n"
                "ul, ol { padding-left: 0; padding-inline-start: 2.5em; } .box { margin-left: 0; margin-inline-start: -1.3em; }\n"
                "section.toc ol, nav ol { padding-inline-start: 0; } "

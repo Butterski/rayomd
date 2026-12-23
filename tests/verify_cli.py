@@ -1179,9 +1179,16 @@ def verify_epub(binary: Path, root: Path) -> None:
     run(binary, "--export", str(tester), str(again), "--no-image-cache")
     if again.read_bytes() != out.read_bytes():
         raise AssertionError("two exports of one document gave different EPUBs")
+    # Text from the right, whose directions a style sheet must not give; a table wider than its page; a picture among text.
+    other = folder / "other.md"
+    other.write_text("# \u05e9\u05dc\u05d5\u05dd `x`\n\n> \u05e6\u05d9\u05d8\u05d5\u05d8\n\nEnglish `--with=an-option and/a/long/path`\n\n- "
+        "![dot](dot.png) \u05d0\n\n```\ncode\n```\n\n" + ("|extraordinary" * 9 + "|\n") + "|---" * 9 + "|\n" + "|\u05d0" * 9 + "|\n", encoding="utf-8")
+    shutil.copy(tester.parent / "docs" / "assets" / "branding" / "rayomd.png", folder / "dot.png")
+    run(binary, "--export", str(other), str(folder / "other.epub"), "--no-image-cache")
+    check_epub(folder / "other.epub")
     jar = os.environ.get("EPUBCHECK_JAR")
-    if jar:
-        checked = subprocess.run(["java", "-jar", jar, str(out)], capture_output=True, check=False, timeout=300)
+    for checked_epub in (out, folder / "other.epub") if jar else ():
+        checked = subprocess.run(["java", "-jar", jar, str(checked_epub)], capture_output=True, check=False, timeout=300)
         if checked.returncode != 0 or b"No errors or warnings detected" not in checked.stdout + checked.stderr:
             raise AssertionError(f"epubcheck refused the EPUB: {checked.stdout!r} {checked.stderr!r}")
 

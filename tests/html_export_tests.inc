@@ -229,8 +229,14 @@ bool CheckWays() {
         !Has(html, "<ul dir=\"rtl\">\n<li>" + shin + "\n<ul>\n<li>" + alef + "</li>\n</ul>\n</li>\n<li dir=\"ltr\">item</li>") ||
         !Has(html, "<blockquote dir=\"rtl\">\n<p>" + shin + "</p>\n<p dir=\"ltr\">a</p>") ||
         !Has(html, "<table dir=\"rtl\">\n<thead><tr><th>" + alef + "</th><th dir=\"ltr\">b</th></tr></thead>\n<tbody>\n<tr><td>1</td><td dir=\"ltr\">c</td>") ||
-        !Has(html, "<p><code>x</code></p>") || !Has(html, "pre, code, svg { direction: ltr;")) {
+        !Has(html, "<p><code>x</code></p>") || !Has(html, "svg { direction: ltr;")) {
         return Fail("blocks from the right in a page from the left");
+    }
+    // Code runs from the left wherever it is.
+    if (!Page(alef + " `a-b`\n\n```\nx\n```\n\nText `c`\n\n# `d` $e$ " + alef + "\n", html) || !Has(html, "<p>" + alef + " <code class=\"k\" dir=\"ltr\">a-b</code></p>") ||
+        !Has(html, "<pre class=\"code\" dir=\"ltr\"><code>x") || !Has(html, "<p dir=\"ltr\">Text <code>c</code></p>") ||
+        !Page("Text\n\n" + alef + " `a`\n\n`b`\n", html) || !Has(html, "<p dir=\"rtl\">" + alef + " <code dir=\"ltr\">a</code></p>\n<p><code>b</code></p>")) {
+        return Fail("code in text from the right");
     }
     // The document's way: its first letter's, but its language's where that runs from the right.
     if (!Page("## RayoMD " + shin + "\n", html) || !Has(html, "<html>") || !Has(html, "<h2 id=\"rayomd-" + shin + "\">") ||
@@ -238,7 +244,8 @@ bool CheckWays() {
         !Has(html, "<h2 id=\"rayomd-" + shin + "\">") || !Has(html, "<p dir=\"ltr\">Text.</p>") ||
         !Has(html, "<ol dir=\"ltr\" start=\"2000\" style=\"padding-left:3.14em\">") ||
         !Page(alef + "\n\n2000. " + alef + "\n", html) || !Has(html, "<html dir=\"rtl\">") || !Has(html, "<ol start=\"2000\" style=\"padding-right:3.14em\">") ||
-        !Page("---\nlang: ar\n---\nText\n", html) || !Has(html, "<html lang=\"ar\">") || Has(html, "direction: ltr")) {
+        !Page("---\nlang: ar\n---\nText\n", html) || !Has(html, "<html dir=\"rtl\" lang=\"ar\">") || !Has(html, "<p dir=\"ltr\">Text</p>") ||
+        !Page("Text\n\n> 1\n", html) || Has(html, "direction: ltr") || Has(html, " dir=")) {
         return Fail("the way of a page");
     }
     return true;

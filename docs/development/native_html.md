@@ -122,7 +122,7 @@ level a diagram or a table wider than the text uses a wide window's margins, up 
 - **Text from the right**: a document whose language, or else whose first letter, runs from the right (Hebrew,
   Arabic, Syriac, Thaana, N'Ko; `text_way.h`) has `dir="rtl"` on its `<html>`, and a heading, paragraph, list, item,
   quote, table or cell that begins the other way than what it is in has its own `dir`. Lists, quote bars and
-  contents turn with it; code, formulas and diagrams never do. Only then does the page have the rules for it.
+  contents turn with it; code (`dir="ltr"`), formulas and diagrams never do. Only then does the page have the rules for it.
 - **Formulas** stay on their line with what touches them (`<span class="k">`), short code with a `-` or `/`
   is not broken (`<code class="k">`), nor an option in longer code; the line of an address or a path may end after
   its slashes (`<wbr/>`), where browsers would cut it anywhere.

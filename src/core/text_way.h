@@ -3,7 +3,7 @@
 #pragma once
 
 // Which way text runs: from the left, or from the right as Hebrew, Arabic, Syriac, Thaana and N'Ko do.
-// Built at -Os.
+// Built at -O2, for one pass over a table's text.
 
 #include <string_view>
 #include <vector>
@@ -14,7 +14,7 @@ struct Block;
 
 enum class TextWay : unsigned char { None, Left, Right };
 
-// Whether `text` may hold a letter that runs from the right: false for nearly every document, after one pass.
+// Whether `text` may hold a letter that runs from the right.
 bool MayRunFromRight(std::string_view text);
 
 // The way of a paragraph's Markdown by its first letter, as HTML's dir="auto" finds it, none counted in code,

@@ -88,6 +88,8 @@ public:
     bool empty() const { return table == nullptr || table->cells.empty(); }
     size_t size() const { return empty() ? 0 : table->cells.size() / table->columns; }
     size_t Columns() const { return table != nullptr ? table->columns : 0; }
+    // The text of all cells, in any order.
+    std::string_view Text() const { return table != nullptr ? std::string_view(table->text) : std::string_view(); }
     Row operator[](size_t row) const {
         return Row(table->text.data(), table->cells.data() + row * table->columns, table->columns);
     }

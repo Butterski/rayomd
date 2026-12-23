@@ -50,15 +50,19 @@ TextWay WayOfBlocks(const std::vector<Block>& blocks, bool fromRight, int& left)
 bool MayRunFromRight(std::string_view text) {
     size_t at = 0;
 #ifdef RAYOMD_WAY_SSE2
+    // Less the first lead, the leads are the least bytes: the least of 64 tell of all.
     const __m128i first = _mm_set1_epi8(static_cast<char>(kFirstLead));
     const __m128i span = _mm_set1_epi8(static_cast<char>(kLastLead - kFirstLead));
-    const auto leads = [&](size_t offset) {
-        const __m128i from = _mm_sub_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(text.data() + at + offset)), first);
-        return _mm_cmpeq_epi8(_mm_min_epu8(from, span), from);
+    const auto less = [&](size_t offset) {
+        return _mm_sub_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(text.data() + at + offset)), first);
     };
     for (; at + 64 <= text.size(); at += 64) {
-        const __m128i any = _mm_or_si128(_mm_or_si128(leads(0), leads(16)), _mm_or_si128(leads(32), leads(48)));
-        if (_mm_movemask_epi8(any) != 0) return true;
+        const __m128i least = _mm_min_epu8(_mm_min_epu8(less(0), less(16)), _mm_min_epu8(less(32), less(48)));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_min_epu8(least, span), least)) != 0) return true;
+    }
+    for (; at + 16 <= text.size(); at += 16) {
+        const __m128i least = less(0);
+        if (_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_min_epu8(least, span), least)) != 0) return true;
     }
 #endif
     for (; at < text.size(); at++) {

@@ -360,8 +360,8 @@ Every output but PDF and PNG keeps the status symbols U+2705, U+26A0 and U+274C 
 `ParseInlineRuns` only for text with a 0xE2), which the PDF turns into `[OK]`, `[!]` and `[X]`. EPUB and HTML
 keep images among text (`KeepPicturesScope`: a run `InlineMath::Picture`, its text the alt text, its link
 `PictureTarget`'s bytes); a writer that takes them up must handle that run before it reads a run's link.
-Which way text runs is `text_way.cpp`'s: `ExportParse::rightLetters` is false for nearly every document (one scan),
-`fromRight` the document's way, and only EPUB and HTML write `dir`.
+Which way text runs is `text_way.cpp`'s: a block's by its first letter, `ExportParse::fromRight` the document's; only
+EPUB and HTML write `dir`. The widths of a table's words there are `table_words.cpp`'s, at `-O2`: both read two functions a cell.
 A book's PDF and EPUB key a file's image sources by its folder (`ImageRegistry::SetChapter`).
 DOCX output (`BuildDocx`, `BuildBookDocx`; `--format=docx` or an output named `.docx`; contract and
 limits: `docs/development/native_docx.md`) writes the same parse as WordprocessingML in one pass,

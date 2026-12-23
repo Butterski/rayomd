@@ -60,7 +60,6 @@ void ExportParse::Number(const std::vector<HeadingNumber>& headingNumbers) {
 
 void ExportParse::Describe(const std::string& fallbackTitle) {
     title = HasText(front.title) ? front.title : fallbackTitle;
-    if (!rightLetters) return;
     TextWay way = RunsFromRight(front.lang) ? TextWay::Right : TextWay::None;
     for (size_t index = 0; index < files.size() && way == TextWay::None; index++) way = WayOf(*files[index].blocks, false);
     fromRight = way == TextWay::Right;
@@ -90,7 +89,6 @@ BuildError ExportParse::Read(const std::string& markdown) {
     file.blocks = &blocks_;
     file.notes = &notes_;
     file.sourceBytes = markdown.size();
-    rightLetters = MayRunFromRight(embedScope_ ? std::string_view(embeds_.all) : std::string_view(markdown));
     files.push_back(std::move(file));
     front = FrontMatterMetadata(markdown);
     std::string fallbackTitle;
@@ -152,7 +150,6 @@ BuildError ExportParse::Read(const Book& source) {
         file.path = chapter.path;
         file.bookIndex = index;
         file.sourceBytes = chapter.markdown.size();
-        rightLetters = rightLetters || MayRunFromRight(chapter.markdown);
         sourceOfBookFile[index] = static_cast<uint32_t>(files.size());
         files.push_back(std::move(file));
     }
