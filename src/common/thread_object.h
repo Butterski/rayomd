@@ -27,6 +27,18 @@ namespace RayoMd::Thread {
 // where std::thread::hardware_concurrency counts the machine's; at least 1.
 unsigned UsableCpus();
 
+// A thread that makes one export after the other (a batch's worker) while it lives.
+class BuildingThread {
+public:
+    BuildingThread();
+    ~BuildingThread();
+    BuildingThread(const BuildingThread&) = delete;
+    BuildingThread& operator=(const BuildingThread&) = delete;
+};
+// The CPUs (UsableCpus as it was when first asked) that helper threads may take: those kept busy neither by such
+// threads nor by the `builds` the caller knows of, its own among them.
+unsigned SpareCpus(unsigned builds = 1);
+
 // A thread the caller can do without. Where the system starts no more (RLIMIT_NPROC, a container's limit on
 // processes) std::thread throws, which ended a program built without exceptions; Start says so instead. A started
 // one is joined or detached before the object goes.

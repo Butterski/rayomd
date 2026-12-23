@@ -420,7 +420,8 @@ writer that goes back over it (a mark it truncates to, bytes it patches) must do
 paragraph, as `AppendOmml` does; the bytes handed over count toward the output limit in
 `Builder::writtenBytes`, as media do (`Stopped` stays as it was: a test of the stream there cost
 lists.md 0.4 % more instructions on one CPU). The bytes are the same on any number of CPUs
-(`CheckDocxStream`, core check 142). On four CPUs fresh exports of bodies from 470 KB to 2.3 MB took 7 to 26 % less time;
+(`CheckDocxStream`, core check 142). A batch's workers count as threads that build
+(`RayoMd::Thread::BuildingThread`, `SpareCpus`): where each CPU has one, helpers would only take turns with them. On four CPUs fresh exports of bodies from 470 KB to 2.3 MB took 7 to 26 % less time;
 bodies of about 220 KB that compress 20 to 37 times took up to 10 % more, the helper's start costing
 what their few blocks save.
 WebP images are their alt text.

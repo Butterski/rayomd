@@ -842,10 +842,8 @@ std::unique_ptr<EntryStream> EntryStream::Here(const std::atomic<bool>* cancel, 
 }
 
 std::unique_ptr<EntryStream> EntryStream::Start(size_t expectedBytes, const std::atomic<bool>* cancel, bool whole) {
-    static const unsigned cpus = RayoMd::Thread::UsableCpus();
-    // A helper for each stream, on a CPU besides the building thread's, within the pool.
-    if (cpus < 2) return nullptr;
-    if (++EntryStreamJob::live > std::min(cpus - 1, kMaxHelpers)) {
+    // A helper for each stream, on a CPU besides the building threads', within the pool.
+    if (++EntryStreamJob::live > std::min(RayoMd::Thread::SpareCpus(), kMaxHelpers)) {
         EntryStreamJob::live--;
         return nullptr;
     }
@@ -1058,10 +1056,9 @@ constexpr size_t kSharedPackBytes = size_t(16) << 10;
 // chapter; a document of formulas: all), one for each CPU the process may run on that no other
 // package being zipped holds, within its share of the pool.
 unsigned PackHelpers(size_t entries, size_t sharedBytes, size_t largest, unsigned zips) {
-    static const unsigned cpus = RayoMd::Thread::UsableCpus();
-    if (entries < 2 || sharedBytes < kSharedPackBytes || cpus <= zips) return 0;
+    if (entries < 2 || sharedBytes < kSharedPackBytes) return 0;
     const size_t balanced = (sharedBytes + largest - 1) / largest;
-    return (unsigned)std::min<size_t>({ cpus - zips, kMaxHelpers / zips, entries - 1, balanced });
+    return (unsigned)std::min<size_t>({ RayoMd::Thread::SpareCpus(zips), kMaxHelpers / zips, entries - 1, balanced });
 }
 
 } // namespace
@@ -1071,9 +1068,8 @@ unsigned PackHelpers(size_t entries, size_t sharedBytes, size_t largest, unsigne
 class PackAhead::Job final : public HelperJob {
 public:
     explicit Job(const std::atomic<bool>* cancel) : cancel_(cancel) {
-        static const unsigned cpus = RayoMd::Thread::UsableCpus();
         const unsigned builds = ++building_;
-        helpers_ = cpus > builds ? std::min(cpus - builds, kMaxHelpers / builds) : 0;
+        helpers_ = std::min(RayoMd::Thread::SpareCpus(builds), kMaxHelpers / builds);
     }
     ~Job() {
         {

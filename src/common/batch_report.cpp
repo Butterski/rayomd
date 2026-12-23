@@ -327,6 +327,7 @@ void RunJobs(size_t count, unsigned workers, uint64_t (*size)(void*, size_t),
             const unsigned active = largest > 64u * 1024u * 1024u ? 1 : largest > 16u * 1024u * 1024u ? 2 : expected;
             if (id >= active) return;
         }
+        const RayoMd::Thread::BuildingThread building;
         std::string buffer;
         buffer.reserve(1024 * 1024);
         for (size_t index; (index = next.fetch_add(1, std::memory_order_relaxed)) < count;) run(context, index, buffer);

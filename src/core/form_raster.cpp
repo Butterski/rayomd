@@ -719,7 +719,7 @@ RAYOMD_COLD bool FormRasterizer::DrawSvg(std::string_view svg, double scale, std
 }
 
 bool FormRasterizer::CanDrawAhead() {
-    return UsableCpus() > 1;
+    return RayoMd::Thread::SpareCpus() != 0;
 }
 
 RAYOMD_COLD void FormRasterizer::DrawAhead(const std::vector<std::string_view>& svgs, double scale) {
@@ -728,7 +728,7 @@ RAYOMD_COLD void FormRasterizer::DrawAhead(const std::vector<std::string_view>& 
     if (i.ahead) i.ahead->Finish();   // a book's earlier file: drawn or the build's by now
     i.ahead.reset(new Ahead(i.options, scale, svgs.size()));
     for (size_t index = 0; index < svgs.size(); index++) i.ahead->Set(index, i.Key(svgs[index], scale), svgs[index].size());
-    const size_t helpers = std::min<size_t>({ kMaxHelpers, UsableCpus() - 1, svgs.size() });
+    const size_t helpers = std::min<size_t>({ kMaxHelpers, RayoMd::Thread::SpareCpus(), svgs.size() });
     if (helpers != 0) RequestHelpers(*i.ahead, static_cast<unsigned>(helpers));
 }
 

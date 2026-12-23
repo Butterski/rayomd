@@ -2,6 +2,8 @@
 
 #include "thread_object.h"
 
+#include <algorithm>
+#include <atomic>
 #include <thread>
 
 #ifdef _WIN32
@@ -34,6 +36,24 @@ unsigned UsableCpus() {
 #endif
     const unsigned cpus = std::thread::hardware_concurrency();
     return cpus == 0 ? 1 : cpus;
+}
+
+namespace {
+std::atomic<unsigned> buildingThreads{ 0 };
+}
+
+BuildingThread::BuildingThread() {
+    buildingThreads.fetch_add(1, std::memory_order_relaxed);
+}
+
+BuildingThread::~BuildingThread() {
+    buildingThreads.fetch_sub(1, std::memory_order_relaxed);
+}
+
+unsigned SpareCpus(unsigned builds) {
+    static const unsigned cpus = UsableCpus();
+    const unsigned busy = std::max(builds, buildingThreads.load(std::memory_order_relaxed));
+    return cpus > busy ? cpus - busy : 0;
 }
 
 #ifdef _MSC_VER
