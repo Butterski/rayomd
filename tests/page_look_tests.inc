@@ -188,8 +188,10 @@ bool CheckLongCode() {
             return Fail("long lines of code");
         }
     }
-    std::string pdf;   // the rows of the document's own font, by where they begin
-    if (!Build(kUnicode + "```\n        " + solid + " " + solid + "\n```\n", pdf)) return false;
+    // The rows of the document's own font, by where they begin: each word is wider than a row in the narrowest of them.
+    std::string pdf;
+    const std::string wide(250, 'x');
+    if (!Build(kUnicode + "```\n        " + wide + " " + wide + "\n```\n", pdf)) return false;
     const std::vector<Mark> marks = Marks(pdf);
     size_t rows = 0;
     std::string blanks;
@@ -493,7 +495,8 @@ bool CheckTableColumns() {
 // A word wider than its line is cut behind a slash or a hyphen near the line's end, plain, styled and in a
 // table; one without them where the line is full.
 bool CheckWideWords() {
-    const std::string url = "https://example.com/a-rather-long-path/with/many/parts/that/go/on/and/on/until/the/line/is/full/and/then/some/more";
+    const std::string url = "https://example.com/a-rather-long-path/with/many/parts/that/go/on/and/on/until/the/line/is/full/and/then/some/more/"
+        "and-again/until/there/is/no/room/for/it/in/a/narrow/font/either/not/by/far/and/more";
     for (const std::string& text : { url, "**b** " + url, "| a | b |\n|---|---|\n| " + url + " | " + url + " |" }) {
         for (const std::string& before : { std::string("Text\n\n"), kUnicode }) {
             std::string pdf;
