@@ -27,7 +27,7 @@ the build change.
   relationship's target in the package, bookmark names valid (a letter or `_` first, at most 40
   characters) and unique with every `w:bookmarkStart` ended, every `w:anchor` and page number (`PAGEREF`) naming a
   bookmark, tables as wide as their columns,
-  `wp:docPr` ids unique from 1, every `w:numId` and note id defined, every `r:id` and `r:embed`
+  `wp:docPr` ids unique from 1, every style, `w:numId` and note id defined, every `r:id` and `r:embed`
   a relationship of its part, Office Math only inside paragraphs and never nested. Characters XML
   1.0 forbids and the parser's sentinels are never written (`AppendXmlText`, as the EPUB's). CI
   runs the Open XML SDK's validator (`tests/docx_validator`, `FileFormatVersions.Microsoft365`,
@@ -76,27 +76,28 @@ first heading, else the file name) to `dc:title`, `author` to `dc:creator` (seve
 "; "), `subject` to `dc:subject`, `description` to `dc:description`, `keywords` to `cp:keywords`,
 `lang` (a well-formed RFC 5646 tag, `IsLanguageTag`) to `dc:language` and to the document's
 default `w:lang`, in the attribute of its script (East Asian for zh, ja and ko, complex for ar,
-fa, he and ur). Properties that would write no text are left out. `app.xml` names
+fa, he and ur). A text with East Asian letters under another tag or none has their language as `w:eastAsia` too
+(`ExportParse::Asian`: kana is Japanese, hangul Korean, ideographs alone Chinese). Properties that would write no text are left out. `app.xml` names
 "RayoMD VERSION" (0.0.0 in the core tests).
 
 ## Body
 
 | Markdown | WordprocessingML |
 |---|---|
-| headings | styles `Heading1`..`Heading6` (Word's "heading N", `w:outlineLvl` N−1, the PDF's sizes and spacing); a bookmark `_hN` around the text, to which GitHub's slugs (`HeadingSlug`) resolve |
+| headings | styles `Heading1`..`Heading6` (Word's "heading N", `w:outlineLvl` N−1, the PDF's sizes and spacing, see [Style](#style); a book's part `PartTitle`, a page of its own with the title in a heading of the first level); a bookmark `_hN` around the text, to which GitHub's slugs (`HeadingSlug`) resolve |
 | paragraphs | style `BodyText`; centred and right alignment as `w:jc` |
-| lists | `numbering.xml`: one definition of bullets (•, ◦, ▪ by depth, in the text font) and one of numbers; all lists of bullets share an instance (`w:num` 1), a numbered list has its own with `w:startOverride` at its first number; a numbered item whose number does not follow the one before starts an instance at its number, so every item shows the number the PDF shows; nine levels; an item's other blocks at its text's edge |
+| lists | `numbering.xml`: one definition of bullets (•, ◦, ▪ by depth, in the text font) and one of numbers; all lists of bullets share an instance (`w:num` 1), a numbered list has its own with `w:startOverride` at its first number; a numbered item whose number does not follow the one before starts an instance at its number, so every item shows the number the PDF shows; nine levels, 18 points apart; a list whose widest number takes more with its full stop and a blank has its text that far from its numbers (`NumberRoom`, a `w:lvl` in its instance), and what is in it follows; an item's other blocks at its text's edge, a code block's box too; an item that begins with a heading is that heading, numbered; one that begins with another block keeps its number's line with it |
 | task lists | ☐ U+2610 and ☑ U+2611 and a space before the text, in the text font, without a list marker |
-| quotes | a quote of paragraphs as paragraphs in style `Quote`: the bar a left border, borders in the fill's colour at the other sides, by which the fill reaches past the text, and Word and LibreOffice make one box of paragraphs with the same borders, so two quotes in a row have a hairline paragraph between them; a quote that holds other blocks (lists, code, tables, quotes, headings) as a one-cell table whose left border is the bar, so the bar stays beside the indents, its paragraphs in `QuoteText`, its headings in `QuoteHeading1`..`6`, the PDF's smaller sizes. In both the bar begins 3.75 points from the text's edge, the text 14, with as much space above, below and at the right (measured in LibreOffice) |
-| GitHub alerts, Obsidian callouts | the same in the alert's colour, under its title in bold (kept with what follows) |
-| code | style `SourceCode`, a paragraph a line (so a diff's added and removed lines take their tints), the code's fill as a box around the block; tabs as `w:tab` on stops every four columns; highlighted code as a run a stretch of one colour in nine character styles (`CodeToken1`..`9`, GitHub's light theme by `kCodeColorOfClass`); `--no-highlight` and unknown languages plain |
+| quotes | a quote of paragraphs as paragraphs in style `Quote`: the bar a left border, borders in the fill's colour at the other sides, by which the fill reaches past the text, and Word and LibreOffice make one box of paragraphs with the same borders, so two quotes in a row have a hairline paragraph between them; a quote that holds other blocks (lists, code, tables, quotes, headings) as a one-cell table whose left border is the bar, so the bar stays beside the indents, its paragraphs in `QuoteText`, its headings in `QuoteHeading1`..`6`, the PDF's smaller sizes, outline level 9 (body text): the document's outline and an updated table of contents have the text's headings only. The box is a table style, `QuoteBox`. In both the bar begins 3.75 points from the text's edge, the text 14, with as much space above, below and at the right (measured in LibreOffice) |
+| GitHub alerts, Obsidian callouts | the same in the alert's colour, a style a kind (`AlertNote`, `Tip`, `Important`, `Warning`, `Caution`, `Hint` and `Cite` for the callouts' tip and quote; based on `Quote`; `AlertNoteBox`, ... based on `QuoteBox`), under its title in `AlertNoteTitle`, ... (bold, right on the text and kept with it) |
+| code | style `SourceCode`, a paragraph a line (so a diff's added and removed lines take their tints), the code's fill as a box around the block, two blocks in a row kept apart as quotes are; its first two lines on one page and its last two (`w:keepNext`); no word of it for the spelling checker (`w:noProof`, inline code too); tabs as `w:tab` on stops every four columns; highlighted code as a run a stretch of one colour in nine character styles (`CodeToken1`..`9`, GitHub's light theme by `kCodeColorOfClass`); `--no-highlight` and unknown languages plain |
 | Mermaid | a picture (see [SVG pictures](#svg-pictures)): the EPUB's SVG of the diagram (`Mermaid::ToSvg`, labels on Helvetica's metrics, the theme's palette, greys with `--black-text`) with its PNG, centred in `Figure` as the PDF draws it, its source the alt text; a source is drawn once a build. `--no-diagrams`, a diagram the module refuses and one past the limits are the code block |
 | math | Office Math, see [Math](#math) |
-| tables | `w:tbl` in style `Table`, as wide as the text, its columns by their content (`TableColumns`: a longest line of up to ten em and every word whole while they fit side by side, else words cut at their hyphens, else anywhere; what is left in proportion to what a cell still takes on one line, equally where all are short; a fixed layout with its `w:tblGrid`, as LibreOffice and Google Docs lay no columns out; no cell repeats its width, as in Pandoc's), at most 63 a table, more in further tables, as Word opens no table of more, the header row (`w:tblHeader`) repeated on each page and filled, no row cut by a page (`w:cantSplit`, on each row: LibreOffice does not take it from the table's style), cell alignment as `w:jc`; two tables in a row stay two (a hairline paragraph between them, which Word and LibreOffice would otherwise join) |
+| tables | `w:tbl` in style `Table`, as wide as the text, its columns by their content (`TableColumns`: every word whole while they fit side by side, and lines of up to ten em if they do too; words parted at their hyphens before that; where words do not fit, the table is set smaller first, `TableSmall` and then `TableSmallest`, `kTableLooks`: text of 8.5 and 7 points for 9.5, 3 and 2 points beside it for 5; where they do not fit in that, those longer than six tenths of the table are cut, then those of more than a dozen em, then any, and a number only when no word is left to cut; what is left in proportion to what a cell still takes on one line, equally where all are short; a fixed layout with its `w:tblGrid`, as LibreOffice and Google Docs lay no columns out; no cell repeats its width, as in Pandoc's), at most 63 a table, more in further tables, as Word opens no table of more, the header row (`w:tblHeader`) repeated on each page and filled, no row cut by a page (`w:cantSplit`, on each row: LibreOffice does not take it from the table's style), cell alignment as `w:jc`; two tables in a row stay two, as far apart as text is below one (a paragraph of 1 point, style `Gap`, between them, as Word and LibreOffice would otherwise join them); the borders, the header's fill and the cells' margins are the style's alone, so a table design chosen in Word replaces them |
 | rules | an empty paragraph with a bottom border (`HorizontalRule`) |
 | images | see [Images](#images) |
 | HTML anchors | a bookmark `_aN` where the next block starts |
-| page breaks | `w:pageBreakBefore` on the next paragraph, where something follows the break and something came before it (the PDF's rule); `--page-break-before=hN` the same |
+| page breaks | `w:pageBreakBefore` on the next paragraph, where something follows the break and something came before it (the PDF's rule), before a table on a `Gap`; `--page-break-before=hN` the same |
 | `[TOC]`, `--toc` | see [Table of contents](#table-of-contents) |
 | `--number-headings` | the number as text before the heading's text, in the table of contents too |
 | inline | `w:b`, `w:i`, `w:strike`, `w:u`, `<mark>` as a fill, `w:vertAlign` for `<sup>`/`<sub>`, inline code in `VerbatimChar`, `<br>` and the text's line feeds as `w:br`; runs of one format that follow each other are one `w:r`; a run of blanks and tabs is one blank, and none at a line's start, as Markdown's readers show it (`FlowingText`), but in code |
@@ -173,7 +174,8 @@ raised, linking to the note. The number in front of a note is Word's own (`w:end
 and without the PDF's full stop: LibreOffice gives it the look of the reference in the text whatever
 its run says, and would show a full stop beside a raised number. A note that only notes refer to
 follows the first note that does, numbered after the notes Word numbers; a note never referred to
-follows its file's text. A link in a note, a list or a table inside it works as in the text.
+follows its file's text. A link in a note, a list or a table inside it works as in the text. The blocks of a note after its
+first paragraph are set in by 16 points, as in the PDF (LibreOffice leaves a table there at the margin).
 
 ## Table of contents
 
@@ -182,7 +184,9 @@ gallery "Table of Contents" around a TOC field (`TOC \o "A-B" \h \z \u`, its lev
 headings it lists, `--toc-depth` of them from the table's top level) whose result already holds
 the entries, each a link to its heading's bookmark in style `TOCn`, and which is marked dirty:
 Word offers to update it and adds page numbers; LibreOffice and other readers that do not update
-fields show the entries as written. A book's `--toc` puts it on a page of its own after the title
+fields show the entries as written, without page numbers (`PAGEREF` fields with their stored text would not help: LibreOffice
+shows that text). A book's parts are entries like its files' headings and link to their pages; an update lists a file's
+headings at their own level, not under their part. A book's `--toc` puts it on a page of its own after the title
 page, as the PDF does.
 
 ## Images
@@ -194,9 +198,9 @@ page, as the PDF does.
   from their headers (`ImagePixelSize`); pixels are never decoded. A picture is sized as the PDF
   sizes it: 96 pixels to the inch (the file's resolution and EXIF orientation are not read, as in
   the PDF), an `<img>`'s width and height (`ApplySizeHints`), then fitted to the text width and
-  the page's height. It is an inline `wp:inline` drawing (no floating objects), its alt text the
+  the the page's height. It is an inline `wp:inline` drawing (no floating objects), its alt text the
   `descr`, centred (`Figure`); a linked image inside `w:hyperlink`; image rows side by side in one
-  paragraph.
+  paragraph, at the left as in the PDF.
 - An SVG file, as the PDF takes one (`LooksLikeSvg`), is a picture at its own size in points (see
   [SVG pictures](#svg-pictures)). WebP files, a picture that cannot be read, decoded or reached, an
   SVG the converter refuses, and one past the limits show their alt text, as the PDF does, and count
@@ -263,11 +267,23 @@ same process, as the GUI's second export of it.
 styles' roles (headings, "Quote", "Hyperlink", "toc N", "endnote text"): Arial for text and Courier
 New for code (Helvetica's and Courier's metrics, which the PDF's standard fonts have; LibreOffice
 takes Liberation Sans and Mono), the style's body size (11.5 points, 10.5 for `tech`), the PDF's
-heading sizes and spacing, line height 1.35, the colours of the PDF and the EPUB (`MakeColors`:
+heading sizes, line height 1.35, the colours of the PDF and the EPUB (`MakeColors`:
 heading, link, accent and the Rayo palette where a theme sets them). `--black-text` writes greys,
 as the PDF does. `--page-size` (a long page, `WIDTHxauto`, takes its nominal height, width × √2),
 `--margin` and landscape sizes set the section (`w:pgSz`, `w:orient`, `w:pgMar`);
 `--page-numbers` a footer with a centred `PAGE` field.
+
+**Space.** Of the space under a paragraph and that over the next Word takes the larger (since Word 2000; the option that adds
+them, `doNotUseHTMLParagraphAutoSpacing`, is not among those of compatibility mode 15), LibreOffice the same for a DOCX,
+where the PDF adds them. So a heading's style has the PDF's space over it and the 5 points under most text together, and one
+that stands under something else (another heading, a code block, a table) says its own `w:before`. A table has no space of
+its own: what follows it says 9 points, what follows a quote's box 5. The first paragraph of the document and of a page after a
+break has no space over it, as on every other page.
+
+**East Asian text** (by `lang`, else by its letters) is in Office's sans serif for it, `w:eastAsia` Yu Gothic, Microsoft YaHei or
+JhengHei, Malgun Gothic, not in the serif Word takes without one; a theme's font keeps it. Those fonts' own lines are
+half as high again as Arial's, so lines are at least 1.35 times the size (`w:lineRule="atLeast"`) and not a multiple of
+the font's: 21 points in LibreOffice at 11.5, where the multiple gave 25.
 
 PDF only, ignored for DOCX (so one set of batch flags serves all formats): `--compress`,
 `--fast-images`, `--pdfa`, `--pdfua`, `--embed-source`.
@@ -301,9 +317,19 @@ PDF only, ignored for DOCX (so one set of batch flags serves all formats): `--co
   area. The text's section numbers its pages from 1 and `{pages}` is `SECTIONPAGES`, the PDF's
   count, which leaves the cover out. LibreOffice does not compute `SECTIONPAGES` and shows the
   field's result, so that is a field it does compute: `PAGEREF _end`, the number of the page on which
-  the document, or its last endnote, ends. A book's cover holds its title: no title page follows it.
+  the text ends (LibreOffice finds no page of a bookmark in an endnote, so notes that run on to further pages are not counted there; Word counts them). A book's cover holds its title: no title page follows it.
 - **Logo.** PNG, JPEG, GIF or SVG, read once a build; one that cannot be read or drawn counts as
   a failed image, as in the PDF.
+
+## What it leaves
+
+- LibreOffice sets every formula of a DOCX at 12 points, also in a heading, a cell or a note; Word at the size of the text around
+  it. Nothing in the file changes that (`w:sz` in the formula's runs does not).
+- A picture in a sentence or in a table's cell is its alt text ("image: a"), as in the PDF; one in a paragraph of its own, or in
+  a row of pictures, is shown.
+- The table of contents has no page numbers until Word updates it, and never in LibreOffice.
+- Task boxes are characters (☐, ☑), not content controls (`w14:checkbox`): a click changes nothing.
+- `--number-headings` writes the numbers as text, not as Word's outline numbering: a heading put in later renumbers nothing.
 
 ## Limits
 
@@ -397,7 +423,8 @@ need every format. CI builds the default and each format alone.
 
 - Core checks 141 and 142 (`tests/docx_tests.inc`): the package, metadata, dates, determinism,
   limits and cancellation; blocks, notes, the table of contents, pictures, page setup, books,
-  hostile links, Obsidian's syntax, a warm thread against a fresh one; Office Math (`CheckDocxMath`:
+  hostile links, Obsidian's syntax, a warm thread against a fresh one; the space between blocks and what the styles say of them
+  (`CheckDocxSpaces`), East Asian text (`CheckDocxAsian`); Office Math (`CheckDocxMath`:
   each construct's markup, the U+200B rules, a formula past the limits, every formula of
   `tester.md`); themes (`CheckDocxTheme`: the family from a name table, the faces embedded and
   their obfuscation undone independently, header and footer fields and their limit, the cover's

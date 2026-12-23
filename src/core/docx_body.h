@@ -53,11 +53,28 @@ void AppendQuoteBorders(XmlTail& w, uint32_t bar, uint32_t fill);
 // The w:num of every list of bullets: they look alike, as Word's own lists of bullets share theirs.
 constexpr uint32_t kBulletList = 1;
 
-// A numbered list's w:num in numbering.xml, starting at `start` on level `level`.
+constexpr int kListStep = 360;   // twips a list level moves right (18 points)
+// The left edge of the text of a list item of level `level`, its marker `kListStep` before it.
+constexpr int ListTextIndent(int level) {
+    return kListStep * (level + 2);
+}
+
+// A numbered list's w:num in numbering.xml, starting at `start` on level `level`; its text at `edge`, its numbers
+// `hanging` before it, further than kListStep where they are wide.
 struct ListInstance {
     int level = 0;
     int start = 1;
+    int edge = 0;
+    int hanging = 0;
 };
+
+// The space over a heading, the PDF's, and under most text, in twips. Word takes the larger of the space under a
+// paragraph and that over the next, where the PDF has both: a heading's style has their sum.
+constexpr int HeadingBefore(int level) {
+    return level <= 2 ? 240 : 160;
+}
+constexpr int kQuoteHeadingBefore = 100;
+constexpr int kTextAfter = 100;
 
 #ifdef RAYOMD_VIEWER
 // A top-level block, or the list it begins, as a build wrote it: its markup, what that names by numbers
@@ -80,7 +97,9 @@ struct WrittenBlock {
     bool pageBreak = false;        // began on a new page
     bool breakLeft = false;        // and left that to the next one
     uint8_t behind = 0;            // what it stood below, which sets it off (Builder::Impl::Behind)
-    bool quote = false;            // ends with a quote
+    uint8_t left = 0;              // and what the next one stands below
+    int spaceBehind = 0;           // and the space under them (Builder::Impl::spaceAfter)
+    int spaceLeft = 0;
     bool math = false;
     bool bullets = false;          // has a list of bullets
     bool own = false;              // depends on more: a note, a picture, a table of contents
@@ -109,12 +128,14 @@ public:
     void Write(size_t file);
     // A book's title page, the next block on a new page.
     void WriteTitlePage(std::string_view title);
+    // A part of a book: its title on a page of its own, the next block on a new page.
+    void WritePart(const std::string& title);
     // A book's --toc: the table of contents, the next block on a new page.
     void WriteContentsPage();
     // An inline picture `width` by `height` points into `out`, a part whose relationships are `rels`
     // (a header's, the body's).
     void WritePicture(std::string& out, Relationships& rels, uint32_t picture, double width, double height);
-    // The bookmark "_end" where the document ends: its page is the number of the text's pages after a cover.
+    // The bookmark "_end" where the text ends: its page is the number of the text's pages after a cover.
     void MarkEnd();
 
     // What the build made.

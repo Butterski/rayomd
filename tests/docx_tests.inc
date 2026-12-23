@@ -42,6 +42,12 @@ bool Built(const std::string& markdown, std::vector<PackageEntry>& entries, cons
     return problems.empty() || Fail(std::string(what) + ": " + problems);
 }
 
+// The style `id` of styles.xml.
+std::string Style(const std::string& styles, const std::string& id) {
+    const size_t at = styles.find("w:styleId=\"" + id + "\"");
+    return at == std::string::npos ? std::string() : styles.substr(at, styles.find("</w:style>", at) - at);
+}
+
 // ---- the package --------------------------------------------------------------------------------
 bool CheckDocxPackage() {
     std::vector<PackageEntry> entries;
@@ -53,7 +59,7 @@ bool CheckDocxPackage() {
     for (size_t k = 0; k < entries.size(); k++)
         if (entries[k].name != parts[k]) return Fail("part order: " + entries[k].name);
     const std::string& document = Part(entries, "word/document.xml");
-    if (!Has(document, "<w:pStyle w:val=\"Heading1\"/></w:pPr><w:bookmarkStart w:id=\"0\" w:name=\"_f0\"/>") ||
+    if (!Has(document, "<w:pStyle w:val=\"Heading1\"/><w:spacing w:before=\"0\"/></w:pPr><w:bookmarkStart w:id=\"0\" w:name=\"_f0\"/>") ||
         !Has(document, "<w:bookmarkStart w:id=\"1\" w:name=\"_h0\"/><w:r><w:t>A</w:t></w:r><w:bookmarkEnd w:id=\"1\"/>") ||
         !Has(document, "<w:hyperlink w:anchor=\"_h0\">"))
         return Fail("a #slug link goes to the heading's bookmark");
@@ -183,10 +189,13 @@ bool CheckDocxBlocks() {
     // A quote of more than paragraphs is a box, its bar the alert's; two tables in a row stay two.
     if (!Built("> [!WARNING]\n> Careful:\n> - one\n>   - two\n\n> [!TIP]\n> - three\n", entries, "boxes")) return false;
     const std::string& boxes = Part(entries, "word/document.xml");
-    if (!Has(boxes, "<w:left w:val=\"single\" w:sz=\"18\" w:space=\"0\" w:color=\"996600\"/>") ||
-        !Has(boxes, "<w:pStyle w:val=\"QuoteText\"/><w:keepNext/></w:pPr><w:r><w:rPr><w:b/><w:bCs/><w:color "
-                    "w:val=\"197D37\"/></w:rPr><w:t>Tip</w:t>") ||
-        !Has(boxes, "</w:tbl><w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"20\" w:lineRule=\"exact\"/>"))
+    const std::string& boxStyles = Part(entries, "word/styles.xml");
+    if (!Has(boxes, "<w:tblStyle w:val=\"AlertWarningBox\"/>") || Has(boxes, "<w:tblBorders>") || Has(boxes, "<w:shd ") ||
+        !Has(boxStyles, "<w:name w:val=\"Alert Warning Box\"/><w:basedOn w:val=\"QuoteBox\"/><w:tblPr><w:tblBorders><w:left w:val=\"single\" "
+                        "w:sz=\"18\" w:space=\"0\" w:color=\"996600\"/>") ||
+        !Has(boxes, "<w:pStyle w:val=\"QuoteText\"/><w:keepNext/><w:spacing w:after=\"0\"/></w:pPr><w:r><w:rPr><w:rStyle "
+                    "w:val=\"AlertTipTitle\"/></w:rPr><w:t>Tip</w:t>") ||
+        !Has(boxes, "</w:tbl><w:p><w:pPr><w:pStyle w:val=\"Gap\"/><w:spacing w:after=\"80\"/></w:pPr></w:p><w:tbl>"))
         return Fail("a quote of a list as a box, two boxes apart");
 
     // Code: a paragraph a line, highlighted runs, tabs, a diff's tinted lines; --no-highlight plain.
@@ -194,7 +203,7 @@ bool CheckDocxBlocks() {
     const std::string& code = Part(entries, "word/document.xml");
     if (!Has(code, "<w:rStyle w:val=\"CodeToken4\"/></w:rPr><w:t>def</w:t>") ||
         !Has(code, "<w:r><w:tab/></w:r><w:r><w:rPr><w:rStyle w:val=\"CodeToken4\"/></w:rPr><w:t>return</w:t>") ||
-        !Has(code, "<w:pStyle w:val=\"SourceCode\"/><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"DAFBE1\"/>") ||
+        !Has(code, "<w:pStyle w:val=\"SourceCode\"/><w:keepNext/><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"DAFBE1\"/>") ||
         !Has(code, "w:fill=\"FFEBE9\""))
         return Fail("highlighted code");
     TinyPdf::PdfOptions plain;
@@ -215,8 +224,8 @@ bool CheckDocxBlocks() {
     if (!Built(wide + "\n" + rule + "\n" + cells + "\n", entries, "a wide table")) return false;
     const std::string& tables = Part(entries, "word/document.xml");
     if (epub_tests::Occurrences(tables, "<w:tbl>") != 3 || epub_tests::Occurrences(tables, "<w:gridCol ") != 130 ||
-        epub_tests::Occurrences(tables, "</w:tbl><w:p><w:pPr><w:spacing w:before=\"0\"") != 2 ||
-        !Has(tables, "<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:p><w:pPr><w:pStyle w:val=\"TableText\"/><w:jc w:val=\"right\"/></w:pPr><w:r>"
+        epub_tests::Occurrences(tables, "</w:tbl><w:p><w:pPr><w:pStyle w:val=\"Gap\"/><w:spacing w:after=\"160\"/></w:pPr></w:p><w:tbl>") != 2 ||
+        !Has(tables, "<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:p><w:pPr><w:pStyle w:val=\"TableTextSmallest\"/><w:jc w:val=\"right\"/></w:pPr><w:r>"
                      "<w:t>c64</w:t>"))
         return Fail("a table of more than 63 columns");
 
@@ -417,6 +426,7 @@ bool CheckDocxBook() {
     book.chapters.push_back({ "# Two\n\n## Second\n\n[back](a.md)[^1]\n\n[^1]: Second file's note.\n",
                               (folder / "b.md").string(), "", 0, false });
     book.chapters.push_back({ "# Three\n\n![dot](dot.png)\n", (folder / "c.md").string(), "", 0, false });
+    book.chapters.insert(book.chapters.begin() + 1, { "", "", "Part & Two", 0, true });
     TinyPdf::PdfOptions toc;
     toc.toc = true;
     const TinyPdf::BuildResult result = TinyPdf::Internal::BuildBookDocxEntries(book, toc, entries);
@@ -430,7 +440,12 @@ bool CheckDocxBook() {
     // files to their bookmarks; the notes of both files numbered as Word numbers them.
     if (!Has(document, "<w:pStyle w:val=\"Title\"/></w:pPr><w:r><w:t>The Book</w:t>") ||
         !Has(document, "<w:pStyle w:val=\"TOCHeading\"/><w:pageBreakBefore/>") ||
-        epub_tests::Occurrences(document, "<w:pageBreakBefore/>") != 4 ||
+        epub_tests::Occurrences(document, "<w:pageBreakBefore/>") != 5 ||
+        // A part is a page with its title, a heading that the table links to.
+        !Has(document, "<w:pStyle w:val=\"PartTitle\"/><w:pageBreakBefore/></w:pPr><w:bookmarkStart w:id=\"") ||
+        !Has(document, "w:name=\"_h4\"/><w:r><w:t>Part &amp; Two</w:t></w:r>") ||
+        !Has(document, "<w:hyperlink w:anchor=\"_h4\" w:history=\"1\"><w:r><w:t>Part &amp; Two</w:t>") ||
+        !Has(Style(Part(entries, "word/styles.xml"), "PartTitle"), "<w:basedOn w:val=\"Heading1\"/>") ||
         !Has(document, "<w:hyperlink w:anchor=\"_h2\"><w:r><w:rPr><w:rStyle w:val=\"Hyperlink\"/></w:rPr><w:t>two</w:t>") ||
         !Has(document, "<w:hyperlink w:anchor=\"_f2\">") || !Has(document, "<w:hyperlink w:anchor=\"_f0\">") ||
         !Has(document, "<w:endnoteReference w:id=\"2\"/>") || DocxChecks::Part(entries, "word/media/image1.png") == nullptr)
@@ -1170,18 +1185,18 @@ bool CheckDocxLooks() {
     // A quote of paragraphs and one in a box: the bar and the text at the same places, padding at the top.
     if (!Built("> one\n\n> two\n\n> # three\n>\n> - four\n\nfive\n", entries, "quotes")) return false;
     const std::string quotes = Part(entries, "word/document.xml"), styles = Part(entries, "word/styles.xml");
-    const std::string quote = styles.substr(styles.find("w:styleId=\"Quote\""), 1000);
+    const std::string quote = Style(styles, "Quote");
     const int left = Numbers(quote, "w:ind", "w:left").at(0);
     const std::vector<int> spaces = Numbers(quote.substr(0, quote.find("</w:pBdr>")), "w:left", "w:space");
     const std::string box = quotes.substr(quotes.find("<w:tbl>"));
-    const int indent = Numbers(box, "w:tblInd", "w:w").at(0), margin = Numbers(box.substr(box.find("<w:tblCellMar>")), "w:left", "w:w").at(0);
+    const int indent = Numbers(box, "w:tblInd", "w:w").at(0), margin = Numbers(Style(styles, "QuoteBox"), "w:left", "w:w").at(0);
     if (spaces.empty() || indent != left - spaces[0] * 20 - 45 || indent + margin + 22 != left || !Has(quote, "<w:top w:val=\"single\"") ||
         !Has(quote, "<w:bottom w:val=\"single\""))
         return Fail("a quote's bar and text in both its forms");
-    if (!Has(quotes, "<w:t>one</w:t></w:r></w:p><w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"20\"") ||
+    if (!Has(quotes, "<w:t>one</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val=\"Gap\"/></w:pPr></w:p>") ||
         !Has(quotes, "<w:pStyle w:val=\"QuoteHeading1\"/><w:spacing w:before=\"0\"/>") ||
-        !Has(styles, "<w:basedOn w:val=\"Heading1\"/><w:next w:val=\"QuoteText\"/><w:pPr><w:spacing w:before=\"100\" w:after=\"100\"/></w:pPr>"
-                     "<w:rPr><w:sz w:val=\"36\"/>") ||
+        !Has(styles, "<w:basedOn w:val=\"Heading1\"/><w:next w:val=\"QuoteText\"/><w:pPr><w:spacing w:before=\"200\" w:after=\"100\"/><w:outlineLvl "
+                     "w:val=\"9\"/></w:pPr><w:rPr><w:sz w:val=\"36\"/>") ||
         !Has(quotes, "</w:tbl><w:p><w:pPr><w:pStyle w:val=\"BodyText\"/><w:spacing w:before=\"100\"/>"))
         return Fail("two quotes in a row, a heading in one, what follows one");
 
@@ -1212,16 +1227,119 @@ bool CheckDocxLooks() {
         !Has(Part(entries, "word/_rels/document.xml.rels"), "Target=\"c.txt\""))
         return Fail("a book's relative links");
 
-    // The page that a cover's {pages} counts to is that of the last endnote.
+    // The page that a cover's {pages} counts to is that of the text's end: LibreOffice finds no bookmark in an endnote.
     theme.theme.cover = true;
     theme.theme.footerRight = "{pages}";
     return (Built("Text[^1].\n\n[^1]: Note.\n", entries, "the end of the notes", theme) &&
-            Has(Part(entries, "word/endnotes.xml"), "w:name=\"_end\"/>") && !Has(Part(entries, "word/document.xml"), "w:name=\"_end\"/>")) ||
+            Has(Part(entries, "word/document.xml"), "</w:p><w:bookmarkStart w:id=\"3\" w:name=\"_end\"/><w:bookmarkEnd w:id=\"3\"/><w:sectPr>") &&
+            !Has(Part(entries, "word/endnotes.xml"), "w:name=\"_end\"/>")) ||
         Fail("the end of a document with notes");
 }
 
+// What keeps blocks apart and together, and what of it styles say.
+bool CheckDocxSpaces() {
+    std::vector<PackageEntry> entries;
+    const auto body = [&](const std::string& markdown, const char* what, const TinyPdf::PdfOptions& options = TinyPdf::PdfOptions()) {
+        return Built(markdown, entries, what, options) ? Part(entries, "word/document.xml") : std::string();
+    };
+    // The paragraph with `text`: its properties.
+    const auto properties = [](const std::string& document, const std::string& text) {
+        for (const std::string& paragraph : Paragraphs(document)) {
+            const size_t bar = paragraph.find('|');
+            if (paragraph.substr(bar + 1) == text) return paragraph.substr(0, bar);
+        }
+        return std::string("none");
+    };
+    // The space over a heading and that under what is above it, of which Word takes the larger; none at a page's top.
+    const std::string headings = body("# a\n\n## b\n\n### c\n\n#### d\n\ntext\n\n### e\n\n```\nf\n```\n\n### g\n\n| h |\n|---|\n\n## i\n\n\\pagebreak\n\n## j\n",
+                                      "headings");
+    const std::pair<const char*, int> over[] = { { "a", 0 }, { "b", 400 }, { "c", 320 }, { "d", -1 }, { "e", -1 }, { "g", 320 }, { "i", 420 }, { "j", 0 } };
+    for (const auto& [text, space] : over) {
+        const std::string of = properties(headings, text);
+        if (of == "none" || Has(of, "w:before=") != (space >= 0) || (space >= 0 && !Has(of, "w:before=\"" + std::to_string(space) + "\"")))
+            return Fail(std::string("the space over heading ") + text + ": " + of);
+    }
+    const std::string styles = Part(entries, "word/styles.xml");
+    if (!Has(Style(styles, "Heading2"), "w:before=\"340\" w:after=\"160\"") || !Has(Style(styles, "Heading3"), "w:before=\"260\" w:after=\"100\""))
+        return Fail("the headings' spaces");
+    // Two code blocks are two boxes; no line of one stands alone at a page's foot or top; no word is spelled.
+    const std::string code = body("```\n1\n2\n3\n4\n```\n\n```\n5\n```\n\n[`l`](#x) `m`\n\n# x\n", "code blocks");
+    if (!Has(code, "<w:t>4</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val=\"Gap\"/></w:pPr></w:p><w:p>") || !Has(properties(code, "1"), "<w:keepNext/>") ||
+        Has(properties(code, "2"), "<w:keepNext/>") || !Has(properties(code, "3"), "<w:keepNext/>") || Has(properties(code, "4"), "<w:keepNext/>") ||
+        Has(properties(code, "5"), "<w:keepNext/>") || !Has(Style(styles, "SourceCode"), "<w:noProof/>") ||
+        !Has(Style(styles, "VerbatimChar"), "<w:noProof/>") || !Has(code, "<w:noProof/><w:shd "))
+        return Fail("code blocks in a row, their lines, no spelling");
+    // A table that begins a page does so under a hairline, not a line of text.
+    if (!Has(body("a\n\n\\pagebreak\n\n| b |\n|---|\n", "a table at a page's top"),
+             "<w:p><w:pPr><w:pStyle w:val=\"Gap\"/><w:pageBreakBefore/></w:pPr></w:p><w:tbl>"))
+        return Fail("a table at a page's top");
+    // The borders and the header's fill are the style's; a crowded table has smaller text by its styles.
+    std::string wide = "|", rule = "|", cells = "|";
+    for (int column = 0; column < 12; column++) {
+        wide += "September|";
+        rule += "--:|";
+        cells += "11,204.50|";
+    }
+    const std::string table = body("| a |\n|---|\n| b |\n\n" + wide + "\n" + rule + "\n" + cells + "\n", "a crowded table");
+    if (Has(table, "<w:tblBorders>") || Has(table, "<w:tblCellMar>") || Has(table, "<w:shd ") || !Has(table, "<w:tblStyle w:val=\"Table\"/>") ||
+        !Has(table, "<w:tblStyle w:val=\"TableSmallest\"/>") || !Has(table, "<w:pStyle w:val=\"TableHeadingSmallest\"/>") ||
+        !Has(table, "<w:pStyle w:val=\"TableTextSmallest\"/>") ||
+        !Has(Style(styles, "Table"), "<w:tblStylePr w:type=\"firstRow\"><w:tcPr><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"E8EDF2\"/>") ||
+        !Has(Style(styles, "TableTextSmallest"), "<w:sz w:val=\"14\"/>"))
+        return Fail("tables by their styles");
+    // An alert of paragraphs: its style, its title on its text.
+    const std::string alert = body("> [!NOTE]\n> a\n", "an alert");
+    if (!Has(properties(alert, "Note"), "<w:pStyle w:val=\"AlertNote\"/><w:keepNext/><w:spacing w:after=\"0\"/>") ||
+        properties(alert, "a") != "<w:pPr><w:pStyle w:val=\"AlertNote\"/>" || !Has(alert, "<w:rStyle w:val=\"AlertNoteTitle\"/>") ||
+        !Has(Style(styles, "AlertNote"), "<w:basedOn w:val=\"Quote\"/>") || !Has(Style(styles, "AlertNote"), "w:sz=\"18\" w:space=\"8\" w:color=\"0A69D9\""))
+        return Fail("an alert by its style: " + properties(alert, "a"));
+    // Lists: numbers of three digits with their blank, what is in them beside their text; code's box at the text's edge.
+    const std::string lists = body("99. a\n100. b\n\n     - c\n\n     d\n\ntext\n\n1. e\n\n   ```\n   f\n   ```\n", "lists");
+    const std::string numbering = Part(entries, "word/numbering.xml");
+    const std::vector<int> hanging = Numbers(numbering.substr(numbering.find("<w:num ")), "w:ind", "w:hanging");
+    const std::vector<int> left = Numbers(numbering.substr(numbering.find("<w:num ")), "w:ind", "w:left");
+    if (hanging.size() != 1 || hanging[0] < 512 || hanging[0] > 515 || left[0] != 360 + hanging[0] ||
+        !Has(properties(lists, "c"), "<w:ind w:left=\"" + std::to_string(left[0] + 360) + "\" w:hanging=\"360\"/>") ||
+        !Has(properties(lists, "d"), "<w:ind w:left=\"" + std::to_string(left[0]) + "\"/>") || Has(properties(lists, "a"), "<w:ind ") ||
+        !Has(properties(lists, "f"), "<w:ind w:left=\"820\"/>"))
+        return Fail("a list of wide numbers, a code block in a list");
+    // An item that begins with a heading is one; what else it begins with goes with its bullet.
+    const std::string firsts = body("- # a\n- ```\n  b\n  ```\n- > c\n", "items without text");
+    const std::string heading = properties(firsts, "a");
+    size_t kept = 0;
+    for (const std::string& paragraph : Paragraphs(firsts)) kept += Has(paragraph, "<w:keepNext/><w:numPr>") && paragraph.back() == '|';
+    if (!Has(heading, "<w:pStyle w:val=\"Heading1\"/><w:numPr>") || kept != 2) return Fail("items that begin with other blocks");
+    // Notes: the blocks after the first paragraph are set in.
+    body("x[^1]\n\n[^1]: a\n\n    b\n\n    - c\n", "a note's blocks");
+    const std::string notes = Part(entries, "word/endnotes.xml");
+    return (!Has(notes, "<w:ind w:left=\"320\"/></w:pPr><w:bookmarkStart") && Has(properties(notes, "b"), "<w:ind w:left=\"320\"/>") &&
+            Has(properties(notes, "c"), "<w:ind w:left=\"1040\" w:hanging=\"360\"/>")) || Fail("the blocks of a note");
+}
+
+// East Asian text by the front matter's language, else by its letters.
+bool CheckDocxAsian() {
+    const std::tuple<const char*, const char*, const char*> cases[] = {
+        { "---\nlang: ja\n---\nx\n", "Yu Gothic", "<w:lang w:eastAsia=\"ja\"/>" },
+        { "---\nlang: zh-Hant-HK\n---\nx\n", "Microsoft JhengHei", "<w:lang w:eastAsia=\"zh-Hant-HK\"/>" },
+        { "---\nlang: en\n---\n\xE6\xBC\xA2\xE5\xAD\x97\n", "Microsoft YaHei", "<w:lang w:val=\"en\" w:eastAsia=\"zh-CN\"/>" },
+        { "\xE6\xBC\xA2\xE3\x81\x8B\n", "Yu Gothic", "<w:lang w:eastAsia=\"ja-JP\"/>" },
+        { "A long text before it, longer than the 32 bytes read at once \xED\x95\x9C\xEA\xB5\xAD\n", "Malgun Gothic", "<w:lang w:eastAsia=\"ko-KR\"/>" },
+        { "Za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87 \xE2\x80\x94 \xF0\x9F\x98\x80\n", "", "" },
+    };
+    for (const auto& [markdown, font, language] : cases) {
+        std::vector<PackageEntry> entries;
+        if (!Built(markdown, entries, "East Asian text")) return false;
+        const std::string& styles = Part(entries, "word/styles.xml");
+        const bool asian = *font != 0;
+        if (Has(styles, " w:eastAsia=\"" + std::string(font) + "\" w:cs=\"Arial\"/>") != asian || !Has(styles, language) ||
+            Has(styles, "w:line=\"311\" w:lineRule=\"atLeast\"") != asian || Has(styles, "w:line=\"282\" w:lineRule=\"auto\"") == asian)
+            return Fail(std::string("the font and lines of ") + markdown);
+    }
+    return true;
+}
+
 bool CheckDocx() {
-    return CheckDocxBlocks() && CheckDocxLooks() && CheckDocxNotes() && CheckDocxContents() && CheckDocxPictures() && CheckDocxPages() &&
+    return CheckDocxBlocks() && CheckDocxLooks() && CheckDocxSpaces() && CheckDocxAsian() && CheckDocxNotes() && CheckDocxContents() && CheckDocxPictures() && CheckDocxPages() &&
         CheckDocxBook() && CheckDocxLimits() && CheckDocxMath() && CheckDocxTheme() && CheckPngCodec() && CheckFormRaster() &&
         CheckDocxSvg() && CheckDocxStream();
 }

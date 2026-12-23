@@ -52,6 +52,10 @@ std::string GreySvgColors(const std::string& svg);
 // The colour a formula is given in text of `rgb`: 0, for none, where that is as good as black, which
 // formulas are.
 uint32_t FormulaColor(uint32_t rgb);
+// What the styles of alerts and callouts are called in a DOCX and an ODT, by Block::alert.
+inline constexpr char kAlertStyles[][10] = { "", "Note", "Tip", "Important", "Warning", "Caution", "Hint", "Cite" };
+// What the widest number of the list items [begin, end) of `blocks` takes with its full stop and a blank in text of `size`.
+double NumberRoom(const std::vector<Block>& blocks, size_t begin, size_t end, const PdfOptions& options, double size);
 
 // ---- text -------------------------------------------------------------------------------------
 // A heading's text without footnote marks and formula delimiters: what its slug and a package's

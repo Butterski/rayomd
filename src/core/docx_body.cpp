@@ -47,16 +47,13 @@ constexpr size_t kMaxLinkBytes = 2048;
 constexpr double kMaxPagePoints = 1584;   // a page's side, 22 inches: Word opens no larger one
 constexpr int kQuoteIndent = 280;      // twips a quote moves its text right (the PDF's 14 points)
 constexpr int kQuoteBoxIndent = 75;    // where its bar begins, and a quote's box
-constexpr int kListStep = 360;      // twips a list level moves right (18 points)
+constexpr int kNoteIndent = 320;       // twips a note's blocks after its first paragraph stand further right (16 points)
+constexpr int kCodeIndent = 100;       // from the edge of a code block's box to its text
+constexpr int kTableAfter = 180;       // what is under a table, which has no space of its own
 constexpr double kEmuPerPoint = 12700.0;
 constexpr size_t kMaxTableColumns = 63;   // of a table Word opens; wider ones are cut into several
 // What a build's formulas may take as Office Math; past it they show their TeX.
 constexpr size_t kMaxOmmlBytes = size_t(64) << 20;
-
-// The left edge of the text of a list item of level `level`, its marker `kListStep` before it.
-int ListTextIndent(int level) {
-    return kListStep * (level + 2);
-}
 
 // `value` in decimal (XmlTail::Int: a multiply a digit below 2^32, one write).
 void AppendInt(std::string& out, long long value) {
@@ -71,13 +68,22 @@ size_t RunBreak(std::string_view text, size_t from) {
 }
 #endif
 
-// The style of a note's text and its number, by where the notes are.
+// The styles of a note's text and its number, by where the notes are; of a quote's text, by its alert; and of a table,
+// its text and its header row, by its look (kTableLooks).
 const char* NoteTextStyle(bool footnotes) {
     return footnotes ? "FootnoteText" : "EndnoteText";
 }
 const char* NoteReferenceStyle(bool footnotes) {
     return footnotes ? "FootnoteReference" : "EndnoteReference";
 }
+constexpr char kQuoteStyles[][16] = { "Quote", "AlertNote", "AlertTip", "AlertImportant", "AlertWarning", "AlertCaution", "AlertHint", "AlertCite" };
+constexpr char kQuoteBoxStyles[][18] = { "QuoteBox", "AlertNoteBox", "AlertTipBox", "AlertImportantBox", "AlertWarningBox", "AlertCautionBox",
+                                         "AlertHintBox", "AlertCiteBox" };
+constexpr char kAlertTitleStyles[][20] = { "", "AlertNoteTitle", "AlertTipTitle", "AlertImportantTitle", "AlertWarningTitle", "AlertCautionTitle",
+                                           "AlertHintTitle", "AlertCiteTitle" };
+constexpr char kTableStyles[][14] = { "Table", "TableSmall", "TableSmallest" };
+constexpr char kCellStyles[][18] = { "TableText", "TableTextSmall", "TableTextSmallest" };
+constexpr char kHeaderCellStyles[][21] = { "TableHeading", "TableHeadingSmall", "TableHeadingSmallest" };
 
 // The paragraph properties of one paragraph, written in the schema's order.
 struct Para {
@@ -85,14 +91,16 @@ struct Para {
     bool heading = false;
     bool keepNext = false;
     uint32_t numId = 0;          // a list item's numbering instance, 0 for none
-    int level = 0;               // and its level
-    bool bar = false;            // a quote's bar at the left, its padding around (AppendQuoteBorders)
-    uint32_t barColor = 0;
+    int level = 0;               // its level
+    int edge = 0;                // where its text begins in its container, as the lists around it have it
+    int hanging = 0;             // and how far before it the number
+    int bar = -1;                // a note's quote: its alert, whose bar its paragraph has (elsewhere the style)
     bool fill = false;           // a shading
     uint32_t fillColor = 0;
-    bool box = false;            // a box around (code), not the bar
+    bool box = false;            // a box around (code)
     int indent = -1;             // the left indent in twips, -1 for the style's
-    int hanging = 0;
+    int before = 0;              // the style's space over it, but a heading's without kTextAfter
+    int after = -1;              // the style's space under it, -1 for that of text
     int spaceBefore = -1;        // twips, -1 for the style's
     int spaceAfter = -1;
     uint8_t align = 0;           // Block::align: 1 left, 2 centred, 3 right; 0 the style's
@@ -109,7 +117,6 @@ struct RunProps {
     bool mono = false;           // inline code in a link, whose style is Hyperlink: the code's font and fill
     bool code = false;           // code, whose tabs and runs of blanks stay
     uint8_t script = 0;          // 1 superscript, 2 subscript
-    uint32_t color = kNone;
 };
 
 } // namespace
@@ -184,12 +191,16 @@ public:
     bool contentsWritten = false;
     std::string folder;               // a book's: that of the file being written in the book's (LinkFolder)
 
+    // What the body ends with, which says how the next paragraph or table is set off from it; at its start nothing.
+    enum class Behind : uint8_t { Nothing, Paragraph, Table, QuoteBox, Quote, Code };
+
     // The container the blocks being written are in.
     struct Context {
-        int quotes = 0;               // quotes around, drawn as paragraphs with a bar
-        int quoteIndent = 0;          // twips they move the text
-        uint32_t bar = 0;             // the innermost quote's bar colour
+        bool quote = false;           // a quote of paragraphs around
+        uint8_t alert = 0;            // and its alert
+        int shift = 0;                // twips the quote and the note around move the text
         int listLevel = -1;           // the list item around, -1 for none
+        int listEdge = 0;             // where its text begins, from there
         bool note = false;            // a note's text
         bool box = false;             // in a quote's box (WriteQuoteBox)
         bool cell = false;            // in a table's cell
@@ -199,7 +210,7 @@ public:
 
     // The left indent of a block in the current container, in twips.
     int Indent() const {
-        return ctx.quoteIndent + (ctx.listLevel >= 0 ? ListTextIndent(ctx.listLevel) : 0);
+        return ctx.shift + (ctx.listLevel >= 0 ? ctx.listEdge : 0);
     }
     // The width a table or box at `indent` may take.
     int AvailableWidth(int indent) const {
@@ -218,7 +229,11 @@ public:
 
     size_t nextOffer = EntryStream::kStreamFromBytes;   // the body's size at which OfferBody runs next
     uint32_t drawings = 0;            // wp:docPr ids, across all parts
-    size_t quoteEnd = SIZE_MAX;       // `out`'s size when the last quote ended
+    // What the last block was that the next is set off from (Mark), where in `out` it ended, and the space under the last
+    // paragraph in twips.
+    Behind marked = Behind::Paragraph;
+    size_t markedEnd = SIZE_MAX;
+    int spaceAfter = 0;
     size_t boxStart = SIZE_MAX;       // and when the last quote's box began
     std::vector<uint8_t> codeClasses;
     std::string codeText;             // a code block's text with CRLF line ends made LF
@@ -277,6 +292,7 @@ public:
         step.omml = b.ommlBytes;
         step.pageBreak = pendingBreak;
         step.behind = static_cast<uint8_t>(LastWritten());
+        step.spaceBehind = spaceAfter;
         step.math = b.math;
         step.own = !pending.empty();
         b.math = false;
@@ -288,7 +304,8 @@ public:
         step.lists = static_cast<uint32_t>(b.lists.size()) - step.list;
         step.bookmarks = bookmarks - step.bookmark;
         step.end = out->size();
-        step.quote = quoteEnd == out->size();
+        step.left = static_cast<uint8_t>(LastWritten());
+        step.spaceLeft = spaceAfter;
         step.omml = b.ommlBytes - step.omml;
         step.breakLeft = pendingBreak;
         step.own = step.own || !pending.empty();
@@ -310,7 +327,7 @@ public:
         const DocxSession::Kept& last = *b.last;
         const size_t next = at + was.blocks;
         if (was.own || was.sources == 0 || next > blocks.size() || was.pageBreak != pendingBreak ||
-            was.behind != static_cast<uint8_t>(LastWritten()) ||
+            was.behind != static_cast<uint8_t>(LastWritten()) || was.spaceBehind != spaceAfter ||
             (was.lists != 0 && was.list != b.lists.size()) || (was.bookmarks != 0 && was.bookmark != bookmarks) ||
             (was.bookmarks != 0 && (was.heading != headingsBefore || !parse.numbers.empty())) ||
             b.ommlBytes + was.omml >= kMaxOmmlBytes) {
@@ -411,7 +428,8 @@ public:
         step.bullets = was->bullets;
         pendingBreak = was->breakLeft;
         anyContent = true;
-        if (was->quote) quoteEnd = out->size();
+        Mark(static_cast<Behind>(was->left));
+        spaceAfter = was->spaceLeft;
         const size_t next = at + was->blocks;
         EndBlock(blocks, next);
         return next;
@@ -667,8 +685,13 @@ public:
         return true;
     }
 
-    void WriteBlocks(const std::vector<Block>& blocks) {
-        for (size_t at = 0; at < blocks.size() && !Stopped();) at = WriteBlockAt(blocks, at);
+    // A book's part: its heading.
+    void IndexPart(const std::string& title) {
+        headingIndex.emplace(title.data(), HeadingIndex{ NewTarget(TargetName('h', headings++)), 1 });
+    }
+
+    void WriteBlocks(const std::vector<Block>& blocks, size_t from = 0) {
+        for (size_t at = from; at < blocks.size() && !Stopped();) at = WriteBlockAt(blocks, at);
     }
 
     // The block at `at`, or the list its item begins; the index after what it wrote.
@@ -699,28 +722,19 @@ public:
     // ---- paragraphs -----------------------------------------------------------------------------
     // The paragraph style of text in the current container.
     const char* TextStyle() const {
-        return ctx.note ? NoteTextStyle(b.footnotes) : ctx.quotes > 0 ? "Quote" : ctx.box ? "QuoteText" : "BodyText";
+        return ctx.note ? NoteTextStyle(b.footnotes) : ctx.quote ? kQuoteStyles[ctx.alert] : ctx.box ? "QuoteText" : "BodyText";
     }
 
-    // Moves a paragraph into its container: its list item's text edge, the quotes' indent, their
-    // bar and fill (not for a code box, which keeps its own). The Quote style has one plain quote's.
-    void Contain(Para& p, bool barAllowed) {
-        int indent = ctx.quoteIndent + (ctx.listLevel >= 0 ? ListTextIndent(ctx.listLevel) : 0);
-        if (p.numId != 0 || p.hanging != 0) indent = ctx.quoteIndent + ListTextIndent(p.level);
-        const bool quoteStyle = p.style != nullptr && std::strcmp(p.style, "Quote") == 0;
-        if (quoteStyle && ctx.quotes == 1 && ctx.bar == colors.quoteBar && ctx.listLevel < 0 && p.numId == 0 &&
-            p.hanging == 0) {
-            return;   // the style's own
-        }
-        if (indent != 0 || quoteStyle) p.indent = indent;
-        if (ctx.quotes > 0 && barAllowed && !p.box) {
-            p.bar = true;
-            p.barColor = ctx.bar;
-            if (!p.fill) {
-                p.fill = true;
-                p.fillColor = colors.quoteFill;
-            }
-        }
+    // Moves a paragraph into its container: its list item's text edge, the indents of the note and the quote around. A
+    // quote's own style has that of a quote alone.
+    void Contain(Para& p) const {
+        const int indent = p.hanging != 0 ? ctx.shift + p.edge : Indent();
+        const bool styled = ctx.quote && !ctx.note;
+        if (indent != (styled ? kQuoteIndent : 0)) p.indent = p.box ? indent + kCodeIndent : indent;
+        if (!ctx.quote || !ctx.note) return;
+        p.bar = ctx.alert;
+        p.fill = true;
+        p.fillColor = colors.quoteFill;
     }
 
     // A bookmark's start, its id the next one; BookmarkEnd(id) ends it. Bookmarks nest: a heading's
@@ -744,23 +758,32 @@ public:
         w.Lit("\"/>");
     }
 
-    // What the body ends with, which says how the next paragraph or table is set off from it.
-    enum class Behind : uint8_t { Paragraph, Table, QuoteBox, Quote };
     Behind LastWritten() const {
+        if (!anyContent) return Behind::Nothing;
+        if (out->size() == markedEnd) return marked;
         const bool table = out->size() >= 8 && std::memcmp(out->data() + out->size() - 8, "</w:tbl>", 8) == 0;
-        if (out->size() == quoteEnd) return table ? Behind::QuoteBox : Behind::Quote;
         return table ? Behind::Table : Behind::Paragraph;
+    }
+    void Mark(Behind kind) {
+        marked = kind;
+        markedEnd = out->size();
+    }
+
+    // The space over a paragraph where its style's is not right, else -1: none over the first of a page; below a table, or a
+    // quote's box, what a paragraph would have under it; over a heading that and its own.
+    int SpaceOver(const Para& p) const {
+        const Behind last = LastWritten();
+        if (current.pageBreak || last == Behind::Nothing) return p.before != 0 ? 0 : -1;
+        const int above = last == Behind::Table ? kTableAfter : last == Behind::QuoteBox ? kTextAfter : spaceAfter;
+        if (p.heading) return above == kTextAfter ? -1 : p.before + above;
+        return last == Behind::Table || last == Behind::QuoteBox ? above : -1;
     }
 
     void StartParagraph(const Para& p) {
         current.para = p;
-        if (p.spaceBefore < 0) {
-            // The PDF's 9 points below a table; below a quote's box the 5 below a quote of paragraphs.
-            const Behind last = LastWritten();
-            if (last == Behind::Table) current.para.spaceBefore = 180;
-            else if (last == Behind::QuoteBox) current.para.spaceBefore = 100;
-        }
         current.pageBreak = pendingBreak && !ctx.note;
+        if (p.spaceBefore < 0) current.para.spaceBefore = SpaceOver(p);
+        spaceAfter = p.spaceAfter >= 0 ? p.spaceAfter : p.after >= 0 ? p.after : ctx.note ? 60 : kTextAfter;
         {
             XmlTail w(*out);
 #ifdef RAYOMD_VIEWER
@@ -794,8 +817,8 @@ public:
     }
 
     void ParagraphProperties(XmlTail& w, const Para& p, bool pageBreak) const {
-        if (p.style == nullptr && !p.keepNext && !pageBreak && p.numId == 0 && !p.bar && !p.box && !p.fill && p.indent < 0 &&
-            p.spaceBefore < 0 && p.spaceAfter < 0 && p.align == 0) {
+        if (p.style == nullptr && !p.keepNext && !pageBreak && p.numId == 0 && p.bar < 0 && !p.fill && p.indent < 0 && p.spaceBefore < 0 &&
+            p.spaceAfter < 0 && p.align == 0) {
             return;
         }
         w.Lit("<w:pPr>");
@@ -813,7 +836,7 @@ public:
             w.Unsigned(p.numId);
             w.Lit("\"/></w:numPr>");
         }
-        if (p.bar) AppendQuoteBorders(w, p.barColor, colors.quoteFill);
+        if (p.bar >= 0) AppendQuoteBorders(w, p.bar == 0 ? colors.quoteBar : colors.alerts[p.bar], colors.quoteFill);
         if (p.fill) {
             w.Lit("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"");
             w.Hex(p.fillColor);
@@ -865,7 +888,7 @@ public:
         }
         out->replace(current.begin, current.end - current.begin, properties);
         EndParagraph();
-        if (next.hanging != 0) next.indent = ctx.quoteIndent + ListTextIndent(next.level);
+        if (next.hanging != 0) next.indent = ctx.shift + next.edge;
         next.numId = 0;
         next.hanging = 0;
         next.spaceBefore = -1;
@@ -904,7 +927,7 @@ public:
         nextOffer = b.stream->Offer(b.body);   // leaves the body its last bytes
         const size_t taken = before - b.body.size();
         b.streamedBytes += taken;   // the output limit counts them (Stopped)
-        quoteEnd = quoteEnd != SIZE_MAX && quoteEnd >= taken ? quoteEnd - taken : SIZE_MAX;
+        markedEnd = markedEnd != SIZE_MAX && markedEnd >= taken ? markedEnd - taken : SIZE_MAX;
     }
     size_t SourceBytes() const {
         size_t bytes = 0;
@@ -916,24 +939,27 @@ public:
         Para p;
         p.style = TextStyle();
         p.align = align;
-        Contain(p, true);
+        Contain(p);
         RAYOMD_SOURCE(if (b.source != nullptr) b.source->Text(text);)
         StartParagraph(p);
         WriteInlineText(text, RunProps());
         EndParagraph();
     }
 
-    void WriteHeading(const Block& block) {
+    // `item`: the list item whose first line it is, or null.
+    void WriteHeading(const Block& block, const Para* item = nullptr) {
         const int level = std::clamp(block.level, 1, 6);
         static constexpr const char kStyles[][9] = { "Heading1", "Heading2", "Heading3", "Heading4", "Heading5", "Heading6" };
-        static constexpr const char kQuoteStyles[][14] = { "QuoteHeading1", "QuoteHeading2", "QuoteHeading3", "QuoteHeading4",
-                                                           "QuoteHeading5", "QuoteHeading6" };
-        Para p;
+        static constexpr const char kInQuotes[][14] = { "QuoteHeading1", "QuoteHeading2", "QuoteHeading3", "QuoteHeading4",
+                                                        "QuoteHeading5", "QuoteHeading6" };
+        Para p = item != nullptr ? *item : Para();
         p.heading = true;
-        p.style = ctx.box ? kQuoteStyles[level - 1] : kStyles[level - 1];
+        p.style = ctx.box ? kInQuotes[level - 1] : kStyles[level - 1];
+        p.before = ctx.box ? kQuoteHeadingBefore : HeadingBefore(level);
+        p.after = !ctx.box && level <= 2 ? 160 : 100;
         if (ctx.box && out->size() == boxStart) p.spaceBefore = 0;   // the box's padding is enough
         p.align = block.align;
-        Contain(p, true);
+        if (item == nullptr) Contain(p);
         RAYOMD_SOURCE(if (b.source != nullptr) b.source->Heading(block);)
         StartParagraph(p);
         const uint32_t target = HeadingTarget(block.text.data());
@@ -955,37 +981,40 @@ public:
     // their indents. A GitHub alert or Obsidian callout the same, under its title, in its colour.
     void WriteQuote(const Block& block) {
         const unsigned alert = std::min<unsigned>(block.alert, 7);
-        const uint32_t bar = alert == 0 ? colors.quoteBar : colors.alerts[alert];
         for (const Block& child : block.children) {
             if (child.type != BlockType::Paragraph) {
-                WriteQuoteBox(block, alert, bar);
+                WriteQuoteBox(block, alert);
                 return;
             }
         }
-        // Word and LibreOffice draw one box around paragraphs with the same borders: two quotes in a row
-        // are kept apart.
-        if (LastWritten() == Behind::Quote && !(pendingBreak && !ctx.note)) WriteHairline(0);
+        KeepApart(Behind::Quote);
         const Context saved = ctx;
-        ctx.quotes++;
-        ctx.quoteIndent += kQuoteIndent;
-        ctx.bar = bar;
+        ctx.quote = true;
+        ctx.alert = static_cast<uint8_t>(alert);
+        ctx.shift += kQuoteIndent;
         WriteQuoteContent(block, alert);
         ctx = saved;
-        quoteEnd = out->size();
+        Mark(Behind::Quote);
+    }
+
+    // Word and LibreOffice draw one box around paragraphs with the same borders: two quotes or two code blocks in a
+    // row are kept apart.
+    void KeepApart(Behind kind) {
+        if (LastWritten() == kind && !(pendingBreak && !ctx.note)) WriteHairline(0);
     }
 
     void WriteQuoteContent(const Block& block, unsigned alert) {
         if (alert != 0) {
-            // The title in the alert's colour, bold, kept with what follows.
+            // The title in the alert's colour, bold, on the text and kept with it.
             Para title;
             title.style = TextStyle();
             title.keepNext = true;
-            Contain(title, true);
+            title.spaceAfter = 0;
+            Contain(title);
             RAYOMD_SOURCE(if (b.source != nullptr && !block.text.empty()) b.source->Title(block.text);)
             StartParagraph(title);
             RunProps props;
-            props.bold = true;
-            props.color = colors.alertTitles[alert];
+            props.style = kAlertTitleStyles[alert];
             if (block.text.empty()) WriteTextRun(kAlertTitles[alert], props);
             else WriteRuns(block.text, props);   // a callout's title: its emphasis, links and note references
             EndParagraph();
@@ -999,28 +1028,17 @@ public:
 
     // A one-cell table on the quote's fill, its left border the bar: its blocks inside as they are
     // anywhere, their paragraphs in the quote's text colour (QuoteText).
-    void WriteQuoteBox(const Block& block, unsigned alert, uint32_t bar) {
+    void WriteQuoteBox(const Block& block, unsigned alert) {
         BreakBeforeTable();
         const int indent = Indent() + kQuoteBoxIndent;
         const int width = AvailableWidth(indent);
-        Lit(*out, "<w:tbl><w:tblPr><w:tblW w:w=\"");
-        AppendInt(*out, width);
-        Lit(*out, "\" w:type=\"dxa\"/><w:tblInd w:w=\"");
-        AppendInt(*out, indent);
-        Lit(*out, "\" w:type=\"dxa\"/><w:tblBorders><w:top w:val=\"nil\"/><w:left w:val=\"single\" w:sz=\"18\" w:space=\"0\" w:color=\"");
-        AppendHexColor(*out, bar);
-        // No margin at the bottom: the 5 points after the last paragraph stand in the cell.
-        Lit(*out, "\"/><w:bottom w:val=\"nil\"/><w:right w:val=\"nil\"/><w:insideH w:val=\"nil\"/><w:insideV w:val=\"nil\"/>"
-                  "</w:tblBorders><w:tblLayout w:type=\"fixed\"/><w:tblCellMar><w:top w:w=\"90\" w:type=\"dxa\"/>"
-                  "<w:left w:w=\"183\" w:type=\"dxa\"/><w:bottom w:w=\"0\" w:type=\"dxa\"/><w:right w:w=\"170\" w:type=\"dxa\"/>"
-                  "</w:tblCellMar><w:tblLook w:val=\"0000\" w:firstRow=\"0\" w:lastRow=\"0\" w:firstColumn=\"0\" "
+        StartTable(kQuoteBoxStyles[alert], width, indent);
+        Lit(*out, "<w:tblLook w:val=\"0600\" w:firstRow=\"0\" w:lastRow=\"0\" w:firstColumn=\"0\" "
                   "w:lastColumn=\"0\" w:noHBand=\"1\" w:noVBand=\"1\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"");
         AppendInt(*out, width);
         Lit(*out, "\"/></w:tblGrid><w:tr><w:tc><w:tcPr><w:tcW w:w=\"");
         AppendInt(*out, width);
-        Lit(*out, "\" w:type=\"dxa\"/><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"");
-        AppendHexColor(*out, colors.quoteFill);
-        Lit(*out, "\"/></w:tcPr>");
+        Lit(*out, "\" w:type=\"dxa\"/></w:tcPr>");
         const Context saved = ctx;
         ctx = Context();
         ctx.note = saved.note;
@@ -1031,39 +1049,62 @@ public:
         EndWithParagraph();
         ctx = saved;
         Lit(*out, "</w:tc></w:tr></w:tbl>");
-        quoteEnd = out->size();
+        Mark(Behind::QuoteBox);
+    }
+
+    // "<w:tbl>" and its properties but for the last, w:tblLook; what the tables of a style share is there.
+    void StartTable(const char* style, int width, int indent) {
+        XmlTail w(*out);
+        w.Lit("<w:tbl><w:tblPr><w:tblStyle w:val=\"");
+        w.Bytes(style, std::strlen(style));
+        w.Lit("\"/><w:tblW w:w=\"");
+        w.Int(width);
+        w.Lit("\" w:type=\"dxa\"/>");
+        if (indent != 0) {
+            w.Lit("<w:tblInd w:w=\"");
+            w.Int(indent);
+            w.Lit("\" w:type=\"dxa\"/>");
+        }
+        w.Lit("<w:tblLayout w:type=\"fixed\"/>");
     }
 
     // A table takes no page break of its own: a paragraph before it does. Two tables in a row would
-    // be one in Word and LibreOffice: a hairline paragraph keeps them apart.
+    // be one in Word and LibreOffice: a hairline paragraph keeps them apart, by as much as text would stand below.
     void BreakBeforeTable() {
         const Behind last = LastWritten();
-        if (pendingBreak && !ctx.note) {
-            StartParagraph(Para());
-            EndParagraph();
-        } else if (last == Behind::Table || last == Behind::QuoteBox) {
-            WriteHairline(0);
-        }
+        if (pendingBreak && !ctx.note) WriteHairline(0);
+        else if (last == Behind::Table) WriteHairline(kTableAfter - 20);
+        else if (last == Behind::QuoteBox) WriteHairline(kTextAfter - 20);
     }
 
-    // A paragraph a point high, `after` twips below it.
+    // A paragraph a point high, `after` twips below it, on a new page where one waits.
     void WriteHairline(int after) {
         XmlTail w(*out);
-        w.Lit("<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"");
-        w.Int(after);
-        w.Lit("\" w:line=\"20\" w:lineRule=\"exact\"/><w:rPr><w:sz w:val=\"2\"/></w:rPr></w:pPr></w:p>");
+        w.Lit("<w:p><w:pPr><w:pStyle w:val=\"Gap\"/>");
+        if (pendingBreak && !ctx.note) {
+            w.Lit("<w:pageBreakBefore/>");
+            pendingBreak = false;
+        }
+        if (after != 0) {
+            w.Lit("<w:spacing w:after=\"");
+            w.Int(after);
+            w.Lit("\"/>");
+        }
+        w.Lit("</w:pPr></w:p>");
     }
 
     // A table cell and a note end with a paragraph, as Word requires: after a table in them a hairline.
     void EndWithParagraph() {
         const size_t size = out->size();
-        if (size < 6 || out->compare(size - 6, 6, "</w:p>") != 0) WriteHairline(80);
+        if (size < 6 || out->compare(size - 6, 6, "</w:p>") != 0) WriteHairline(kTextAfter - 20);
     }
 
     void WriteRule() {
         Para p;
         p.style = "HorizontalRule";
-        Contain(p, false);
+        p.before = 100;
+        p.after = 220;
+        Contain(p);
         RAYOMD_SOURCE(if (b.source != nullptr) b.source->Whole(BlockType::Rule);)
         StartParagraph(p);
         EndParagraph();
@@ -1077,9 +1118,13 @@ public:
         return kBulletList;
     }
     // A new one of numbers.
-    uint32_t NewList(int level, int start) {
-        b.lists.push_back({ level, start });
+    uint32_t NewList(int level, int start, int edge, int hanging) {
+        b.lists.push_back({ level, start, edge, hanging });
         return kBulletList + static_cast<uint32_t>(b.lists.size());
+    }
+    // How far before its text a list has its numbers: as far as the levels are apart, further where the widest takes more.
+    int Hanging(const std::vector<Block>& blocks, size_t begin, size_t end) const {
+        return std::max(kListStep, static_cast<int>(NumberRoom(blocks, begin, end, options, layout.bodySize * 10.0)) + 1);
     }
 
     // Consecutive items of one kind as one list, its items numbered paragraphs at the list's level;
@@ -1093,31 +1138,44 @@ public:
         size_t end = begin + 1;
         while (end < blocks.size() && blocks[end].type == first.type && (blocks[end].task != 0) == task) end++;
         const int level = std::min(ctx.listLevel + 1, 8);
-        uint32_t numId = task ? 0 : ordered ? NewList(level, first.number) : Bullets();
+        const int hanging = ordered ? Hanging(blocks, begin, end) : kListStep;
+        // From the ninth level on they stand on one another.
+        const int edge = (ctx.listLevel < 0 ? kListStep : ctx.listLevel < 8 ? ctx.listEdge : ctx.listEdge - kListStep) + hanging;
+        uint32_t numId = task ? 0 : ordered ? NewList(level, first.number, edge, hanging) : Bullets();
         long long expected = first.number;
         for (size_t at = begin; at < end && !Stopped(); at++) {
             const Block& item = blocks[at];
             RAYOMD_SOURCE(if (at > begin && item.sourceLine != kNoSourceLine) EnterSource(&item);)
-            if (ordered && item.number != expected) numId = NewList(level, item.number);
+            if (ordered && item.number != expected) numId = NewList(level, item.number, edge, hanging);
             expected = static_cast<long long>(item.number) + 1;
             Para p;
             p.style = ctx.note ? NoteTextStyle(b.footnotes) : ctx.box ? "QuoteText" : "ListParagraph";
             p.numId = numId;
             p.level = level;
-            p.hanging = kListStep;
-            Contain(p, true);
-            if (numId != 0 && ctx.quoteIndent == 0) p.indent = -1;   // the numbering level's own
+            p.edge = edge;
+            p.hanging = hanging;
+            // The numbering level has the indents of its own, but for a list of bullets in one of wide numbers.
+            if (numId == 0 || ctx.shift != 0 || (!ordered && edge != ListTextIndent(level))) Contain(p);
+            const Context saved = ctx;
+            ctx.listLevel = level;
+            ctx.listEdge = edge;
+            if (item.text.empty() && !task && !item.children.empty()) {
+                // An item that begins with a heading is that heading; the line of its number alone goes with what else comes first.
+                if (item.children[0].type == BlockType::Heading) {
+                    WriteHeading(item.children[0], &p);
+                    WriteBlocks(item.children, 1);
+                    ctx = saved;
+                    continue;
+                }
+                p.keepNext = true;
+            }
             RAYOMD_SOURCE(if (b.source != nullptr) b.source->Text(item.text);)
             StartParagraph(p);
             if (task) WriteTextRun(item.task == 2 ? "\xE2\x98\x91 " : "\xE2\x98\x90 ", RunProps());
             WriteInlineText(item.text, RunProps());
             EndParagraph();
-            if (!item.children.empty()) {
-                const int saved = ctx.listLevel;
-                ctx.listLevel = level;
-                WriteBlocks(item.children);
-                ctx.listLevel = saved;
-            }
+            WriteBlocks(item.children);
+            ctx = saved;
         }
         return end;
     }
@@ -1147,7 +1205,9 @@ public:
         if (picture == kNone) return false;
         Para p;
         p.style = "Figure";
-        Contain(p, false);
+        p.before = 100;
+        p.after = 200;
+        Contain(p);
         RAYOMD_SOURCE(if (b.source != nullptr) b.source->Whole(BlockType::Code);)
         StartParagraph(p);
         RAYOMD_SOURCE(if (wholeSource) SourceMark(wholeBegin, wholeEnd);)
@@ -1181,16 +1241,20 @@ public:
     }
 
     void WriteCodeLines(std::string_view text, bool highlight, const char* style) {
+        KeepApart(Behind::Code);
         size_t line = 0;
+        size_t next = text.find('\n');
         for (;;) {
             if (Stopped()) return;
-            size_t lineEnd = text.find('\n', line);
-            const bool last = lineEnd == std::string_view::npos;
-            if (last) lineEnd = text.size();
+            const bool last = next == std::string_view::npos;
+            const size_t lineEnd = last ? text.size() : next;
+            if (!last) next = text.find('\n', lineEnd + 1);
             Para p;
             p.style = style;
             p.box = true;
             if (last) p.spaceAfter = 160;
+            // No line alone at a page's foot or top.
+            else p.keepNext = line == 0 || next == std::string_view::npos;
             if (highlight && lineEnd > line) {
                 const uint8_t first = codeClasses[line];
                 if (first == kCodeInserted || first == kCodeDeleted) {
@@ -1198,7 +1262,7 @@ public:
                     p.fillColor = first == kCodeInserted ? colors.inserted : colors.deleted;
                 }
             }
-            Contain(p, false);
+            Contain(p);
             RAYOMD_SOURCE(if (b.source != nullptr) b.source->CodeLine(text.substr(line, lineEnd - line));)
             StartParagraph(p);
             RunProps code;
@@ -1218,9 +1282,10 @@ public:
                 }
             }
             EndParagraph();
-            if (last) return;
+            if (last) break;
             line = lineEnd + 1;
         }
+        Mark(Behind::Code);
     }
 
     // ---- formulas -------------------------------------------------------------------------------
@@ -1228,7 +1293,7 @@ public:
     uint32_t MathColor() const {
         if (ctx.cell || ctx.note) return FormulaColor(colors.text);
         if (current.para.heading) return FormulaColor(colors.heading);
-        return FormulaColor(ctx.quotes > 0 || ctx.box ? colors.quoteText : colors.text);
+        return FormulaColor(ctx.quote || ctx.box ? colors.quoteText : colors.text);
     }
     // `tex` as Office Math (omml.cpp) at the end of `to`; false, and nothing is written, for a formula past
     // the parser's limits, or past the build's kMaxOmmlBytes.
@@ -1283,7 +1348,7 @@ public:
         if (AppendFormula(displayMath, tex, true)) {
             Para p;
             p.style = TextStyle();
-            Contain(p, true);
+            Contain(p);
             StartParagraph(p);
             RAYOMD_SOURCE(if (wholeSource) SourceMark(wholeBegin, wholeEnd);)
             *out += displayMath;
@@ -1326,26 +1391,11 @@ public:
         BreakBeforeTable();
         const int indent = Indent();
         const int width = std::max(static_cast<int>(columns), AvailableWidth(indent));
-        const std::vector<int> ends = TableColumns(block.rows, first, columns).Ends(width, 190, 100);
-        Lit(*out, "<w:tbl><w:tblPr><w:tblStyle w:val=\"Table\"/><w:tblW w:w=\"");
-        AppendInt(*out, width);
-        Lit(*out, "\" w:type=\"dxa\"/>");
-        if (indent != 0) {
-            Lit(*out, "<w:tblInd w:w=\"");
-            AppendInt(*out, indent);
-            Lit(*out, "\" w:type=\"dxa\"/>");
-        }
-        Lit(*out, "<w:tblBorders>");
-        for (const char* side : { "top", "left", "bottom", "right", "insideH", "insideV" }) {
-            Lit(*out, "<w:");
-            *out += side;
-            Lit(*out, " w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"");
-            AppendHexColor(*out, colors.border);
-            Lit(*out, "\"/>");
-        }
-        Lit(*out, "</w:tblBorders><w:tblLayout w:type=\"fixed\"/><w:tblCellMar><w:top w:w=\"60\" w:type=\"dxa\"/>"
-                  "<w:left w:w=\"100\" w:type=\"dxa\"/><w:bottom w:w=\"60\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/>"
-                  "</w:tblCellMar><w:tblLook w:val=\"0020\" w:firstRow=\"1\" w:lastRow=\"0\" w:firstColumn=\"0\" "
+        const TableColumns::Fitted fitted = TableColumns(block.rows, first, columns).Fit(width);
+        const std::vector<int>& ends = fitted.ends;
+        StartTable(kTableStyles[fitted.look], width, indent);
+        // The style's borders, and its header row.
+        Lit(*out, "<w:tblLook w:val=\"0620\" w:firstRow=\"1\" w:lastRow=\"0\" w:firstColumn=\"0\" "
                   "w:lastColumn=\"0\" w:noHBand=\"1\" w:noVBand=\"1\"/></w:tblPr><w:tblGrid>");
         for (size_t k = 0; k < columns; k++) {
             Lit(*out, "<w:gridCol w:w=\"");
@@ -1355,8 +1405,8 @@ public:
         Lit(*out, "</w:tblGrid>");
         const Context saved = ctx;
         RAYOMD_SOURCE(if (b.source != nullptr) b.source->Table(block);)
-        ctx.quotes = 0;   // cells are no quote's paragraphs
-        ctx.quoteIndent = 0;
+        ctx.quote = false;   // cells are no quote's paragraphs
+        ctx.shift = 0;
         ctx.listLevel = -1;
         ctx.cell = true;
         for (size_t row = 0; row < block.rows.size() && !Stopped(); row++) {
@@ -1369,18 +1419,13 @@ public:
                 const int align = block.rows.Align(c);
                 RAYOMD_SOURCE(if (b.source != nullptr && c < cells.size()) b.source->Cell(row, c, cells[c], block.hasMath);)
                 if (header) {
-                    {
-                        XmlTail w(*out);
-                        w.Lit("<w:tc><w:tcPr><w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"");
-                        w.Hex(colors.tableFill);
-                        w.Lit("\"/></w:tcPr>");
-                    }
+                    Lit(*out, "<w:tc>");
                     Para p;
-                    p.style = "TableHeading";
+                    p.style = kHeaderCellStyles[fitted.look];
                     p.align = align == 0 ? 2 : align == 1 ? 3 : 0;
                     StartParagraph(p);
                 } else {
-                    StartCell(align);
+                    StartCell(align, kCellStyles[fitted.look]);
                 }
                 if (c < cells.size()) {
                     if (block.hasMath) WriteMathText(cells[c], RunProps());
@@ -1396,19 +1441,21 @@ public:
 
     // A cell below the header row and its paragraph: markup of three kinds, by the column's alignment
     // (TableRows::Align). The header row before it took the bookmarks and the page break that waited.
-    void StartCell(int align) {
+    void StartCell(int align, const char* style) {
 #ifdef RAYOMD_VIEWER
         if (b.source != nullptr) {
             Lit(*out, "<w:tc>");
             Para p;
-            p.style = "TableText";
+            p.style = style;
             p.align = align == 0 ? 2 : align == 1 ? 3 : 0;
             StartParagraph(p);
             return;
         }
 #endif
         XmlTail w(*out);
-        w.Lit("<w:tc><w:p><w:pPr><w:pStyle w:val=\"TableText\"/>");
+        w.Lit("<w:tc><w:p><w:pPr><w:pStyle w:val=\"");
+        w.Bytes(style, std::strlen(style));
+        w.Lit("\"/>");
         if (align == 0) w.Lit("<w:jc w:val=\"center\"/>");
         else if (align == 1) w.Lit("<w:jc w:val=\"right\"/>");
         w.Lit("</w:pPr>");
@@ -1443,6 +1490,9 @@ public:
                   "</w:docPartObj></w:sdtPr><w:sdtContent>");
         Para heading;
         heading.style = "TOCHeading";
+        heading.heading = true;
+        heading.before = HeadingBefore(1);
+        heading.after = 160;
         StartParagraph(heading);
         WriteTextRun("Contents", RunProps());
         EndParagraph();
@@ -1454,6 +1504,7 @@ public:
             static constexpr const char kStyles[][5] = { "TOC1", "TOC2", "TOC3", "TOC4", "TOC5", "TOC6", "TOC7", "TOC8", "TOC9" };
             Para p;
             p.style = kStyles[std::min(top + level - 1, 9) - 1];
+            p.after = 60;
             StartParagraph(p);
             if (index == 0) {
                 Lit(*out, "<w:r><w:fldChar w:fldCharType=\"begin\" w:dirty=\"true\"/></w:r><w:r><w:instrText "
@@ -1508,8 +1559,11 @@ public:
         }
         Para p;
         p.style = "Figure";
-        p.align = block.align == 1 ? 1 : block.align == 3 ? 3 : 0;
-        Contain(p, false);
+        p.before = 100;
+        p.after = 200;
+        // A picture alone is centred, a row of them begins at the left, as in the PDF.
+        p.align = block.align == 0 && !image.row.empty() ? 1 : block.align == 2 ? 0 : block.align;
+        Contain(p);
         RAYOMD_SOURCE(if (b.source != nullptr) b.source->Whole(BlockType::Image);)
         StartParagraph(p);
         const double maxW = std::max(36.0, std::min(layout.fitWidth, (layout.textWidth - ctx.inset - Indent()) / 20.0));
@@ -1580,7 +1634,7 @@ public:
         Para p;
         p.style = TextStyle();
         p.align = block.align;
-        Contain(p, true);
+        Contain(p);
         RAYOMD_SOURCE(if (b.source != nullptr) b.source->Whole(BlockType::Image);)
         StartParagraph(p);
         if (image.row.empty() && image.link.empty()) {
@@ -1735,10 +1789,11 @@ public:
         props.mark = (run.decor & kDecorMark) != 0;
         props.script = run.math == InlineMath::Sup ? 1 : run.math == InlineMath::Sub ? 2 : 0;
         props.code = run.code;
+        // Code or a link in an alert's title is as bold as the rest.
+        if (base.style != nullptr && (linked || run.code)) props.bold = true;
         if (linked) {
             props.style = "Hyperlink";
             props.mono = run.code;
-            props.color = kNone;
         } else if (run.code) {
             props.style = "VerbatimChar";
         }
@@ -1761,7 +1816,7 @@ public:
         XmlTail w(*out);
         w.Lit("<w:r>");
         const bool any = props.style != nullptr || props.bold || props.italic || props.strike || props.underline ||
-            props.mark || props.mono || props.script != 0 || props.color != kNone;
+            props.mark || props.mono || props.script != 0;
         if (any) {
             w.Lit("<w:rPr>");
             if (props.style != nullptr) {
@@ -1773,11 +1828,7 @@ public:
             if (props.bold) w.Lit("<w:b/><w:bCs/>");
             if (props.italic) w.Lit("<w:i/><w:iCs/>");
             if (props.strike) w.Lit("<w:strike/>");
-            if (props.color != kNone) {
-                w.Lit("<w:color w:val=\"");
-                w.Hex(props.color);
-                w.Lit("\"/>");
-            }
+            if (props.mono) w.Lit("<w:noProof/>");
             if (props.underline) w.Lit("<w:u w:val=\"single\"/>");
             if (props.mark || props.mono) {
                 w.Lit("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"");
@@ -1887,7 +1938,7 @@ public:
         if (queue.empty()) return;
         out = &b.notes;
         rels = &b.noteRelationships;
-        quoteEnd = SIZE_MAX;
+        markedEnd = SIZE_MAX;
         ctx = Context();
         ctx.note = true;
         const SourceFile& f = b.files[file];
@@ -1922,7 +1973,7 @@ public:
             WriteTextRun(" ", RunProps());
             WriteInlineText(NoteBody(note, number), RunProps());
             EndParagraph();
-            WriteBlocks(note.children);
+            WriteNoteBlocks(note);
             WriteAppended();
             EndWithParagraph();
             XmlTail w(*out);
@@ -1933,7 +1984,7 @@ public:
         RAYOMD_SOURCE(LeaveSource();)
         queue.clear();
         out = &b.body;
-        quoteEnd = SIZE_MAX;
+        markedEnd = SIZE_MAX;
         rels = &b.bodyRelationships;
     }
 
@@ -1957,7 +2008,14 @@ public:
         WriteTextRun(" ", RunProps());
         WriteInlineText(NoteBody(f.notes->notes[index], number), RunProps());
         EndParagraph();
-        WriteBlocks(f.notes->notes[index].children);
+        WriteNoteBlocks(f.notes->notes[index]);
+    }
+
+    // What a note holds after its first paragraph, set in as in the PDF.
+    void WriteNoteBlocks(const Block& note) {
+        ctx.shift = kNoteIndent;
+        WriteBlocks(note.children);
+        ctx.shift = 0;
     }
 
     // The notes that only the note written refers to, and those that only they do, in the order of
@@ -2026,6 +2084,7 @@ Builder::Builder(const PdfOptions& options, const Colors& colors, const Layout& 
         files.emplace_back(file);
         impl->Index(files.size() - 1);
     }
+    for (const BookPart& part : parse.parts) impl->IndexPart(*part.title);
 }
 
 Builder::~Builder() = default;
@@ -2044,6 +2103,19 @@ void Builder::WriteTitlePage(std::string_view title) {
     impl->EndParagraph();
 }
 
+void Builder::WritePart(const std::string& title) {
+    impl->out = &body;
+    impl->ctx = Impl::Context();   // the notes of the file before it are written
+    if (impl->anyContent) impl->pendingBreak = true;
+    Para p;
+    p.style = "PartTitle";
+    impl->StartParagraph(p);
+    const uint32_t id = impl->BookmarkStart(impl->HeadingTarget(title.data()));
+    impl->WriteTextRun(title, RunProps());
+    impl->BookmarkEnd(id);
+    impl->EndParagraph();
+}
+
 void Builder::WriteContentsPage() {
     if (impl->parse.contents.empty()) return;
     impl->out = &body;
@@ -2057,9 +2129,8 @@ void Builder::MarkEnd() {
     Lit(mark, "\" w:name=\"_end\"/><w:bookmarkEnd w:id=\"");
     AppendUnsigned(mark, impl->bookmarks++);
     Lit(mark, "\"/>");
-    // Endnotes stand after the text, the last of them last.
-    if (noteCount != 0 && !footnotes) notes.insert(notes.rfind("</w:endnote>"), mark);
-    else body += mark;
+    // At the end of the text, also with endnotes after it: LibreOffice finds no page of a bookmark in one.
+    body += mark;
 }
 
 void Builder::WritePicture(std::string& out, Relationships& rels, uint32_t picture, double width, double height) {

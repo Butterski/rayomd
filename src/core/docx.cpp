@@ -5,6 +5,7 @@
 
 #include "export_pieces.h"
 #include "font_names.h"
+#include "table_columns.h"
 #include "../common/exact_math.h"
 #ifdef RAYOMD_VIEWER
 #include "build_session.h"
@@ -92,11 +93,16 @@ void Shading(std::string& s, uint32_t rgb) {
     Lit(s, "\"/>");
 }
 
-void Fonts(std::string& s, const char* font) {
+// `eastAsia`: the font of East Asian characters, null for the one that is the text's by default.
+void Fonts(std::string& s, const char* font, const char* eastAsia = nullptr) {
     Lit(s, "<w:rFonts w:ascii=\"");
     s += font;
     Lit(s, "\" w:hAnsi=\"");
     s += font;
+    if (eastAsia != nullptr) {
+        Lit(s, "\" w:eastAsia=\"");
+        s += eastAsia;
+    }
     Lit(s, "\" w:cs=\"");
     s += font;
     Lit(s, "\"/>");
@@ -117,18 +123,30 @@ void Box(std::string& s, uint32_t rgb) {
 }
 
 // What the language tag of the front matter says of the text's scripts: Latin, East Asian (zh, ja,
-// ko) or complex (ar, fa, he, ur), each with its attribute of w:lang.
-void Language(std::string& s, const std::string& tag) {
-    if (tag.empty()) return;
+// ko) or complex (ar, fa, he, ur), each with its attribute of w:lang; `asian` what the text itself says.
+void Language(std::string& s, const std::string& tag, AsianText asian) {
     const std::string primary = tag.substr(0, tag.find('-'));
-    const char* attribute = primary == "zh" || primary == "ja" || primary == "ko"                       ? "w:eastAsia"
-                          : primary == "ar" || primary == "fa" || primary == "he" || primary == "ur" ? "w:bidi"
-                                                                                                    : "w:val";
-    Lit(s, "<w:lang ");
-    s += attribute;
-    Lit(s, "=\"");
-    AppendXmlText(s, tag, true);
-    Lit(s, "\"/>");
+    const bool eastAsia = primary == "zh" || primary == "ja" || primary == "ko";
+    const char* const attribute = eastAsia                                                                    ? "eastAsia"
+                                : primary == "ar" || primary == "fa" || primary == "he" || primary == "ur" ? "bidi"
+                                                                                                          : "val";
+    if (tag.empty() && asian == AsianText::None) return;
+    Lit(s, "<w:lang");
+    if (!tag.empty()) {
+        Lit(s, " w:");
+        s += attribute;
+        Lit(s, "=\"");
+        AppendXmlText(s, tag, true);
+        s += '"';
+    }
+    if (asian != AsianText::None && !eastAsia) {
+        Lit(s, " w:eastAsia=\"");
+        s += FontOf(asian).language;
+        s += '-';
+        s += FontOf(asian).region;
+        s += '"';
+    }
+    Lit(s, "/>");
 }
 
 // ---- theme ----------------------------------------------------------------------------------------
@@ -216,6 +234,8 @@ struct StyleInputs {
     int bandWidth = 0;                       // the text's width under a theme's header or footer, 0 without them
     int contentsTop = 0;                     // Builder::contentsTop, 0 without a table of contents
     int footnotes = 0;                       // 1: notes at the foot of the page
+    int asian = 0;                           // AsianText
+    int unused = 0;
     const std::string* lang = nullptr;       // null: none
     const std::string* family = nullptr;     // of a theme's font; null: Arial
 };
@@ -225,18 +245,29 @@ static_assert(std::has_unique_object_representations_v<StyleInputs>);   // no pa
 // body size, the PDF's 1.35 line height), with the PDF's sizes, colours and spacing.
 void Styles(std::string& s, const StyleInputs& in) {
     const Colors& c = in.colors;
+    const AsianText asian = static_cast<AsianText>(in.asian);
+    // A line's height is a multiple of the font's, and East Asian fonts have lines half as high again as Arial's: text in
+    // such a script has lines at least as high as the PDF's, 1.35 times the size.
+    const auto leading = [&s, asian](int halfPoints) {
+        if (asian == AsianText::None) return;
+        Lit(s, " w:line=\"");
+        AppendInt(s, (halfPoints * 27 + 1) / 2);
+        Lit(s, "\" w:lineRule=\"atLeast\"");
+    };
     s.reserve(14000);
     s += kXmlHead;
     Lit(s, "<w:styles");
     s += kWordNamespace;
     Lit(s, "><w:docDefaults><w:rPrDefault><w:rPr>");
-    if (in.family == nullptr) Fonts(s, kTextFont);
+    if (in.family == nullptr) Fonts(s, kTextFont, asian != AsianText::None ? FontOf(asian).family : nullptr);
     else FamilyFonts(s, *in.family);
     Size(s, in.bodySize);
-    if (in.lang != nullptr) Language(s, *in.lang);
+    Language(s, in.lang != nullptr ? *in.lang : std::string(), asian);
     // 1.35 times the size, as the PDF's lines: Arial's single line is 1.15 of it.
-    Lit(s, "</w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after=\"0\" w:line=\"282\" w:lineRule=\"auto\"/>"
-           "</w:pPr></w:pPrDefault></w:docDefaults>");
+    Lit(s, "</w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after=\"0\"");
+    if (asian == AsianText::None) Lit(s, " w:line=\"282\" w:lineRule=\"auto\"");
+    leading(in.bodySize);
+    Lit(s, "/></w:pPr></w:pPrDefault></w:docDefaults>");
     // The defaults Word's documents have.
     Lit(s, "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/><w:rPr>");
     Color(s, c.text);
@@ -251,15 +282,23 @@ void Styles(std::string& s, const StyleInputs& in) {
     // Text: the PDF's 5 points after a paragraph.
     StyleStart(s, "paragraph", "BodyText", "Body Text", "Normal", "BodyText", true);
     Lit(s, "<w:pPr><w:spacing w:after=\"100\"/></w:pPr></w:style>");
-    // Headings: the PDF's sizes, 12 (8) points before and 8 (5) after the first two levels (the others).
+    // A paragraph a point high, which keeps two tables, quotes or code blocks in a row apart.
+    StyleStart(s, "paragraph", "Gap", "Gap", "Normal", nullptr, false);
+    Lit(s, "<w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"20\" w:lineRule=\"exact\"/></w:pPr><w:rPr>");
+    Size(s, 2);
+    Lit(s, "</w:rPr></w:style>");
+    // Headings: the PDF's sizes, 12 (8) points before and 8 (5) after the first two levels (the others). Of the space
+    // after a paragraph and that before the next Word takes the larger: the 5 points of most text are in it (kTextAfter).
     static constexpr int kHeadingSizes[] = { 52, 44, 36, 30, 26, 24 };
     for (int level = 1; level <= 6; level++) {
         const char digit = static_cast<char>('0' + level);
         const std::string id = std::string("Heading") + digit;
         const std::string name = std::string("heading ") + digit;
         StyleStart(s, "paragraph", id.c_str(), name.c_str(), "Normal", "BodyText", true);
-        Lit(s, "<w:pPr><w:keepNext/><w:keepLines/><w:spacing ");
-        s += level <= 2 ? "w:before=\"240\" w:after=\"160\"" : "w:before=\"160\" w:after=\"100\"";
+        Lit(s, "<w:pPr><w:keepNext/><w:keepLines/><w:spacing w:before=\"");
+        AppendInt(s, HeadingBefore(level) + kTextAfter);
+        s += level <= 2 ? "\" w:after=\"160\"" : "\" w:after=\"100\"";
+        leading(kHeadingSizes[level - 1]);
         Lit(s, "/><w:outlineLvl w:val=\"");
         s += static_cast<char>(digit - 1);
         Lit(s, "\"/></w:pPr><w:rPr><w:b/><w:bCs/>");
@@ -267,22 +306,31 @@ void Styles(std::string& s, const StyleInputs& in) {
         Size(s, kHeadingSizes[level - 1]);
         Lit(s, "</w:rPr></w:style>");
     }
-    // In a quote's box the PDF's smaller ones.
+    // In a quote's box the PDF's smaller ones, no part of the outline: no table of contents lists them.
     static constexpr int kQuoteHeadingSizes[] = { 36, 32, 28, 26, 24, 23 };
     for (int level = 1; level <= 6; level++) {
         const char digit = static_cast<char>('0' + level);
         const std::string id = std::string("QuoteHeading") + digit, name = std::string("Quote Heading ") + digit;
         const std::string base = std::string("Heading") + digit;
         StyleStart(s, "paragraph", id.c_str(), name.c_str(), base.c_str(), "QuoteText", false);
-        Lit(s, "<w:pPr><w:spacing w:before=\"100\" w:after=\"100\"/></w:pPr><w:rPr>");
+        Lit(s, "<w:pPr><w:spacing w:before=\"");
+        AppendInt(s, kQuoteHeadingBefore + kTextAfter);
+        Lit(s, "\" w:after=\"100\"");
+        leading(kQuoteHeadingSizes[level - 1]);
+        Lit(s, "/><w:outlineLvl w:val=\"9\"/></w:pPr><w:rPr>");
         Size(s, kQuoteHeadingSizes[level - 1]);
         Lit(s, "</w:rPr></w:style>");
     }
     StyleStart(s, "paragraph", "Title", "Title", "Normal", "BodyText", true);
-    Lit(s, "<w:pPr><w:spacing w:before=\"3600\" w:after=\"240\"/><w:jc w:val=\"center\"/></w:pPr><w:rPr><w:b/><w:bCs/>");
+    Lit(s, "<w:pPr><w:spacing w:before=\"3600\" w:after=\"240\"");
+    leading(52);
+    Lit(s, "/><w:jc w:val=\"center\"/></w:pPr><w:rPr><w:b/><w:bCs/>");
     Color(s, c.heading);
     Size(s, 52);
     Lit(s, "</w:rPr></w:style>");
+    // A book's part: a heading on a page of its own.
+    StyleStart(s, "paragraph", "PartTitle", "Part Title", "Heading1", "BodyText", true);
+    Lit(s, "<w:pPr><w:spacing w:before=\"3600\" w:after=\"240\"/><w:jc w:val=\"center\"/></w:pPr></w:style>");
     // A quote: the PDF's bar 14 points before its text, on the quote's fill.
     StyleStart(s, "paragraph", "Quote", "Quote", "BodyText", "BodyText", true);
     Lit(s, "<w:pPr>");
@@ -294,6 +342,21 @@ void Styles(std::string& s, const StyleInputs& in) {
     Lit(s, "<w:ind w:left=\"280\" w:right=\"170\"/></w:pPr><w:rPr>");
     Color(s, c.quoteText);
     Lit(s, "</w:rPr></w:style>");
+    // An alert's or a callout's text in the bar of its kind, its title's characters in that colour.
+    for (int kind = 1; kind <= 7; kind++) {
+        const std::string id = std::string("Alert") + kAlertStyles[kind], name = std::string("Alert ") + kAlertStyles[kind];
+        StyleStart(s, "paragraph", id.c_str(), name.c_str(), "Quote", nullptr, false);
+        Lit(s, "<w:pPr>");
+        {
+            XmlTail w(s);
+            AppendQuoteBorders(w, c.alerts[kind], c.quoteFill);
+        }
+        Lit(s, "</w:pPr></w:style>");
+        StyleStart(s, "character", (id + "Title").c_str(), (name + " Title").c_str(), "DefaultParagraphFont", nullptr, false);
+        Lit(s, "<w:rPr><w:b/><w:bCs/>");
+        Color(s, c.alertTitles[kind]);
+        Lit(s, "</w:rPr></w:style>");
+    }
     // A quote's text in its box (one that holds more than paragraphs): the box draws the bar.
     StyleStart(s, "paragraph", "QuoteText", "Quote Text", "BodyText", "QuoteText", false);
     Lit(s, "<w:rPr>");
@@ -301,7 +364,8 @@ void Styles(std::string& s, const StyleInputs& in) {
     Lit(s, "</w:rPr></w:style>");
     StyleStart(s, "paragraph", "ListParagraph", "List Paragraph", "BodyText", nullptr, true);
     Lit(s, "</w:style>");
-    // Code: Courier New at the PDF's 9.5 points on the code's tile, a tab stop every four columns.
+    // Code: Courier New at the PDF's 9.5 points on the code's tile, a tab stop every four columns, no word of it
+    // to the spelling checker.
     StyleStart(s, "paragraph", "SourceCode", "Source Code", "Normal", nullptr, false);
     Lit(s, "<w:pPr>");
     Box(s, c.codeTile);
@@ -314,6 +378,7 @@ void Styles(std::string& s, const StyleInputs& in) {
     Lit(s, "</w:tabs><w:spacing w:after=\"0\" w:line=\"240\" w:lineRule=\"auto\"/><w:ind w:left=\"100\" w:right=\"100\"/>"
            "</w:pPr><w:rPr>");
     Fonts(s, kCodeFont);
+    Lit(s, "<w:noProof/>");
     Color(s, c.plainCode);
     Size(s, 19);
     Lit(s, "</w:rPr></w:style>");
@@ -324,26 +389,38 @@ void Styles(std::string& s, const StyleInputs& in) {
     StyleStart(s, "paragraph", "HorizontalRule", "Horizontal Rule", "Normal", "BodyText", false);
     Lit(s, "<w:pPr><w:pBdr><w:bottom w:val=\"single\" w:sz=\"6\" w:space=\"1\" w:color=\"");
     AppendHexColor(s, c.rule);
-    Lit(s, "\"/></w:pBdr><w:spacing w:before=\"100\" w:after=\"220\"/></w:pPr><w:rPr>");
+    Lit(s, "\"/></w:pBdr><w:spacing w:before=\"100\" w:after=\"220\"");
+    leading(8);
+    Lit(s, "/></w:pPr><w:rPr>");
     Size(s, 8);
     Lit(s, "</w:rPr></w:style>");
     // Pictures: centred, the PDF's 10 points below.
     StyleStart(s, "paragraph", "Figure", "Figure", "Normal", "BodyText", false);
     Lit(s, "<w:pPr><w:spacing w:before=\"100\" w:after=\"200\"/><w:jc w:val=\"center\"/></w:pPr></w:style>");
-    // Table cells at the PDF's 9.6 points; the header row bold.
-    StyleStart(s, "paragraph", "TableText", "Table Text", "Normal", nullptr, false);
-    Lit(s, "<w:pPr><w:spacing w:after=\"0\" w:line=\"264\" w:lineRule=\"auto\"/></w:pPr><w:rPr>");
-    Size(s, 19);
-    Lit(s, "</w:rPr></w:style>");
-    StyleStart(s, "paragraph", "TableHeading", "Table Heading", "TableText", nullptr, false);
-    Lit(s, "<w:rPr><w:b/><w:bCs/></w:rPr></w:style>");
+    // Table cells at the PDF's 9.6 points, in a table of many words smaller (kTableLooks); the header row bold.
+    for (size_t look = 0; look < 3; look++) {
+        const int size = static_cast<int>(kTableLooks[look].size * 2.0);
+        const std::string id = std::string("TableText") + kTableSizes[look], heading = std::string("TableHeading") + kTableSizes[look];
+        const std::string shown = look == 0 ? std::string() : std::string(" ") + kTableSizes[look];
+        StyleStart(s, "paragraph", id.c_str(), ("Table Text" + shown).c_str(), look == 0 ? "Normal" : "TableText", nullptr, false);
+        Lit(s, "<w:pPr><w:spacing w:after=\"0\"");
+        if (asian == AsianText::None) Lit(s, " w:line=\"264\" w:lineRule=\"auto\"");
+        leading(size);
+        Lit(s, "/></w:pPr><w:rPr>");
+        Size(s, size);
+        Lit(s, "</w:rPr></w:style>");
+        StyleStart(s, "paragraph", heading.c_str(), ("Table Heading" + shown).c_str(), id.c_str(), nullptr, false);
+        Lit(s, "<w:rPr><w:b/><w:bCs/></w:rPr></w:style>");
+    }
     // Notes at 0.85 of the body size, their numbers raised.
     if (in.footnotes) {
         StyleStart(s, "paragraph", "FootnoteText", "footnote text", "Normal", nullptr, false);
     } else {
         StyleStart(s, "paragraph", "EndnoteText", "endnote text", "Normal", nullptr, false);
     }
-    Lit(s, "<w:pPr><w:spacing w:after=\"60\"/></w:pPr><w:rPr>");
+    Lit(s, "<w:pPr><w:spacing w:after=\"60\"");
+    leading((in.bodySize * 17 + 10) / 20);
+    Lit(s, "/></w:pPr><w:rPr>");
     Size(s, static_cast<int>((in.bodySize * 17 + 10) / 20));
     Lit(s, "</w:rPr></w:style>");
     if (in.footnotes) {
@@ -359,6 +436,7 @@ void Styles(std::string& s, const StyleInputs& in) {
     StyleStart(s, "character", "VerbatimChar", "Verbatim Char", "DefaultParagraphFont", nullptr, false);
     Lit(s, "<w:rPr>");
     Fonts(s, kCodeFont);
+    Lit(s, "<w:noProof/>");
     Color(s, c.codeText);
     Shading(s, c.codeFill);
     Lit(s, "</w:rPr></w:style>");
@@ -372,17 +450,63 @@ void Styles(std::string& s, const StyleInputs& in) {
         Color(s, c.tokens[index]);
         Lit(s, "</w:rPr></w:style>");
     }
-    StyleStart(s, "table", "Table", "Table", "TableNormal", nullptr, false);
-    Lit(s, "<w:tblPr><w:tblBorders>");
-    for (const char* side : { "top", "left", "bottom", "right", "insideH", "insideV" }) {
-        Lit(s, "<w:");
-        s += side;
-        Lit(s, " w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"");
-        AppendHexColor(s, c.border);
-        Lit(s, "\"/>");
+    const auto cellMargins = [&s](int top, int left, int bottom, int right) {
+        const std::pair<const char*, int> sides[] = { { "top", top }, { "left", left }, { "bottom", bottom }, { "right", right } };
+        Lit(s, "<w:tblCellMar>");
+        for (const auto& side : sides) {
+            Lit(s, "<w:");
+            s += side.first;
+            Lit(s, " w:w=\"");
+            AppendInt(s, side.second);
+            Lit(s, "\" w:type=\"dxa\"/>");
+        }
+        Lit(s, "</w:tblCellMar>");
+    };
+    // Tables: their borders, the fill of the header row, the cells' margins in each look.
+    for (size_t look = 0; look < 3; look++) {
+        const std::string id = std::string("Table") + kTableSizes[look];
+        StyleStart(s, "table", id.c_str(), look == 0 ? "Table" : (std::string("Table ") + kTableSizes[look]).c_str(),
+            look == 0 ? "TableNormal" : "Table", nullptr, false);
+        Lit(s, "<w:tblPr>");
+        if (look == 0) {
+            Lit(s, "<w:tblBorders>");
+            for (const char* side : { "top", "left", "bottom", "right", "insideH", "insideV" }) {
+                Lit(s, "<w:");
+                s += side;
+                Lit(s, " w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"");
+                AppendHexColor(s, c.border);
+                Lit(s, "\"/>");
+            }
+            Lit(s, "</w:tblBorders>");
+        }
+        const int above = Twips(kTableLooks[look].above), padding = Twips(kTableLooks[look].padding);
+        cellMargins(above, padding, above, padding);
+        Lit(s, "</w:tblPr>");
+        if (look == 0) {
+            Lit(s, "<w:tblStylePr w:type=\"firstRow\"><w:tcPr>");
+            Shading(s, c.tableFill);
+            Lit(s, "</w:tcPr></w:tblStylePr>");
+        }
+        Lit(s, "</w:style>");
     }
-    Lit(s, "</w:tblBorders><w:tblCellMar><w:top w:w=\"60\" w:type=\"dxa\"/><w:left w:w=\"100\" w:type=\"dxa\"/>"
-           "<w:bottom w:w=\"60\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr></w:style>");
+    // The box of a quote that holds more than paragraphs, and those of alerts: the bar is the left border. No margin at
+    // the bottom: the 5 points after the last paragraph stand in the cell.
+    for (int kind = 0; kind <= 7; kind++) {
+        const std::string base = kind == 0 ? std::string("Quote") : std::string("Alert ") + kAlertStyles[kind];
+        const std::string id = (kind == 0 ? base : std::string("Alert") + kAlertStyles[kind]) + "Box";
+        StyleStart(s, "table", id.c_str(), (base + " Box").c_str(), kind == 0 ? "TableNormal" : "QuoteBox", nullptr, false);
+        Lit(s, "<w:tblPr><w:tblBorders><w:left w:val=\"single\" w:sz=\"18\" w:space=\"0\" w:color=\"");
+        AppendHexColor(s, kind == 0 ? c.quoteBar : c.alerts[kind]);
+        Lit(s, "\"/></w:tblBorders>");
+        if (kind == 0) cellMargins(90, 183, 0, 170);
+        Lit(s, "</w:tblPr>");
+        if (kind == 0) {
+            Lit(s, "<w:tcPr>");
+            Shading(s, c.quoteFill);
+            Lit(s, "</w:tcPr>");
+        }
+        Lit(s, "</w:style>");
+    }
     if (in.contentsTop != 0) {
         // The table's own heading, not listed in it (outline level 9, body text); its entries "toc
         // N", indented from its top level.
@@ -425,14 +549,16 @@ void Styles(std::string& s, const StyleInputs& in) {
     Lit(s, "</w:styles>");
 }
 
-PackageEntry StylesPart(const Colors& colors, const Layout& layout, const std::string& lang, const Builder& builder, const Theme& theme,
+PackageEntry StylesPart(const Colors& colors, const Layout& layout, const ExportParse& parse, const Builder& builder, const Theme& theme,
     bool whole) {
+    const std::string& lang = parse.front.lang;
     StyleInputs in;
     in.colors = colors;
     in.bodySize = layout.bodySize;
     if (theme.bands) in.bandWidth = layout.textWidth;
     if (builder.tableOfContents) in.contentsTop = builder.contentsTop;
     in.footnotes = builder.footnotes;
+    in.asian = static_cast<int>(parse.Asian());
     if (!lang.empty()) in.lang = &lang;
     if (!theme.family.empty()) in.family = &theme.family;
     PartWriter part("word/styles.xml", whole, true);
@@ -511,7 +637,7 @@ void NumberingStart(std::string& s) {
                 s += '.';
             }
             Lit(s, "\"/><w:lvlJc w:val=\"left\"/><w:pPr><w:ind w:left=\"");
-            AppendInt(s, 360 * (level + 2));
+            AppendInt(s, ListTextIndent(level));
             Lit(s, "\" w:hanging=\"360\"/></w:pPr></w:lvl>");
         }
         Lit(s, "</w:abstractNum>");
@@ -533,7 +659,22 @@ PackageEntry Numbering(const Builder& builder, bool whole) {
         w.Int(list.level);
         w.Lit("\"><w:startOverride w:val=\"");
         w.Int(list.start);
-        w.Lit("\"/></w:lvlOverride></w:num>");
+        w.Lit("\"/>");
+        // A list whose numbers are wider than the levels are apart.
+        if (list.hanging != kListStep || list.edge != ListTextIndent(list.level)) {
+            w.Lit("<w:lvl w:ilvl=\"");
+            w.Int(list.level);
+            w.Lit("\"><w:start w:val=\"");
+            w.Int(list.start);
+            w.Lit("\"/><w:numFmt w:val=\"decimal\"/><w:lvlText w:val=\"%");
+            w.Int(list.level + 1);
+            w.Lit(".\"/><w:lvlJc w:val=\"left\"/><w:pPr><w:ind w:left=\"");
+            w.Int(list.edge);
+            w.Lit("\" w:hanging=\"");
+            w.Int(list.hanging);
+            w.Lit("\"/></w:pPr></w:lvl>");
+        }
+        w.Lit("</w:lvlOverride></w:num>");
     }
     Lit(s, "</w:numbering>");
     return part.Take();
@@ -958,7 +1099,7 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Layou
         entries.back().StartsWith(KnownPart::DocxDocument, DocumentStart().size());
     }
     entries.push_back(DocumentRelationships(builder, numbering, theme, whole));
-    entries.push_back(StylesPart(colors, layout, parse.front.lang, builder, theme, whole));
+    entries.push_back(StylesPart(colors, layout, parse, builder, theme, whole));
     entries.push_back(SettingsPart(builder, theme, whole));
     if (numbering) entries.push_back(Numbering(builder, whole));
     if (builder.noteCount != 0) {
@@ -1087,7 +1228,11 @@ BuildResult Write(ExportParse& parse, std::vector<PackageEntry>& entries, Entrie
 #ifdef RAYOMD_VIEWER
     ViewerBuild viewer(builder, parse);
 #endif
-    for (size_t index = 0; index < builder.files.size() && !builder.cancelled && !builder.tooLarge; index++) builder.Write(index);
+    size_t part = 0;
+    for (size_t index = 0; index <= builder.files.size() && !builder.cancelled && !builder.tooLarge; index++) {
+        for (; part < parse.parts.size() && parse.parts[part].file == index; part++) builder.WritePart(*parse.parts[part].title);
+        if (index < builder.files.size()) builder.Write(index);
+    }
     const BuildResult result = Assemble(parse, colors, layout, builder, theme, entries, whole);
 #ifdef RAYOMD_VIEWER
     if (result.Ok()) viewer.Keep(entries);

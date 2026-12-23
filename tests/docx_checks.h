@@ -5,7 +5,7 @@
 // What every DOCX RayoMD writes must be, as the core tests (docx_tests.inc) and the builddocx fuzz
 // target check it: the package complete (content types, relationships), every part well-formed
 // XML, bookmarks named as Word takes them and every link and page number of one resolved, tables as
-// wide as their columns, ids unique, every list, note and relationship a part names defined, Office
+// wide as their columns, ids unique, every style, list, note and relationship a part names defined, Office
 // Math only inside paragraphs and never nested.
 
 #include "../src/core/export_shared.h"
@@ -218,6 +218,14 @@ inline std::string Problems(const std::vector<PackageEntry>& entries) {
     const auto relationshipsOf = [&](const std::string& part) { return RelationshipIds(entries, part); };
     const std::string* numbering = Part(entries, "word/numbering.xml");
     const std::vector<std::string> nums = numbering != nullptr ? ElementValues(*numbering, "w:num", "w:numId") : std::vector<std::string>();
+    std::set<std::string> styles;
+    if (const std::string* const sheet = Part(entries, "word/styles.xml")) {
+        for (const std::string& id : ElementValues(*sheet, "w:style", "w:styleId"))
+            if (!styles.insert(id).second) return "a style twice: " + id;
+        for (const char* const element : { "w:basedOn", "w:next" })
+            for (const std::string& id : ElementValues(*sheet, element, "w:val"))
+                if (styles.count(id) == 0) return "a style based on none: " + id;
+    }
     std::set<std::string> noteIds;
     if (notes != nullptr) {
         for (const std::string& id : ElementValues(*notes, footnotes != nullptr ? "w:footnote" : "w:endnote", "w:id"))
@@ -258,6 +266,8 @@ inline std::string Problems(const std::vector<PackageEntry>& entries) {
                     std::find(relationships.begin(), relationships.end(), attribute.second) == relationships.end())
                     return fail("a relationship id of no relationship: " + std::string(attribute.second));
             }
+            if ((tag.name == "w:pStyle" || tag.name == "w:rStyle" || tag.name == "w:tblStyle") && styles.count(tag.Get("w:val")) == 0)
+                return fail("a style of no definition: " + tag.Get("w:val"));
             if (tag.name == "w:bookmarkStart") {
                 const std::string name = tag.Get("w:name");
                 const char first = static_cast<char>(name.empty() ? 0 : name[0] | 0x20);

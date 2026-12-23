@@ -121,6 +121,18 @@ uint32_t FormulaColor(uint32_t rgb) {
     return (rgb >> 16) < 0x20 && (rgb >> 8 & 255) < 0x20 && (rgb & 255) < 0x20 ? 0 : rgb;
 }
 
+double NumberRoom(const std::vector<Block>& blocks, size_t begin, size_t end, const PdfOptions& options, double size) {
+    long long widest = 1;
+    for (size_t at = begin; at < end; at++) {
+        const long long number = blocks[at].number;
+        widest = std::max(widest, number < 0 ? -10 * number : number);   // a sign for a digit
+    }
+    int digits = 0;
+    for (; widest != 0; widest /= 10) digits++;
+    // Arial's digits, half as wide its full stop and its blank; in a theme's font, which may have wider ones, some more.
+    return size * (options.theme.fontPath.empty() ? 0.556 : 0.64) * (digits + 1);
+}
+
 size_t TextBreak(std::string_view text, size_t from, bool blank) {
     const char* const p = text.data();
     const size_t size = text.size();
