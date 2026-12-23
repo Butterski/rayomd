@@ -176,6 +176,27 @@ private:
     uint64_t clock_ = 0;
 };
 
+// Calls `show` with the index of each image a page's operators show, "/Im1 Do": not where its text says so, in a string.
+template <typename Show>
+void ForEachImage(std::string_view layer, const Show& show) {
+    for (size_t at = layer.find("/Im"); at != std::string_view::npos; at = layer.find("/Im", at)) {
+        const size_t end = std::min(layer.find('\n', at), layer.size());
+        // The line it is on, from its start.
+        for (at = layer.rfind('\n', at) + 1; at < end; at++) {
+            if (layer[at] == '(') {
+                for (size_t depth = 1; depth != 0 && ++at < end;) {
+                    if (layer[at] == '\\') at++;
+                    else if (layer[at] == '(') depth++;
+                    else if (layer[at] == ')') depth--;
+                }
+            } else if (layer.compare(at, 3, "/Im") == 0) {
+                show(ImageNumber(layer.substr(at + 1, layer.find(' ', at) - at - 1)) - 1);
+            }
+        }
+        at = end;
+    }
+}
+
 // What drawing each form of a scene may take: as many as the pages show share a limit, so a small document
 // that shows a costly one again and again takes no longer than eight of them. The same for every page, in
 // whatever order they are drawn.
@@ -189,10 +210,7 @@ struct FormLimits {
         uint64_t shown = 0;
         for (const ScenePage& page : scene.pages) {
             for (const std::string_view layer : page.layers) {
-                for (size_t at = layer.find("/Im"); at != std::string_view::npos; at = layer.find("/Im", at + 3)) {
-                    const size_t index = ImageNumber(layer.substr(at + 1, layer.find(' ', at) - at - 1)) - 1;
-                    shown += index < scene.images.size() && scene.images[index].form != nullptr;
-                }
+                ForEachImage(layer, [&](size_t index) { shown += index < scene.images.size() && scene.images[index].form != nullptr; });
             }
         }
         if (shown <= kFormsAtFullWork) return;
@@ -523,13 +541,12 @@ private:
     Shown ShownOn(const ScenePage& page) const {
         Shown shown;
         for (const std::string_view layer : page.layers) {
-            for (size_t at = layer.find("/Im"); at != std::string_view::npos; at = layer.find("/Im", at + 3)) {
-                const size_t index = ImageNumber(layer.substr(at + 1, layer.find(' ', at) - at - 1)) - 1;
-                if (index >= scene_.images.size()) continue;
+            ForEachImage(layer, [&](size_t index) {
+                if (index >= scene_.images.size()) return;
                 const SvgForm* const form = scene_.images[index].form;
                 shown.forms = shown.forms || form != nullptr;
                 shown.pictures = shown.pictures || form == nullptr || !form->shadings.empty() || form->content.find("/Im") != std::string::npos;
-            }
+            });
         }
         return shown;
     }

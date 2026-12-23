@@ -492,6 +492,11 @@ bool CheckDocuments() {
     }
     options.pageNumbers = false;
 
+    // Text that names an image as the operators do shows none: its page is what it is beside no picture.
+    const std::string named = "\n\n<!-- pagebreak -->\n\n(say \\\\ \"q /Im1 Do Q\") /Im1 Do and `/Im1 `)\n";
+    const Built beside("```mermaid\ngraph TD; A-->B\n```" + named, options), alone("Text" + named, options);
+    if (!beside.problem.empty() || beside.files.size() != 2 || alone.files.size() != 2 || beside.files[1] != alone.files[1]) return Fail("a text that names an image");
+
     // Everything at once, in both fonts: formulas, a diagram, a table, code, an SVG and a JPEG, page notes, a TOC.
     for (const char* first : { "# Everything\n\n", "# Everything \xCE\xA9\n\n" }) {
         TinyPdf::PdfOptions all = Options();
