@@ -23,7 +23,6 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <cctype>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -243,7 +242,7 @@ int RunRecoverSource(const Path& inputPath, const Path& outputPath) {
 
 std::string Lower(std::string value) {
     std::transform(value.begin(), value.end(), value.begin(),
-        [](unsigned char c) { return (char)std::tolower(c); });
+        [](char c) { return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c; });
     return value;
 }
 
@@ -700,7 +699,6 @@ int RunStdinExport(const Path& outputPath, const CliExportOptions& options) {
     if (markdown.empty()) Print(stderr, RayoMd::Cli::EmptyInputWarning(RayoMd::Cli::FormatName(options.format)));
 
     std::string outputBuffer;
-    outputBuffer.reserve(1024 * 1024);
     return BuildNativeMarkdown(markdown, std::string(), outputPath, options, outputBuffer, std::string());
 }
 
@@ -1168,10 +1166,10 @@ int PrintArgumentError(const std::string& message) {
 }
 
 // Ends a one-shot export (--export, --stdin) without destructors or atexit handlers: the kernel
-// takes back the 1 MB PDF buffer, the font mapping and the heap at exit anyway, and freeing them
-// first costs 8 to 20 us of a 0.5 to 2 ms process. stderr is unbuffered; stdout is flushed.
+// takes back the output's buffer, the font mapping and the heap at exit anyway, and freeing them
+// first costs 8 to 20 us of a 0.5 to 2 ms process. stderr is unbuffered, and an output on standard
+// output was flushed when it was written (WriteOutput).
 [[noreturn]] void ExitOneShot(int code) {
-    std::fflush(stdout);
     std::_Exit(code);
 }
 
@@ -1327,8 +1325,8 @@ int main(int argc, char** argv) {
             if (options.embedSource) return PrintArgumentError("--embed-source does not apply to --follow-links: a book is not reversible.");
             return RunLinkedExport(argv[2], outputPath, options);
         }
+        // Without room ahead: every writer reserves what its output takes, and a mapping costs as much as a fault or two.
         std::string outputBuffer;
-        outputBuffer.reserve(1024 * 1024);
         RayoMd::Process::endsAfterBuild = true;
         ExitOneShot(BuildNativeFile(argv[2], outputPath, options, outputBuffer));
     }
