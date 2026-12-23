@@ -1039,6 +1039,29 @@ public:
         return true;
     }
 
+    // The runs of the highlighted line text[at, end), a colour each, as WriteTextRun writes them; false, writing
+    // nothing, in a build that notes where its text comes from.
+    bool WriteCodeRuns(std::string_view text, size_t at, size_t end) {
+        RAYOMD_SOURCE(if (b.source != nullptr) return false;)
+        paragraphText = true;
+        XmlTail w(*out);
+        while (at < end) {
+            const uint8_t color = kCodeColorOfClass[codeClasses[at] & 15];
+            const size_t next = CodeRunEnd(text, codeClasses.data(), at, end);
+            if (color == 0) {
+                w.Lit("<w:r>");
+            } else {
+                w.Lit("<w:r><w:rPr><w:rStyle w:val=\"CodeToken");
+                w.Byte(static_cast<char>('0' + color));
+                w.Lit("\"/></w:rPr>");
+            }
+            WritePieces(w, text.substr(at, next - at));
+            w.Lit("</w:r>");
+            at = next;
+        }
+        return true;
+    }
+
     void WriteCodeLines(std::string_view text, bool highlight, const char* style) {
         size_t line = 0;
         for (;;) {
@@ -1062,7 +1085,7 @@ public:
             StartParagraph(p);
             if (!highlight) {
                 WriteTextRun(text.substr(line, lineEnd - line), RunProps());
-            } else {
+            } else if (!WriteCodeRuns(text, line, lineEnd)) {
                 for (size_t at = line; at < lineEnd;) {
                     const uint8_t color = kCodeColorOfClass[codeClasses[at] & 15];
                     const size_t end = CodeRunEnd(text, codeClasses.data(), at, lineEnd);
@@ -1615,7 +1638,12 @@ public:
             return;
         }
 #endif
-        // The pieces between tabs and line breaks (RunBreak), each a w:t.
+        WritePieces(w, text);
+        w.Lit("</w:r>");
+    }
+
+    // A run's text: the pieces between tabs and line breaks (RunBreak), each a w:t.
+    static RAYOMD_HOT_INLINE void WritePieces(XmlTail& w, std::string_view text) {
         size_t from = 0;
         while (from < text.size()) {
             const size_t stop = RunBreak(text, from);
@@ -1630,7 +1658,6 @@ public:
             else if (stop < text.size() && text[stop] == '\n') w.Lit("<w:br/>");
             from = stop + 1;
         }
-        w.Lit("</w:r>");
     }
 
     // ---- notes ----------------------------------------------------------------------------------
