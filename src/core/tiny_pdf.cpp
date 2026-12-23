@@ -40,7 +40,7 @@
 #include "pdfa.h"
 #include "png_filter.h"
 #include "print_colors.h"
-#include "serif_files.h"
+#include "font_families.h"
 #include "slides.h"
 #include "shared_url.h"
 #include "svg.h"
@@ -907,6 +907,38 @@ struct TtfFont {
             lowest = end >= 0xffff ? 0x10000 : end + 1;
         }
         return true;
+    }
+
+    // Gives the characters beyond the BMP `wanted`, ascending, the codes from `first` on, in place of what the font has
+    // there; how many of them it has.
+    RAYOMD_COLD size_t MapPrivate(const std::vector<uint32_t>& wanted, uint16_t first) {
+        for (size_t at = 0; at < wanted.size(); at++) glyphForBmp[first + at] = 0;
+        size_t found = 0;
+        const Table cmap = tables["cmap"];
+        const uint16_t count = ReadU16(bytes, cmap.offset + 2);
+        for (uint16_t i = 0; i < count && found == 0; i++) {
+            const size_t record = cmap.offset + 4 + (size_t)i * 8;
+            if (record + 8 > bytes.size()) break;
+            const size_t sub = cmap.offset + (size_t)ReadU32(bytes, record + 4);
+            if (sub + 16 > bytes.size() || ReadU16(bytes, sub) != 12) continue;
+            const uint32_t length = ReadU32(bytes, sub + 4);
+            const uint32_t groups = ReadU32(bytes, sub + 12);
+            if (length < 16 || length > bytes.size() - sub || groups > (length - 16) / 12) continue;
+            for (uint32_t group = 0; group < groups; group++) {
+                const size_t at = sub + 16 + (size_t)group * 12;
+                const uint32_t start = ReadU32(bytes, at);
+                const uint32_t end = ReadU32(bytes, at + 4);
+                const uint32_t glyph = ReadU32(bytes, at + 8);
+                for (auto cp = std::lower_bound(wanted.begin(), wanted.end(), start); cp != wanted.end() && *cp <= end; ++cp) {
+                    const uint32_t id = glyph + (*cp - start);
+                    uint16_t& code = glyphForBmp[first + (size_t)(cp - wanted.begin())];
+                    if (id == 0 || id >= glyphCount || code != 0) continue;
+                    code = (uint16_t)id;
+                    found++;
+                }
+            }
+        }
+        return found;
     }
 
     // Checks every loca entry once: none may point past glyf.
@@ -1936,6 +1968,120 @@ static std::string CidText(const TtfFont& font, const std::wstring& text, UsedCi
     out.resize((size_t)(WriteCidText(&out[0], font, text, usedCids) - out.data()));
     return out;
 }
+
+// The TrueType fonts of a deck of slides (BuildDeck), /F1 to /F8 by their number: a family's faces and a
+// monospaced one, each loaded when text first asks for it, and up to three fonts for the characters those
+// lack, chosen when the first is met (Internal::kDocumentFonts). A style without a face of its own is drawn
+// from the nearest. A character beyond the BMP has a code of the private use area, as codes have two bytes.
+class DeckFonts {
+public:
+    enum : uint8_t { kRegular, kBold, kMono, kItalic, kBoldItalic, kSpare, kCount = Internal::kDocumentFonts };
+    static constexpr uint8_t kAstral = kCount - 1;
+    struct Choice {
+        uint8_t font;
+        bool twice;      // bold, drawn a little apart
+        bool slanted;
+    };
+
+    // `text`: all that the deck shows; it outlives this.
+    explicit DeckFonts(const std::string& text) : text_(text) {}
+
+    void SetPath(uint8_t number, const std::string& path) { fonts_[number].path = path; }
+    void SetFont(uint8_t number, std::shared_ptr<const TtfFont> font) { fonts_[number].font = std::move(font); }
+    // The regular face and its glyphs are the renderer's.
+    void Attach(const TtfFont& font, UsedCidSet& cids) {
+        fonts_[kRegular].font = std::shared_ptr<const TtfFont>(std::shared_ptr<const TtfFont>(), &font);
+        regularCids_ = &cids;
+    }
+
+    const TtfFont* Font(uint8_t number) const { return fonts_[number].font.get(); }
+    UsedCidSet& Cids(uint8_t number) const { return number == kRegular ? *regularCids_ : *fonts_[number].cids; }
+    // Whether font `number` has shown text.
+    bool Used(uint8_t number) const { return Font(number) != nullptr && fonts_[number].cids != nullptr && !fonts_[number].cids->Values().empty(); }
+    uint32_t Missing() const {
+        uint32_t missing = regularCids_->missing;
+        for (const Slot& slot : fonts_) missing += slot.cids != nullptr ? slot.cids->missing : 0;
+        return missing;
+    }
+    // The font of a style (kFaceBold, kFaceItalic, kFaceCode of slide_flow.h), loaded.
+    RAYOMD_COLD Choice Choose(unsigned face) {
+        if ((face & 4) != 0) return { Load(kMono) ? kMono : kRegular, false, false };
+        static constexpr uint8_t kStyles[4] = { kRegular, kBold, kItalic, kBoldItalic };
+        const uint8_t wanted = kStyles[face & 3];
+        if (wanted == kRegular || Load(wanted)) return { wanted, false, false };
+        if (wanted == kBoldItalic) {
+            if (Load(kBold)) return { kBold, false, true };
+            if (Load(kItalic)) return { kItalic, true, false };
+        }
+        return { kRegular, (face & 1) != 0, (face & 2) != 0 };
+    }
+    // fn(choice, codes) for the parts of `text` that one font shows, in order. What no font has stays with the
+    // style's own, which shows '?'; marks that only choose a character's form are left out then.
+    template <typename Fn>
+    RAYOMD_COLD void ForEachPart(std::wstring_view text, unsigned face, const Fn& fn) {
+        const Choice own = Choose(face);
+        const TtfFont& font = *Font(own.font);
+        if (std::all_of(text.begin(), text.end(), [&font](wchar_t unit) { return font.HasGlyph((uint16_t)unit); })) {
+            if (!text.empty()) fn(own, text);
+            return;
+        }
+        std::wstring part;
+        Choice shown = own;
+        ForEachCodepoint(text, [&](uint32_t cp) {
+            Choice choice = own;
+            if (cp > 0xffff || !font.HasGlyph(cp)) {
+                choice = Other(own, face, cp);
+                if (choice.font == own.font && ((cp >= 0x200B && cp <= 0x200F) || (cp >= 0xFE00 && cp <= 0xFE0F))) return;
+            }
+            if (choice.font != shown.font && !part.empty()) {
+                fn(shown, std::wstring_view(part));
+                part.clear();
+            }
+            shown = choice;
+            if (cp <= 0xffff) {
+                part += (wchar_t)cp;
+            } else {
+                part += (wchar_t)(0xD800 + ((cp - 0x10000) >> 10));
+                part += (wchar_t)(0xDC00 + ((cp - 0x10000) & 0x3ff));
+            }
+        });
+        if (!part.empty()) fn(shown, std::wstring_view(part));
+    }
+    RAYOMD_COLD double Width(std::string_view text, unsigned face) {
+        double width = 0.0;
+        ForEachPart(Utf8ToWide(text), face, [&](const Choice& choice, std::wstring_view codes) { width += TextWidth(*Font(choice.font), codes, 1.0); });
+        return width;
+    }
+    // Whether the regular and the bold font have all of `text`.
+    RAYOMD_COLD bool Covers(std::string_view text) {
+        const std::wstring wide = Utf8ToWide(text);
+        return std::all_of(wide.begin(), wide.end(), [this](wchar_t unit) {
+            const uint16_t code = (uint16_t)unit;
+            return code < 0x20 || (Font(kRegular)->HasGlyph(code) && (Font(kBold) == nullptr || Font(kBold)->HasGlyph(code)));
+        });
+    }
+    // The characters beyond the BMP that the codes from kPrivate on of font kAstral stand for, ascending.
+    const std::vector<uint32_t>& Astral() const { return astral_; }
+    static constexpr uint16_t kPrivate = 0xE000;
+
+private:
+    struct Slot {
+        std::string path;
+        bool tried = false;
+        std::shared_ptr<const TtfFont> font;
+        std::unique_ptr<UsedCidSet> cids;
+    };
+    bool Load(uint8_t number);
+    void Prepare();
+    // The font for `cp`, which that of `own` lacks; for one beyond the BMP `cp` becomes its code. `own` when none has it.
+    Choice Other(const Choice& own, unsigned face, uint32_t& cp);
+
+    const std::string& text_;
+    Slot fonts_[kCount];
+    UsedCidSet* regularCids_ = nullptr;
+    bool prepared_ = false;
+    std::vector<uint32_t> astral_;
+};
 
 static void AppendU16(std::string& out, uint16_t v) {
     out.push_back((char)((v >> 8) & 0xff));
@@ -3491,6 +3637,8 @@ public:
         svgBoldFont = boldFont;
         svgBoldCids = boldCids;
     }
+    // A deck's fonts, which show what those of SetFont lack.
+    void SetDeckFonts(DeckFonts* fonts) { deckFonts = fonts; }
 
     // A raster image of an SVG (a data: URI): its index among this build's images, with its size in
     // pixels; -1 when it cannot be decoded, or, one more failed image, when the build's decode
@@ -3858,8 +4006,9 @@ private:
     // made in `storage` (RawKey).
     Internal::SvgFileKey SvgKey(const std::string& key, std::string& storage) const {
         if (bytesOf != ImageBytes::Decoded) storage = RawKey(key);
+        if (deckFonts != nullptr) storage.insert(0, "deck:").append(bytesOf != ImageBytes::Decoded ? std::string() : key);
         return { svgFont != nullptr, svgFont != nullptr ? svgFont->loadId : 0, svgBoldFont != nullptr ? svgBoldFont->loadId : 0,
-            bytesOf != ImageBytes::Decoded ? storage : key };
+            bytesOf != ImageBytes::Decoded || deckFonts != nullptr ? storage : key };
     }
     // The glyphs of a kept form's text (AddDiagram, TakeConvertedSvg) added to the document's sets,
     // as converting it added them.
@@ -3877,6 +4026,8 @@ private:
     UsedCidSet* svgCids = nullptr;
     const TtfFont* svgBoldFont = nullptr;   // a theme's bold face (SetFont), /F2 of the forms, or none
     UsedCidSet* svgBoldCids = nullptr;
+    DeckFonts* deckFonts = nullptr;         // a deck's (SetDeckFonts), or none
+    bool borrowed = false;                  // the last SVG's text took characters from other fonts than those
     static constexpr int kNoLogo = -2;
     int themeLogo = kNoLogo;            // ResolveThemeLogo's, -1 for one that cannot be shown
     bool svgAttempted = false;          // ConvertSvgImage ran: an SVG's text may be in the document's font
@@ -3982,7 +4133,7 @@ public:
         return Internal::StandardTextWidth(latin, size, bold ? Internal::StandardTextFont::Bold : Internal::StandardTextFont::Regular);
     }
 
-    void AppendText(std::string& out, std::string_view text, bool) override {
+    void AppendText(std::string& out, std::string_view text, bool, double) override {
         std::string latin;
         RayoMd::Text::TranscodeToWinAnsiLossy(text, latin);
         const size_t start = out.size();
@@ -4014,7 +4165,7 @@ public:
         return TinyPdf::TextWidth(isBold && bold != nullptr ? *bold : font, Utf8ToWide(text), size);
     }
 
-    void AppendText(std::string& out, std::string_view text, bool isBold) override {
+    void AppendText(std::string& out, std::string_view text, bool isBold, double) override {
         const std::wstring wide = Utf8ToWide(text);
         const size_t start = out.size();
         const bool face = isBold && bold != nullptr;
@@ -4036,12 +4187,58 @@ private:
     std::vector<Internal::SvgTextRun>* runs;   // AppendText's runs, when noted (ImageRegistry::AddDiagram)
 };
 
+// The same in a deck's fonts: what the regular or bold one lacks comes from others (DeckFonts::ForEachPart), after
+// which the form's font is named again.
+class DeckSvgHost final : public UnicodeSvgHost {
+public:
+    DeckSvgHost(const TtfFont& textFont, UsedCidSet& usedCids, ImageRegistry& registry, const TtfFont* boldFont, UsedCidSet* boldCids,
+        std::vector<Internal::SvgTextRun>* textRuns, DeckFonts& deckFonts, bool& took)
+        : UnicodeSvgHost(textFont, usedCids, registry, boldFont, boldCids, textRuns), fonts(deckFonts), borrowed(took) {}
+
+    double TextWidth(std::string_view text, double size, bool isBold) override {
+        return fonts.Covers(text) ? UnicodeSvgHost::TextWidth(text, size, isBold) : fonts.Width(text, isBold ? 1 : 0) * size;
+    }
+    void AppendText(std::string& out, std::string_view text, bool isBold, double size) override {
+        if (fonts.Covers(text)) {
+            UnicodeSvgHost::AppendText(out, text, isBold, size);
+            return;
+        }
+        borrowed = true;
+        uint8_t current = isBold ? DeckFonts::kBold : DeckFonts::kRegular;
+        bool first = true;
+        const auto choose = [&](uint8_t number) {
+            if (!first) out += " Tj\n";
+            first = false;
+            if (number == current) return;
+            current = number;
+            out += "/F";
+            out += (char)('1' + number);
+            out += ' ';
+            AppendF(out, size);
+            out += " Tf\n";
+        };
+        fonts.ForEachPart(Utf8ToWide(text), isBold ? 1 : 0, [&](const DeckFonts::Choice& choice, std::wstring_view codes) {
+            choose(choice.font);
+            out += CidText(*fonts.Font(choice.font), std::wstring(codes), fonts.Cids(choice.font));
+        });
+        if (first) out += "()";
+    }
+
+private:
+    DeckFonts& fonts;
+    bool& borrowed;
+};
+
 bool ImageRegistry::ConvertSvgImage(std::string_view svg, PdfImage& image, std::vector<Internal::SvgTextRun>* runs) {
     svgAttempted = true;
     auto form = std::make_shared<Internal::SvgForm>();
     const size_t rasters = images.size();   // its data: images go after them (AddDecoded)
     bool converted = false;
-    if (svgFont != nullptr) {
+    if (deckFonts != nullptr) {
+        borrowed = false;
+        DeckSvgHost host(*svgFont, *svgCids, *this, svgBoldFont, svgBoldCids, runs, *deckFonts, borrowed);
+        converted = Internal::ConvertSvg(svg, host, *form);
+    } else if (svgFont != nullptr) {
         UnicodeSvgHost host(*svgFont, *svgCids, *this, svgBoldFont, svgBoldCids, runs);
         converted = Internal::ConvertSvg(svg, host, *form);
     } else {
@@ -4082,6 +4279,7 @@ bool ImageRegistry::ConvertSvgFile(const std::string& key, const RayoMd::File::S
         kept->images.push_back(images[index]);
         bytes += ImageCacheCost(*images[index]);
     }
+    if (borrowed) return true;   // its fonts are this deck's
     kept->image = shared;
     kept->base = base;
     kept->stamp = stamp;
@@ -4121,7 +4319,8 @@ bool ImageRegistry::AddDiagram(std::string_view source, int& index, const PdfThe
     const Internal::Mermaid::Palette palette = Internal::Mermaid::PaletteFor(colors != nullptr ? theme : options.theme, options.blackText);
     const Internal::DiagramKey key{ svgFont != nullptr, svgFont != nullptr ? svgFont->loadId : 0,
         svgBoldFont != nullptr ? svgBoldFont->loadId : 0, &palette, source };
-    if (const std::shared_ptr<const Internal::DrawnDiagram> cached = Internal::FindDrawnDiagram(key)) {
+    const bool borrows = deckFonts != nullptr && (source.find_first_of("&#") != std::string_view::npos || !deckFonts->Covers(source));   // perhaps in other fonts of this deck
+    if (const std::shared_ptr<const Internal::DrawnDiagram> cached = borrows ? nullptr : Internal::FindDrawnDiagram(key)) {
         // What ConvertSvgImage left behind for the first build: the flag, and the glyphs in the sets.
         svgAttempted = true;
         ReplaySvgText(cached->runs);
@@ -4131,7 +4330,10 @@ bool ImageRegistry::AddDiagram(std::string_view source, int& index, const PdfThe
     }
     std::string svg;
     bool made = false;
-    if (svgFont != nullptr) {
+    if (deckFonts != nullptr) {
+        DeckSvgHost host(*svgFont, *svgCids, *this, svgBoldFont, svgBoldCids, nullptr, *deckFonts, borrowed);
+        made = Internal::Mermaid::ToSvg(source, host, palette, svg);
+    } else if (svgFont != nullptr) {
         UnicodeSvgHost host(*svgFont, *svgCids, *this, svgBoldFont, svgBoldCids);
         made = Internal::Mermaid::ToSvg(source, host, palette, svg);
     } else {
@@ -4150,7 +4352,7 @@ bool ImageRegistry::AddDiagram(std::string_view source, int& index, const PdfThe
     index = (int)images.size();
     images.push_back(std::move(shared));
     // A form of the document's own images stays its own.
-    if (form.images.empty() && !BuildCancelled()) {
+    if (form.images.empty() && !BuildCancelled() && !borrows) {
         Internal::KeepDrawnDiagram(key, drawn, form.content.size() + form.extGStates.size() + form.shadings.size());
     }
     return true;
@@ -4218,9 +4420,9 @@ RAYOMD_COLD static void AppendFraction8(std::string& out, double value) {
 
 // The form XObjects of SVG images (AddImageObjects), each over the unit square as an image is, so
 // that pages draw both alike. A form's text names the document's fonts, /F1 `regularFont` and /F2
-// `boldFont` (0 for none), and its images those of the document by their ids.
+// `boldFont` (0 for none), a deck's also `otherFonts` (" /F6 12 0 R"), and its images those of the document by their ids.
 RAYOMD_COLD static void AddSvgForms(PdfObjects& pdf, const std::vector<SharedPdfImage>& images, int regularFont,
-    int boldFont, bool compress, std::vector<int>& ids) {
+    int boldFont, bool compress, const std::string& otherFonts, std::vector<int>& ids) {
     for (size_t index = 0; index < images.size(); index++) {
         const Internal::SvgForm* form = images[index]->svg.get();
         if (form == nullptr) continue;
@@ -4242,6 +4444,7 @@ RAYOMD_COLD static void AddSvgForms(PdfObjects& pdf, const std::vector<SharedPdf
                 AppendInt(dict, boldFont);
                 dict += " 0 R";
             }
+            dict += otherFonts;
             dict += " >>";
         }
         if (!form->extGStates.empty()) {
@@ -4289,7 +4492,7 @@ RAYOMD_COLD static int AddImageApart(PdfObjects& pdf, const SharedPdfImage& imag
 // The images' XObjects, by their index in the registry: raster images, then the forms of SVG
 // images, which draw rasters of their own (AddSvgForms).
 static std::vector<int> AddImageObjects(PdfObjects& pdf, const std::vector<SharedPdfImage>& images, int regularFont,
-    int boldFont, bool compress) {
+    int boldFont, bool compress, const std::string& otherFonts = std::string()) {
     std::vector<int> ids(images.size(), 0);
     bool forms = false;
     const auto add = [&pdf](const SharedPdfImage& image, const std::string& stream, const std::string& dict) {
@@ -4308,7 +4511,7 @@ static std::vector<int> AddImageObjects(PdfObjects& pdf, const std::vector<Share
         }
         ids[index] = add(images[index], image.stream, BuildImageStreamDict(image, smaskId));
     }
-    if (forms) AddSvgForms(pdf, images, regularFont, boldFont, compress, ids);
+    if (forms) AddSvgForms(pdf, images, regularFont, boldFont, compress, otherFonts, ids);
     return ids;
 }
 
@@ -6059,10 +6262,8 @@ struct BuildExtras {
     const PdfOptions* options = nullptr;             // the caller's: the slides' colours, page numbers, header and footer
     Internal::DeckGeometry* geometry = nullptr;      // where the slides' blocks are, instead of a PDF
     Internal::PageSink* pages = nullptr;             // what gets the pages, instead of a PDF
+    DeckFonts* fonts = nullptr;                      // a deck's in TrueType fonts
 };
-
-// The document's TrueType fonts as slides use them, in the renderer's faces (Renderer::ChooseFace).
-class UnicodeSlideFonts;
 
 // Slides: what RenderDeck, one copy for both builders (slides.h), asks of each.
 template <typename RendererType>
@@ -6488,6 +6689,7 @@ public:
     std::vector<size_t>& PageStarts() { return pageStarts; }
     const std::vector<std::vector<LinkRect>>& PageLinks() const { return pageLinks; }
     const CidList& UsedCids() const { return usedCids.Values(); }
+    const MathFallbackFont& MathFallback() const { return mathFallback; }
     // For text drawn outside the pages' streams, such as a theme's header, whose glyphs the font
     // subset needs too.
     UsedCidSet& Cids() { return usedCids; }
@@ -12613,52 +12815,53 @@ private:
 
 class UnicodeSlideFonts final : public Internal::SlideFonts {
 public:
-    RAYOMD_COLD explicit UnicodeSlideFonts(Renderer& renderer) : r(renderer) {
-        for (unsigned face = 0; face < Internal::kSlideFaces; face++) {
-            const TtfFont& font = FontOf(face);
-            for (uint16_t ch = 0; ch < 128; ch++) advances[face][ch] = ch < 32 ? 0 : font.WidthForCid(ch);
-            ascii[face] = advances[face];
-        }
-        math = &r.mathFallback;
+    // `formulas`: what the document's font is to a formula (MathFallbackFont).
+    RAYOMD_COLD UnicodeSlideFonts(DeckFonts& deckFonts, const Internal::MathFallbackFont& formulas) : fonts(deckFonts), fallback(TextOfFormulas(formulas)) {
+        math = &fallback;
     }
-    RAYOMD_COLD double Width(std::string_view text, uint8_t face) const override { return TextWidth(FontOf(face), Utf8ToWide(text), 1.0); }
-    RAYOMD_COLD void Show(std::string& out, uint8_t face, std::string_view text, double x, double baseline, double size) override {
-        const Renderer::FaceChoice choice = Choose(face);
-        const std::wstring wide = Utf8ToWide(text);
-        const auto place = [&](double left) {
-            out += choice.skew ? " 1 0 0.18 1 " : " 1 0 0 1 ";
-            AppendF(out, left);
+    RAYOMD_COLD double Width(std::string_view text, uint8_t face) override { return fonts.Width(text, face); }
+    RAYOMD_COLD void Show(std::string& out, uint8_t face, std::string_view text, double x, double baseline, double size, double letters) override {
+        fonts.ForEachPart(Utf8ToWide(text), face, [&](const DeckFonts::Choice& choice, std::wstring_view codes) {
+            const TtfFont& font = *fonts.Font(choice.font);
+            const auto place = [&](double left) {
+                out += choice.slanted ? " 1 0 0.18 1 " : " 1 0 0 1 ";
+                AppendF(out, left);
+                out += ' ';
+                AppendF(out, baseline);
+                out += " Tm ";
+            };
+            out += "BT /F";
+            out += (char)('1' + choice.font);
             out += ' ';
-            AppendF(out, baseline);
-            out += " Tm ";
-        };
-        out += "BT ";
-        out += Renderer::kFaceFonts[choice.face];
-        AppendF(out, size);
-        out += " Tf";
-        place(x);
-        const size_t at = out.size();
-        out.resize(at + CidTextBytes(wide));
-        out.resize((size_t)(WriteCidText(&out[at], r.FaceFont(choice.face), wide, r.FaceCids(choice.face)) - out.data()));
-        const std::string shown = choice.fauxBold ? out.substr(at) : std::string();
-        out += " Tj";
-        if (choice.fauxBold) {
-            place(x + size * 0.025);
-            out += shown;
+            AppendF(out, size);
+            out += " Tf";
+            place(x);
+            const size_t at = out.size();
+            out.resize(at + CidTextBytes(codes));
+            out.resize((size_t)(WriteCidText(&out[at], font, codes, fonts.Cids(choice.font)) - out.data()));
+            const std::string shown = choice.twice ? out.substr(at) : std::string();
             out += " Tj";
-        }
-        out += " ET\n";
+            if (choice.twice) {
+                place(x + size * 0.025);
+                out += shown;
+                out += " Tj";
+            }
+            out += " ET\n";
+            x += TextWidth(font, codes, size);
+            if (letters != 0.0) ForEachCodepoint(codes, [&](uint32_t) { x += letters; });
+        });
     }
-    std::string_view Ellipsis() const override { return r.font.HasGlyph(0x2026) ? "\xE2\x80\xA6" : "..."; }
+    std::string_view Ellipsis() const override { return fonts.Font(DeckFonts::kRegular)->HasGlyph(0x2026) ? "\xE2\x80\xA6" : "..."; }
 
 private:
-    // Code is in the text's font, the only one there is.
-    Renderer::FaceChoice Choose(unsigned face) const {
-        return face == Internal::kFaceCode ? Renderer::FaceChoice{ 0, false, false } : r.ChooseFace((face & 1) != 0, (face & 2) != 0);
+    RAYOMD_COLD const uint16_t* LoadAdvances(uint8_t face) override {
+        const TtfFont& font = *fonts.Font(fonts.Choose(face).font);
+        for (uint16_t ch = 0; ch < 128; ch++) advances[face][ch] = ch < 32 ? 0 : font.WidthForCid(ch);
+        return advances[face];
     }
-    const TtfFont& FontOf(unsigned face) const { return r.FaceFont(Choose(face).face); }
 
-    Renderer& r;
+    DeckFonts& fonts;
+    const Internal::MathFallbackFont fallback;
     uint16_t advances[Internal::kSlideFaces][128];
 };
 
@@ -13219,7 +13422,7 @@ struct LaidOut {
     ImageRegistry& images;
     const Internal::ThemeTextFont& text;
     bool winAnsi;
-    const TtfFont* const* fonts;                              // the regular, bold, italic and bold italic, or null
+    const TtfFont* const* fonts;                              // the regular, bold, italic and bold italic, or null; a deck's are its own
     std::string& content;                                     // of the pages, from the renderer's PageStarts on
     BuildResult& stats;
 };
@@ -13253,7 +13456,7 @@ RAYOMD_COLD static bool FinishWithoutPdf(RendererType& renderer, const LaidOut& 
         if (check != nullptr && NeedsRebuild(*check, *b.fonts[0], renderer.UsedCids(), renderer.FormulasLaidOut(), b.images.SvgAttempted())) {
             return true;
         }
-        *missing = renderer.MissingCharacters();
+        *missing = b.extras.fonts != nullptr ? b.extras.fonts->Missing() : renderer.MissingCharacters();
     }
     b.stats.pages = static_cast<uint32_t>(pages ? starts.size() + (options.theme.cover ? 1 : 0) : b.extras.deck->slides.size());
     b.stats.failedImages = b.images.FailedImages();
@@ -13285,7 +13488,13 @@ RAYOMD_COLD static bool FinishWithoutPdf(RendererType& renderer, const LaidOut& 
         scene.pages.push_back(shown);
     }
     for (const SharedPdfImage& image : b.images.Images()) scene.images.push_back({ image->width, image->height, image->stream, image->svg.get() });
-    for (int face = 0; b.fonts != nullptr && face < 4; face++) scene.fonts[face] = SceneFont(b.fonts[face]);
+    static constexpr int kNumbers[4] = { 0, 1, 3, 4 };   // /F1, /F2, /F4 and /F5
+    for (int face = 0; b.fonts != nullptr && face < 4; face++) scene.fonts[kNumbers[face]] = SceneFont(b.fonts[face]);
+    if (b.extras.fonts != nullptr) {
+        for (uint8_t number = 0; number < DeckFonts::kCount; number++) {
+            if (b.extras.fonts->Used(number)) scene.fonts[number] = SceneFont(b.extras.fonts->Font(number));
+        }
+    }
     scene.serif = b.extras.deck != nullptr && b.extras.deck->theme == Internal::DeckTheme::SlidevSeriph && b.fonts == nullptr;
     scene.fallback = [] { return SceneFont(GetCachedFont()); };
     const BuildResult drawn = b.extras.pages->Take(scene);
@@ -13558,6 +13767,16 @@ static bool BuildStandardPdfBytes(const std::string& text, const std::string& so
     return true;
 }
 
+// Whether the user names the documents' font (TtfFont::Load).
+RAYOMD_COLD static bool FontNamed() {
+#ifdef _WIN32
+    const wchar_t* const name = _wgetenv(L"RAYOMD_FONT");
+#else
+    const char* const name = std::getenv("RAYOMD_FONT");
+#endif
+    return name != nullptr && *name != 0;
+}
+
 static const TtfFont* GetCachedFont() {
     // The font's own `loaded`, which lies before its arrays, not a flag after them.
     struct CachedFont {
@@ -13758,6 +13977,108 @@ RAYOMD_COLD static FallbackChoice ChooseFallbackFont(const TtfFont& primary, con
     return { chosen.font.get(), stable };
 }
 
+bool DeckFonts::Load(uint8_t number) {
+    Slot& slot = fonts_[number];
+    if (!slot.tried) {
+        slot.tried = true;
+        if (slot.font == nullptr && !slot.path.empty()) slot.font = ThemeFont(slot.path);
+        if (slot.font != nullptr) slot.cids.reset(new UsedCidSet());
+    }
+    return slot.font != nullptr;
+}
+
+// Fonts with characters beyond the BMP (emoji, ancient scripts), as outlines; a system's fallback fonts are
+// asked after them.
+#ifdef _WIN32
+static const char* const kAstralFontNames[] = { "seguiemj.ttf", "seguisym.ttf" };
+#else
+static const char* const kAstralFontNames[] = {
+    "/usr/share/fonts/truetype/noto/NotoEmoji-Regular.ttf",
+    "/usr/share/fonts/noto/NotoEmoji-Regular.ttf",
+    "/usr/share/fonts/truetype/ancient-scripts/Symbola_hint.ttf",
+    "/usr/share/fonts/TTF/Symbola.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf",
+    "/usr/share/fonts/noto/NotoSansSymbols2-Regular.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans.ttf",
+    "/usr/share/fonts/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+    "/System/Library/Fonts/Apple Symbols.ttf",
+};
+#endif
+
+// The fonts for the characters of the deck that its regular face lacks: that of other documents first, then of the
+// fallback fonts the one that has most of what is left, and so on; and one for those beyond the BMP.
+RAYOMD_COLD void DeckFonts::Prepare() {
+    if (prepared_) return;
+    prepared_ = true;
+    CidList wanted;
+    Internal::NonAsciiCodepoints(text_, wanted);
+    const auto drop = [&wanted](const TtfFont& font) {
+        const size_t before = wanted.size();
+        wanted.erase(std::remove_if(wanted.begin(), wanted.end(), [&font](uint16_t cp) { return font.HasGlyph(cp); }), wanted.end());
+        return wanted.size() != before;
+    };
+    drop(*Font(kRegular));
+    uint8_t next = kSpare;
+    const auto take = [&](const TtfFont* font) {
+        if (font == nullptr || font == Font(kRegular) || !drop(*font)) return false;
+        fonts_[next].font = std::shared_ptr<const TtfFont>(std::shared_ptr<const TtfFont>(), font);
+        fonts_[next++].cids.reset(new UsedCidSet());
+        return true;
+    };
+    if (!wanted.empty()) take(GetCachedFont());
+    while (!wanted.empty() && next < kAstral && take(ChooseFallbackFont(*Font(kRegular), wanted).font)) {}
+
+    for (size_t at = 0; at < text_.size(); at++) {
+        if ((unsigned char)text_[at] < 0xF0) continue;
+        uint32_t cp = 0;
+        size_t length = 0;
+        if (RayoMd::Text::DecodeUtf8(text_, at, cp, length) && cp > 0xffff) astral_.push_back(cp);
+    }
+    std::sort(astral_.begin(), astral_.end());
+    astral_.erase(std::unique(astral_.begin(), astral_.end()), astral_.end());
+    astral_.resize(std::min<size_t>(astral_.size(), 0xF8FF - kPrivate));
+    size_t most = 0;
+    const size_t names = std::size(kAstralFontNames);
+    for (size_t index = 0; index < names + kFallbackFontCount && most < astral_.size(); index++) {
+        std::unique_ptr<TtfFont> font(new TtfFont());
+#ifdef _WIN32
+        wchar_t windows[MAX_PATH] = {};
+        const bool loaded = index < names ? GetWindowsDirectoryW(windows, MAX_PATH) != 0 &&
+            font->TryLoad(std::wstring(windows) + L"\\Fonts\\" + Utf8ToWide(kAstralFontNames[index])) : LoadFallbackFont(index - names, *font);
+#else
+        const bool loaded = index < names ? font->TryLoad(std::string(kAstralFontNames[index])) : LoadFallbackFont(index - names, *font);
+#endif
+        if (!loaded) continue;
+        const size_t found = font->MapPrivate(astral_, kPrivate);
+        if (found <= most) continue;
+        most = found;
+        fonts_[kAstral].font = std::move(font);
+    }
+    if (most != 0) fonts_[kAstral].cids.reset(new UsedCidSet());
+}
+
+RAYOMD_COLD DeckFonts::Choice DeckFonts::Other(const Choice& own, unsigned face, uint32_t& cp) {
+    Prepare();
+    const bool bold = (face & 5) == 1;
+    if (cp > 0xffff) {
+        const auto known = std::lower_bound(astral_.begin(), astral_.end(), cp);
+        if (known == astral_.end() || *known != cp || Font(kAstral) == nullptr) return own;
+        const uint16_t code = (uint16_t)(kPrivate + (known - astral_.begin()));
+        if (!Font(kAstral)->HasGlyph(code)) return own;
+        cp = code;
+        return { kAstral, bold, false };
+    }
+    // A bold or italic face may lack what the regular one has; code looks like code as long as any other has it.
+    if (own.font != kMono && Font(kRegular)->HasGlyph(cp)) return { kRegular, bold, (face & 2) != 0 };
+    for (uint8_t number = kSpare; number < kAstral; number++) {
+        if (Font(number) != nullptr && Font(number)->HasGlyph(cp)) return { number, bold, false };
+    }
+    if (Font(kRegular)->HasGlyph(cp)) return { kRegular, false, false };
+    return own;
+}
+
 // Whether `text` has "svg" in any ASCII case: memchr finds each 'v' and 'V'.
 static bool ContainsSvgNoCase(std::string_view text) {
     for (const char v : { 'v', 'V' }) {
@@ -13770,10 +14091,9 @@ static bool ContainsSvgNoCase(std::string_view text) {
 
 // Whether a document may be drawn in a fallback font guessed before its layout (GuessFallbackFont):
 // not when what layout adds besides the text could differ between two fonts: a theme's bands and
-// cover, page numbers in the document's font, images from URLs, which may be SVG, or a deck's slides
-// (BuildDeck sets `slides` On).
+// cover, page numbers in the document's font, or images from URLs, which may be SVG.
 static bool FallbackGuessAllowed(const PdfOptions& options) {
-    return options.slides != SlideSyntax::On && !Internal::HasThemeBands(options.theme) && !options.theme.cover &&
+    return !Internal::HasThemeBands(options.theme) && !options.theme.cover &&
         !((options.pdfa || options.pdfua) && options.pageNumbers) && !options.enableUrlImages;
 }
 
@@ -13900,18 +14220,37 @@ struct TextFontObjects {
     std::string toUnicodeFlate;
 };
 
+// `cmap` (MakeToUnicodeCMap) with the characters beyond the BMP `astral` for the codes that stand for them
+// (DeckFonts::kPrivate), as pairs of surrogates.
+RAYOMD_COLD static std::shared_ptr<const std::string> AstralCMap(const std::string& cmap, const std::vector<uint32_t>& astral) {
+    auto mapped = std::make_shared<std::string>(cmap);
+    for (size_t index = 0; index < astral.size(); index++) {
+        std::string from = "> <";
+        AppendHex4(from, (uint16_t)(DeckFonts::kPrivate + index));
+        const size_t at = mapped->find(from);
+        if (at == std::string::npos) continue;
+        std::string to;
+        AppendHex4(to, (uint16_t)(0xD800 + ((astral[index] - 0x10000) >> 10)));
+        AppendHex4(to, (uint16_t)(0xDC00 + ((astral[index] - 0x10000) & 0x3ff)));
+        mapped->replace(at + 3, 4, to);
+    }
+    return mapped;
+}
+
 // The objects of a text font showing `used`: its program (a TrueType subset, FontFile2, or a
 // CID-keyed CFF whose CIDs are those of the page content, FontFile3, with no CIDToGIDMap then:
 // that object is null), the CIDToGIDMap, the ToUnicode CMap, the FontDescriptor with `flags`,
 // `italicAngle` and `stemV`, the CIDFont and the Type0 font, under `ids`.
 static void SetTextFontObjects(PdfObjects& pdf, const TtfFont& font, const CidList& used, bool compress,
-    const TextFontIds& ids, int flags, int italicAngle, int stemV, TextFontObjects& keep) {
+    const TextFontIds& ids, int flags, int italicAngle, int stemV, TextFontObjects& keep,
+    const std::vector<uint32_t>* astral = nullptr) {
     std::string cidKey = MakeCidKey(font, used);
     const std::string fontName = SubsetFontName(font, used);
     const bool cff = font.cff != nullptr;
     SubsetGlyphList subsetGlyphs(font, used);
     keep.cidMap = cff ? nullptr : MakeCidToGidMap(font, used, subsetGlyphs, cidKey);
     keep.toUnicode = MakeToUnicodeCMap(used, cidKey);
+    if (astral != nullptr) keep.toUnicode = AstralCMap(*keep.toUnicode, *astral);
 
     // The cached font objects are referenced, not copied: the shared pointers keep them alive
     // until BuildInto. A subset not cached is written by BuildInto from its plan.
@@ -13995,6 +14334,70 @@ RAYOMD_COLD static void ThemeFaceStyle(const TtfFont& face, int& flags, int& ita
     stemV = bold ? 140 : 80;
 }
 
+// What a deck's other fonts than the regular one take in a PDF: their Type0 fonts' ids, those of the others with
+// their names among a form's fonts, and what has to outlive BuildInto.
+struct DeckFontObjects {
+    int type0[DeckFonts::kCount] = {};
+    std::string names;
+    std::unique_ptr<TextFontObjects> objects[DeckFonts::kCount];
+};
+
+RAYOMD_COLD static void AttachDeckFonts(DeckFonts& fonts, const TtfFont& font, UsedCidSet& cids, ImageRegistry& images) {
+    fonts.Attach(font, cids);
+    const bool bold = fonts.Choose(1).font == DeckFonts::kBold;
+    images.SetFont(&font, &cids, bold ? fonts.Font(DeckFonts::kBold) : nullptr, bold ? &fonts.Cids(DeckFonts::kBold) : nullptr);
+    images.SetDeckFonts(&fonts);
+}
+
+// The deck's theme text (its cover) in its regular and bold fonts.
+RAYOMD_COLD static UnicodeThemeText DeckThemeText(const DeckFonts& fonts) {
+    const TtfFont* const bold = fonts.Font(DeckFonts::kBold);
+    return UnicodeThemeText(*fonts.Font(DeckFonts::kRegular), fonts.Cids(DeckFonts::kRegular), bold, bold != nullptr ? &fonts.Cids(DeckFonts::kBold) : nullptr);
+}
+
+// Ids for the fonts that have shown text, and for the bold one where a cover will be in it; the bold one's, or 0.
+RAYOMD_COLD static int ReserveDeckFonts(PdfObjects& pdf, const DeckFonts& fonts, bool cover, DeckFontObjects& ids) {
+    for (uint8_t number = 1; number < DeckFonts::kCount; number++) {
+        if (!fonts.Used(number) && !(cover && number == DeckFonts::kBold && fonts.Font(number) != nullptr)) continue;
+        ids.type0[number] = pdf.Reserve();
+        if (number == DeckFonts::kBold) continue;
+        ids.names += " /F";
+        ids.names += (char)('1' + number);
+        ids.names += ' ';
+        AppendInt(ids.names, ids.type0[number]);
+        ids.names += " 0 R";
+    }
+    return ids.type0[DeckFonts::kBold];
+}
+
+// Those fonts' objects, and their names among a page's `resources`.
+RAYOMD_COLD static void AddDeckFonts(PdfObjects& pdf, const DeckFonts& fonts, bool compress, DeckFontObjects& ids, std::string& resources) {
+    for (uint8_t number = 1; number < DeckFonts::kCount; number++) {
+        if (ids.type0[number] == 0) continue;
+        UsedCidSet& cids = fonts.Cids(number);
+        if (cids.Values().empty()) cids.Add(0x20);
+        int flags = 32, italicAngle = 0, stemV = 80;
+        ThemeFaceStyle(*fonts.Font(number), flags, italicAngle, stemV);
+        if (number == DeckFonts::kMono) flags |= 1;
+        TextFontIds own;
+        own.file = pdf.Reserve();
+        own.cidMap = pdf.Reserve();
+        own.toUnicode = pdf.Reserve();
+        own.descriptor = pdf.Reserve();
+        own.cidFont = pdf.Reserve();
+        own.type0 = ids.type0[number];
+        ids.objects[number] = std::make_unique<TextFontObjects>();
+        SetTextFontObjects(pdf, *fonts.Font(number), cids.Values(), compress, own, flags, italicAngle, stemV, *ids.objects[number],
+            number == DeckFonts::kAstral ? &fonts.Astral() : nullptr);
+    }
+    if (ids.type0[DeckFonts::kBold] != 0) {
+        resources += " /F2 ";
+        AppendInt(resources, ids.type0[DeckFonts::kBold]);
+        resources += " 0 R";
+    }
+    resources += ids.names;
+}
+
 // With `check`, a document laid out in a font that is not the one it should be drawn in is not
 // built: `check` says what to build instead (NeedsRebuild).
 // With `book`, the book's files instead of `markdown`, which then has all of their text. With
@@ -14065,6 +14468,8 @@ static bool BuildUnicodePdfBytes(const std::string& markdown, const TtfFont& fon
         faces ? faces->boldItalic : nullptr };
     if (faces != nullptr) renderer.SetFaces(faceFonts[1], faceFonts[2], faceFonts[3]);
     imageRegistry.SetFont(&font, &renderer.Cids(), faceFonts[1], faceFonts[1] ? renderer.FaceCidSet(1) : nullptr);
+    DeckFonts* const deckFonts = extras != nullptr ? extras->fonts : nullptr;
+    if (deckFonts != nullptr) AttachDeckFonts(*deckFonts, font, renderer.Cids(), imageRegistry);
     if (!options.highlightCode) renderer.DisableHighlighting();
     if (!contents.empty()) renderer.SetContents(&contents);
     if (!numbers.empty()) renderer.SetNumbers(&numbers);
@@ -14086,7 +14491,7 @@ static bool BuildUnicodePdfBytes(const std::string& markdown, const TtfFont& fon
         if (book != nullptr) RenderBook(renderer, imageRegistry, *book, *bookParse, !book->title.empty() && !options.theme.cover, notesAtFoot);
         else if (session != nullptr) session->calls.render[1](&renderer, blocks, footnotes, contents, numbers, notesAtFoot, *session, 2);
         else if (deck != nullptr) {
-            UnicodeSlideFonts fonts(renderer);
+            UnicodeSlideFonts fonts(*deckFonts, renderer.MathFallback());
             DeckLayout<Renderer>::Render(renderer, *extras, fonts);
         }
         else if (footnotes.notes.empty()) renderer.Render(blocks);
@@ -14100,7 +14505,8 @@ static bool BuildUnicodePdfBytes(const std::string& markdown, const TtfFont& fon
     }
     if (extras != nullptr && (extras->geometry != nullptr || extras->pages != nullptr)) {
         return FinishWithoutPdf(renderer, LaidOut{ options, *extras, markdown, book, !footnotes.notes.empty() || (bookParse && bookParse->files.notes),
-            contents, palette, imageRegistry, UnicodeThemeText(font, renderer.Cids(), faceFonts[1], faceFonts[1] ? renderer.FaceCidSet(1) : nullptr),
+            contents, palette, imageRegistry, deckFonts != nullptr ? DeckThemeText(*deckFonts)
+                : UnicodeThemeText(font, renderer.Cids(), faceFonts[1], faceFonts[1] ? renderer.FaceCidSet(1) : nullptr),
             false, faceFonts, pdfBytes, stats }, check, &missingCharacters);
     }
     if (session != nullptr) session->calls.endLayout[1](&renderer, *session, options.sourceMap);
@@ -14123,7 +14529,9 @@ static bool BuildUnicodePdfBytes(const std::string& markdown, const TtfFont& fon
     for (int face = 1; face < 4; face++) {
         if (faceFonts[face] != nullptr) faceType0[face] = pdf.Reserve();
     }
-    std::vector<int> imageObjectIds = AddImageObjects(pdf, imageRegistry.Images(), type0FontId, faceType0[1], options.compress);
+    DeckFontObjects deckObjects;
+    if (deckFonts != nullptr) faceType0[1] = ReserveDeckFonts(pdf, *deckFonts, options.theme.cover, deckObjects);
+    std::vector<int> imageObjectIds = AddImageObjects(pdf, imageRegistry.Images(), type0FontId, faceType0[1], options.compress, deckObjects.names);
     // The table of contents' page numbers, before the font subset is made, which then has their glyphs.
     std::vector<size_t> contentsTargets;   // the heading of each entry of the table of contents
     std::vector<std::string> contentsOverlays = ContentsOverlays(renderer, contents, contentsTargets);
@@ -14152,8 +14560,8 @@ static bool BuildUnicodePdfBytes(const std::string& markdown, const TtfFont& fon
     std::vector<std::string> bands;
     std::string cover;
     if (Internal::HasThemeBands(options.theme) || options.theme.cover || ((options.pdfa || options.pdfua) && options.pageNumbers)) {
-        LayOutTheme(options, UnicodeThemeText(font, renderer.Cids(), faceFonts[1], faceFonts[1] ? renderer.FaceCidSet(1) : nullptr),
-            metadata, headings, false,
+        LayOutTheme(options, deckFonts != nullptr ? DeckThemeText(*deckFonts)
+            : UnicodeThemeText(font, renderer.Cids(), faceFonts[1], faceFonts[1] ? renderer.FaceCidSet(1) : nullptr), metadata, headings, false,
             renderer.PageStarts().size(), { renderer.PageWidth(), renderer.PageHeight(), renderer.Margin(), bottoms },
             renderer.FitHeight(), logo, palette, bands, cover);
     }
@@ -14163,7 +14571,7 @@ static bool BuildUnicodePdfBytes(const std::string& markdown, const TtfFont& fon
         NeedsRebuild(*check, font, used, renderer.FormulasLaidOut(), imageRegistry.SvgAttempted())) {
         return true;
     }
-    missingCharacters = renderer.MissingCharacters();
+    missingCharacters = deckFonts != nullptr ? deckFonts->Missing() : renderer.MissingCharacters();
     TextFontObjects fontObjects;
     SetTextFontObjects(pdf, font, used, options.compress,
         { fontFileId, cidMapId, toUnicodeId, descriptorId, cidFontId, type0FontId }, 32, 0, 80, fontObjects);
@@ -14199,6 +14607,8 @@ static bool BuildUnicodePdfBytes(const std::string& markdown, const TtfFont& fon
         AppendInt(faceResources, faceType0[face]);
         faceResources += " 0 R";
     }
+
+    if (deckFonts != nullptr) AddDeckFonts(pdf, *deckFonts, options.compress, deckObjects, faceResources);
 
     // Helvetica for the page numbers; a theme's header and footer, and PDF/A's numbers, use the document's font.
     const int numberFontId = options.pageNumbers && bands.empty()
@@ -14520,23 +14930,37 @@ RAYOMD_COLD static int BuildWithEmbeds(const std::string& markdown, const PdfOpt
         });
 }
 
-// The files of a serif face of the system's for a deck in a serif theme, where they have all of its
-// characters (PdfTheme::fontPath and its fellows); false, and nothing changed, without one.
-RAYOMD_COLD static bool TakeSerif(const std::string& text, PdfTheme& theme) {
+// The fonts of a deck in TrueType fonts, and the regular one, which `held` keeps: the theme's; else RAYOMD_FONT's; else
+// the system's family that looks like Helvetica, or Times in a serif theme; else any document's. Code is in the
+// system's monospaced font. Null with g_lastError set when the theme's cannot be read, and null alone when the
+// system has none.
+RAYOMD_COLD static const TtfFont* ChooseDeckFonts(const PdfTheme& theme, bool serif, DeckFonts& fonts, std::shared_ptr<const TtfFont>& held) {
     std::string paths[Internal::kFaceStyles];
-    if (!Internal::FindSystemSerif(paths)) return false;
-    const std::shared_ptr<const TtfFont> font = ThemeFont(paths[Internal::kRegularFace]);
-    if (font == nullptr) return false;
-    CidList characters;
-    Internal::NonAsciiCodepoints(text, characters);
-    if (!std::all_of(characters.begin(), characters.end(), [&font](uint16_t ch) { return font->HasGlyph(ch); })) return false;
-    // A face that cannot be read is drawn from the regular one, and fails no build.
-    const auto usable = [](std::string& path) { return !path.empty() && ThemeFont(path) != nullptr ? std::move(path) : std::string(); };
-    theme.fontBoldPath = usable(paths[Internal::kBoldFace]);
-    theme.fontItalicPath = usable(paths[Internal::kItalicFace]);
-    theme.fontBoldItalicPath = usable(paths[Internal::kBoldItalicFace]);
-    theme.fontPath = std::move(paths[Internal::kRegularFace]);
-    return true;
+    if (Internal::FindSystemFamily(Internal::FontKind::Mono, paths)) fonts.SetPath(DeckFonts::kMono, paths[Internal::kRegularFace]);
+    if (!theme.fontPath.empty()) {
+        held = ThemeFont(theme.fontPath);
+        bool loaded = held != nullptr;
+        const std::pair<uint8_t, const std::string*> faces[] = { { DeckFonts::kBold, &theme.fontBoldPath }, { DeckFonts::kItalic, &theme.fontItalicPath },
+            { DeckFonts::kBoldItalic, &theme.fontBoldItalicPath } };
+        for (const auto& [number, path] : faces) {
+            if (path->empty()) continue;
+            std::shared_ptr<const TtfFont> face = ThemeFont(*path);
+            loaded = loaded && face != nullptr;
+            fonts.SetFont(number, std::move(face));
+        }
+        if (!loaded) g_lastError = static_cast<int>(BuildError::ThemeFontUnavailable);
+        return loaded ? held.get() : nullptr;
+    }
+    const Internal::FontKind kind = serif ? Internal::FontKind::Serif : Internal::FontKind::Sans;
+    for (size_t next = 0; !FontNamed() && Internal::NextSystemFamily(kind, next, paths);) {
+        held = ThemeFont(paths[Internal::kRegularFace]);
+        if (held == nullptr) continue;
+        fonts.SetPath(DeckFonts::kBold, paths[Internal::kBoldFace]);
+        fonts.SetPath(DeckFonts::kItalic, paths[Internal::kItalicFace]);
+        fonts.SetPath(DeckFonts::kBoldItalic, paths[Internal::kBoldItalicFace]);
+        return held.get();
+    }
+    return GetCachedFont();
 }
 
 // A document that is a deck of slides (Internal::BuildsDeck), a page a slide: its text as the deck's pass
@@ -14592,16 +15016,27 @@ RAYOMD_COLD static bool BuildDeck(const std::string& markdown, const PdfOptions&
     if (fonts != TextFonts::TrueType) {
         return BuildStandardPdfBytes(deck.text, markdown, false, *own, pdfBytes, stats, nullptr, &extras);
     }
-    if (deck.theme == Internal::DeckTheme::SlidevSeriph && theme.fontPath.empty()) TakeSerif(deck.text + deck.bands, theme);
-    return BuildInTrueType(*own, missingCharacters,
-        [&](const TtfFont& font, FallbackCheck* check, size_t& missing, const ThemeFaces* faces) {
-            return BuildUnicodePdfBytes(deck.text, font, *own, pdfBytes, check, missing, stats, nullptr, faces, &extras);
-        },
-        [&](size_t& missing) {
-            winAnsi.clear();
-            missing = RayoMd::Text::TranscodeToWinAnsiLossy(deck.text, winAnsi);
-            return BuildStandardPdfBytes(deck.text, markdown, false, *own, pdfBytes, stats, nullptr, &extras);
-        });
+    const std::string shown = deck.text + deck.bands;
+    DeckFonts deckFonts(shown);
+    std::shared_ptr<const TtfFont> held;
+    const TtfFont* const font = ChooseDeckFonts(theme, deck.theme == Internal::DeckTheme::SlidevSeriph, deckFonts, held);
+    if (font != nullptr) {
+        extras.fonts = &deckFonts;
+        size_t missing = 0;
+        const bool built = BuildUnicodePdfBytes(deck.text, *font, *own, pdfBytes, nullptr, missing, stats, nullptr, nullptr, &extras);
+        missingCharacters = static_cast<uint32_t>(std::min<size_t>(missing, UINT32_MAX));
+        extras.fonts = nullptr;
+        return built;
+    }
+    if (g_lastError != 0) return false;
+    if (own->pdfa) {
+        g_lastError = static_cast<int>(BuildError::PdfaFontUnavailable);
+        return false;
+    }
+    // The standard fonts show what they can.
+    winAnsi.clear();
+    missingCharacters = static_cast<uint32_t>(RayoMd::Text::TranscodeToWinAnsiLossy(shown, winAnsi));
+    return BuildStandardPdfBytes(deck.text, markdown, false, *own, pdfBytes, stats, nullptr, &extras);
 }
 
 // BuildPdf's deck: a PDF of its slides.

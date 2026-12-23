@@ -80,7 +80,7 @@ public:
         RayoMd::Text::TranscodeToWinAnsiLossy(text, latin);
         return StandardTextWidth(latin, size, bold ? StandardTextFont::Bold : StandardTextFont::Regular);
     }
-    void AppendText(std::string&, std::string_view, bool) override {}
+    void AppendText(std::string&, std::string_view, bool, double) override {}
     bool HasBoldFace() const override { return true; }
     int AddImage(std::string_view, int&, int&) override { return -1; }
     bool Cancelled() const override { return CancelSet(cancel); }

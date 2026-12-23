@@ -95,7 +95,7 @@ struct Fonts {
             if ((regular = OpenFaceFile(chosen)) != nullptr) return;
         }
         std::string paths[kFaceStyles];
-        regular = OpenSystemSans(paths);
+        regular = OpenSystemFamily(FontKind::Sans, paths);
         bold = OpenFaceFile(paths[kBoldFace]);
     }
 
@@ -247,7 +247,7 @@ public:
         RayoMd::Text::TranscodeToWinAnsiLossy(text, latin_);
         return StandardTextWidth(latin_, size, bold ? StandardTextFont::Bold : StandardTextFont::Regular);
     }
-    void AppendText(std::string& out, std::string_view text, bool) override {
+    void AppendText(std::string& out, std::string_view text, bool, double) override {
         static constexpr char kHex[] = "0123456789ABCDEF";
         out += '<';
         for (const char c : text) {

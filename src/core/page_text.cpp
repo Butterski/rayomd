@@ -219,13 +219,14 @@ struct PageFonts::LatinFaces {
     bool Load(bool times) {
         serif = times;
         std::string paths[kFaceStyles];
-        if (times && FindSystemSerif(paths)) files[kRegular] = OpenFaceFile(paths[kRegularFace]);
-        if (files[kRegular] == nullptr) files[kRegular] = OpenSystemSans(paths);
+        if (times) files[kRegular] = OpenSystemFamily(FontKind::Serif, paths);
+        if (files[kRegular] == nullptr) files[kRegular] = OpenSystemFamily(FontKind::Sans, paths);
         if (files[kRegular] == nullptr) return false;
         files[kBold] = OpenFaceFile(paths[kBoldFace]);
         files[kItalic] = OpenFaceFile(paths[kItalicFace]);
         files[kBoldItalic] = OpenFaceFile(paths[kBoldItalicFace]);
-        if (!times) files[kMono] = OpenSystemMono();
+        std::string mono[kFaceStyles];
+        if (!times) files[kMono] = OpenSystemFamily(FontKind::Mono, mono);
         for (size_t style = 0; style < kCount; style++) {
             // Without a file of its own a style is drawn in the nearest there is.
             const FaceFile* file = files[style].get();
@@ -282,15 +283,15 @@ struct PageFonts::LatinFaces {
 
 // The faces by PageFonts::Number.
 struct PageFonts::Faces {
-    enum : int { kText = 0, kHelvetica = 5, kMath = 6, kTimes = kMath + kMathFontCount, kCount = kTimes + 5 };
+    enum : int { kText = 0, kHelvetica = kDocumentFonts, kMath, kTimes = kMath + kMathFontCount, kCount = kTimes + 5 };
 
     Face owned[kCount];                  // the document's and the formulas'
     const Face* shown[kCount] = {};
-    R::FontFace sfnt[4];                 // the document's
+    R::FontFace sfnt[kDocumentFonts];    // the document's
     std::unique_ptr<LatinFaces> latin;   // the standard fonts drawn in the document's kind of font
 };
 
-PageFonts::PageFonts(const DocumentFont (&document)[4], const DocumentFont& fallback, bool serif) : faces_(new Faces) {
+PageFonts::PageFonts(const DocumentFont (&document)[kDocumentFonts], const DocumentFont& fallback, bool serif) : faces_(new Faces) {
     Faces& f = *faces_;
     // Face numbers: 1 to 5 the system's, 6 to 10 the formulas', 11 to 15 the system's serifs, then eight for each load of a font.
     const auto idOf = [](const DocumentFont& font) { return static_cast<uint32_t>(16 + font.load * 8); };
@@ -317,20 +318,19 @@ PageFonts::PageFonts(const DocumentFont (&document)[4], const DocumentFont& fall
         for (size_t style = 0; latin != nullptr && style < LatinFaces::kCount; style++) f.shown[Faces::kText + style] = &latin->faces[style];
         return;
     }
-    static constexpr int kNumbers[4] = { 0, 1, 3, 4 };   // /F1, /F2, /F4 and /F5
-    for (int style = 0; style < 4; style++) {
-        const DocumentFont& font = document[style];
+    for (int number = 0; number < kDocumentFonts; number++) {
+        const DocumentFont& font = document[number];
         if (font.font == nullptr) continue;
-        if (font.cff == nullptr && !f.sfnt[style].Open(reinterpret_cast<const uint8_t*>(font.file.data()), font.file.size())) continue;
-        Face& face = f.owned[Faces::kText + kNumbers[style]];
+        if (font.cff == nullptr && !f.sfnt[number].Open(reinterpret_cast<const uint8_t*>(font.file.data()), font.file.size())) continue;
+        Face& face = f.owned[Faces::kText + number];
         face.id = idOf(font) + 7;
         face.wide = true;
         face.document = font;
         face.glyphs = font.glyphs;
         face.none = font.glyphs[static_cast<unsigned char>('?')];
         face.cff = font.cff;
-        face.sfnt = font.cff == nullptr ? &f.sfnt[style] : nullptr;
-        f.shown[Faces::kText + kNumbers[style]] = &face;
+        face.sfnt = font.cff == nullptr ? &f.sfnt[number] : nullptr;
+        f.shown[Faces::kText + number] = &face;
     }
 }
 
@@ -342,7 +342,7 @@ bool PageFonts::SystemHasFaces() {
 
 int PageFonts::Number(std::string_view name) {
     if (name.size() != 2) return -1;
-    if (name[0] == 'F' && name[1] >= '1' && name[1] <= '5') return Faces::kText + (name[1] - '1');
+    if (name[0] == 'F' && name[1] >= '1' && name[1] < '1' + kDocumentFonts) return Faces::kText + (name[1] - '1');
     if (name == "FN") return Faces::kHelvetica;
     if (name[0] == 'S' && name[1] >= '1' && name[1] <= '5') return Faces::kTimes + (name[1] - '1');
     if (name[0] == 'M' && name[1] >= '1' && name[1] <= '5') return Faces::kMath + (name[1] - '1');

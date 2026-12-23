@@ -12,6 +12,7 @@
 #include "deck_looks.h"
 #include "math_layout.h"
 #include "shared_url.h"
+#include "../common/compiler.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -34,14 +35,30 @@ class SlideFonts {
 public:
     virtual ~SlideFonts() = default;
     // The width of `text` in ems.
-    virtual double Width(std::string_view text, uint8_t face) const = 0;
-    // Appends the text object that shows `text` from (x, baseline), in the current colour.
-    virtual void Show(std::string& out, uint8_t face, std::string_view text, double x, double baseline, double size) = 0;
+    virtual double Width(std::string_view text, uint8_t face) = 0;
+    // Appends the text objects that show `text` from (x, baseline), in the current colour and with the space at each
+    // letter, `letters`, that the page's state has.
+    virtual void Show(std::string& out, uint8_t face, std::string_view text, double x, double baseline, double size, double letters) = 0;
     // What ends text cut short.
     virtual std::string_view Ellipsis() const = 0;
 
-    const uint16_t* ascii[kSlideFaces] = {};   // the advances of the characters below 128 by face, in 1/1000 em
+    // The advances of the characters below 128 in `face`, in 1/1000 em; null when text has not asked for them yet.
+    const uint16_t* KnownAdvances(uint8_t face) const { return advances_[face]; }
+    // The same, loaded then.
+    RAYOMD_HOT_INLINE const uint16_t* Advances(uint8_t face) {
+        if (advances_[face] == nullptr) advances_[face] = LoadAdvances(face);
+        return advances_[face];
+    }
     const MathFallbackFont* math = nullptr;    // for what the formula fonts lack
+
+protected:
+    // Those of a face text asks for the first time: a deck without italics loads no italic font.
+    virtual const uint16_t* LoadAdvances(uint8_t face) = 0;
+    // `like` with its text measured and shown by this.
+    MathFallbackFont TextOfFormulas(const MathFallbackFont& like);
+
+private:
+    const uint16_t* advances_[kSlideFaces] = {};
 };
 
 // The standard fonts in WinAnsiEncoding: Helvetica's or Times' faces, /F1, /F2, /F4 and /F5 or /S1, /S2, /S4
@@ -49,16 +66,18 @@ public:
 class StandardSlideFonts final : public SlideFonts {
 public:
     explicit StandardSlideFonts(bool serif);
-    double Width(std::string_view text, uint8_t face) const override;
-    void Show(std::string& out, uint8_t face, std::string_view text, double x, double baseline, double size) override;
+    double Width(std::string_view text, uint8_t face) override;
+    void Show(std::string& out, uint8_t face, std::string_view text, double x, double baseline, double size, double letters) override;
     std::string_view Ellipsis() const override { return "\xE2\x80\xA6"; }
 
     uint8_t used = 0;   // bit N: face N has shown text
 
 private:
+    const uint16_t* LoadAdvances(uint8_t face) override;
+
     MathFallbackFont fallback_{};
     const uint16_t* widths_[kSlideFaces];   // of codes from 32 on
-    uint16_t advances_[kSlideFaces][128];
+    uint16_t ascii_[kSlideFaces][128];
     const bool serif_;
 };
 
@@ -200,6 +219,7 @@ private:
     };
 
     double Measure(std::string_view text, uint8_t face) const;
+    double MeasureFirst(std::string_view text, uint8_t face) const;
     double Letters(std::string_view text, double letters) const;
     Look TextLook(const FlowBox& box) const;
     void Text(std::string_view text, const Look& look, double left, double width);

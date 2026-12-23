@@ -496,7 +496,7 @@ public:
         for (char ch : text) characters += (static_cast<unsigned char>(ch) & 0xC0) != 0x80;
         return 0.6 * size * static_cast<double>(characters);
     }
-    void AppendText(std::string& out, std::string_view text, bool) override {
+    void AppendText(std::string& out, std::string_view text, bool, double) override {
         out += '(';
         for (char ch : text) {
             if (ch == '(' || ch == ')' || ch == '\\') out += '\\';

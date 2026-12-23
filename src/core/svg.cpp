@@ -3604,7 +3604,7 @@ private:
             out_ += ' ';
             AppendNumber(out_, tm.f);
             out_ += " Tm\n";
-            host_.AppendText(out_, run.text, face);
+            host_.AppendText(out_, run.text, face, run.fontSize);
             out_ += " Tj\nET\n";
             if (faux) {
                 states_.back().textRender = 0;

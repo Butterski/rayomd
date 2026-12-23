@@ -22,8 +22,8 @@ public:
     // The width in points of `text` (UTF-8) at font size `size`.
     virtual double TextWidth(std::string_view text, double size, bool bold) = 0;
     // Appends `text` (UTF-8) as the operand of Tj in the font the form names /F1, or /F2 for bold
-    // text when HasBoldFace: "(...)" or "<...>".
-    virtual void AppendText(std::string& out, std::string_view text, bool bold) = 0;
+    // text when HasBoldFace: "(...)" or "<...>"; perhaps after others in fonts of the host's own at `size`.
+    virtual void AppendText(std::string& out, std::string_view text, bool bold, double size) = 0;
     // Whether bold text has a face of its own, /F2; without, the form draws it in /F1 with a thin
     // stroke of its fill colour (2 Tr).
     virtual bool HasBoldFace() const = 0;

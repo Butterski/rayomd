@@ -51,7 +51,7 @@
 #include "../src/core/inline_trace.h"
 #include "../src/core/deck.h"
 #include "../src/core/deck_looks.h"
-#include "../src/core/serif_files.h"
+#include "../src/core/font_families.h"
 #include "../src/core/slides.h"
 #include "../src/core/pptx.h"
 #include "../src/core/page_png.h"

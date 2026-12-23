@@ -65,11 +65,15 @@ void EmitFallback(void* context, std::string& content, std::string_view utf8, do
     content += "q ";
     content += rgb;
     content += " rg ";
-    static_cast<SlideFonts*>(context)->Show(content, 0, utf8, x, baseline, size / kSlideMathSize);
+    static_cast<SlideFonts*>(context)->Show(content, 0, utf8, x, baseline, size / kSlideMathSize, 0.0);
     content += "Q\n";
 }
 
 } // namespace
+
+MathFallbackFont SlideFonts::TextOfFormulas(const MathFallbackFont& like) {
+    return { this, &MeasureFallback, &EmitFallback, like.ascent, like.descent };
+}
 
 // ---------------------------------------------------------------------------------------------
 // The standard fonts
@@ -82,14 +86,17 @@ StandardSlideFonts::StandardSlideFonts(bool serif) : serif_(serif) {
     }();
     for (unsigned face = 0; face < kSlideFaces; face++) {
         widths_[face] = face == kFaceCode ? kCourier.data() : StandardTextWidths(serif, face);
-        for (unsigned code = 0; code < 128; code++) advances_[face][code] = code < 32 ? 0 : widths_[face][code - 32];
-        ascii[face] = advances_[face];
     }
-    fallback_ = { static_cast<SlideFonts*>(this), &MeasureFallback, &EmitFallback, 0.718, 0.207 };
+    fallback_ = TextOfFormulas({ nullptr, nullptr, nullptr, 0.718, 0.207 });
     math = &fallback_;
 }
 
-double StandardSlideFonts::Width(std::string_view text, uint8_t face) const {
+const uint16_t* StandardSlideFonts::LoadAdvances(uint8_t face) {
+    for (unsigned code = 0; code < 128; code++) ascii_[face][code] = code < 32 ? 0 : widths_[face][code - 32];
+    return ascii_[face];
+}
+
+double StandardSlideFonts::Width(std::string_view text, uint8_t face) {
     uint64_t units = 0;
     for (const char ch : WinAnsi(text)) {
         const unsigned code = static_cast<unsigned char>(ch);
@@ -98,7 +105,7 @@ double StandardSlideFonts::Width(std::string_view text, uint8_t face) const {
     return static_cast<double>(units) * 0.001;
 }
 
-void StandardSlideFonts::Show(std::string& out, uint8_t face, std::string_view text, double x, double baseline, double size) {
+void StandardSlideFonts::Show(std::string& out, uint8_t face, std::string_view text, double x, double baseline, double size, double) {
     used = static_cast<uint8_t>(used | 1u << face);
     static constexpr char kNumbers[kSlideFaces] = { '1', '2', '4', '5', '3' };
     out += serif_ && face != kFaceCode ? "BT /S" : "BT /F";
@@ -141,8 +148,15 @@ void SlideFlow::Begin(const Deck& deck, const SlideFrame& frame, const DeckColor
     tile_ = 0;
 }
 
+// The first text in a face, which loads its advances.
+RAYOMD_NOINLINE double SlideFlow::MeasureFirst(std::string_view shown, uint8_t face) const {
+    fonts_.Advances(face);
+    return Measure(shown, face);
+}
+
 double SlideFlow::Measure(std::string_view shown, uint8_t face) const {
-    const uint16_t* const advances = fonts_.ascii[face];
+    const uint16_t* const advances = fonts_.KnownAdvances(face);
+    if (advances == nullptr) return MeasureFirst(shown, face);
     uint64_t units = 0;
     for (const char ch : shown) {
         const unsigned code = static_cast<unsigned char>(ch);
@@ -250,7 +264,7 @@ void SlideFlow::AddWords(std::string_view run, const Word& like) {
     const size_t first = words_.size();
     for (size_t at = 0; at < run.size();) {
         if (Blank(run[at])) {
-            if (blank_ < 0.0) blank_ = fonts_.ascii[like.face][static_cast<unsigned char>(' ')] * 0.001 * like.size + like.letters;
+            if (blank_ < 0.0) blank_ = fonts_.Advances(like.face)[static_cast<unsigned char>(' ')] * 0.001 * like.size + like.letters;
             at++;
             continue;
         }
@@ -757,7 +771,7 @@ void SlideFlow::Item(const Block& block, const FlowBox& box) {
         } else if (block.type == BlockType::Numbered) {
             const std::string number = std::to_string(block.number) + '.';
             const double wide = Measure(number, look.face) * size + Letters(number, look.letters);
-            const double space = fonts_.ascii[0][static_cast<unsigned char>(' ')] * 0.001 * size + look.letters;
+            const double space = fonts_.Advances(0)[static_cast<unsigned char>(' ')] * 0.001 * size + look.letters;
             mark->begin = static_cast<uint32_t>(text.size());
             text += number;
             mark->end = static_cast<uint32_t>(text.size());
@@ -1340,7 +1354,7 @@ void SlidePainter::Paint(const SlideFlow& flow, DeckTheme theme) {
             if (!(item.height >= 0.01)) break;
             Color(item.rgb);
             Letters(item.extra);
-            fonts_.Show(out_, item.face, std::string_view(flow.text).substr(item.begin, item.end - item.begin), item.x, height_ - item.y, item.height);
+            fonts_.Show(out_, item.face, std::string_view(flow.text).substr(item.begin, item.end - item.begin), item.x, height_ - item.y, item.height, item.extra);
             break;
         }
         case Kind::Fill:
@@ -1482,7 +1496,7 @@ void SlidePainter::Line(const SlideText& line) {
     }
     Color(line.rgb);
     Letters(line.letters);
-    fonts_.Show(out_, 0, shown, line.align == 2 ? line.x - width * 0.5 : line.align == 3 ? line.x - width : line.x, height_ - line.baseline, line.size);
+    fonts_.Show(out_, 0, shown, line.align == 2 ? line.x - width * 0.5 : line.align == 3 ? line.x - width : line.x, height_ - line.baseline, line.size, line.letters);
 }
 
 } // namespace TinyPdf::Internal
