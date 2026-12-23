@@ -52,10 +52,9 @@ struct RowStat {
     uint64_t* touched;       // bit k of word w: some cell in [64 (64 w + k), + 64) was touched
 };
 
-// accumulate_row's alpha of a cell after `acc`, the sum of the covers to its left and its own,
-// when the cell's area is 0 (kernels.h).
-inline uint8_t AlphaAfter(int32_t acc, uint32_t evenOdd) {
-    const int32_t a = static_cast<int32_t>(static_cast<uint32_t>(acc) << 9) >> 9;
+// accumulateRow's alpha of a cell of `area` after `acc`, the sum of the covers to its left and its own (kernels.h).
+inline uint8_t AlphaOf(int32_t acc, int32_t area, uint32_t evenOdd) {
+    const int32_t a = static_cast<int32_t>((static_cast<uint32_t>(acc) << 9) - static_cast<uint32_t>(area)) >> 9;
     int32_t m = static_cast<int32_t>(static_cast<uint32_t>(a ^ (a >> 31)) - static_cast<uint32_t>(a >> 31));
     if (evenOdd) {
         m &= 511;
@@ -518,113 +517,79 @@ void Rasterizer::Impl::SweepSums(uint32_t evenOdd, SpanSink& sink) {
     }
 }
 
-// Sweep for outlines of vertical segments only (rectangles: fills, stroked boxes and lines,
-// images' squares). A segment crosses a row at one cell, so a row's cells follow from the
-// segments that touch it; a row that every segment touching it or the row above covers whole,
-// in both rows, has the cells of the row above, so its coverage is that row's: it is neither
-// rendered nor accumulated, and such runs of rows go to the sink at once (SpanSink::Rows). The
-// bands, their budget and the cells of the other rows are those of the general sweep.
+// Sweep for outlines of vertical segments only (rectangles: fills, stroked boxes and lines, images' squares). A row's
+// coverage changes at the cells its segments stand in and is even between them, and rows that the same segments cover
+// whole are alike: each group of such rows is worked out once, a cell a segment, and handed over at once
+// (SpanSink::Rows). The coverage is what the cells of the general sweep give.
 void Rasterizer::Impl::SweepUpright(uint32_t evenOdd, SpanSink& sink) {
-    const auto accumulateRow = ActiveKernels().accumulateRow;
-    const size_t w = static_cast<size_t>(width);
-    const size_t wordsPerRow = static_cast<size_t>(words);
+    // By their first row, those of a row from left to right.
+    std::sort(segments.begin(), segments.end(), [](const Segment& a, const Segment& b) {
+        const int32_t rowA = a.y0 >> kPixelBits, rowB = b.y0 >> kPixelBits;
+        return rowA != rowB ? rowA < rowB : a.x0 < b.x0;
+    });
+    const uint32_t size = static_cast<uint32_t>(segments.size());
     uint8_t* const out = alpha.data();
-    // The rows sharing the coverage in `out`: from groupY, groupCount of them, the span groupX0,
-    // groupN; handed over when the next row differs.
-    int groupY = 0, groupCount = 0;
-    int32_t groupX0 = 0, groupN = 0;
-    const auto flush = [&] {
-        if (groupCount > 0) sink.Rows(clip.y0 + groupY, groupCount, clip.x0 + groupX0, groupN, out);
-        groupCount = 0;
-    };
-    bool repeat[kBandRows];
-    active.clear();
-    const int firstBand = minY >> kBandShift;
-    const int lastBand = (maxY - 1) >> kBandShift;
-    for (int band = firstBand; band <= lastBand; ++band) {
-        for (uint32_t i = bandStart[band]; i < bandStart[band + 1]; ++i) active.push_back(order[i]);
-        if (active.empty()) continue;
-        if (budget && !budget->Poll()) {
-            flush();
-            return;
+    active.clear();   // the segments that cross row y, from left to right
+    uint32_t next = 0;
+    for (int32_t y = 0, count = 0;; y += count) {
+        // Those that go on and those that start here, merged into `order`.
+        size_t kept = 0;
+        for (const uint32_t index : active) {
+            if (segments[index].y1 > y << kPixelBits) active[kept++] = index;
         }
-        const int bandTop = band * kBandRows;
-        const int rowsInBand = std::min(kBandRows, height - bandTop);
-        for (int i = 0; i < rowsInBand; ++i) {
-            RowStat& st = rows[i];
-            st = {INT32_MAX, -1, 0, touched.data() + static_cast<size_t>(i) * wordsPerRow};
-            const int32_t top = (bandTop + i) << kPixelBits, bottom = top + kOne;
-            // The first row of a band is rendered: segments that ended in the band above are gone.
-            bool same = i > 0;
-            for (size_t k = 0; k < active.size() && same; ++k) {
-                const Segment& s = segments[active[k]];
-                if (s.y1 <= top || s.y0 >= bottom) {
-                    same = !(s.y0 < top && s.y1 > top - kOne);  // touched the row above only
-                } else {
-                    same = s.y0 <= top - kOne && s.y1 >= bottom;  // covers both rows whole
-                }
-            }
-            repeat[i] = same;
-            if (same) {
-                st.minCell = rows[i - 1].minCell;
-                st.maxCell = rows[i - 1].maxCell;
-                st.coverSum = rows[i - 1].coverSum;
-                continue;
-            }
-            int32_t* row = cells.data() + 2 * static_cast<ptrdiff_t>(i) * width;
+        active.resize(kept);
+        if (kept == 0) {
+            if (next == size) return;
+            y = segments[next].y0 >> kPixelBits;
+        }
+        if (next < size && segments[next].y0 >> kPixelBits == y) {
+            order.clear();
             for (const uint32_t index : active) {
-                const Segment& s = segments[index];
-                if (s.y1 <= top || s.y0 >= bottom) continue;
-                // RowPiece's vertical case.
-                const int32_t dy = std::min(s.y1, bottom) - std::max(s.y0, top);
-                const int32_t c = s.x0 >> kPixelBits;
-                if (c >= width) continue;
-                const int32_t fx = s.x0 - (c << kPixelBits);
-                Cell(row, st, c, s.dir * dy, s.dir * dy * 2 * fx);
+                for (; next < size && segments[next].y0 >> kPixelBits == y && segments[next].x0 < segments[index].x0; ++next) order.push_back(next);
+                order.push_back(index);
             }
+            for (; next < size && segments[next].y0 >> kPixelBits == y; ++next) order.push_back(next);
+            active.swap(order);
         }
-        for (size_t i = 0; i < active.size();) {
-            if (((segments[active[i]].y1 - 1) >> kBandShift) <= band) {
-                active[i] = active.back();
-                active.pop_back();
-            } else {
-                ++i;
-            }
+        const int32_t top = y << kPixelBits, bottom = top + kOne;
+        int32_t until = next < size ? segments[next].y0 >> kPixelBits : height;
+        bool whole = true;
+        for (const uint32_t index : active) {
+            const Segment& s = segments[index];
+            whole = whole && s.y0 <= top && s.y1 >= bottom;
+            until = std::min(until, s.y1 >> kPixelBits);
         }
-        if (budget) {
-            uint64_t pixels = 0;
-            for (int i = 0; i < rowsInBand; ++i) {
-                const RowStat& st = rows[i];
-                if (st.maxCell >= st.minCell) pixels += static_cast<uint64_t>((st.coverSum == 0 ? st.maxCell + 1 : width) - st.minCell);
+        count = whole ? until - y : 1;
+
+        int32_t acc = 0, at = segments[active[0]].x0 >> kPixelBits;
+        const int32_t first = at;
+        uint32_t any = 0;
+        const auto even = [&](int32_t end) {   // the pixels after a cell
+            const uint8_t v = AlphaOf(acc, 0, evenOdd);
+            std::memset(out + at, v, static_cast<size_t>(end - at));
+            any |= v;
+            at = end;
+        };
+        for (size_t k = 0; k < active.size();) {
+            const int32_t cell = segments[active[k]].x0 >> kPixelBits;
+            if (cell >= width) break;   // on the clip's right edge: covers nothing inside
+            if (cell > at) even(cell);
+            int32_t area = 0;
+            for (; k < active.size() && segments[active[k]].x0 >> kPixelBits == cell; ++k) {
+                const Segment& s = segments[active[k]];
+                const int32_t cover = s.dir * (std::min(s.y1, bottom) - std::max(s.y0, top));
+                acc = WrapAdd(acc, cover);
+                area = WrapAdd(area, cover * 2 * (s.x0 - (cell << kPixelBits)));
             }
-            if (!budget->Take(budget->pixels, pixels, WorkBudget::Stop::Pixels)) {
-                flush();
-                std::fill_n(cells.data(), 2 * static_cast<size_t>(rowsInBand) * w, 0);
-                std::fill_n(touched.data(), static_cast<size_t>(rowsInBand) * wordsPerRow, 0);
-                return;
-            }
+            out[cell] = AlphaOf(acc, area, evenOdd);
+            any |= out[cell];
+            at = cell + 1;
         }
-        for (int i = 0; i < rowsInBand; ++i) {
-            const RowStat& st = rows[i];
-            if (repeat[i]) {
-                if (groupCount > 0) groupCount++;
-                continue;
-            }
-            flush();
-            if (st.maxCell < st.minCell) continue;
-            const int32_t end = st.coverSum == 0 ? st.maxCell + 1 : width;
-            int32_t* row = cells.data() + 2 * static_cast<ptrdiff_t>(i) * width;
-            if (accumulateRow(row + 2 * static_cast<ptrdiff_t>(st.minCell), out, static_cast<size_t>(end - st.minCell),
-                              evenOdd) != 0) {
-                groupY = bandTop + i;
-                groupCount = 1;
-                groupX0 = st.minCell;
-                groupN = end - st.minCell;
-            }
-            std::fill(st.touched + (st.minCell >> kWordShift), st.touched + (st.maxCell >> kWordShift) + 1, 0);
-        }
+        if (acc != 0 && at < width) even(width);
+        if (at <= first) continue;
+        if (budget && (!budget->Poll() || !budget->Take(budget->pixels, static_cast<uint64_t>(at - first) * static_cast<uint64_t>(count), WorkBudget::Stop::Pixels))) return;
+        if (any != 0) sink.Rows(clip.y0 + y, count, clip.x0 + first, at - first, out + first);
     }
-    flush();
 }
 
 void Rasterizer::SetBudget(WorkBudget* budget) {
@@ -666,12 +631,17 @@ void Rasterizer::Sweep(FillRule rule, SpanSink& sink) {
         return;
     }
     if (r.segments.empty() || r.width <= 0) return;
+    const uint32_t evenOdd = rule == FillRule::EvenOdd ? 1u : 0u;
     const size_t w = static_cast<size_t>(r.width);
+    if (r.alpha.size() < w) r.alpha.resize(w);
+    if (r.upright) {
+        r.SweepUpright(evenOdd, sink);
+        return;
+    }
     if (r.cells.size() < w * 2 * kBandRows) r.cells.resize(w * 2 * kBandRows, 0);
     r.words = (r.width + (1 << kWordShift) - 1) >> kWordShift;
     const size_t words = static_cast<size_t>(r.words);
     if (r.touched.size() < words * kBandRows) r.touched.resize(words * kBandRows, 0);
-    if (r.alpha.size() < w) r.alpha.resize(w);
 
     // Bucket the segments by their first band (counting sort).
     const int bandCount = (r.height + kBandRows - 1) / kBandRows;
@@ -690,11 +660,6 @@ void Rasterizer::Sweep(FillRule rule, SpanSink& sink) {
         cursor[0] = 0;
     }
 
-    const uint32_t evenOdd = rule == FillRule::EvenOdd ? 1u : 0u;
-    if (r.upright) {
-        r.SweepUpright(evenOdd, sink);
-        return;
-    }
     const auto accumulateRow = ActiveKernels().accumulateRow;
     const bool split = sink.Splittable();
     uint8_t* const alpha = r.alpha.data();
@@ -773,7 +738,7 @@ void Rasterizer::Sweep(FillRule rule, SpanSink& sink) {
                         any |= accumulateRow(cells, alpha + x, n, evenOdd);
                         acc = WrapAdd(acc, sum);
                         if (start < 0) start = x;
-                    } else if (const uint8_t v = AlphaAfter(acc, evenOdd)) {
+                    } else if (const uint8_t v = AlphaOf(acc, 0, evenOdd)) {
                         std::memset(alpha + x, v, n);
                         any |= v;
                         if (start < 0) start = x;

@@ -41,9 +41,8 @@ protected:
 // any segment touched: where the row is long, a Splittable sink gets its touched runs and the
 // untouched runs of nonzero coverage between them, and the untouched runs of zero coverage (the
 // inside of a stroked box, the gaps between a row's glyph outlines) are neither accumulated nor
-// handed over. An outline of vertical segments only (rectangles) is swept apart: a row whose
-// segments, and the row above's, cover both rows whole repeats the row above, so it is neither
-// rendered nor accumulated, and such rows go to the sink together (SpanSink::Rows). AddPath
+// handed over. An outline of vertical segments only (rectangles) is swept apart, without cells: rows that the
+// same segments cover whole are worked out once and go to the sink together (SpanSink::Rows). AddPath
 // flattens a curve that lies wholly beyond one edge of the clip as its chord (FlattenCull),
 // which covers the clip the same.
 //

@@ -198,6 +198,8 @@ struct Canvas::Impl {
         int at;
         int n;
         bool fill;  // stored, else blended
+        // Of one of up to 8 pixels, a byte each, in a palette: those it covers, and what they were and became last.
+        uint64_t covered = 0, under = 0, over = 0;
     };
     std::vector<Run> runs;  // SolidRows'
     const Kernels& k = ActiveKernels();
@@ -330,20 +332,48 @@ struct Canvas::Impl {
             [&](int at, int n) { FillRun(dst + at, static_cast<size_t>(n), color); });
     }
 
+    // `count` rows of `color` under the coverage c, whose runs are in `runs`. A box's edge is a pixel or two of every row,
+    // and over what it was over in the row above it takes the entries it took there.
+    void IndexedRows(uint8_t* entries, int count, const uint8_t* c, uint32_t color) {
+        const auto eight = [](const uint8_t* bytes) {   // may reach past the run: written back as they were
+            uint64_t value;
+            std::memcpy(&value, bytes, 8);
+            return value;
+        };
+        for (; count > 0; --count, entries += indexed.stride) {
+            for (Run& run : runs) {
+                uint8_t* const dst = entries + run.at;
+                if (run.fill) {
+                    std::memset(dst, palette->Exact(color), static_cast<size_t>(run.n));
+                    continue;
+                }
+                const uint64_t before = eight(dst);
+                if (run.covered != 0 && (before & run.covered) == run.under) {
+                    const uint64_t after = (before & ~run.covered) | run.over;
+                    std::memcpy(dst, &after, 8);
+                    continue;
+                }
+                IndexedRun(dst, c + run.at, static_cast<size_t>(run.n), color);
+                if (run.n > 8) continue;
+                uint8_t covered[8] = {};
+                for (int i = 0; i < run.n; i++) covered[i] = CoverageStep(c[run.at + i]) != 0 ? 0xFF : 0;
+                run.covered = eight(covered);
+                run.under = before & run.covered;
+                run.over = eight(dst) & run.covered;
+            }
+        }
+    }
+
     // Rows y .. y + count - 1 of `color` under the same coverage c[0..w): its runs found once.
     void SolidRows(int y, int count, int x0, int w, const uint8_t* c, uint32_t color) {
         runs.clear();
         SolidRuns(
-            w, c, (color >> 24) == 255, [&](int at, int n) { runs.push_back({at, n, false}); },
-            [&](int at, int n) { runs.push_back({at, n, true}); });
-        for (int row = y; palette && row < y + count; ++row) {
-            uint8_t* const entries = Entries(row, x0);
-            for (const Run& run : runs) {
-                if (run.fill) std::memset(entries + run.at, palette->Exact(color), static_cast<size_t>(run.n));
-                else IndexedRun(entries + run.at, c + run.at, static_cast<size_t>(run.n), color);
-            }
+            w, c, (color >> 24) == 255, [&](int at, int n) { runs.push_back({at, n, false, 0, 0, 0}); },
+            [&](int at, int n) { runs.push_back({at, n, true, 0, 0, 0}); });
+        if (palette) {
+            IndexedRows(Entries(y, x0), count, c, color);
+            return;
         }
-        if (palette) return;
         Mark(y, count, x0, w);
         for (int row = y; row < y + count; ++row) {
             uint32_t* dst = Dst(row, x0);
