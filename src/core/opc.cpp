@@ -11,12 +11,13 @@ namespace {
 
 // "<Relationship Id="rIdN" Type="...`type`" Target="".
 void Begin(std::string& xml, uint32_t id, const char* type) {
-    Lit(xml, "<Relationship Id=\"rId");
-    AppendUnsigned(xml, id);
-    Lit(xml, "\" Type=\"");
-    xml += kRelationshipTypes;
-    xml += type;
-    Lit(xml, "\" Target=\"");
+    XmlTail w(xml);
+    w.Lit("<Relationship Id=\"rId");
+    w.Unsigned(id);
+    w.Lit("\" Type=\"");
+    w.Lit(kRelationshipTypes);
+    w.Bytes(type);
+    w.Lit("\" Target=\"");
 }
 
 } // namespace

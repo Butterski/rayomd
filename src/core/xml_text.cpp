@@ -14,8 +14,9 @@
 namespace TinyPdf::Internal {
 namespace {
 
-// What a step of XmlTail::Put stops at: with `Markdown` what may start inline Markdown too.
-enum class Stops : uint8_t { Text, Attribute, Markdown };
+// What a step of XmlTail::Put stops at: with `Markdown` what may start inline Markdown too. `Break`
+// stops at what Text does, and ends at a tab, LF or CR.
+enum class Stops : uint8_t { Text, Attribute, Markdown, Break };
 
 #if RAYOMD_XML_TEXT_SSE2
 constexpr size_t kStep = sizeof(__m128i);
@@ -44,7 +45,7 @@ inline __m128i LoadTail(const unsigned char* p, size_t left) {
 // returns a bit for each that Put must look at: controls, DEL and bytes from 0x80, & < > and " in an
 // attribute; for Markdown the ranges : to @, [ to ` and { to DEL, with ! $ & and *.
 template <Stops kStops>
-inline unsigned Step(const unsigned char* p, size_t left, char* to) {
+RAYOMD_HOT_INLINE unsigned Step(const unsigned char* p, size_t left, char* to) {
     const __m128i v = left >= kStep ? _mm_loadu_si128(reinterpret_cast<const __m128i*>(p)) : LoadTail(p, left);
     _mm_storeu_si128(reinterpret_cast<__m128i*>(to), v);
     const auto is = [&v](char c) { return _mm_cmpeq_epi8(v, _mm_set1_epi8(c)); };
@@ -69,7 +70,7 @@ inline unsigned Step(const unsigned char* p, size_t left, char* to) {
 constexpr size_t kStep = 16;
 
 template <Stops kStops>
-inline unsigned Step(const unsigned char* p, size_t left, char* to) {
+RAYOMD_HOT_INLINE unsigned Step(const unsigned char* p, size_t left, char* to) {
     unsigned mask = 0;
     for (size_t at = 0; at < std::min(left, kStep); at++) {
         const unsigned char c = p[at];
@@ -176,7 +177,7 @@ void XmlTail::Hex(uint32_t rgb) {
 
 // `text` escaped, a step at a time: each is stored whole where the text goes on, and kept up to the
 // first byte that is not written as it is. The bytes of `text` written: all, but for Markdown those
-// before one that may start inline Markdown.
+// before one that may start inline Markdown, and for Break those before a tab, LF or CR.
 template <int kMode>
 size_t XmlTail::Put(std::string_view text) {
     constexpr Stops kStops = static_cast<Stops>(kMode);
@@ -199,6 +200,10 @@ size_t XmlTail::Put(std::string_view text) {
             if (c >= 0x80) {
                 kept = KeptUtf8Run(p, at, left);
             } else if (c == '\n' || c == '\t' || c == '\r') {
+                if (kStops == Stops::Break) {
+                    cursor_ += at;
+                    return text.size() - left + at;
+                }
                 kept = at + 1;
             } else if (kStops == Stops::Markdown && c >= 0x20 && c != '>' && c != 0x7F) {
                 const unsigned char next = left > at + 1 ? p[at + 1] : 0;
@@ -245,6 +250,10 @@ size_t XmlTail::Put(std::string_view text) {
 void XmlTail::Text(std::string_view text, bool attribute) {
     if (attribute) Put<static_cast<int>(Stops::Attribute)>(text);
     else Put<static_cast<int>(Stops::Text)>(text);
+}
+
+size_t XmlTail::TextToBreak(std::string_view text) {
+    return Put<static_cast<int>(Stops::Break)>(text);
 }
 
 size_t XmlTail::PlainText(std::string_view text) {

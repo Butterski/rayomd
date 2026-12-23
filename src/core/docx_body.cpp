@@ -64,10 +64,12 @@ void AppendInt(std::string& out, long long value) {
     w.Int(value);
 }
 
+#ifdef RAYOMD_VIEWER
 // The first tab, LF or CR of `text` from `from` on, else its size.
 size_t RunBreak(std::string_view text, size_t from) {
     return std::min(RayoMd::Text::FindAny(text, from, '\t', '\n', '\r'), text.size());
 }
+#endif
 
 // The style of a note's text and its number, by where the notes are.
 const char* NoteTextStyle(bool footnotes) {
@@ -1360,8 +1362,8 @@ public:
         for (size_t row = 0; row < block.rows.size() && !Stopped(); row++) {
             const bool header = row == 0;
             // LibreOffice takes w:cantSplit from the rows alone, not from their table's style.
-            if (header) Lit(*out, "<w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>");
-            else Lit(*out, "<w:tr><w:trPr><w:cantSplit/></w:trPr>");
+            if (header) XmlTail(*out).Lit("<w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>");
+            else XmlTail(*out).Lit("<w:tr><w:trPr><w:cantSplit/></w:trPr>");
             const TableRows::Row cells = block.rows[row];
             for (size_t c = first; c < first + columns; c++) {
                 const int align = block.rows.Align(c);
@@ -1386,7 +1388,7 @@ public:
                 }
                 EndParagraph("</w:p></w:tc>");
             }
-            Lit(*out, "</w:tr>");
+            XmlTail(*out).Lit("</w:tr>");
         }
         Lit(*out, "</w:tbl>");
         ctx = saved;
@@ -1657,7 +1659,7 @@ public:
         bool asked = false, linked = false, refused = false;
         for (size_t k = 0; k < runs.runs.size(); k++) {
             if (Stopped()) break;
-            InlineRun run = runs.runs[k];
+            InlineRun& run = runs.runs[k];  // read here only: it takes the runs that go on in its format
             if (run.math == InlineMath::None && !run.lineBreak) {
                 while (k + 1 < runs.runs.size() && SameFormat(run, runs.runs[k + 1])) run.end = runs.runs[++k].end;
             }
@@ -1687,8 +1689,7 @@ public:
 
     // `next` continues `run`'s text in its format and link.
     static bool SameFormat(const InlineRun& run, const InlineRun& next) {
-        return next.begin == run.end && next.math == InlineMath::None && !next.lineBreak && next.bold == run.bold &&
-            next.italic == run.italic && next.strike == run.strike && next.code == run.code && next.decor == run.decor &&
+        return next.Format() == run.Format() && next.begin == run.end && next.math == InlineMath::None && !next.lineBreak &&
             ((next.urlBegin == run.urlBegin && next.urlEnd == run.urlEnd) ||
              (next.urlBegin == next.urlEnd && run.urlBegin == run.urlEnd));
     }
@@ -1800,15 +1801,27 @@ public:
         w.Lit("</w:r>");
     }
 
-    // A run's text: the pieces between tabs and line breaks (RunBreak), each a w:t.
+    // A run's text: the pieces between tabs and line breaks, each a w:t. A piece is written as if it
+    // were all that is left, which most are, and again where its tag depends on where it ends.
     static RAYOMD_HOT_INLINE void WritePieces(XmlTail& w, std::string_view text) {
-        size_t from = 0;
-        while (from < text.size()) {
-            const size_t stop = RunBreak(text, from);
-            if (stop > from) WritePiece(w, text.substr(from, stop - from));
-            if (stop < text.size() && text[stop] == '\t') w.Lit("<w:tab/>");
-            else if (stop < text.size() && text[stop] == '\n') w.Lit("<w:br/>");
-            from = stop + 1;
+        while (!text.empty()) {
+            const size_t start = w.Size();
+            const bool preserve = text.front() == ' ' || text.back() == ' ';
+            if (preserve) w.Lit("<w:t xml:space=\"preserve\">");
+            else w.Lit("<w:t>");
+            const size_t taken = w.TextToBreak(text);
+            if (taken == text.size()) {
+                w.Lit("</w:t>");
+                return;
+            }
+            const std::string_view piece = text.substr(0, taken);
+            const bool spaces = taken != 0 && (piece.front() == ' ' || piece.back() == ' ');
+            if (taken == 0 || spaces != preserve) w.Cut(start);
+            if (taken != 0 && spaces != preserve) WritePiece(w, piece);
+            else if (taken != 0) w.Lit("</w:t>");
+            if (text[taken] == '\t') w.Lit("<w:tab/>");
+            else if (text[taken] == '\n') w.Lit("<w:br/>");
+            text.remove_prefix(taken + 1);
         }
     }
     static RAYOMD_HOT_INLINE void WritePiece(XmlTail& w, std::string_view piece) {

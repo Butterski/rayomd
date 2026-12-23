@@ -65,6 +65,8 @@ public:
     void Hex(uint32_t rgb);
     // AppendXmlText's text, which must not lie in the string written.
     void Text(std::string_view text, bool attribute = false);
+    // The same up to the first tab, LF or CR of `text`; returns the bytes before it.
+    size_t TextToBreak(std::string_view text);
     // The beginning of inline Markdown that is plain text (its symbols kept: KeepSymbolsScope), as
     // Text writes it; returns its bytes. All of `text`, or up to the space before the word with the
     // first byte that may be syntax: what follows parses alone as it does after them, as the parser

@@ -157,24 +157,33 @@ of those 60 to 67.
 
 ### Reading Markdown (2026-12-23)
 
+## Reading Markdown (2026-12-23)
+
 The parse every format begins with, and how the writers read it: fresh exports before and after, user
-instructions (cycles within 2 % of them), 33 to 60 page faults fewer on the two large documents.
+instructions on one CPU, 41 runs each; 35 to 70 page faults fewer on the two large documents, whose cycles follow
+(-8 to -19 %). Those of the small ones are within the noise of 2 %.
 
 | Document | HTML | DOCX | PDF |
 |---|---:|---:|---:|
-| Short note | -1.4 % | -1.1 % | -1.4 % |
-| Essay | -1.5 % | -5.0 % | -0.5 % |
-| README.md | -3.7 % | -0.8 % | -0.1 % |
-| 95 KB of code | -0.8 % | -4.1 % | -0.4 % |
-| 160 KB of tables | -20.6 % | -11.4 % | -10.0 % |
-| 300 KB of mixed text | -17.0 % | -10.2 % | -7.1 % |
+| Short note | -1.0 % | -0.5 % | -1.1 % |
+| Essay | -1.3 % | -1.1 % | -0.5 % |
+| README.md | -3.5 % | -0.5 % | -0.1 % |
+| 95 KB of code | -0.7 % | -4.0 % | -0.4 % |
+| 160 KB of tables | -21.8 % | -10.8 % | -11.0 % |
+| 300 KB of mixed text | -16.8 % | -9.8 % | -7.4 % |
+
 - **A table is one string.** Cells were a `std::string` each in a vector a row; now their lines are copied into one text
   and a cell is a place in it (`TableRows`), split 16 bytes a step where a row took a `memchr` a cell.
 - **Nested levels read the document's lines.** An item's or quote's text was joined into a string, which its own level
   split again, once a level it was deep. Its lines are now views of the document. A paragraph's lines are
   joined in one allocation of the right size.
-- **Fewer passes over inline text.** One search answers three questions of a short text (a status symbol, `$`, `\\(`),
+- **Fewer passes over inline text.** One search answers three questions of a short text (a status symbol, `$`, `\(`),
   the marker that closes an emphasis is looked for 16 bytes a step, and pieces are appended without a call.
+- **A line of code in a DOCX read once.** The search for its tabs and line breaks and the escaping are one pass
+  (`XmlTail::TextToBreak`).
+- Lost: the notes of a paragraph numbered by a scan from one byte of inline syntax to the next, without its parse. It must
+  give up at a link, a tag, a formula or a URL, and saved nothing measurable. Styles of a DOCX as views, without
+  their `strlen`: even.
 
 ## Slides, PPTX, PNG, HTML and ODT (2026-12-22)
 
