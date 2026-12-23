@@ -2292,7 +2292,7 @@ bool CheckCompression() {
         }
     }
     // A package's parts: whole, within the size promised, and handed over in pieces of any size (each a copy that
-    // moves), with a scratch another part used before, to the same data.
+    // moves), with a scratch another part used before, to the same data. AVX2 or not makes no difference.
     std::string markup;   // as a part's: what repeats lies far back too, past 65,536 bytes
     while (markup.size() < 200000) {
         markup += "<w:p><w:r><w:t xml:space=\"preserve\">";
@@ -2301,6 +2301,7 @@ bool CheckCompression() {
     }
     inputs.push_back(markup);
     RayoMd::Flate::PartScratch partScratch, streamScratch;
+    streamScratch.plain = true;   // the streams without AVX2, whole parts with it where the CPU has it
     for (const std::string& input : inputs) {
         const size_t bound = RayoMd::Flate::PartBound(input.size());
         std::string raw(bound, '\0');

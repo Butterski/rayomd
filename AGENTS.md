@@ -990,7 +990,7 @@ Important image/link details:
   The encoder of the packages' parts, XML most of it (`DeflatePart`; `PartStream` a block at a time over a part
   still being written: a block reads only a little past its limit, so with those bytes come it is the block of the
   whole part): one table of 5-byte hashes, two places each of 16 bits, at most 16 KB, less than that for parts
-  under 8 KB. A step (`Steps`) enters four positions
+  under 8 KB. A step (`StepsWith`, in AVX2 and BMI2 where the CPU has them, to the same bytes) enters four positions
   and rates four places of the first three without a branch; a match goes on past what was rated and a byte back.
   Parts up to 512 bytes take DEFLATE's fixed code (`EmitFixedBlock`). Its tables and tokens are the caller's
   (`PartScratch`, one a thread). It may change the bytes of a package, never of a PDF. Built at `-O2`.

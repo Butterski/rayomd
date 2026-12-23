@@ -6,7 +6,7 @@
 // flate.h's two take 320, so that a small package's first part faults in 4 pages instead of 80. A step enters four
 // positions into it and rates four places without a branch: that beats choosing by comparing in turn, as flate.h does,
 // by more than the work costs (a third of the mispredictions). Against ZlibCompress on parts of 13 documents in four
-// formats 27 to 42 % fewer cycles for 1 to 6 % more bytes (2026-12-23). Raw DEFLATE data, which
+// formats 27 to 43 % fewer cycles for 1 to 6 % more bytes (2026-12-23). Raw DEFLATE data, which
 // depends only on the input. Built at -O2.
 
 #include <cstddef>
@@ -22,6 +22,7 @@ struct PartScratch {
     std::unique_ptr<uint32_t[]> places;   // cleared for each part, as far as it uses them
     std::unique_ptr<uint32_t[]> tokens;   // a block's, never cleared
     size_t tokenRoom = 0;
+    bool plain = false;   // the matcher without AVX2, whose data is the same: for the tests
 };
 
 // The largest input DeflatePart takes.

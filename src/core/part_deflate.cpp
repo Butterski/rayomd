@@ -8,6 +8,15 @@
 #include <algorithm>
 #include <cstring>
 
+// AVX2 and BMI2 compiled for one function, the CPU asked once: the build stays baseline x86-64.
+#if RAYOMD_FLATE_SSE2 && (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__i386__))
+#include "../common/cpu_features.h"
+
+#include <immintrin.h>
+#define RAYOMD_PART_AVX2 1
+#define RAYOMD_PART_AVX2_FUNCTION __attribute__((target("avx2,bmi,bmi2")))
+#endif
+
 namespace RayoMd::Flate {
 namespace {
 
@@ -19,7 +28,7 @@ constexpr size_t kBlockLookahead = kBlockEnd - kPartBlock + 1;
 constexpr size_t kBlockOutputBound = 65535 + 6 + 8;   // a stored block, its header and pending bits, the writer's slack
 constexpr unsigned kMaxBits = 12;
 // The bytes compared to rate a place.
-constexpr uint32_t kRated = 16;
+constexpr uint32_t kRated = 32;
 // The positions a step enters into the table. It looks for matches at the first three.
 constexpr unsigned kPositions = 4;
 // What a step reads of the part from its first position on, at most.
@@ -51,15 +60,28 @@ inline uint32_t MatchLength(const uint8_t* earlier, const uint8_t* here, uint32_
 }
 
 // MatchLength of kRated bytes, all within the input, without a branch.
-inline uint32_t RatedLength(const uint8_t* earlier, const uint8_t* here) {
+struct PlainCompare {
+    static uint32_t Shared(const uint8_t* earlier, const uint8_t* here) {
 #if RAYOMD_FLATE_SSE2 && (defined(__GNUC__) || defined(__clang__))
-    const __m128i equal = _mm_cmpeq_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(earlier)),
-        _mm_loadu_si128(reinterpret_cast<const __m128i*>(here)));
-    return (uint32_t)__builtin_ctz(~(uint32_t)_mm_movemask_epi8(equal));
+        const auto equal = [&](size_t at) {
+            return (uint32_t)_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(earlier + at)),
+                _mm_loadu_si128(reinterpret_cast<const __m128i*>(here + at))));
+        };
+        return (uint32_t)__builtin_ctzll(~(uint64_t)(equal(0) | equal(16) << 16));
 #else
-    return MatchLength(earlier, here, kRated);
+        return MatchLength(earlier, here, kRated);
 #endif
-}
+    }
+};
+#if RAYOMD_PART_AVX2
+struct Avx2Compare {
+    RAYOMD_PART_AVX2_FUNCTION static uint32_t Shared(const uint8_t* earlier, const uint8_t* here) {
+        const __m256i equal = _mm256_cmpeq_epi8(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(earlier)),
+            _mm256_loadu_si256(reinterpret_cast<const __m256i*>(here)));
+        return _tzcnt_u32(~(uint32_t)_mm256_movemask_epi8(equal));
+    }
+};
+#endif
 
 // The hash's bits for a part of `size` bytes, its places cleared: place 0 for none, which is no worse a
 // place than any, as every match is compared.
@@ -109,17 +131,17 @@ struct Step {
         return (uint16_t)(at + later - (entries[later] >> ((~rank & 1) << 4)));
     }
     // The rank and, from bit 3 on, how many bytes match there, at most kRated.
-    uint32_t Rate(uint32_t rank) const {
+    template <class Compare> uint32_t Rate(uint32_t rank) const {
         const uint8_t* const from = here + Later(rank);
-        return RatedLength(from - Distance(rank), from) << 3 | rank;
+        return Compare::Shared(from - Distance(rank), from) << 3 | rank;
     }
 };
 
 // The best of a step's places that are within the window; 0 for none.
-uint32_t BestWithin(const Step& step) {
+template <class Compare> uint32_t BestWithin(const Step& step) {
     uint32_t best = 0;
     for (const uint32_t rank : { 7, 6, 5, 3 }) {
-        if (step.Distance(rank) - 1 < kWindow) best = Better(best, step.Rate(rank));
+        if (step.Distance(rank) - 1 < kWindow) best = Better(best, step.Rate<Compare>(rank));
     }
     return best;
 }
@@ -137,16 +159,17 @@ struct Parse {
 // A step enters four positions and looks at four places: both of the first position, the newer of the next two. They
 // are rated without a branch: which is the best, and how long up to kRated bytes, a predictor cannot learn. Branches
 // ask whether there is a match, and whether it goes on.
-Parse Steps(const Places places, const uint8_t* in, size_t size, Parse parse, size_t end, size_t limit, size_t stop) {
+template <class Compare> inline __attribute__((always_inline)) Parse StepsWith(const Places places, const uint8_t* in, size_t size, Parse parse,
+    size_t end, size_t limit, size_t stop) {
     auto [at, literals, token] = parse;
     while (at < end) {
         const uint8_t* here = in + at;
         const uint64_t bytes = Load64(here);
         const Step step{ here, at, { places.Enter(bytes, at), places.Enter(bytes >> 8, at + 1),
             places.Enter(bytes >> 16, at + 2), places.Enter(bytes >> 24, at + 3) } };
-        uint32_t best = Better(Better(step.Rate(7), step.Rate(6)), Better(step.Rate(5), step.Rate(3)));
+        uint32_t best = Better(Better(step.Rate<Compare>(7), step.Rate<Compare>(6)), Better(step.Rate<Compare>(5), step.Rate<Compare>(3)));
         // A place out of the window is seldom the best: only then the others are asked again.
-        if (best >= kMinMatch << 3 && step.Distance(best) - 1 >= kWindow) best = BestWithin(step);
+        if (best >= kMinMatch << 3 && step.Distance(best) - 1 >= kWindow) best = BestWithin<Compare>(step);
         if (best < kMinMatch << 3) {
             at = std::min(limit, at + kPositions + ((at - literals) >> kSkipShift));
             continue;
@@ -187,6 +210,29 @@ Parse Steps(const Places places, const uint8_t* in, size_t size, Parse parse, si
     return { at, literals, token };
 }
 
+using StepsFunction = Parse (*)(const Places, const uint8_t*, size_t, Parse, size_t, size_t, size_t);
+
+Parse StepsPlain(const Places places, const uint8_t* in, size_t size, Parse parse, size_t end, size_t limit, size_t stop) {
+    return StepsWith<PlainCompare>(places, in, size, parse, end, limit, stop);
+}
+#if RAYOMD_PART_AVX2
+// `flatten`: GCC leaves Shared a call here, as the template between the two has no target of its own.
+RAYOMD_PART_AVX2_FUNCTION __attribute__((flatten)) Parse StepsAvx2(const Places places, const uint8_t* in, size_t size, Parse parse, size_t end,
+    size_t limit, size_t stop) {
+    return StepsWith<Avx2Compare>(places, in, size, parse, end, limit, stop);
+}
+#endif
+
+// The same tokens from both.
+StepsFunction ChosenSteps(bool plain) {
+#if RAYOMD_PART_AVX2
+    static const StepsFunction steps = RayoMd::Cpu::HasAvx2(true) && RayoMd::Cpu::HasBmi2() ? StepsAvx2 : StepsPlain;
+    if (!plain) return steps;
+#endif
+    (void)plain;
+    return StepsPlain;
+}
+
 // The block of in[0, size) from `at`, `size` being the part's or, for a stream, as much of it as came, at
 // least kPartBlock + kBlockLookahead past `at`: the block then comes out as with the whole part. Returns
 // where the next one starts. With `more`, a part follows this one: no block is the last.
@@ -197,7 +243,7 @@ size_t Block(const PartScratch& scratch, unsigned bits, const uint8_t* in, size_
     const size_t limit = std::min(size, start + kPartBlock);
     const size_t stop = std::min(size, start + kBlockEnd);
     const size_t steps = std::min(limit, size - std::min(size, kStepReads));   // where they end
-    Parse parse = Steps(places, in, size, { at, at, tokens }, steps, limit, stop);
+    Parse parse = ChosenSteps(scratch.plain)(places, in, size, { at, at, tokens }, steps, limit, stop);
     // The part's last bytes, a position a step.
     at = parse.at;
     while (at < limit && at + 8 <= size) {
