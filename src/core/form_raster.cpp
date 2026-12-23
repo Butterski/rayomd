@@ -297,7 +297,7 @@ public:
         for (const uint16_t glyph : glyphs_) {
             if (++glyphCount > kMaxGlyphs) painter.Stop();
             if (glyphCount > kMaxGlyphs || painter.Budget().Stopped()) return;
-            const double left = toDevice.e + pen / (s.fontSize * stretch) * toDevice.a;
+            const double left = toDevice.e + pen / (s.fontSize * stretch) * toDevice.a + 0.125;   // to the nearest quarter
             if (upright && left > -1e6 && left < 1e6) {
                 const double whole = ExactMath::Floor(left);
                 key.glyph = glyph;

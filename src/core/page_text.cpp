@@ -392,7 +392,7 @@ void PageText::Show(ContentPainter& painter, const std::string& bytes) {
             bool masked = masks;
             for (int pass = 0; pass <= (face->twice ? 1 : 0); pass++) {
                 if (masked) {
-                    const double left = toDevice.e + x * toDevice.a + pass * boldShift;
+                    const double left = toDevice.e + x * toDevice.a + pass * boldShift + 0.125;   // to the nearest quarter
                     if (!(left > -1e6 && left < 1e6)) break;
                     int whole = static_cast<int>(left);
                     whole -= static_cast<double>(whole) > left;
