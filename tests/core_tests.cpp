@@ -2295,6 +2295,25 @@ bool CheckCompression() {
             return false;
         }
     }
+    // Short parts, in the fixed code: every length of a match, distances up to theirs, every byte.
+    for (size_t size = 0; size <= RayoMd::Flate::kFixedBytes + 1; size++) {
+        std::string input(size, 'a');
+        const size_t unlike = size == 0 ? 0 : next() % (size + 1);   // then what repeats it from there on
+        for (size_t k = 0; k < unlike; k++) input[k] = static_cast<char>(next());
+        for (size_t k = unlike; k < size && unlike != 0; k++) input[k] = input[k - unlike];
+        const size_t bound = RayoMd::Flate::PartBound(size);
+        std::string framed(2 + bound, '\0');
+        framed[0] = '\x78';
+        framed[1] = '\x01';
+        const size_t written = RayoMd::Flate::DeflatePart(input, reinterpret_cast<uint8_t*>(&framed[2]), partScratch);
+        framed.resize(2 + written);
+        const uint32_t sum = RayoMd::Flate::Adler32(reinterpret_cast<const uint8_t*>(input.data()), size);
+        for (int shift = 24; shift >= 0; shift -= 8) framed.push_back((char)(sum >> shift));
+        if (written > bound - 8 || !Inflates(framed, input)) {
+            std::cerr << "a short part of " << size << " bytes does not inflate" << std::endl;
+            return false;
+        }
+    }
     // Image planes written a piece at a time, up to 300,000 bytes, side by side, straight into the
     // segment buffers or copied, and compressed by helper threads meanwhile, are the bytes of each
     // plane compressed whole, however many helpers; an abandoned plane gets no stream, and an

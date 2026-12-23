@@ -183,7 +183,8 @@ size_t Block(const PartScratch& scratch, unsigned bits, const uint8_t* in, size_
         misses = 0;
     }
     token = PutLiterals(token, in, literals, at, size);
-    EmitBlock(writer, in + start, at - start, tokens, (size_t)(token - tokens), at >= size);
+    if (start == 0 && size <= kFixedBytes && at >= size) EmitFixedBlock(writer, tokens, (size_t)(token - tokens), true);
+    else EmitBlock(writer, in + start, at - start, tokens, (size_t)(token - tokens), at >= size);
     return at;
 }
 

@@ -144,4 +144,7 @@ struct BitWriter {
 // smallest of them and the writer's slack. Without `data` never stored.
 void EmitBlock(BitWriter& writer, const uint8_t* data, size_t size, const uint32_t* tokens, size_t count, bool last);
 
+// The same block in the fixed code, whatever another would take: at most 9 bits a byte of the input, and 10.
+void EmitFixedBlock(BitWriter& writer, const uint32_t* tokens, size_t count, bool last);
+
 } // namespace RayoMd::Flate

@@ -251,28 +251,47 @@ void EmitTokens(BitWriter& target, const uint32_t* tokens, size_t count, const u
 // The lengths of the fixed code (RFC 1951 3.2.6).
 constexpr unsigned FixedLength(unsigned symbol) { return symbol < 144 ? 8 : symbol < 256 ? 9 : symbol < 280 ? 7 : 8; }
 
-// A block in the fixed code: short parts alone, so its table is made as it is needed.
-void EmitFixed(BitWriter& writer, const uint32_t* tokens, size_t count) {
-    // The canonical codes of the full alphabets: 286 and 287 only fix the numbering.
-    uint32_t every[288];
-    std::fill(every, every + 288, 1u);
-    uint8_t litLength[288], distanceLength[kDistanceSymbols];
-    uint16_t litCode[288], distanceCode[kDistanceSymbols];
-    for (unsigned symbol = 0; symbol < 288; symbol++) litLength[symbol] = (uint8_t)FixedLength(symbol);
-    std::fill(distanceLength, distanceLength + kDistanceSymbols, uint8_t(5));
-    Used literals(every, 288);
-    const Used distances(every, kDistanceSymbols);
-    CanonicalCodes(litLength, literals, litCode);
-    CanonicalCodes(distanceLength, distances, distanceCode);
-    literals.count = kLitLenSymbols;
-    uint64_t entries[kEntries];
-    FillEntries(literals, litLength, litCode, distances, distanceLength, distanceCode, entries);
-    EmitTokens(writer, tokens, count, entries);
-    writer.Put(litCode[256], litLength[256]);
-    writer.Flush();
+// The index of a match's length symbol from 257 on.
+unsigned LengthSymbol(unsigned length) {
+    const unsigned over = length - 3;
+    if (over < 8) return over;
+    if (length == kMaxMatch) return kLengthSymbols - 1;
+    const unsigned high = HighestBit(over);   // four symbols for each power of two
+    return 4 * (high - 1) + (over >> (high - 2) & 3);
 }
 
 } // namespace
+
+// Its codes come from the symbols, without a table: such blocks are short.
+void EmitFixedBlock(BitWriter& writer, const uint32_t* tokens, size_t count, bool last) {
+    const auto literal = [&](unsigned byte) {
+        if (byte < 144) writer.Put(kReversedByte[0x30 + byte], 8);
+        else writer.Put((unsigned)kReversedByte[byte] << 1 | 1, 9);
+    };
+    writer.Put((last ? 1 : 0) | 1 << 1, 3);
+    for (size_t index = 0; index < count; index++) {
+        const uint32_t token = tokens[index];
+        const unsigned first = token & 511;
+        const unsigned second = token >> 9 & 1023;
+        if (first < 256) {
+            literal(first);
+        } else {
+            const unsigned length = LengthSymbol(first - 253);
+            if (length < 23) writer.Put(kReversedByte[length + 1] >> 1, 7);
+            else writer.Put(kReversedByte[0xC0 + length - 23], 8);
+            writer.Put(first - 253 - kLengthBase[length], kLengthExtra[length]);
+        }
+        if (second < 256) {
+            literal(second);
+        } else if (second != kNoEntry) {
+            writer.Put(kReversedByte[second - kDistanceEntry] >> 3, 5);
+            writer.Put(token >> 19, DistanceExtra(second - kDistanceEntry));
+        }
+        writer.Flush();
+    }
+    writer.Put(0, 7);   // the end of the block
+    writer.Flush();
+}
 
 void EmitBlock(BitWriter& writer, const uint8_t* data, size_t size, const uint32_t* tokens, size_t count, bool last) {
     // How often each entry is used.
@@ -381,9 +400,7 @@ void EmitBlock(BitWriter& writer, const uint8_t* data, size_t size, const uint32
         return;
     }
     if (fixedBits <= dynamicBits) {
-        writer.Put((last ? 1 : 0) | 1 << 1, 3);
-        writer.Flush();   // EmitTokens takes 7 pending bits
-        EmitFixed(writer, tokens, count);
+        EmitFixedBlock(writer, tokens, count, last);
         return;
     }
     uint16_t litCode[kLitLenSymbols], distanceCode[kDistanceSymbols], precodeCode[kPrecodeSymbols];

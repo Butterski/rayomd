@@ -30,9 +30,13 @@ constexpr size_t kMaxPart = (size_t(1) << 31) - 1;
 // Every block but the last covers at least so many input bytes: a token starts only before them.
 constexpr size_t kPartBlock = 65277;
 
-// The most bytes DeflatePart writes for `size` input bytes (stored blocks, at worst), plus the 8 bytes its
-// whole-word stores may touch past the end of the output.
-inline size_t PartBound(size_t size) { return size + 5 * (size / kPartBlock + 1) + 8; }
+// An input up to this size is one block in DEFLATE's fixed code: to work out its own took 40,000 instructions,
+// most of what such a part costs, and saved 0 to 20 bytes.
+constexpr size_t kFixedBytes = 512;
+
+// The most bytes DeflatePart writes for `size` input bytes (stored blocks or, for a short one, 9 bits a byte at
+// worst), plus the 8 bytes its whole-word stores may touch past the end of the output.
+inline size_t PartBound(size_t size) { return size + 5 * (size / kPartBlock + 1) + 8 + kFixedBytes / 8; }
 
 // Deflates `input`, at most kMaxPart bytes, to `out`, which has room for PartBound(input.size()) bytes; returns the
 // number of bytes written.
