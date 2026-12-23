@@ -307,9 +307,14 @@ std::string_view FirstLine(std::string_view text) {
     return Trim(text.substr(0, text.find('\n')));
 }
 
-// The keys of a deck's front matter that Slidev alone reads, and those it reads of a slide's.
+// The keys of a deck's front matter that Marp alone reads, that Slidev alone reads, and those Slidev reads of a
+// slide's.
+constexpr char kMarpDeckKeys[] =
+    " marp paginate headingDivider header footer size style math backgroundColor backgroundImage backgroundSize backgroundPosition "
+    "backgroundRepeat color _paginate _header _footer _class _backgroundColor _backgroundImage _color ";
 constexpr char kSlidevDeckKeys[] =
-    " layout transition mdc colorSchema canvasWidth aspectRatio routerMode drawings highlighter lineNumbers ";
+    " layout transition mdc colorSchema canvasWidth aspectRatio routerMode drawings highlighter lineNumbers background class info "
+    "fonts favicon addons defaults themeConfig codeCopy monaco presenter drawing exportFilename ";
 constexpr char kSlidevSlideKeys[] =
     " layout layoutClass class background backgroundSize image imageForeground clicks clicksStart transition src hide "
     "disabled level title zoom routeAlias hideInToc preload url dragPos ";
@@ -415,14 +420,25 @@ private:
     size_t barren_ = kNone;    // the lines before this one have no key Slidev knows
 };
 
-// The syntax a deck shows: Marp's when its front matter has `marp`; Slidev's with a key only Slidev
-// reads in it, a slot's mark, or a slide's front matter with such a key; else Marp's.
+// The syntax a deck shows: Marp's when its front matter has `marp`, another key of Marp's alone or one of its other
+// themes; Slidev's with any other theme but `default`, which both have, a key Slidev alone reads, a slot's mark, or
+// a slide's front matter with such a key; else Marp's.
 SlideSyntax SyntaxOf(std::string_view source) {
     std::string_view yaml;
     size_t at = 0;
     if (FrontMatterOf(source, yaml, at)) {
         const std::vector<YamlEntry> entries = YamlEntries(yaml, true);
-        if (HasKeyOf(entries, " marp ")) return SlideSyntax::Marp;
+        if (HasKeyOf(entries, kMarpDeckKeys)) return SlideSyntax::Marp;
+        for (const YamlEntry& entry : entries) {
+            if (!entry.parent.empty() || entry.value.empty()) continue;
+            if (entry.key == "theme"sv && entry.value != "default"sv) {
+                return entry.value == "gaia"sv || entry.value == "uncover"sv ? SlideSyntax::Marp : SlideSyntax::Slidev;
+            }
+            // Marp's words for `class`, which Slidev's decks have no use for.
+            bool marp = false;
+            if (entry.key == "class"sv) ForEachWord(entry.value, " ,\t\n"sv, [&marp](std::string_view word) { marp = marp || word == "lead"sv || word == "invert"sv; });
+            if (marp) return SlideSyntax::Marp;
+        }
         if (HasKeyOf(entries, kSlidevDeckKeys)) return SlideSyntax::Slidev;
     }
     FrontMatters frontMatters(source);
