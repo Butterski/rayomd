@@ -3,10 +3,10 @@
 
 // The DEFLATE encoder of a package's parts (EPUB, DOCX, PPTX, ODT): XML, of which most repeats within a few
 // kilobytes. One table of 16-bit places, two for each hash of five bytes, 16 KB at most where
-// flate.h's two take 320, so that a small package's first part faults in 4 pages instead of 80. A step rates
-// both places of two positions by their first 16 bytes without a branch: that beats choosing by comparing in turn,
-// as flate.h does, by more than the work costs (half the mispredictions). Against ZlibCompress on parts of
-// eight documents in four formats 23 to 34 % fewer cycles for 1 to 4 % more bytes (2026-12-22). Raw DEFLATE data, which
+// flate.h's two take 320, so that a small package's first part faults in 4 pages instead of 80. A step enters four
+// positions into it and rates four places without a branch: that beats choosing by comparing in turn, as flate.h does,
+// by more than the work costs (a third of the mispredictions). Against ZlibCompress on parts of 13 documents in four
+// formats 27 to 42 % fewer cycles for 1 to 6 % more bytes (2026-12-23). Raw DEFLATE data, which
 // depends only on the input. Built at -O2.
 
 #include <cstddef>

@@ -989,9 +989,11 @@ Important image/link details:
 - `src/core/part_deflate.h` and `src/core/part_deflate.cpp`
   The encoder of the packages' parts, XML most of it (`DeflatePart`; `PartStream` a block at a time over a part
   still being written: a block reads only a little past its limit, so with those bytes come it is the block of the
-  whole part): one table of 5-byte hashes, two places each of 16 bits, lazy matching below 16 bytes, and a table
-  of 2 KB for parts of a few KB. Parts up to 512 bytes take DEFLATE's fixed code (`EmitFixedBlock`). Its tables and tokens are the caller's (`PartScratch`, one a thread). It may
-  change the bytes of a package, never of a PDF. Built at `-O2`.
+  whole part): one table of 5-byte hashes, two places each of 16 bits, at most 16 KB, less than that for parts
+  under 8 KB. A step (`Steps`) enters four positions
+  and rates four places of the first three without a branch; a match goes on past what was rated and a byte back.
+  Parts up to 512 bytes take DEFLATE's fixed code (`EmitFixedBlock`). Its tables and tokens are the caller's
+  (`PartScratch`, one a thread). It may change the bytes of a package, never of a PDF. Built at `-O2`.
 
 - `src/core/packed_parts.h`, `src/core/packed_parts.cpp`, `src/core/packed_parts.inc` and
   `scripts/generate_packed_parts.py`
