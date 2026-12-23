@@ -116,7 +116,6 @@ struct SlideItem {
     };
     Kind kind = Kind::Text;
     uint8_t face = 0;
-    bool stretch = false;     // as wide as the column's widest line, where that is what the column is (SlideFrame::wrap)
     uint32_t rgb = 0;
     uint32_t begin = 0;
     uint32_t end = 0;
@@ -126,6 +125,24 @@ struct SlideItem {
     double height = 0.0;
     double extra = 0.0;
     double round = 0.0;       // the radius of its corners
+};
+
+// What a column that gets as wide as its content (SlideFlow::fitRight) does with something in it once that is known.
+struct FlowHold {
+    enum class Kind : uint8_t {
+        None,      // it stands
+        Stretch,   // it goes on to `taken` before the column's right edge
+        Middle,    // the room beside it is shared, or is all at its left; `taken` is where it ends and what lies
+        Right,     // between its own box and the column's right edge
+    };
+    Kind kind = Kind::None;
+    double taken = 0.0;
+
+    // The place of what begins at `x`, in a column that ends at `right`.
+    void Apply(double right, double& x, double& width) const {
+        if (kind == Kind::Stretch) width = std::max(right - taken - x, 0.0);
+        else if (kind != Kind::None) x += std::max(right - taken, 0.0) * (kind == Kind::Middle ? 0.5 : 1.0);
+    }
 };
 
 struct SlideLink {
@@ -151,6 +168,7 @@ struct FlowPlace {
     double edge = 1.0;                   // and of its edges (code made smaller to fit)
     uint32_t rgb = 0;                    // of its text
     uint32_t table = 0;                  // a table's among SlideFlow::tables
+    FlowHold hold;
 };
 
 // The widths of a table's columns and the heights of its rows, in points at the block's scale of 1.
@@ -207,11 +225,12 @@ public:
     void Move(const Point& from, const Point& to, double dx, double dy);
     // As if made `scale` times as large around (0, 0), then moved.
     void Place(const Point& from, const Point& to, double scale, double dx, double dy);
-    // The items since `from` that stretch, to `width`.
-    void Stretch(const Point& from, double width);
+    // The column that `fitRight` was set for, laid out since `from`, ends at `right`.
+    void Fit(const Point& from, double right);
 
     double y = 0.0;                        // down from the column's top
     double cap = 0.0;                      // how high a picture may be
+    double fitRight = 0.0;                 // the right edge of a column that gets as wide as its content, 0 of any other
     bool wrapped = false;                  // a line was broken because it was full
     bool linked = true;                    // links are asked for
     std::vector<SlideItem> items;
@@ -224,6 +243,17 @@ public:
     std::vector<SlideTable> tables;
 
 private:
+    // Items and links whose place `fitRight` leaves open.
+    struct Held {
+        Point from, to;
+        FlowHold hold;
+    };
+    // Those since `from`, of a box that ends `beside` before the column does: a line that is `align`ed and ends at `right`.
+    void HoldLine(const Point& from, uint8_t align, double right, double beside);
+    // `count` items from `first` on, which go on to the end of their box.
+    void HoldGround(size_t first, size_t count, double beside);
+    double Beside(double left, double width) const { return fitRight - (left + width); }
+
     // How text is set, in points.
     struct Look {
         double size = 0.0;
@@ -405,6 +435,7 @@ private:
     std::vector<Strung> strung_;           // of the runs with the same number
     std::string tex_;
     std::vector<double> codeLines_;        // the width of each line of code, in em
+    std::vector<Held> held_;
     std::vector<double> columnWidths_;
     std::vector<uint8_t> classes_;         // of the characters of code that is highlighted
     std::vector<uint32_t> prefix_, bounds_;   // MeasureWords'

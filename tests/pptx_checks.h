@@ -103,7 +103,9 @@ inline std::string SlideProblems(const std::string& xml, const std::vector<std::
         } else if (tag.name == "a:ext" && place && tag.Has("cx")) {
             const long long cx = std::atoll(tag.Get("cx").c_str());
             const long long cy = std::atoll(tag.Get("cy").c_str());
-            if (cx < 0 || cy < 0 || x < -kSlack || y < -kSlack || x + cx > width + kSlack || y + cy > height + kSlack) {
+            // Programs set text lower in its box than the PDF has it: boxes begin higher, by up to a tenth of a line.
+            const long long above = kSlack + cy / 10;
+            if (cx < 0 || cy < 0 || x < -kSlack || y < -above || x + cx > width + kSlack || y + cy > height + kSlack) {
                 return fail("a shape outside its slide: " + std::to_string(x) + " " + std::to_string(y) + " " + std::to_string(cx) + " " + std::to_string(cy));
             }
         }

@@ -39,6 +39,7 @@ struct PlacedBlock {
     uint32_t rgb;        // of a nested block's text
     uint32_t inside;     // how many of the nested ones after it are in it
     const Block* inner;  // a nested block, one of DeckGeometry::blocks' or notes'
+    FlowHold hold;       // while its column is laid out
 };
 
 // A slide's header and footer in the lines they take (EdgeLine).
