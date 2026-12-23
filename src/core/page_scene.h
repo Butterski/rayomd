@@ -45,12 +45,17 @@ struct ScenePage {
     double top = 0.0;
 };
 
+// The TrueType fonts a document may have: /F1 regular, /F2 bold, /F4 italic, /F5 bold italic, and of a deck
+// /F3 for code and /F6 to /F8 for characters the others lack.
+constexpr int kDocumentFonts = 8;
+
 // A document's pages, views of the builder's buffers.
 struct PageScene {
     double width = 0.0;              // of every page
     std::vector<ScenePage> pages;
     std::vector<PageImage> images;
-    DocumentFont fonts[4];           // the regular, bold, italic and bold italic TrueType fonts; no regular one: the standard fonts
+    DocumentFont fonts[kDocumentFonts];   // by the number in their names less one; no first one: the standard fonts
+    bool serif = false;              // pages name Times' faces, /S1, /S2, /S4 and /S5
     DocumentFont (*fallback)() = nullptr;   // a font for the standard fonts where the system has no faces like them
 };
 

@@ -396,6 +396,22 @@ bool StatusOf(const Path& path, FileStatus& status, int* error) {
     return true;
 }
 
+bool SameFile(const Path& left, const Path& right) {
+    const auto identity = [](const Path& path, BY_HANDLE_FILE_INFORMATION& info) {
+        // No access asked for: the file's identity can be read while another program has it open.
+        const HANDLE file = CreateFileW(path.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+            OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return false;
+        const bool known = GetFileInformationByHandle(file, &info) != 0;
+        CloseHandle(file);
+        return known;
+    };
+    BY_HANDLE_FILE_INFORMATION first{};
+    BY_HANDLE_FILE_INFORMATION second{};
+    return identity(left, first) && identity(right, second) && first.nFileIndexLow == second.nFileIndexLow &&
+        first.nFileIndexHigh == second.nFileIndexHigh && first.dwVolumeSerialNumber == second.dwVolumeSerialNumber;
+}
+
 uint64_t FileTimeNow() {
     FILETIME now{};
     GetSystemTimeAsFileTime(&now);
@@ -584,6 +600,13 @@ bool StatusOf(const Path& path, FileStatus& status, int* error) {
     status.modified = Nanoseconds(info.st_mtim);
 #endif
     return true;
+}
+
+bool SameFile(const Path& left, const Path& right) {
+    struct stat first {};
+    struct stat second {};
+    return ::stat(left.c_str(), &first) == 0 && ::stat(right.c_str(), &second) == 0 && first.st_ino == second.st_ino &&
+        first.st_dev == second.st_dev;
 }
 
 uint64_t FileTimeNow() {

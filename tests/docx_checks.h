@@ -4,14 +4,16 @@
 
 // What every DOCX RayoMD writes must be, as the core tests (docx_tests.inc) and the builddocx fuzz
 // target check it: the package complete (content types, relationships), every part well-formed
-// XML, bookmarks named as Word takes them and every link to one resolved, ids unique, every list,
-// note and relationship a part names defined, Office Math only inside paragraphs and never nested.
+// XML, bookmarks named as Word takes them and every link and page number of one resolved, tables as
+// wide as their columns, ids unique, every style, list, note and relationship a part names defined, Office
+// Math only inside paragraphs and never nested.
 
 #include "../src/core/export_shared.h"
 #include "../src/core/xml_check.h"
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <set>
 #include <string>
 #include <string_view>
@@ -216,6 +218,14 @@ inline std::string Problems(const std::vector<PackageEntry>& entries) {
     const auto relationshipsOf = [&](const std::string& part) { return RelationshipIds(entries, part); };
     const std::string* numbering = Part(entries, "word/numbering.xml");
     const std::vector<std::string> nums = numbering != nullptr ? ElementValues(*numbering, "w:num", "w:numId") : std::vector<std::string>();
+    std::set<std::string> styles;
+    if (const std::string* const sheet = Part(entries, "word/styles.xml")) {
+        for (const std::string& id : ElementValues(*sheet, "w:style", "w:styleId"))
+            if (!styles.insert(id).second) return "a style twice: " + id;
+        for (const char* const element : { "w:basedOn", "w:next" })
+            for (const std::string& id : ElementValues(*sheet, element, "w:val"))
+                if (styles.count(id) == 0) return "a style based on none: " + id;
+    }
     std::set<std::string> noteIds;
     if (notes != nullptr) {
         for (const std::string& id : ElementValues(*notes, footnotes != nullptr ? "w:footnote" : "w:endnote", "w:id"))
@@ -228,6 +238,7 @@ inline std::string Problems(const std::vector<PackageEntry>& entries) {
     // relationships defined, Office Math only in a paragraph and never in another.
     std::set<std::string> bookmarks, bookmarkIds, openBookmarks, drawings;
     std::vector<std::string> anchors;
+    std::vector<std::vector<long>> tables;   // open ones: their width, less their columns', and the count of these
     const std::pair<const std::string*, std::string> stories[] = { { document, "word/document.xml" }, { notes, notesName },
         { Part(entries, "word/header1.xml"), "word/header1.xml" }, { Part(entries, "word/footer1.xml"), "word/footer1.xml" } };
     for (const auto& item : stories) {
@@ -248,12 +259,15 @@ inline std::string Problems(const std::vector<PackageEntry>& entries) {
                 if (paragraphs <= 0) return fail("Office Math outside a paragraph");
                 if (++math > 1) return fail("Office Math inside Office Math");
             }
+            if (tag.end && tag.name == "w:tbl" && !tables.empty()) tables.pop_back();
             if (tag.end) return;
             for (const auto& attribute : tag.attributes) {
                 if ((attribute.first == "r:id" || attribute.first == "r:embed") &&
                     std::find(relationships.begin(), relationships.end(), attribute.second) == relationships.end())
                     return fail("a relationship id of no relationship: " + std::string(attribute.second));
             }
+            if ((tag.name == "w:pStyle" || tag.name == "w:rStyle" || tag.name == "w:tblStyle") && styles.count(tag.Get("w:val")) == 0)
+                return fail("a style of no definition: " + tag.Get("w:val"));
             if (tag.name == "w:bookmarkStart") {
                 const std::string name = tag.Get("w:name");
                 const char first = static_cast<char>(name.empty() ? 0 : name[0] | 0x20);
@@ -267,6 +281,19 @@ inline std::string Problems(const std::vector<PackageEntry>& entries) {
                 if (openBookmarks.erase(tag.Get("w:id")) == 0) return fail("a bookmark end of no start: " + tag.Get("w:id"));
             } else if (tag.name == "w:hyperlink" && tag.Has("w:anchor")) {
                 anchors.push_back(tag.Get("w:anchor"));
+            } else if (tag.name == "w:fldSimple" && tag.Get("w:instr").compare(0, 9, " PAGEREF ") == 0) {
+                const std::string instruction = tag.Get("w:instr");
+                anchors.push_back(instruction.substr(9, instruction.find(' ', 9) - 9));
+            } else if (tag.name == "w:tblW") {
+                tables.push_back({ std::atol(tag.Get("w:w").c_str()), 0 });
+            } else if (tag.name == "w:gridCol") {
+                const long width = std::atol(tag.Get("w:w").c_str());
+                if (tables.empty() || width <= 0) return fail("a column of no table or width");
+                tables.back()[0] -= width;
+                tables.back()[1]++;
+            } else if (tag.name == "w:tr") {
+                if (tables.empty() || tables.back()[0] != 0) return fail("a table's columns do not fill it");
+                if (tables.back()[1] > 63) return fail("more columns than Word opens");
             } else if (tag.name == "wp:docPr") {
                 const std::string id = tag.Get("id");
                 if (id.empty() || id == "0" || id[0] == '-' || !drawings.insert(id).second) return fail("a picture id 0 or twice: " + id);

@@ -39,7 +39,7 @@ std::string BlockShape(const std::vector<TinyPdf::Internal::Block>& blocks) {
             shape += block.hasMath ? "T*" : "T";
             for (const auto& row : block.rows) {
                 shape += "[";
-                for (size_t c = 0; c < row.size(); c++) shape += (c ? "," : "") + row[c];
+                for (size_t c = 0; c < row.size(); c++) shape += (c ? "," : "") + std::string(row[c]);
                 shape += "]";
             }
             break;

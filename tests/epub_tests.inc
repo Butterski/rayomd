@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Needs <atomic>, <filesystem>, <set>, <cstdint>, <cstring>, <iostream>, <string>, <vector>, libdeflate.h,
+// Needs <atomic>, <filesystem>, <set>, <cstdint>, <cstring>, <iostream>, <string>, <vector>, libdeflate.h, ../src/core/packed_parts.h,
 // src/common/crc32.h, src/core/zip_writer.h, src/core/xml_check.h, src/core/epub.h, src/common/file_io.h;
 // <chrono>; hardening_tests::Crc32.
 // EPUB output: the CRC-32, the ZIP writer, the XML well-formedness check (core check 139), and
@@ -106,6 +106,8 @@ bool CheckCrc32() {
             const size_t part = size / 3;
             if (RayoMd::Crc32(data + part, size - part, RayoMd::Crc32(data, part)) != expected)
                 return Fail("CRC-32 in pieces");
+            if (RayoMd::Crc32Combine(RayoMd::Crc32(data, part), RayoMd::Crc32(data + part, size - part), size - part) != expected)
+                return Fail("CRC-32 of two pieces combined");
         }
     }
     return RayoMd::Crc32(reinterpret_cast<const uint8_t*>("123456789"), 9) == 0xCBF43926u || Fail("CRC-32 check value");
@@ -121,7 +123,8 @@ bool CheckZipWriter() {
         c = (char)(state >> 16);
     }
     std::string zip = "left over";
-    ZipWriter writer(zip);
+    RayoMd::File::Pieces whole(zip);
+    ZipWriter writer(whole);
     if (!zip.empty()) return Fail("ZipWriter keeps old bytes");
     if (!writer.AddStored("mimetype", "application/epub+zip") || !writer.AddDeflated("OEBPS/a.xhtml", text) ||
         !writer.AddDeflated("OEBPS/noise.bin", noise) || !writer.AddDeflated("OEBPS/empty.css", "") ||
@@ -145,7 +148,8 @@ bool CheckZipWriter() {
     if (!ZipWriter::Pack(text, packed[0]) || !ZipWriter::Pack(noise, packed[1]) || !ZipWriter::Pack("", packed[2]))
         return Fail("ZipWriter::Pack");
     std::string again;
-    ZipWriter second(again);
+    RayoMd::File::Pieces wholeAgain(again);
+    ZipWriter second(wholeAgain);
     second.AddStored("mimetype", "application/epub+zip");
     second.AddPacked("OEBPS/a.xhtml", packed[0]);
     second.AddPacked("OEBPS/noise.bin", packed[1]);
@@ -310,7 +314,7 @@ std::string ReferenceXmlText(std::string_view text, bool attribute) {
 
 // Every lead byte from 0x80 with up to three bytes after it, each from the edges of the
 // continuation range and outside it, alone and among CJK and ASCII text, through both sinks
-// (AppendXmlText's string and DOCX's XmlTail); then random bytes biased to UTF-8.
+// (a string, and an XmlTail); then random bytes biased to UTF-8.
 bool CheckXmlTextUtf8() {
     const unsigned char after[] = { 'a', 0x7F, 0x80, 0x8F, 0x90, 0x9F, 0xA0, 0xBE, 0xBF, 0xC0, 0xE2 };
     constexpr size_t kAfter = sizeof(after);
@@ -328,6 +332,19 @@ bool CheckXmlTextUtf8() {
         }
         return true;
     };
+    // Each byte that is not copied at each place of texts of 1 to 40 bytes, a second one behind it: what a step
+    // of 16 leaves is looked at in steps that overlap.
+    for (size_t size = 1; size <= 40; size++) {
+        for (size_t at = 0; at < size; at++) {
+            for (const char special : { '&', '<', '>', '"', '\t', '\x02', '\x7F', '\xC3', '~', ' ' }) {
+                std::string text(size, 'a');
+                text[at] = special;
+                if (!check(text)) return Fail("XML text: a short text against the byte-by-byte escaping");
+                text[size - 1 - at / 2] = '&';
+                if (!check(text)) return Fail("XML text: a short text against the byte-by-byte escaping");
+            }
+        }
+    }
     const std::string cjk = "\xE6\x98\xA5\xE7\x9C\xA0\xE4\xB8\x8D\xE8\xA7\x89\xE6\x99\x93";   // 春眠不觉晓
     for (unsigned lead = 0x80; lead <= 0xFF; lead++) {
         // Sequences of 1 + `tail` bytes: every combination of `after` for the bytes after the lead.
@@ -359,6 +376,63 @@ bool CheckXmlTextUtf8() {
         if (!check(text)) return Fail("XML text: random UTF-8 against the byte-by-byte escaping");
     }
     return true;
+}
+
+// XmlTail::PlainText and the parse of what it leaves against the parse of the whole text, a style and
+// target in front of each run and runs of the same ones taken together; pieces of Markdown between words,
+// so that it stops at each kind of syntax and everywhere in a step.
+bool CheckXmlPlainText() {
+    using namespace TinyPdf::Internal;
+    static constexpr const char* kPieces[] = { "*", "**", "_", "~~", "`", "$", "\\", "\\(", "[", "](u v)", ")", "![", "<", ">",
+        "<b>", "</b>", "<br>", "<!--", "-->", "&", "&amp;", "&#160;", ":", "://", "http://x.y/z", "a@b.cd", "@", "!", ";", "=",
+        "]", "^", "{", "}", "\t", "\x01", "\x7F", "\xC2\x85", "\xC3\xA9", "\xE2\x9C\x85", "\xFF", " ", "  ", "x_y", "word", "a",
+        "averylongwordofmorethansixteenbytes" };
+    const KeepSymbolsScope symbols(true);
+    InlineRuns runs;
+    const auto append = [&](std::string& out, std::string& style, std::string_view text) {
+        ParseInlineRuns(text, runs);
+        for (const InlineRun& run : runs.runs) {
+            std::string own{ static_cast<char>('0' + run.bold), static_cast<char>('0' + run.italic), static_cast<char>('0' + run.strike),
+                static_cast<char>('0' + run.code), static_cast<char>('0' + run.lineBreak), static_cast<char>('0' + run.decor),
+                static_cast<char>('0' + static_cast<int>(run.math)) };
+            own += runs.Url(run);
+            std::string escaped;
+            AppendXmlText(escaped, runs.Text(run));
+            if (escaped.empty()) continue;
+            if (own != style) out += '|' + own + '|';
+            style = own;
+            out += escaped;
+        }
+    };
+    uint32_t state = 11;
+    size_t whole = 0;
+    for (int round = 0; round < 20000; round++) {
+        std::string text;
+        state = state * 1103515245u + 12345u;
+        const unsigned count = 1 + (state >> 16) % 14, words = 1 + (state >> 24) % 16;
+        for (unsigned k = 0; k < count; k++) {
+            state = state * 1103515245u + 12345u;
+            constexpr unsigned kCount = sizeof(kPieces) / sizeof(kPieces[0]);
+            text += kPieces[(state >> 28) < words ? kCount - 1 - (state >> 16) % 6 : (state >> 16) % kCount];
+        }
+        std::string expected, expectedStyle, style;
+        append(expected, expectedStyle, text);
+        std::string plain;
+        size_t taken = 0;
+        {
+            XmlTail tail(plain);
+            taken = tail.PlainText(text);
+        }
+        std::string got;
+        if (!plain.empty()) {
+            style = "0000000";
+            got = "|0000000|" + plain;
+        }
+        if (taken < text.size()) append(got, style, std::string_view(text).substr(taken));
+        else whole++;
+        if (got != expected) return Fail("XML text: a plain beginning and the parse of the rest");
+    }
+    return whole > 1000 || Fail("XML text: plain texts taken whole");
 }
 
 // Text as XML character data: random strings of pieces whose escaping does not depend on their
@@ -405,7 +479,7 @@ bool CheckXmlText() {
         TinyPdf::Internal::AppendXmlText(out, text, true);
         if (out != attribute) return Fail("XML attribute");
     }
-    return CheckXmlTextUtf8();
+    return CheckXmlTextUtf8() && CheckXmlPlainText();
 }
 
 // The URL helpers a byte at a time, as they were before their tables: what AppendExternalUrl and
@@ -481,6 +555,18 @@ bool CheckExternalUrls() {
         if (TinyPdf::Internal::UsableAuthority("https://" + host + "/p") != ReferenceHostBytes(host)) {
             return Fail("UsableAuthority against the byte-at-a-time host check");
         }
+    }
+    // As epubcheck 5.4 judges them.
+    for (const char* url : { "http://e.com%41/", "http://e.com:65535/", "http://e.com:/", "http://e.com./", "http://1.2.3/",
+                             "http://[::ffff:1.2.3.4]/", "http://[1:2:3:4:5:6:7:8]:80/", "http://[::]/", "http://[1::]/",
+                             "http://u:p@e.com/", "http://\xC3\xA9.com/", "http://a_b.com/", "foo://a%b/", "mailto:a@b.c", "urn:x" }) {
+        if (!TinyPdf::Internal::UsableAuthority(url)) return Fail((std::string("a usable URL refused: ") + url).c_str());
+    }
+    for (const char* url : { "http://e.com%%", "http://e.com%2f/", "http://a%20b.com/", "http://a.b%zz/c", "http://e.com:65536/",
+                             "http://e.com:4294967376/", "http://e..com/", "http://.com/", "http://a@b@e.com/", "http://[1]/",
+                             "http://[::1:::]/", "http://[1:2:3:4:5:6:7:8:9]/", "http://[::1.2.3.256]/", "http://[1:]/",
+                             "http://[12345::]/", "http:/x", "http:x", "HTTP:", "mailto:" }) {
+        if (TinyPdf::Internal::UsableAuthority(url)) return Fail((std::string("no URL, but accepted: ") + url).c_str());
     }
     return true;
 }
@@ -605,6 +691,16 @@ bool CheckEpubWriter() {
     result = Entries(many, entries);
     if (!result.Ok() || result.pages != 10000 || Chapters(entries) != 10000 || Find(entries, "OEBPS/c10000.xhtml") == nullptr)
         return Fail("10,000 chapters at most");
+    // The files of a book past them go on in the last one, and links to them lead there.
+    TinyPdf::Book files;
+    for (int k = 0; k < 10002; k++) {
+        files.chapters.push_back({ k == 0 ? "[end](f10001.md#last)\n" : k == 10001 ? "# Last\n" : "x\n", "f" + std::to_string(k) + ".md", "", 0, false });
+    }
+    result = TinyPdf::Internal::BuildBookEpubEntries(files, TinyPdf::PdfOptions(), entries);
+    if (!result.Ok() || result.pages != 10000 || Chapters(entries) != 10000 ||
+        Find(entries, "OEBPS/c10000.xhtml")->find("<p>x</p>\n<p>x</p>\n<h1 id=\"h0\">Last</h1>\n</body>") == std::string::npos ||
+        Find(entries, "OEBPS/c0001.xhtml")->find("href=\"c10000.xhtml#h0\"") == std::string::npos)
+        return Fail("a book of more files than chapters");
     // A note goes at the end of the chapter of its first reference; a note's own reference with it.
     result = Entries("Intro.\n\n\\pagebreak\n\nText[^a].\n\n[^a]: Note A[^b].\n[^b]: Note B.\n", entries);
     if (!result.Ok() || !CheckEntries(entries, "notes")) return false;
@@ -614,18 +710,35 @@ bool CheckEpubWriter() {
         second.find("id=\"r1\"") == std::string::npos || second.find("href=\"c0002.xhtml#r1\"") == std::string::npos ||
         Find(entries, "OEBPS/c0001.xhtml")->find("aside") != std::string::npos)
         return Fail("notes at the end of the chapter of their first reference");
-    // Formulas: an SVG each, shared by the same TeX.
-    if (!Entries("$x^2$ and $x^2$ and $\\frac{a}{b}$\n\n$$\\sum_i i$$\n", entries).Ok() || !CheckEntries(entries, "math"))
+    // Formulas: an <svg> element each in the text's colour, which its chapter's manifest item tells, and only that.
+    if (!Entries("$x^2$ and $x^2$ and $\\frac{a}{b}$\n\n$$\\sum_i i$$\n\n\\pagebreak\n\nNone\n", entries).Ok() || !CheckEntries(entries, "math"))
         return false;
     const std::string& math = *Find(entries, "OEBPS/c0001.xhtml");
-    if (Find(entries, "OEBPS/math/m0.svg") == nullptr || Occurrences(math, "src=\"math/m0.svg\"") != 2 ||
-        Find(entries, "OEBPS/math/m2.svg") == nullptr || math.find("alt=\"x^2\"") == std::string::npos ||
-        math.find("<p class=\"math\"><img class=\"mi\"") == std::string::npos)
-        return Fail("formulas as shared SVG files");
-    // A formula with characters the formula fonts lack shows its source.
-    if (!Entries("$\\text{caf\xC3\xA9}$\n", entries).Ok() ||
-        Find(entries, "OEBPS/c0001.xhtml")->find("<code>$\\text{caf\xC3\xA9}$</code>") == std::string::npos)
-        return Fail("a formula the fonts cannot show is its source");
+    if (Occurrences(math, "<svg class=\"mi\" role=\"img\" aria-label=\"") != 4 || Occurrences(math, "aria-label=\"x^2\"") != 2 ||
+        Occurrences(math, "fill=\"currentColor\"") != 4 || math.find("<use") != std::string::npos ||
+        math.find("<p class=\"math\"><svg class=\"mi\"") == std::string::npos || Find(entries, "OEBPS/math/m0.svg") != nullptr)
+        return Fail("formulas as <svg> elements complete in themselves");
+    const std::string& svgItems = *Find(entries, "OEBPS/content.opf");
+    if (svgItems.find("href=\"c0001.xhtml\" media-type=\"application/xhtml+xml\" properties=\"svg\"/>") == std::string::npos ||
+        svgItems.find("href=\"c0002.xhtml\" media-type=\"application/xhtml+xml\"/>") == std::string::npos)
+        return Fail("properties=\"svg\" where a chapter has one");
+    // Characters the formula fonts lack are text of the page's font in the formula, as wide as it was laid out.
+    if (!Entries("$\\text{caf\xC3\xA9<&} + x$\n", entries).Ok() || !CheckEntries(entries, "letters in a formula"))
+        return Fail("letters the formula fonts lack");
+    const std::string& letters = *Find(entries, "OEBPS/c0001.xhtml");
+    const size_t text = letters.find("<text transform=\"matrix(1 0 0 -1 ");
+    if (text == std::string::npos || letters.find("lengthAdjust=\"spacingAndGlyphs\">", text) == std::string::npos ||
+        letters.find("\xC3\xA9", text) == std::string::npos || letters.find("<code>") != std::string::npos)
+        return Fail("letters the formula fonts lack as text of the formula");
+    // What touches a formula stays on its line; text after CJK letters is not taken along whole.
+    if (!Entries("such ($x$), the $n$-th, $a$ $b$ and \xE5\x85\xAC$c$\xE6\x98\xAF.\n\n| ($d$) | f |\n|---|---|\n| $e$, | g |\n", entries).Ok() ||
+        !CheckEntries(entries, "joined formulas"))
+        return Fail("formulas in text");
+    std::string joined = *Find(entries, "OEBPS/c0001.xhtml");
+    for (size_t at; (at = joined.find("<svg")) != std::string::npos;) joined.replace(at, joined.find("</svg>") + 6 - at, "F");
+    if (joined.find("such <span class=\"k\">(F),</span> the <span class=\"k\">F-th,</span> F F and \xE5\x85\xAC" "F\xE6\x98\xAF.") == std::string::npos ||
+        joined.find("<th><span class=\"k\">(F)</span></th>") == std::string::npos || joined.find("<td><span class=\"k\">F,</span></td>") == std::string::npos)
+        return Fail("a formula and what touches it in one span");
     // Mermaid: a diagram file; --no-diagrams: code.
     if (!Entries("```mermaid\ngraph TD; A-->B\n```\n", entries).Ok() || !CheckEntries(entries, "diagram") ||
         Find(entries, "OEBPS/img/d0.svg") == nullptr ||
@@ -700,7 +813,7 @@ bool CheckEpubWriter() {
         return std::string();
     };
     const std::string id = identifier(zipped);
-    if (id.size() != 45 || id[23] != '5' || id == identifier(otherZipped)) return Fail("dc:identifier");
+    if (id.size() != 45 || id[23] != '8' || id == identifier(otherZipped)) return Fail("dc:identifier");
     std::string opfText;
     for (const ZipEntry& entry : zipped)
         if (entry.name == "OEBPS/content.opf") opfText = entry.data;
@@ -757,9 +870,8 @@ bool CheckEpubReview() {
     if (!Entries(diagrams, entries).Ok() || entries.size() != 8) return Fail("66,000 diagrams of one source");
     // A build holds 50,000 media files at most.
     const TinyPdf::PdfOptions defaults;
-    const TinyPdf::Internal::Colors colors = TinyPdf::Internal::MakeColors(defaults);
     const TinyPdf::Internal::ExportParse nothing(defaults);
-    TinyPdf::Internal::Epub::Builder builder(defaults, colors, nothing);
+    TinyPdf::Internal::Epub::Builder builder(defaults, nothing);
     for (size_t k = 0; k < TinyPdf::Internal::kMaxMediaFiles; k++)
         if (!builder.AddMedia({ "img/x" + std::to_string(k), "x", "image/png", true })) return Fail("media files refused early");
     if (builder.AddMedia({ "img/last", "x", "image/png", true }) || builder.media.size() != 50000 ||
@@ -888,14 +1000,77 @@ bool CheckEpubContract() {
         return Fail("blocks");
     const std::string& blocks = *Find(entries, "OEBPS/c0001.xhtml");
     for (const char* markup :
-         { "<p class=\"c\">Centred</p>", "<ol start=\"3\">\n<li>three</li>", "<ul class=\"task\">\n<li>\xE2\x98\x90 open</li>\n"
-           "<li>\xE2\x98\x91 done</li>", "<blockquote>\n<p>quoted</p>\n<ul>\n<li>in a list</li>\n</ul>\n</blockquote>",
+         { "<p class=\"c\">Centred</p>", "<ol start=\"3\">\n<li>three</li>", "<ul>\n<li class=\"task\"><span class=\"box\">\xE2\x98\x90 </span>open</li>\n"
+           "<li class=\"task\"><span class=\"box\">\xE2\x98\x91 </span>done</li>", "<blockquote>\n<p>quoted</p>\n<ul>\n<li>in a list</li>\n</ul>\n</blockquote>",
            "<thead><tr><th>L</th><th class=\"c\">C</th><th class=\"r\">R</th></tr></thead>",
            "<td>a<sup>2</sup></td><td class=\"c\">H<sub>2</sub>O</td>", "<hr/>", "<span id=\"a0\"></span>",
            "<strong>b</strong> <em>i</em> <del>s</del> <u>u</u> <mark>m</mark> <code>c</code> line<br/>break "
            "<a href=\"c0001.xhtml#a0\">to here</a> away.", "<span class=\"t4\">def</span>" }) {
         if (blocks.find(markup) == std::string::npos) return Fail((std::string("block markup: ") + markup).c_str());
     }
+    // Bullets and tasks are one list, numbers another; short code is kept whole, and options in long.
+    if (!Entries("- a\n- [ ] b\n- c\n\n1. d\n2. e\n\n`--bench` `a-very-long-piece-of-code/x` `plain` `a --toc x/y https://z/ --no-highlight`\n", entries).Ok()) return Fail("a mixed list");
+    const std::string& mixed = *Find(entries, "OEBPS/c0001.xhtml");
+    if (Occurrences(mixed, "<ul>") != 1 || Occurrences(mixed, "<ol>") != 1 || mixed.find("<code class=\"k\">--bench</code> <code>a-very-long-piece-of-code/<wbr/>x</code>") == std::string::npos ||
+        mixed.find("<code>a <span class=\"k\">--toc</span> x/<wbr/>y https://z/ --no-highlight</code>") == std::string::npos ||
+        mixed.find("<code>plain</code>") == std::string::npos)
+        return Fail("bullets and tasks in one list, short code");
+    // Tables: words whole where they fit side by side, else in none; a long word's cell apart.
+    const auto row = [](int columns, const char* cell) {
+        std::string line = "|";
+        for (int column = 0; column < columns; column++) line += std::string(cell) + '|';
+        return line + '\n';
+    };
+    const std::string digest(40, 'f');
+    if (!Entries(row(8, "extraordinary") + row(8, "---") + "\n" + row(4, "a<sup>2</sup>") + row(4, "---") + "\n" + row(3, "extraordinary") + row(3, "---") +
+                 row(3, digest.c_str()) + "\n| a | b |\n|:-:|--:|\n| " + digest + " | [x](https://" + digest + ".org) |\n| a | 1 480 KB |\n", entries).Ok() ||
+        !CheckEntries(entries, "tables"))
+        return Fail("tables");
+    const std::string& tables = *Find(entries, "OEBPS/c0001.xhtml");
+    // Eight columns of 13 letters, bold, 6.9 em each and 0.45 beside them; three of a digest each, as 11 em, and one of
+    // them beside a number with its unit are too wide too.
+    if (Occurrences(tables, "<div class=\"wide many\" style=\"--t:58.8\">") != 1 || Occurrences(tables, "<th style=\"--w:6.9\">") != 8 ||
+        Occurrences(tables, "<div class=\"wide\" style=\"--t:36.45\">\n<table>\n<thead><tr><th style=\"--w:11\">") != 1 ||
+        Occurrences(tables, "<div class=\"wide\"") != 2 || Occurrences(tables, "<table>") != 4 || Occurrences(tables, "</table>\n</div>") != 3 ||
+        tables.find("</div>\n<table>\n<thead><tr><th>a<sup>2</sup></th>") == std::string::npos || Occurrences(tables, "<td class=\"w\">") != 3 ||
+        Occurrences(tables, "<td class=\"w c\">") != 1 || Occurrences(tables, "<td class=\"r\">") != 1 || Occurrences(tables, "<td class=\"k r\">") != 1)
+        return Fail("the classes of tables and cells");
+    // A list's numbers stand in its indent, which grows with them; a formula wider than a phone's page has a class.
+    if (!Entries("98. a\n99. b\n\ntext\n\n1996. a\n1997. b\n\n$x + y$ $" + std::string(80, 'x') + "$\n", entries).Ok()) return Fail("large numbers");
+    const std::string& numbers = *Find(entries, "OEBPS/c0001.xhtml");
+    if (numbers.find("<ol start=\"98\">") == std::string::npos || numbers.find("<ol start=\"1996\" style=\"padding-left:3.14em\">") == std::string::npos ||
+        Occurrences(numbers, "<svg class=\"mi\"") != 1 || Occurrences(numbers, "<svg class=\"mi w\"") != 1)
+        return Fail("the indent of large numbers, a wide formula");
+    // A night theme gives text without a colour of its own one: no black in the style sheet, a theme's colour there.
+    const std::string sheet = *Find(entries, "OEBPS/style.css");
+    TinyPdf::PdfOptions coloured;
+    std::string themeError;
+    if (sheet.find("body { font-family: sans-serif; line-height") == std::string::npos ||
+        sheet.find("h1, h2, h3, h4, h5, h6 { font-weight") == std::string::npos ||
+        !TinyPdf::Internal::ParseTheme("heading-color = #0B3D91\n", "", coloured.theme, themeError) || !Entries("# A\n", entries, coloured).Ok() ||
+        Find(entries, "OEBPS/style.css")->find("h1, h2, h3, h4, h5, h6 { color: #0b3d91; font-weight") == std::string::npos ||
+        Find(entries, "OEBPS/style.css")->find("(prefers-color-scheme: dark) { h1, h2, h3, h4, h5, h6 { color: #") == std::string::npos)
+        return Fail("colours a night theme may change");
+    // A Hebrew book is read from the right, its pages and its lists too; one of its blocks makes no other document so.
+    const std::string shin = "\xD7\xA9";
+    if (!Entries("# " + shin + "\n\n> " + shin + "\n", entries).Ok() || !CheckEntries(entries, "Hebrew") ||
+        Find(entries, "OEBPS/content.opf")->find("<spine toc=\"ncx\" page-progression-direction=\"rtl\">") == std::string::npos ||
+        Find(entries, "OEBPS/nav.xhtml")->find("<body dir=\"rtl\">\n<nav ") == std::string::npos ||
+        Find(entries, "OEBPS/c0001.xhtml")->find("<body dir=\"rtl\">\n<h1") == std::string::npos ||
+        Find(entries, "OEBPS/style.css")->find("border-inline-start-width") == std::string::npos ||
+        Find(entries, "OEBPS/style.css")->find("direction") != std::string::npos)   // epubcheck's CSS-001
+        return Fail("a document from the right");
+    if (!Entries("# A\n\n> " + shin + "\n", entries).Ok() || !CheckEntries(entries, "a Hebrew quote") ||
+        Find(entries, "OEBPS/content.opf")->find("<spine toc=\"ncx\">") == std::string::npos ||
+        Find(entries, "OEBPS/c0001.xhtml")->find("<blockquote dir=\"rtl\">") == std::string::npos ||
+        Find(entries, "OEBPS/style.css")->find("border-inline-start-width") == std::string::npos || sheet.find("inline-start") != std::string::npos)
+        return Fail("a quote from the right");
+    // Lists of headings show a formula as text.
+    if (!Entries("# The $x^2$ rule\n\n## Of $\\frac{a+b}{2}$[^1]\n\n[^1]: Note.\n", entries).Ok() ||
+        Find(entries, "OEBPS/nav.xhtml")->find("The x\xC2\xB2 rule") == std::string::npos ||
+        Find(entries, "OEBPS/toc.ncx")->find("Of (a + b)/2<") == std::string::npos ||
+        Find(entries, "OEBPS/content.opf")->find("<dc:title>The x\xC2\xB2 rule</dc:title>") == std::string::npos)
+        return Fail("formulas in the navigation and the title");
     TinyPdf::PdfOptions plainCode;
     plainCode.highlightCode = false;
     if (!Entries("```python\ndef f(): pass\n```\n", entries, plainCode).Ok() ||
@@ -1100,16 +1275,15 @@ bool CheckEpubContract() {
         return Fail("a book of 128 MiB of Markdown at most");
     large.chapters.clear();
     std::string formulas;
-    for (int k = 0; k < 30000; k++) formulas += "$x_{" + std::to_string(k) + "}$\n\n";
+    for (int k = 0; k < 40000; k++) formulas += "$x_{" + std::to_string(k) + "}$\n\n";
     result = Entries(formulas, entries);
-    size_t mathFiles = 0, mathBytes = 0;
-    for (const PackageEntry& entry : entries) {
-        if (entry.name.compare(0, 11, "OEBPS/math/") != 0) continue;
-        mathFiles++;
-        mathBytes += entry.data.size();
+    const std::string* const spent = Find(entries, "OEBPS/c0001.xhtml");
+    size_t mathBytes = 0;
+    for (size_t at = spent->find("<svg "); at != std::string::npos; at = spent->find("<svg ", at + 1)) {
+        mathBytes += spent->find("</svg>", at) + 6 - at;
     }
-    if (!result.Ok() || mathFiles >= 30000 || mathBytes > (size_t(64) << 20) ||
-        Find(entries, "OEBPS/c0001.xhtml")->find("<code>$x_{29999}$</code>") == std::string::npos)
+    if (!result.Ok() || Occurrences(*spent, "<svg ") >= 40000 || mathBytes > (size_t(64) << 20) ||
+        mathBytes < (size_t(63) << 20) || spent->find("<code>$x_{39999}$</code>") == std::string::npos)
         return Fail("64 MiB of formula SVGs, then the TeX source");
     return true;
 }
@@ -1204,20 +1378,36 @@ bool CheckEpubCodeReview() {
         }))
         return false;
 
-    // A document of many formula files has its entries packed on helper threads where the
-    // process may use more than one CPU: the EPUB is the entries zipped one by one on this thread.
+    // Chapters are packed while the next are written, on helper threads where the process may use more than one
+    // CPU, but for those with a link to a later one: the EPUB is the entries zipped one by one on this thread,
+    // those of every EPUB as they were deflated ahead.
     std::string formulas;
-    for (int k = 0; k < 120; k++) formulas += "$x_{" + std::to_string(k) + "} + \\frac{a}{b^" + std::to_string(k) + "}$\n\n";
+    for (int k = 0; k < 120; k++) {
+        const std::string number = std::to_string(k);
+        formulas += "# H" + number + "\n\n$x_{" + number + "} + \\frac{a}{b^" + number + "}$[^" + number + "] [back](#h0)" +
+            (k % 7 == 0 ? " [on](#h119)" : "") + "\n\n[^" + number + "]: Note.\n\n\\pagebreak\n\n";
+    }
     std::string epub, zipped;
     if (!TinyPdf::BuildEpub(formulas, TinyPdf::PdfOptions(), epub).Ok() || !Entries(formulas, entries).Ok())
-        return Fail("the formulas' EPUB");
-    ZipWriter zip(zipped);
-    for (const PackageEntry& entry : entries) {
-        if (!(entry.deflate ? zip.AddDeflated(entry.name, entry.data) : zip.AddStored(entry.name, entry.data)))
-            return Fail("the formulas' entries zipped");
+        return Fail("the chapters' EPUB");
+    std::vector<ZipEntry> read;
+    RayoMd::File::Pieces whole(zipped);
+    ZipWriter zip(whole);
+    if (!ReadZip(epub, read) || read.size() != entries.size()) return Fail("the chapters' EPUB does not read back");
+    for (size_t k = 0; k < entries.size(); k++) {
+        const PackageEntry& entry = entries[k];
+        if (read[k].name != entry.name || read[k].data != entry.data) return Fail("entries packed on helper threads");
+        // One with known pieces as it is in the EPUB, any other as this thread deflates it.
+        const size_t begin = read[k].offset + 30 + entry.name.size();
+        const std::string_view packed = std::string_view(epub).substr(begin, Le32(epub, read[k].offset + 18));
+        if (!(!entry.known.empty() ? zip.AddPacked(entry.name, packed, 8, Le32(epub, read[k].offset + 14), static_cast<uint32_t>(entry.data.size()))
+              : entry.deflate      ? zip.AddDeflated(entry.name, entry.data)
+                                   : zip.AddStored(entry.name, entry.data)))
+            return Fail("the chapters' entries zipped");
     }
     zip.Finish();
-    if (zipped != epub) return Fail("entries packed on helper threads");
+    if (zipped != epub || Chapters(entries) != 120 || !CheckEntries(entries, "chapters packed ahead"))
+        return Fail("entries packed on helper threads");
 
     // A host with a colon or none, which URL parsers refuse, stays text.
     if (!Entries("[p](http://localhost:PORT:8080/) [e](http://) [f](https:///p) [u](http://@/) [v](http://[]/) "

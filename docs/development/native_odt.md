@@ -45,16 +45,20 @@ Pictures/N.ext            the pictures; an SVG as N.svg with the PNG of it after
 META-INF/manifest.xml
 ```
 
-`styles.xml` and `settings.xml` are shared entries (`PackageEntry::shared`): deflated once a thread
-while their bytes stay the same. Pictures are stored, the rest deflated on the helper threads
+`styles.xml` of the default options, `settings.xml`, the manifest of a text without formulas, fonts and pictures and what `meta.xml` and
+the start of `content.xml` have alike are in the binary deflated already (`packed_parts.inc`) and never written by an export;
+styles of other options are deflated once a thread while their bytes stay the same (`PackageEntry::shared`). Pictures are stored, the rest deflated on the helper threads
 (`ZipPackage`). The automatic styles stand before the text that names them and are known only after
-it, so `content.xml` is put together once the text is written and is not streamed as a DOCX's body
-is.
+it, so a text of 128 KiB or more is deflated first, as it is written (`EntryStream`, on a helper thread or in turns with
+the writer, which then holds some 350 KB of it at most), and what stands before it goes before its data as DEFLATE
+blocks of its own (`DeflateBefore`, `Crc32Combine`). A shorter one is put together and deflated whole. Which of the two
+depends on the text alone.
 
 `settings.xml` says what LibreOffice would otherwise take for a document of its early versions: the
 space between two paragraphs is that after the one and before the next (as in the PDF), also at a
 page's top; tab stops are measured from the indent; endnotes follow the text instead of starting a
-page; a formula stays on its baseline when it is edited; `EmbedFonts` with `--embed-fonts`.
+page; letters are as far apart as their font has them (`PrinterIndependentLayout`), not rounded to a
+printer's 600 dots to the inch; a formula stays on its baseline when it is edited; `EmbedFonts` with `--embed-fonts`.
 
 ## Metadata
 
@@ -70,20 +74,30 @@ makes it one they cannot say. Properties without text are left out. `meta:genera
 ## Styles
 
 Everything has a **named style**, by LibreOffice's names where it has one: `Text_20_body`,
-`Heading_20_1`..`6` (with `style:default-outline-level`), `Title`, `Quotations`, `Quotation_20_Text`,
+`Heading_20_1`..`6` (with `style:default-outline-level`), `Title`, `Part_20_Title` (a book's part), `Quotations`,
+`Alert_20_Note`, `Tip`, `Important`, `Warning`, `Caution`, `Hint` and `Cite` (the DOCX's), `Quotation_20_Text`,
 `List_20_Text`, `Preformatted_20_Text`, `Formula_20_Source`, `Horizontal_20_Line`, `Figure`,
-`Table_20_Contents`, `Table_20_Heading`, `Endnote` or `Footnote`, `Contents_20_Heading`,
+`Quotation_20_Heading_20_1`..`6` (the PDF's smaller sizes, without an outline level),
+`Table_20_Contents`, `Table_20_Heading` and both with `_20_Small` and `_20_Smallest` (a crowded table's), `Endnote` or `Footnote`, `Contents_20_Heading`,
 `Contents_20_1`..`9`, `Header`, `Footer`, `Gap`; the character styles `Strong_20_Emphasis`,
 `Emphasis`, `Strikethrough`, `Underline`, `Highlight`, `Superscript`, `Subscript`,
-`Source_20_Text`, `Source_20_Link`, `Code1`..`Code9`, `Internet_20_link`,
+`Alert_20_Note_20_Title`, ..., `Source_20_Text`, `Source_20_Link`, `Code1`..`Code9`, `Internet_20_link`,
 `Visited_20_Internet_20_Link`, `Index_20_Link` and the notes' anchor and symbol; the list styles
 `Bullets`, `Numbers` and `Tasks` of ten levels, 18 points apart; the frame styles `Formula`,
 `Graphics` and `Frame`. Sizes, colours and spacing are the DOCX's, which are the PDF's
-(`MakeColors`); lines are 117 % of Arial's, 1.35 times the size.
+(`MakeColors`); lines are 121 % of Arial's as LibreOffice has them (1.117 times the size), 1.35 times the size, a cell's 113 %.
+Code is in no language (`zxx`), so no spelling checker reads it.
+
+East Asian text (`ExportParse::Asian`, as in the DOCX) has a font face of its own, `Asian`: Office's sans serif for it, then macOS's
+and Noto's, as LibreOffice took a Korean face for Japanese by itself. Its lines are at least 1.35 times the size
+(`style:line-height-at-least`): 16.6 points in LibreOffice at 11.5, where a percentage of the font's gave 20.
 
 An **automatic style** in `content.xml` says only what a named one cannot: a paragraph's alignment, a
-page break before it, the bar of an alert, a diff's tint, the space after a code block, the edge of a
-filled paragraph in a list item, an alert's title colour, tables, their column and cells, the bars and
+page break before it (then without the space over a heading, which LibreOffice drops at a page's top
+only where no break is forced) or the document's start, the end of its part of a sentence before a display formula, a diff's tint, the space after a code block and which of its lines
+stay together (the first two, the last two), the edge of a filled paragraph in a list item and of what a note holds, no space under an
+alert's title, lists whose text stands elsewhere than the named styles' (`L1`: a list of wide numbers, and what is in it, as in
+the DOCX; the lists of a note), tables, their columns (a style a width) and cells, the bars and
 tab stops of what a note holds, and the frames. Each is noted once, by its facts
 (`Builder::Impl::Automatic`), when the text first names it.
 
@@ -91,18 +105,20 @@ tab stops of what a note holds, and the frames. Each is noted once, by its facts
 
 | Markdown | OpenDocument |
 |---|---|
-| headings | `text:h` in `Heading_20_N`, a bookmark `_hN` at its start, to which GitHub's slugs resolve |
+| headings | `text:h` in `Heading_20_N` (in a quote `text:p`: no part of the outline, as in the DOCX), a bookmark `_hN` at its start, to which GitHub's slugs resolve |
 | paragraphs | `text:p` in `Text_20_body`; a line feed is a `text:line-break` |
 | emphasis, code, marks, scripts | a `text:span` for each of a run's formats, nested |
-| blanks, tabs | a blank after a blank or at a paragraph's start is `text:s`, which readers would otherwise drop; `text:tab` |
+| blanks, tabs | a run of them is one blank, and none at a line's start, as Markdown's readers show it (`FlowingText`); in code they stay: a blank after a blank or at a line's start as `text:s`, which readers would otherwise drop, tabs as `text:tab` |
 | lists | `text:list` in `Bullets` or `Numbers`, nested ones inside the item, its other blocks too; an item whose number does not follow the one before it, and the first of a numbered list after another one or a table in the same item, has `text:start-value` |
 | task lists | ☐ U+2610 and ☑ U+2611 and a blank before the text, in the list style `Tasks`, which has no label; so are items with a number below 0, which ODF cannot count, or above 32,767, past which LibreOffice reads no `text:start-value` |
 | a table or a quote's box in a list item | no list may hold one: the lists around it end, the table stands at the item's text edge, and what follows opens them again, the outermost with `text:continue-list` naming the one before (each has an `xml:id`), the levels down to the item as `text:list-header`, which has no label; an item after it on an inner level says its number |
-| quotes, alerts, callouts | as in the DOCX: paragraphs in `Quotations` with the bar as left border, or a one-cell table when the quote holds other blocks (in a note: see Notes) |
-| code | a paragraph a line in `Preformatted_20_Text`, whose fills join into one box; highlighted code as spans in `Code1`..`Code9`; two filled blocks in a row are kept apart by a hairline paragraph (`Gap`), as LibreOffice joins paragraphs with the same borders, their space too |
-| tables | `table:table` as wide as the text (`table:align="margins"`), columns of one relative width, collapsing borders, the header row in `table:table-header-rows`, cell alignment on the paragraphs |
+| quotes, alerts, callouts | as in the DOCX: paragraphs in `Quotations` with the bar as left border, or a one-cell table when the quote holds other blocks, the bar, the text and the space around it at the same places (in a note: see Notes); a box that ends another has no space under it |
+| code | a paragraph a line in `Preformatted_20_Text`, whose fills join into one box; tab stops every four characters from the text's edge, the padding and the border counted in, each a twentieth of a point nearer than four characters are wide, so that text that ends at one goes on to the next; highlighted code as spans in `Code1`..`Code9`; two filled blocks in a row are kept apart by a hairline paragraph (`Gap`), as LibreOffice joins paragraphs with the same borders, their space too |
+| tables | `table:table` as wide as the text (`table:align="margins"`), columns by their content (`TableColumns`, as in the DOCX; `style:rel-column-width`), collapsing borders, the header row in `table:table-header-rows`, cell alignment on the paragraphs; a cell says no value type, which is text's |
 | rules, HTML anchors, page breaks | a paragraph with a bottom border; a bookmark `_aN`; `fo:break-before` on what follows, a paragraph or a table |
-| links | `text:a` to `#bookmark`, or to an external URL by the EPUB's rules (`HasScheme`, `UsableAuthority`, `AppendExternalUrl`); others keep their text |
+| links | `text:a` to `#bookmark`, or to an external URL by the EPUB's rules (`HasScheme`, `UsableAuthority`, `AppendExternalUrl`); a relative one to a file beside the ODT, from within the package as ODF has it (`../docs/a.md`, `FileLink`); others keep their text |
+
+An item that begins with a heading is that heading, a book's part a page with its title, as in the DOCX.
 
 Quotes three deep that hold other blocks are boxes in boxes: where a page ends inside the innermost,
 LibreOffice's layout can leave out the rest of it (2 of 247 random documents). The text is in the file.
@@ -149,20 +165,23 @@ The size is that of the text around: the body's, a heading's, a cell's (9.6 poin
 the body's). A formula wider than its line or higher than the page is made smaller to half its size;
 past that, past the parser's limits and past the build's, its TeX is shown: inline as code, a display
 formula a paragraph a line in `Formula_20_Source`. A display formula is a centred paragraph of its
-own, one inside a sentence has a line of its own. The frame's `svg:title` is the TeX.
+own; one inside a sentence too, before which the sentence's paragraph ends and after which it goes on
+in another, without space between them (the first thing in a list item stays inline). Where the text's
+colour is not as good as black (a theme's, a quote's) the formula has it: `mathcolor`, and in StarMath
+`color rgb`, which LibreOffice 26.8 reads. The frame's `svg:title` is the TeX.
 
 ## Notes
 
 The first reference to a note in the text is an ODF note there (`text:note`, class `endnote`, with
 `--footnotes=page` `footnote`), which holds the note's paragraphs and numbers itself 1, 2, 3
-(`text:notes-configuration`), a book's on from file to file; a later reference, and one inside a note,
-is the note's number raised, linking to its bookmark. A note that only notes refer to stands with its
+(`text:notes-configuration`: "1." in the link's colour before the note, as in the PDF), a book's on from file to file; a later reference, and one inside a note,
+is the note's number raised, linking to its bookmark. Its blocks after the first paragraph are set in by 16 points, as in the PDF. A note that only notes refer to stands with its
 number at the end of the one the text refers to that led there first, numbered after the text's; a note
 never referred to follows its file's text. The numbers are those of the parse (`NoteLabel`), so a
 single document's are the PDF's, also where a note refers to a later one.
 
 LibreOffice leaves a table in a note out, so a note has none: a table is a paragraph a row, its cells
-at tab stops as far apart as the columns, the header bold; a quote that holds other blocks is no box,
+at tab stops where the columns would begin, the header bold; a quote that holds other blocks is no box,
 but each of its paragraphs, items, rows and lines of code has the bar, at one edge.
 
 ## Table of contents
@@ -171,13 +190,14 @@ but each of its paragraphs, items, rows and lines of code has the bar, at one ed
 level `--toc-depth` gives (Tools > Update updates it; a title heading, which the table leaves out, is
 then listed too, as ODF has no lower end), its body the entries, each a link to its heading and, after
 a dotted tab, a `text:bookmark-ref` to its page. LibreOffice fills those in when it lays the document
-out, so the numbers are right without an update; a reader that does not shows none.
+out, so the numbers are right without an update; a reader that does not shows none. A book's parts are entries too and
+link to their pages.
 
 ## Pictures
 
 What is read, its size and limits are the DOCX's (`PictureStore`, `FitPicture`). A picture is a
 `draw:frame` that stands in the line as a character, its alt text the `svg:title`, a linked one inside
-`draw:a`. An SVG (an SVG file, a Mermaid diagram) has two `draw:image`, the SVG and the PNG that
+`draw:a`; one in a sentence, a list item or a cell stands there. An SVG (an SVG file, a Mermaid diagram) has two `draw:image`, the SVG and the PNG that
 `FormRasterizer` draws of it; a reader takes the first it can show.
 
 ## Page layout and themes
@@ -196,6 +216,10 @@ What is read, its size and limits are the DOCX's (`PictureStore`, `FitPicture`).
   of all pages would have the cover in it.
 
 PDF only, ignored for ODT: `--compress`, `--fast-images`, `--pdfa`, `--pdfua`, `--embed-source`.
+
+## What it leaves
+
+Task boxes are characters without a click, and `--number-headings` writes text, not Writer's outline numbering, both as in the DOCX.
 
 ## Limits
 
@@ -232,7 +256,7 @@ with DOCX. The core tests and fuzz targets need all formats.
 ## Validation
 
 - Core check 149 (`tests/odt_tests.inc`): the package, metadata, languages, cancellation; text
-  markup and automatic styles; the numbers of lists around tables, counted as LibreOffice counts them
+  markup and automatic styles; the space between blocks and what the styles say of them, East Asian text (`CheckSpaces`); the numbers of lists around tables, counted as LibreOffice counts them
   (`OdtChecks::ListLabels`); notes, their numbers and what they hold; the table of contents; each
   construct's MathML and StarMath, the frames, formulas past the limits; pictures; page setup,
   `--black-text`; a theme's font, bands and cover; a book; linear time, media files past the limit.

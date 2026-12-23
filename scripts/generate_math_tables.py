@@ -7,7 +7,8 @@ Writes three files (default: src/core):
   math_symbols.inc       parser tables: control words, Unicode characters, environments,
                          ASCII characters, font variants, delimiters
   math_font_metrics.inc  layout tables: glyph metrics of the five math fonts, constructed
-                         symbols, text-matrix operators, accent codes, exact Helvetica widths
+                         symbols, text-matrix operators, accent codes, exact widths of Helvetica
+                         and Times
   math_glyphs.inc        with --glyph-dir: the outlines of every glyph a formula can paint, as
                          charstrings of the five embedded formula fonts (RayoMDMath)
 
@@ -176,7 +177,7 @@ EXPECTED_SYMBOLS = (
 EXPECTED_METRICS = (
     ("glyph metric rows", 1120), ("composites", 57), ("composite pieces", 116),
     ("transform operator bytes", 288), ("accent codes", 10), ("delimiter bases", 23),
-    ("text width entries", 448), ("read-only bytes", 14771),
+    ("text width entries", 1344), ("read-only bytes", 16563),
 )
 KNOWN_ACCENT_CODES = (0xC3, 0xCF, 0xC4, 0xC2, 0xC1, 0xC7, 0xC8, 0xC6, 0xC5, 0xCA)
 KNOWN_SYMBOL_GLYPHS = 189
@@ -230,6 +231,8 @@ def win_ansi_glyph(font, code: int):
     return font.by_code.get(code) if code < 0x80 else None
 
 
+# The text fonts of slides in a serif theme, in the order of a font's bold and italic bits.
+TIMES_FONTS = ("R", "B", "I", "BI")
 KNOWN_COURIER_ADVANCE = 600
 KNOWN_SPACE_ADVANCE = 250
 KNOWN_METRICS = (       # (math font, code, row)
@@ -1439,7 +1442,7 @@ class Tables:
         # codes 32..126 are the fonts' built-in StandardEncoding but for the two of
         # WIN_ANSI_TEXT_GLYPHS, and codes from 0x80 come from WIN_ANSI_TEXT_GLYPHS alone.
         self.text_widths = {}
-        for short in ("H", "HB"):
+        for short in ("H", "HB", *TIMES_FONTS):
             font = fonts[short]
             widths = []
             for code in range(32, 256):
@@ -1453,7 +1456,7 @@ class Tables:
                 else:
                     widths.append(self.fit(font.by_name[name][1], 0, 65535, "%s code %d" % (font.file_name, code)))
             self.text_widths[short] = widths
-            if sum(widths) != KNOWN_TEXT_WIDTH_SUMS[short]:
+            if short in KNOWN_TEXT_WIDTH_SUMS and sum(widths) != KNOWN_TEXT_WIDTH_SUMS[short]:
                 self.err("known value: the widths of %s codes 32..255 sum to %d, expected %d"
                          % (font.base_name, sum(widths), KNOWN_TEXT_WIDTH_SUMS[short]))
         courier = fonts["C"]
@@ -2415,6 +2418,17 @@ def render_metrics(tables: Tables, header: list[str]) -> str:
         "static constexpr uint16_t kStandardTextWidths[2][224] = {",
     ]
     for short in ("H", "HB"):
+        out.append("    {   // %s" % fonts[short].base_name)
+        out += wrap_items(["%d," % width for width in tables.text_widths[short]], indent="        ", width=100)
+        out.append("    },")
+    out.append("};")
+    out += [
+        "",
+        "// The same of Times-Roman, Times-Bold, Times-Italic and Times-BoldItalic, which slides in a serif",
+        "// theme are set in (slide_flow.h).",
+        "static constexpr uint16_t kTimesTextWidths[4][224] = {",
+    ]
+    for short in TIMES_FONTS:
         out.append("    {   // %s" % fonts[short].base_name)
         out += wrap_items(["%d," % width for width in tables.text_widths[short]], indent="        ", width=100)
         out.append("    },")

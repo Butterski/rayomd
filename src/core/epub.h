@@ -13,10 +13,12 @@
 
 namespace TinyPdf::Internal {
 
-// Every entry of the EPUB in container order (mimetype first, stored), uncompressed: BuildEpub zips
-// them (ZipPackage); the tests and the fuzz target read them.
-BuildResult BuildEpubEntries(const std::string& markdown, const PdfOptions& options, std::vector<PackageEntry>& entries);
-BuildResult BuildBookEpubEntries(const Book& book, const PdfOptions& options, std::vector<PackageEntry>& entries);
+// Every entry of the EPUB in container order (mimetype first, stored): BuildEpub zips them (ZipPackage).
+// Uncompressed for the tests and the fuzz target; its chapters and media packed as they come with `ahead`.
+BuildResult BuildEpubEntries(const std::string& markdown, const PdfOptions& options, std::vector<PackageEntry>& entries,
+    PackAhead* ahead = nullptr, EntriesFor use = EntriesFor::Reading);
+BuildResult BuildBookEpubEntries(const Book& book, const PdfOptions& options, std::vector<PackageEntry>& entries,
+    PackAhead* ahead = nullptr, EntriesFor use = EntriesFor::Reading);
 
 // A top-level block of the Markdown (of a list, each item) and its markup in an EPUB.
 struct EpubBlock {

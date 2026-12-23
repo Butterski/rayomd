@@ -3,7 +3,7 @@
 RayoMD writes **EPUB 3.3** from the same parse that its PDF renderers draw: the block tree of
 `ParseMarkdown`, its footnotes and the inline runs of `ParseInlineRuns`. EPUB text reflows, so
 no PDF layout runs: no fonts are measured, no pages are cut, and nothing of `tiny_pdf.cpp`'s
-renderers is used. Formulas are laid out by the PDF's math layout and written as SVG.
+renderers is used. Formulas are laid out by the PDF's math layout and written as inline SVG.
 
 This file is the engineering contract for the format. Keep it accurate when the writer, the
 CLI or the build change. DOCX, which shares the package code (`export_shared.cpp`), has its own:
@@ -13,8 +13,8 @@ CLI or the build change. DOCX, which shares the package code (`export_shared.cpp
 ## Guarantees
 
 - **The same input and options give the same bytes.** ZIP entries carry the fixed time
-  1980-01-01 00:00. `dc:identifier` is a `urn:uuid:` with version-5 bits of the source's SHA-256
-  (a book's: of its files' in order). `dcterms:modified` is the front matter's `date` when it
+  1980-01-01 00:00. `dc:identifier` is a `urn:uuid:` of version 8 (`ContentUuid`): 128 bits
+  of the hash a PDF's `/ID` is made of, here of the source (a book's: of its files' identifiers in order). `dcterms:modified` is the front matter's `date` when it
   reads as a date, else `SOURCE_DATE_EPOCH`, else 2000-01-01T00:00:00Z. No clock and no file time
   enters an EPUB.
 - **The PDF does not change.** PDF exports keep their bytes and their speed: code shared with
@@ -38,11 +38,13 @@ OEBPS/toc.ncx                 EPUB 2 readers' table of contents
 OEBPS/style.css
 OEBPS/cover.xhtml             only with a theme's cover
 OEBPS/c0001.xhtml ...         chapters (four digits)
-OEBPS/img/  OEBPS/math/  OEBPS/fonts/
+OEBPS/img/  OEBPS/fonts/
 ```
 
-XHTML, CSS, OPF, NCX and SVG are deflated by RayoMD's own encoder (`Flate::ZlibCompress`, its
-zlib header and Adler-32 trailer dropped), each stored instead when that is not smaller; PNG,
+XHTML, CSS, OPF, NCX and SVG are deflated by RayoMD's own encoder for packages (`Flate::DeflatePart`;
+`container.xml`, the default style sheet and what `content.opf`, `nav.xhtml`, `toc.ncx` and the chapters have alike
+without a language are in the binary deflated already, `packed_parts.inc`),
+each stored instead when that is not smaller; PNG,
 JPEG, GIF, WebP and fonts are stored. CRC-32 is `src/common/crc32.cpp`. Where the process may use
 more than one CPU, the entries are deflated on the helper threads (`helper_pool.h`), each on its
 own, and written in order: the EPUB has the same bytes on any number of CPUs.
@@ -83,25 +85,27 @@ tableOfContents, readingOrder (and alternativeText with the visual mode),
 |---|---|
 | headings | `<h1>`..`<h6>` with generated `id`s; GitHub's slugs (`HeadingSlug`, shared with the PDF) resolve to them |
 | paragraphs | `<p>`; centred and right alignment as classes |
-| lists, task lists | `<ul>`/`<ol start>` from runs of sibling items; tasks as ☐ and ☑, no form controls |
+| lists, task lists | `<ul>`/`<ol start>` from runs of sibling items; a task among them is `<li class="task">` with ☐ or ☑ in a `<span class="box">` that hangs where a bullet stands, no form control |
 | quotes | `<blockquote>`; lists inside quotes stay lists (the PDF flattens them) |
 | GitHub alerts, Obsidian callouts | `<div class="alert aK" role="note">` (K the PDF's alert number, 1 to 7) with the title the PDF draws, a callout's title as inline Markdown |
 | code | `<pre><code>`, tabs kept (`tab-size: 4`); highlighted code as one `<span class="tN">` a token run, with GitHub light colours in the style sheet; `--no-highlight` and unknown languages plain |
 | Mermaid | `<img src="img/dN.svg" alt="SOURCE">`, one file a source; a diagram `ToSvg` refuses, one past the diagram limits, or `--no-diagrams`, is code |
 | math | see [Math](#math) |
-| tables | `<table>` with `<thead>`; column alignment as classes; `<sup>`/`<sub>` in cells stay markup |
+| tables | `<table>` with `<thead>`; column alignment as classes; `<sup>`/`<sub>` in cells stay markup. Words stay whole; a cell with one of 24 letters or more, a path or a digest, is of class `w` (24 em wide at most, broken anywhere). A table whose longest words do not fit a phone's page of large text side by side (`TableWidth`) is in a `<div class="wide">` that has what it needs in em (`--t`, and `--w` for each column's head): its letters are as large as its words fit the page with, at least half the text's size, and only below that are words broken, each column keeping its share of the page (`AppendWideTables`) |
 | rules | `<hr/>` |
-| images | `<img>` (in `<a>` when linked); size hints as CSS; image rows side by side, an image of a row that cannot be shown as its alt text among them (the PDF shows the row's alt texts) |
+| images | `<img>` (in `<a>` when linked); size hints as CSS, an SVG with a `viewBox` alone as wide as the PDF draws it (`ViewBoxWidth`); image rows side by side, an image of a row that cannot be shown as its alt text among them (the PDF shows the row's alt texts) |
+| images among text | `<img class="t">` in the sentence, list item or cell (`KeepPicturesScope`, `InlineMath::Picture`: also DOCX and ODT), where the PDF has `image: ALT`; one that cannot be shown is its alt text and counts in `failedImages`; in a heading, whose text the navigation repeats, the alt text |
 | HTML anchors | `<span id>` where the next block starts |
 | footnotes | `<a epub:type="noteref">` and `<aside epub:type="footnote">` at the end of the chapter that holds the first reference, which readers show as pop-ups; a note first referred to from another note goes with that note; a note never referred to goes at the end of its file's last chapter; `--footnotes=page` gives the same |
-| inline | `<strong>`, `<em>`, `<del>`, `<code>`, `<u>`, `<mark>`, `<sup>`, `<sub>`, `<br/>` |
+| inline | code of up to 12 bytes (24 in HTML) with a `-` or `/` is `<code class="k">`, which no line is broken in, as is an option in longer code; `<strong>`, `<em>`, `<del>`, `<code>`, `<u>`, `<mark>`, `<sup>`, `<sub>`, `<br/>` |
 | status symbols | U+2705, U+26A0 and U+274C as written (`KeepSymbolsScope`); the PDF's standard fonts show them as `[OK]`, `[!]` and `[X]` |
 
 Links: external targets are those the PDF links (every one has passed `Html::SafeUrl`) that name
-their scheme (`https:`, `mailto:`) and whose authority URL parsers take (a port of digits, a host
-without spaces, a colon or `<>[]\^|"{}` but an IPv6 address in brackets, a host at all for
-`http:`, `https:`, `ftp:`, `ws:` and `wss:`; `http://localhost:PORT/` and `http://` keep their
-text without a link); brackets after the authority are percent-encoded. Any scheme the PDF links
+their scheme (`https:`, `mailto:`) and whose authority epubcheck's URL parser takes (`UsableAuthority`: a port
+up to 65535, at most one `@`, a host without spaces, a colon or `<>[]\^|"{}` but an IPv6 address in
+brackets; for `http:`, `https:`, `ftp:`, `ws:` and `wss:` a host at all after `//`, without empty
+labels, and a `%` in it only before the hex digits of a byte a host may hold;
+`http://localhost:PORT/`, `http://` and `http://e.com:99999/` keep their text without a link); brackets after the authority are percent-encoded. Any scheme the PDF links
 stays a link: epubcheck warns (HTM-025) of schemes outside the URI scheme list it carries, which
 predates `sms:`, `geo:` and `magnet:` and lacks applications' own (`obsidian:`, `zotero:`), but a
 reader may hand them to the system; the test documents have none. A relative link that names
@@ -113,13 +117,30 @@ embeds, `--hide-tags` and `--backlinks` work as for the PDF: they act in or befo
 
 ## Math
 
-A formula is laid out by `MathFormula::Layout` as in the PDF and written as an SVG of paths:
-glyphs from the embedded TeX Gyre Termes outlines (their Type 2 charstrings decoded to path
-commands), rules and the layout's shapes. It is shown by `<img class="mi" alt="TEX">` with its
-height and baseline shift in `em`, so it scales with the reader's text. The same TeX and display
-mode share one file (keyed by TeX, display mode, bold and colour). A formula past a math limit,
-one with characters the formula fonts lack (`\text{zażółć}`), and those past the build's 64 MiB
-of formula SVGs show their TeX source as code.
+A formula is laid out by `MathFormula::Layout` as in the PDF and written into the text as
+`<svg class="mi" role="img" aria-label="TEX">`, sized and set on the line in `em`: paths of the embedded
+TeX Gyre Termes outlines (their Type 2 charstrings decoded to relative path commands), rules and the
+layout's shapes, in `currentColor`, so a formula has the colour of its heading or link and stays readable
+in a reader's night theme, which an SVG file shown by `<img>` does not. A chapter with one has
+`properties="svg"` in the manifest.
+
+Each `<svg>` is complete in itself: unlike in HTML its glyphs are no `<use>` of outlines defined once a
+chapter, as KOReader draws every `<svg>` on its own (crengine's `writeSVGNode` copies the one element into
+the document its SVG library reads) and would show no glyph. A formula shown again is written again.
+Characters the formula fonts lack (`\text{zażółć}`) are a `<text>` in the font around the formula, spread or
+squeezed (`textLength`) to the width they were laid out at. A formula past a math limit and those past the
+build's 64 MiB of formula SVGs, each counted as often as it is shown, show their TeX source as code.
+
+What touches a formula in the text, up to 12 letters or signs on each side (`(x`, `n-th`, the comma after it),
+is with it in a `<span class="k">` that no line is broken in: an `<svg>` is a box that lines may end on
+either side of.
+
+## Text from the right
+
+A document whose language, or else whose first letter, runs from the right has `dir="rtl"` on each `<body>` and
+`page-progression-direction="rtl"` in the spine, so its pages turn that way; what begins the other way in either
+kind of document has its own `dir`, as in [HTML](native_html.md#style). The style sheet then has the logical
+properties that turn lists and quote bars; any other EPUB has the older physical ones, which every reader knows.
 
 ## Images
 
@@ -149,10 +170,16 @@ whole only with `--embed-fonts` (font licences often forbid embedding the files)
 in all, and none when the regular face cannot be (a TrueType collection, a file that cannot be
 read): the family would set all text in another face. A theme's `cover` makes `cover.xhtml`. For WCAG 2.1 AA, which DAISY Ace checks: links in
 text are underlined (the navigation's and tables of contents' are not), and alert titles take
-their bars' colours darkened where those have less than 4.5:1 on the quote's fill. A word wider
-than the line is cut, as in the PDF, and table cells may break anywhere, so a table of many
-columns fits a narrow screen; code is sized from the text, not from browsers' smaller default
-for monospace.
+their bars' colours darkened where those have less than 4.5:1 on the quote's fill, and links in quotes, code and
+table heads are the PDF's darker blue. A word wider
+than the line is cut, as in the PDF; what tables do is [above](#blocks); code is sized from the text, not
+from browsers' smaller default for monospace.
+
+A reading system's night theme must find nothing dark on its black: text and headings in a black have no
+colour of their own, whatever has a fill (table heads, marks, quotes, code) has its text colour with it, links are
+#2376D1, 4.6:1 on white and on black, formulas `currentColor`, and every image has a white ground, as black lines on
+a clear one would vanish. A theme's headings and links are lightened to 4.5:1 on black where the reader says that it
+is dark (`prefers-color-scheme`).
 
 PDF only, ignored for EPUB (so one set of batch flags serves both): `--page-size`, the margins,
 `--page-numbers`, `--style` (PDF styles differ only in body size, which readers control),
@@ -167,9 +194,9 @@ header and footer bands and logo.
 | chapters | 10,000 | later page breaks are ignored |
 | one image | 32 MiB (`kMaxImageBytes`) | alt text |
 | all images | 256 MiB | alt text |
-| formula SVGs | 64 MiB | TeX source as code |
+| formula SVGs | 64 MiB, a formula as often as it is shown | TeX source as code |
 | diagram SVGs | 64 MiB | code |
-| media files (images, diagrams, formulas, fonts) | 50,000 (with the chapters within the ZIP's 65,000 entries) | alt text, code, TeX source; a font is not embedded |
+| media files (images, diagrams, fonts) | 50,000 (with the chapters within the ZIP's 65,000 entries) | alt text, code, TeX source; a font is not embedded |
 | embedded fonts | 32 MiB | not embedded |
 | output | 1 GiB of entries, counted as chapters and media are written | `OutputTooLarge` (`BuildError` 10, exit 20), writing stops there |
 

@@ -304,7 +304,7 @@ RayoMD 6.0.0 alone, each document as a PDF, an EPUB and a DOCX: a fresh process 
 | In a running process (`--bench`, `tester.md`) | 0.15 ms | 0.40 ms | 0.25 ms |
 
 A PDF converts the PNG, which an EPUB or a DOCX stores as it is; an EPUB writes each formula as an
-SVG file of its own, and a DOCX also draws a PNG of each diagram for Word before 2019.
+SVG into its text, and a DOCX also draws a PNG of each diagram for Word before 2019.
 
 The formats 6.1.0 adds, the same way on 2026-12-22 (a PDF, an EPUB or a DOCX is 6.0.0's byte for byte,
 but for a deck's PDF, and takes as long, within 4 %):
@@ -377,7 +377,7 @@ says otherwise. What each format makes of them:
 | Headings | bookmarks | the navigation | GitHub's anchors | Word's navigation pane | the Navigator |
 | Footnotes | after the text, or at the foot of the page | pop-up notes | after the text | endnotes, or footnotes | endnotes, or footnotes |
 | [Diagrams](#diagrams) | vector graphics | SVG images | inline SVG | SVG pictures, with a PNG | SVG pictures, with a PNG |
-| Math | typeset, fonts embedded | SVG images | inline SVG | Word equations | LibreOffice Math formulas |
+| Math | typeset, fonts embedded | inline SVG | inline SVG | Word equations | LibreOffice Math formulas |
 | [Images](#images) | PNG, JPEG, SVG | PNG, JPEG, GIF, WebP, SVG | PNG, JPEG, GIF, WebP, SVG | PNG, JPEG, GIF, SVG | PNG, JPEG, GIF, SVG |
 | [Page layout](#page-layout): size, margins, page numbers | ✓ | the reader's | the browser's | ✓ | ✓ |
 | [Tables of contents](#tables-of-contents) | dot leaders, page numbers | a list of links | a list of links | Word's own table | links, page numbers |
@@ -392,7 +392,8 @@ a PDF, a PPTX or PNG images.
 
 GitHub-flavoured Markdown as people write it. Headings become bookmarks and `#anchor` targets,
 bullets are drawn as a browser draws them (a disc, a circle one level in, then squares), and a
-table's header row repeats on every page it reaches:
+table's header row repeats on every page it reaches. A DOCX, an ODT, an EPUB and a printed HTML page
+set a table whose words do not fit side by side in smaller text before they break one:
 
 ```markdown
 # Report
@@ -564,8 +565,9 @@ $$
 ![Team photo](photos/team.jpg)
 ```
 
-- PNG and JPEG, sized to the page; a missing or unreadable image shows its alt text, and an
-  image inside a paragraph reads `image: alt`. A warning on standard error counts the images
+- PNG and JPEG, sized to the page; a missing or unreadable image shows its alt text. An image
+  inside a sentence, a list item or a table cell stands there in HTML, EPUB, DOCX and ODT; a PDF,
+  its PNG pages and slides read `image: alt`. A warning on standard error counts the images
   that could not be shown and names the flags that would admit them.
 - An EPUB stores PNG, JPEG, GIF, WebP and SVG files as they are, and an HTML page holds them in
   itself; a DOCX, PPTX or ODT stores PNG, JPEG and GIF as they are, and an SVG with a PNG that
@@ -655,7 +657,7 @@ network (UNC, WebDAV, mapped network drive) and device paths are refused. See
 [Themes](https://github.com/Butterski/rayomd/wiki/Themes). An EPUB or an HTML page takes a theme's
 colours and cover, and its fonts with `--embed-fonts` where their licence allows it; a DOCX or an
 ODT its font by name (the files with `--embed-fonts`), colours, header and footer, logo and cover;
-slides its font and colours, those of a PDF its header, footer and cover too.
+slides its font, colours, header and footer, and those of a PDF without a title slide its cover.
 
 The theme's Rayo palette colours diagrams and the document's own parts: `--rayo-*` keys whose
 names other Rayo tools share. `--rayo-fg` (body text, list bullets, table cells, diagram labels),
@@ -794,8 +796,9 @@ names; an ordinary document without `---` rules is divided at its headings of le
 `--no-slides` prints a deck as pages.
 
 RayoMD draws the tools' built-in themes itself, with no browser and no Node.js: Marp's default, gaia
-and uncover, Slidev's default and seriph, and their dark looks. A slide with too much on it is made
-smaller until it fits. Code, tables, formulas, Mermaid diagrams, alerts, footnotes and links between
+and uncover, Slidev's default and seriph, and their dark looks, in the tools' own sizes, spaces and
+table, quote and list styles. A slide with too much on it is made smaller until it fits, a long list
+set in columns first. Code, tables, formulas, Mermaid diagrams, alerts, footnotes and links between
 slides work as in any document.
 
 - **Marp**: directives for the deck or, with `_`, for one slide (`theme`, `size`, `class`,
@@ -812,7 +815,7 @@ slides work as in any document.
 Style sheets, theme packages, image filters and Vue components are not read; the contract is
 [`native_slides.md`](docs/development/native_slides.md), and for PowerPoint files
 [`native_pptx.md`](docs/development/native_pptx.md). A theme (`--theme`) gives slides a company's
-font and colours.
+font and colours, and its header and footer where the deck sets none.
 
 ```markdown
 ---
@@ -873,7 +876,8 @@ rayomd --batch notes odt-out --format=odt --recursive
 An output named `.html`, or `--format=html`, writes one page complete in itself: its style, images,
 Mermaid diagrams and formulas (as SVG) are in the file, it runs no script and loads nothing, so it can
 be mailed, archived or opened from a folder. Headings have the anchors GitHub gives them, wide tables,
-code and formulas scroll on their own, and printed it breaks pages where the Markdown does. The content
+code and formulas scroll on their own, Arabic and Hebrew run from the right, and printed it breaks pages
+where the Markdown does. The content
 flags apply as for a PDF (`--toc`, `--number-headings`, `--dialect=obsidian`, `--black-text`, a theme's
 colours, cover and, with `--embed-fonts`, fonts); page size, margins and page numbers are the browser's.
 
@@ -1015,7 +1019,7 @@ rayomd --bench report.md bench-out 200 modern normal
 
 It does not promise full CommonMark/Pandoc compatibility, complete LaTeX math (packages,
 macros, automatic numbering), highlighting for every language, citations, filters, templates,
-right-to-left layout, complete SVG (radial gradients and patterns are approximated; markers,
+right-to-left layout (HTML and EPUB have it), complete SVG (radial gradients and patterns are approximated; markers,
 filters and masks are not drawn), all of Mermaid (fifteen of its diagram types are drawn, a
 subset of each; Mermaid's own layout is not copied exactly), or HTML/CSS layout (inline styles,
 classes and style sheets are read only for page breaks). Missing or unsupported images and
@@ -1029,7 +1033,7 @@ malformed math degrade to readable fallbacks instead of failing the export. By f
   PDF does; formulas are Office Math built from their TeX's structure, and a diagram's PNG for
   older readers sets its text in a system font at Helvetica's widths.
 - **Slides**: Marp's and Slidev's built-in themes only, drawn from their sizes and colours, not their
-  style sheets; no CSS, animations, or Vue components. A book is never slides, and slides have no
+  style sheets, in Helvetica or, for seriph, Times; no CSS, animations, or Vue components. A book is never slides, and slides have no
   PDF/UA tags. In a PPTX, text in scripts Arial lacks may break its lines elsewhere.
 - **ODT**: the reader lays the text out, so lines and pages break where it breaks them. The frame of
   a formula is measured for LibreOffice; another reader may set the formula in it a little narrower

@@ -52,6 +52,9 @@ void ClassifyCode(uint8_t language, std::string_view code, uint8_t* classes);
 constexpr uint8_t kCodeColorOfClass[16] = { 0, 1, 2, 3, 4, 3, 5, 3, 6, 7, 8, 9 };
 static_assert(kCodeClassCount <= 16, "SplitColorRuns looks the colours of 16 classes up");
 std::string_view CodeColor(uint8_t colorIndex);
+// Where the run of one colour that begins with the byte text[at] ends, at `end` at most: the bytes of a character
+// stay together. `classes` are the classes of all of `text`.
+size_t CodeRunEnd(std::string_view text, const uint8_t* classes, size_t at, size_t end);
 
 // The tile behind a line whose first byte has class `codeClass`: a diff's added and removed lines
 // are tinted; empty for the others, which keep the tile of the code block.

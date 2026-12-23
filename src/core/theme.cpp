@@ -202,6 +202,11 @@ std::vector<std::string> WrapText(const ThemeTextFont& font, std::string_view te
 
 } // namespace
 
+std::string ThemeFieldText(std::string_view field, const ThemeDocument& document, size_t page, size_t pages, double width) {
+    const size_t limit = FieldBytes(width);
+    return FieldText(ExpandField(field, document, limit), page, pages, limit);
+}
+
 std::vector<std::string> ThemeBandStreams(const PdfTheme& theme, bool pageNumbers, const ThemeDocument& document,
     size_t pages, const ThemePage& page, const ThemeLogoImage& logo, const ThemeTextFont& font, std::string_view mutedColor) {
     const std::string_view fields[6] = { theme.headerLeft, theme.headerCenter, theme.headerRight, theme.footerLeft,

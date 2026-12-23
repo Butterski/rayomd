@@ -2,6 +2,8 @@
 
 #include "thread_object.h"
 
+#include <algorithm>
+#include <atomic>
 #include <thread>
 
 #ifdef _WIN32
@@ -35,6 +37,51 @@ unsigned UsableCpus() {
     const unsigned cpus = std::thread::hardware_concurrency();
     return cpus == 0 ? 1 : cpus;
 }
+
+namespace {
+std::atomic<unsigned> buildingThreads{ 0 };
+}
+
+BuildingThread::BuildingThread() {
+    buildingThreads.fetch_add(1, std::memory_order_relaxed);
+}
+
+BuildingThread::~BuildingThread() {
+    buildingThreads.fetch_sub(1, std::memory_order_relaxed);
+}
+
+unsigned SpareCpus(unsigned builds) {
+    static const unsigned cpus = UsableCpus();
+    const unsigned busy = std::max(builds, buildingThreads.load(std::memory_order_relaxed));
+    return cpus > busy ? cpus - busy : 0;
+}
+
+#ifdef _MSC_VER
+bool Worker::Start(void* (*run)(void*), void* context) {
+    thread_ = std::thread(run, context);
+    return true;
+}
+
+void Worker::Join() {
+    thread_.join();
+}
+
+void Worker::Detach() {
+    thread_.detach();
+}
+#else
+bool Worker::Start(void* (*run)(void*), void* context) {
+    return pthread_create(&thread_, nullptr, run, context) == 0;
+}
+
+void Worker::Join() {
+    pthread_join(thread_, nullptr);
+}
+
+void Worker::Detach() {
+    pthread_detach(thread_);
+}
+#endif
 
 } // namespace RayoMd::Thread
 

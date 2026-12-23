@@ -4,6 +4,7 @@
 #include "../common/file_io.h"
 #include "../common/text_utils.h"
 #include "../common/batch_report.h"
+#include "../common/process_end.h"
 #include "../common/profiling.h"
 #include "../core/book.h"
 #include "../core/export_options.h"
@@ -22,7 +23,6 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <cctype>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -32,6 +32,9 @@
 #include <string_view>
 #include <vector>
 
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #ifndef _WIN32
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -239,7 +242,7 @@ int RunRecoverSource(const Path& inputPath, const Path& outputPath) {
 
 std::string Lower(std::string value) {
     std::transform(value.begin(), value.end(), value.begin(),
-        [](unsigned char c) { return (char)std::tolower(c); });
+        [](char c) { return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c; });
     return value;
 }
 
@@ -513,16 +516,10 @@ Path ExportOutputPath(const Path& input, const char* named, OutputFormat format,
     } else if (!NamesFormat(output, format)) {
         output += extension;
     }
-    Path absoluteOutput;
-    Path absoluteInput;
-    if (RayoMd::File::Absolute(output, absoluteOutput) && RayoMd::File::Absolute(input, absoluteInput)) {
-        RayoMd::File::Normalize(absoluteOutput);
-        RayoMd::File::Normalize(absoluteInput);
-        if (absoluteOutput == absoluteInput) {
-            error = std::string("the ") + RayoMd::Cli::FormatName(format) + " would replace the input " + PathToUtf8(input) +
-                ": name the output.";
-            return Path();
-        }
+    if (RayoMd::File::SameFile(output, input)) {
+        error = std::string("the ") + RayoMd::Cli::FormatName(format) + " would replace the input " + PathToUtf8(input) +
+            ": name the output.";
+        return Path();
     }
     return output;
 }
@@ -533,6 +530,19 @@ bool WriteOutput(const Path& path, const std::string& bytes) {
     if (!IsStandardOutput(path)) return WriteBinaryFilePortable(path, bytes);
     return std::fwrite(bytes.data(), 1, bytes.size(), stdout) == bytes.size() && std::fflush(stdout) == 0;
 }
+
+RayoMd::File::Written WriteOutput(const Path& path, RayoMd::File::Pieces& output) {
+    using RayoMd::File::Written;
+    if (output.pieces.empty()) return WriteOutput(path, output.bytes) ? Written::Yes : Written::No;
+    RayoMd::Profiling::ScopedPhase profile(RayoMd::Profiling::Phase::Io);
+    if (!IsStandardOutput(path)) return RayoMd::File::WriteAll(path, output);
+    const bool written = output.ForEach([](std::string_view bytes) {
+        return std::fwrite(bytes.data(), 1, bytes.size(), stdout) == bytes.size();
+    });
+    return written && std::fflush(stdout) == 0 ? Written::Yes : Written::No;
+}
+
+constexpr RayoMd::Cli::Writers kWriters{ WriteOutput, WriteOutput, Warn };
 
 // `base` and then each of `names`, joined by the platform's separator.
 Path Joined(Path base, std::initializer_list<const char*> names) {
@@ -593,6 +603,19 @@ TinyPdf::PdfOptions PdfOptionsFor(const CliExportOptions& options, const std::st
     return pdfOptions;
 }
 
+// Memory an export frees stays the process's for what it takes next, as a fault a page costs more than keeping it:
+// buffers of up to 4 MiB come from the heap, where glibc maps and unmaps those from 128 KiB on their own, and the
+// heap's end is let go past 32 MiB only. A short document alone never frees that much.
+void KeepFreedMemory() {
+#ifdef __GLIBC__
+    static std::atomic<bool> kept{ false };
+    if (kept.exchange(true)) return;
+    mallopt(M_MMAP_THRESHOLD, 4 << 20);
+    mallopt(M_TRIM_THRESHOLD, 32 << 20);
+#endif
+}
+constexpr size_t kShortDocumentBytes = size_t(16) << 10;
+
 // `markdown` exported to `outputPath` (options.format resolved): 0, `exported`, when given, telling
 // what was made, or the exit code with its error (ReportExportError).
 int BuildNativeMarkdown(const std::string& markdown, const std::string& sourcePath,
@@ -601,7 +624,7 @@ int BuildNativeMarkdown(const std::string& markdown, const std::string& sourcePa
     const RayoMd::Cli::ExportJob job{ &markdown, nullptr, options.format, outputPath, false, inputLabel, takenPage };
     Exported made;
     std::string error;
-    const int code = RayoMd::Cli::RunExport(job, PdfOptionsFor(options, sourcePath), WriteOutput, Warn, outputBuffer, made, error);
+    const int code = RayoMd::Cli::RunExport(job, PdfOptionsFor(options, sourcePath), kWriters, outputBuffer, made, error);
     if (code != 0) ReportExportError(deferredError, error);
     else if (exported) *exported = std::move(made);
     return code;
@@ -619,6 +642,13 @@ int BuildNativeFile(const Path& inputPath, const Path& outputPath, const CliExpo
     } else if (RayoMd::Cli::IsPdf(markdown)) {
         ReportExportError(deferredError, RayoMd::Cli::PdfGivenAsMarkdown(PathToUtf8(inputPath)));
     } else {
+        if (markdown.size() > kShortDocumentBytes) {
+            KeepFreedMemory();
+            // A PDF grows where it is drawn, and each growth would copy it to fresh pages; every other writer takes the room
+            // its output needs at once.
+            constexpr size_t kPdfRoom = size_t(1) << 20;
+            if (options.format == RayoMd::Cli::OutputFormat::Pdf && outputBuffer.capacity() < kPdfRoom) outputBuffer.reserve(kPdfRoom);
+        }
         result = BuildNativeMarkdown(markdown, PathToUtf8(inputPath), outputPath, options,
             outputBuffer, PathToUtf8(inputPath), deferredError, exported, takenPage);
     }
@@ -632,7 +662,7 @@ int WriteBook(const TinyPdf::Book& book, const Path& outputPath, const CliExport
     Exported made;
     std::string buffer;
     std::string error;
-    const int code = RayoMd::Cli::RunExport(job, PdfOptionsFor(options, std::string()), WriteOutput, Warn, buffer, made, error);
+    const int code = RayoMd::Cli::RunExport(job, PdfOptionsFor(options, std::string()), kWriters, buffer, made, error);
     if (code != 0) PrintError(error);
     return code;
 }
@@ -688,7 +718,6 @@ int RunStdinExport(const Path& outputPath, const CliExportOptions& options) {
     if (markdown.empty()) Print(stderr, RayoMd::Cli::EmptyInputWarning(RayoMd::Cli::FormatName(options.format)));
 
     std::string outputBuffer;
-    outputBuffer.reserve(1024 * 1024);
     return BuildNativeMarkdown(markdown, std::string(), outputPath, options, outputBuffer, std::string());
 }
 
@@ -1156,10 +1185,10 @@ int PrintArgumentError(const std::string& message) {
 }
 
 // Ends a one-shot export (--export, --stdin) without destructors or atexit handlers: the kernel
-// takes back the 1 MB PDF buffer, the font mapping and the heap at exit anyway, and freeing them
-// first costs 8 to 20 us of a 0.5 to 2 ms process. stderr is unbuffered; stdout is flushed.
+// takes back the output's buffer, the font mapping and the heap at exit anyway, and freeing them
+// first costs 8 to 20 us of a 0.5 to 2 ms process. stderr is unbuffered, and an output on standard
+// output was flushed when it was written (WriteOutput).
 [[noreturn]] void ExitOneShot(int code) {
-    std::fflush(stdout);
     std::_Exit(code);
 }
 
@@ -1206,6 +1235,7 @@ int main(int argc, char** argv) {
     CliExportOptions options;
 
     if (command == "--doctor") return RunDoctor();
+    if (command != "--export") KeepFreedMemory();
 
     if (command == "--inspect-source" || command == "--recover-source") {
 #if RAYOMD_FORMAT_PDF
@@ -1240,6 +1270,7 @@ int main(int argc, char** argv) {
         } else if (!NamesFormat(outputPath, options.format)) {
             outputPath += RayoMd::Cli::FormatExtension(options.format);
         }
+        RayoMd::Process::endsAfterBuild = true;
         ExitOneShot(RunStdinExport(outputPath, options));
     }
 
@@ -1313,8 +1344,9 @@ int main(int argc, char** argv) {
             if (options.embedSource) return PrintArgumentError("--embed-source does not apply to --follow-links: a book is not reversible.");
             return RunLinkedExport(argv[2], outputPath, options);
         }
+        // Without room ahead: every writer reserves what its output takes, and a mapping costs as much as a fault or two.
         std::string outputBuffer;
-        outputBuffer.reserve(1024 * 1024);
+        RayoMd::Process::endsAfterBuild = true;
         ExitOneShot(BuildNativeFile(argv[2], outputPath, options, outputBuffer));
     }
 

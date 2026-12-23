@@ -76,6 +76,9 @@ public:
     RayoMd::Raster::Canvas& Canvas() { return canvas_; }
     RayoMd::Raster::WorkBudget& Budget() { return budget_; }
     void Stop() { stopped_ = true; }
+    // Upright boxes and straight rules from now on on whole pixels, as viewers draw a page's: their edges at the nearest
+    // ones, a thin one at least a pixel thick and in its full colour. Not for forms, whose shapes may be bars of a chart.
+    void SnapBoxes() { snaps_ = true; }
     RayoMd::Raster::Matrix textMatrix;
 
 private:
@@ -98,6 +101,9 @@ private:
     float OperandF(size_t index) const { return static_cast<float>(operands_[base_ + index]); }
     void Operator(std::string_view name);
     void Paint(bool fill, bool stroke, RayoMd::Raster::FillRule rule);
+    bool PaintSnapped(bool fill, bool stroke);
+    int Snap(size_t axis, double at);
+    void SnapSpan(size_t axis, double from, double to, int& first, int& end);
     void Clip();
     void Shade();
 
@@ -120,6 +126,16 @@ private:
     bool clip_ = false;
     RayoMd::Raster::FillRule clipRule_ = RayoMd::Raster::FillRule::NonZero;
     RayoMd::Raster::Matrix lineMatrix_;
+    // Where edges went lately, by axis: one that two boxes share is written twice, a hundredth of a point apart, and goes
+    // to one pixel.
+    struct Edge {
+        double at;
+        int pixel;
+    };
+    static constexpr size_t kEdges = 32;
+    Edge edges_[2][kEdges];
+    size_t edgeCount_[2] = {};
+    bool snaps_ = false;
 };
 
 // The number in the image name "Im<number>"; 0 for any other name.

@@ -38,6 +38,8 @@ struct FileIdentity;
 #ifndef _WIN32
 // What an fstat or fstatat says of a file as its FileIdentity (all but `opened`).
 void IdentityOf(const struct stat& info, FileIdentity& identity);
+// OpenRegular, and what tells the file from others (all of it).
+int OpenRegular(const Path& path, FileIdentity& identity);
 #endif
 
 // The size of an open file, -1 when it has none (a pipe). Leaves the position at the end.
@@ -63,6 +65,11 @@ struct FileIdentity {
     uint64_t modified = 0;
     uint64_t changed = 0;
     bool opened = false;
+
+    bool operator==(const FileIdentity& other) const {
+        return volume == other.volume && index == other.index && size == other.size && modified == other.modified &&
+            changed == other.changed && opened == other.opened;
+    }
 };
 // As ReadAll, and the identity of the file it opened.
 bool ReadAll(const Path& path, size_t maximum, std::string& content, FileIdentity& identity);
@@ -74,6 +81,11 @@ bool ReadAll(const Path& path, size_t maximum, std::string& content, FileIdentit
 // Elsewhere as ReadAll.
 bool ReadCanonical(const Path& canonical, size_t maximum, std::vector<uint8_t>& content);
 bool ReadCanonical(const Path& canonical, size_t maximum, std::string& content);
+#ifndef _WIN32
+// The first `most` bytes of the file `path` in `head`, and which file it is; with `canonical` only as
+// ReadCanonical reads it.
+bool ReadHead(const Path& path, bool canonical, size_t most, std::string& head, FileIdentity& identity);
+#endif
 
 // Creates or replaces `path` with `content`. On POSIX systems an existing file is overwritten in
 // place and then cut to size (no O_TRUNC; see file_io.cpp). `ownerOnly`: a new file only, readable
@@ -81,6 +93,12 @@ bool ReadCanonical(const Path& canonical, size_t maximum, std::string& content);
 // (O_EXCL | O_NOFOLLOW), so a name planted before it (a link, another user's file) fails the write
 // instead of taking it; for temporary files of unique names, which are then renamed into place.
 bool WriteAll(const Path& path, std::string_view content, bool ownerOnly = false);
+#ifndef _WIN32
+// What WriteAll begins and ends with. OpenOutput: a descriptor, or -1, and the size the regular file at `path`
+// had, 0 for none. CloseOutput: of `size` bytes, all `written`, cut to them; false when it or anything before failed.
+int OpenOutput(const Path& path, bool ownerOnly, uint64_t& oldSize);
+bool CloseOutput(int fd, uint64_t oldSize, uint64_t size, bool written);
+#endif
 
 // What the file at a path is now: its size, its last write, its last status change (POSIX) or
 // creation (Windows), and its identity (POSIX); all zero when there is none. A file rewritten or

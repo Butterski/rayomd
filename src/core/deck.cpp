@@ -10,6 +10,7 @@
 #include "vault.h"
 #include "../common/exact_math.h"
 #include "../common/path.h"
+#include "../common/text_utils.h"
 
 #include <algorithm>
 #include <array>
@@ -22,6 +23,7 @@ namespace TinyPdf::Internal {
 namespace {
 
 using namespace std::string_view_literals;
+using RayoMd::Text::FindAny;
 
 constexpr size_t kNone = std::string_view::npos;
 
@@ -305,9 +307,14 @@ std::string_view FirstLine(std::string_view text) {
     return Trim(text.substr(0, text.find('\n')));
 }
 
-// The keys of a deck's front matter that Slidev alone reads, and those it reads of a slide's.
+// The keys of a deck's front matter that Marp alone reads, that Slidev alone reads, and those Slidev reads of a
+// slide's.
+constexpr char kMarpDeckKeys[] =
+    " marp paginate headingDivider header footer size style math backgroundColor backgroundImage backgroundSize backgroundPosition "
+    "backgroundRepeat color _paginate _header _footer _class _backgroundColor _backgroundImage _color ";
 constexpr char kSlidevDeckKeys[] =
-    " layout transition mdc colorSchema canvasWidth aspectRatio routerMode drawings highlighter lineNumbers ";
+    " layout transition mdc colorSchema canvasWidth aspectRatio routerMode drawings highlighter lineNumbers background class info "
+    "fonts favicon addons defaults themeConfig codeCopy monaco presenter drawing exportFilename ";
 constexpr char kSlidevSlideKeys[] =
     " layout layoutClass class background backgroundSize image imageForeground clicks clicksStart transition src hide "
     "disabled level title zoom routeAlias hideInToc preload url dragPos ";
@@ -413,14 +420,25 @@ private:
     size_t barren_ = kNone;    // the lines before this one have no key Slidev knows
 };
 
-// The syntax a deck shows: Marp's when its front matter has `marp`; Slidev's with a key only Slidev
-// reads in it, a slot's mark, or a slide's front matter with such a key; else Marp's.
+// The syntax a deck shows: Marp's when its front matter has `marp`, another key of Marp's alone or one of its other
+// themes; Slidev's with any other theme but `default`, which both have, a key Slidev alone reads, a slot's mark, or
+// a slide's front matter with such a key; else Marp's.
 SlideSyntax SyntaxOf(std::string_view source) {
     std::string_view yaml;
     size_t at = 0;
     if (FrontMatterOf(source, yaml, at)) {
         const std::vector<YamlEntry> entries = YamlEntries(yaml, true);
-        if (HasKeyOf(entries, " marp ")) return SlideSyntax::Marp;
+        if (HasKeyOf(entries, kMarpDeckKeys)) return SlideSyntax::Marp;
+        for (const YamlEntry& entry : entries) {
+            if (!entry.parent.empty() || entry.value.empty()) continue;
+            if (entry.key == "theme"sv && entry.value != "default"sv) {
+                return entry.value == "gaia"sv || entry.value == "uncover"sv ? SlideSyntax::Marp : SlideSyntax::Slidev;
+            }
+            // Marp's words for `class`, which Slidev's decks have no use for.
+            bool marp = false;
+            if (entry.key == "class"sv) ForEachWord(entry.value, " ,\t\n"sv, [&marp](std::string_view word) { marp = marp || word == "lead"sv || word == "invert"sv; });
+            if (marp) return SlideSyntax::Marp;
+        }
         if (HasKeyOf(entries, kSlidevDeckKeys)) return SlideSyntax::Slidev;
     }
     FrontMatters frontMatters(source);
@@ -983,12 +1001,17 @@ void FileReader::TextLine() {
     copied_ = at_;
     end_ = at_ + line.size();
     imageBudget_ = 16 * line.size() + (size_t(64) << 10);
-    for (size_t at = at_ + indent; at < end_;) {
+    const size_t lineEnd = end_;
+    const auto next = [this, markdown](size_t at) {
+        const std::string_view text = source_.substr(0, end_);
+        return markdown ? FindAny(text, at, '<', '`', '$', '\\', '!', ']') : text.find('<', at);
+    };
+    for (size_t at = at_ + indent; (at = next(at)) < end_;) {
         const char ch = source_[at];
         if (ch == '<') {
-            const size_t next = source_.compare(at, 4, "<!--"sv) == 0 ? CommentAt(at, at == at_ + indent)
+            const size_t after = source_.compare(at, 4, "<!--"sv) == 0 ? CommentAt(at, at == at_ + indent)
                 : r_.slidev ? TagAt(at) : 0;
-            at = next != 0 ? next : at + 1;
+            at = after != 0 ? after : at + 1;
         } else if (!markdown) {
             at++;
         } else if (ch == '`') {
@@ -1016,7 +1039,7 @@ void FileReader::TextLine() {
         }
     }
     Flush(end_);
-    const size_t lineStart = source_.rfind('\n', end_ - 1) + 1;
+    const size_t lineStart = end_ == lineEnd ? at_ : source_.rfind('\n', end_ - 1) + 1;
     const std::string_view last = source_.substr(lineStart, end_ - lineStart);
     at_ = NextLine(source_, end_);
     if (!r_.slidev && markdown) {
@@ -1271,13 +1294,13 @@ void FileReader::FindSpans(size_t from, size_t to) {
     spans_.clear();
     span_ = 0;
     const std::string_view text = source_.substr(0, to);
-    marked_ = text.find_first_of("`$[]*_~<\\"sv, from) != kNone;
+    marked_ = FindAny(text, from, '`', '$', '[', ']', '*', '_', '~', '<', '\\') != kNone;
     if (!marked_) return;
     // Where the last run of backticks of each length, "$$" and '$' begin: a search past them finds nothing.
     std::array<size_t, kMaxFence> runs{};
     size_t dollars = 0;
     size_t dollar = 0;
-    for (size_t at = text.find_first_of("`$"sv, from); at != kNone; at = text.find_first_of("`$"sv, at)) {
+    for (size_t at = FindAny(text, from, '`', '$'); at != kNone; at = FindAny(text, at, '`', '$')) {
         const size_t end = std::min(text.find_first_not_of(text[at], at), to);
         if (text[at] == '`') {
             if (end - at < runs.size()) runs[end - at] = at;
@@ -1293,7 +1316,7 @@ void FileReader::FindSpans(size_t from, size_t to) {
     Html::QuoteCache quotes;
     Html::TagToken tag;
     size_t openTarget = 0;     // no ')' ends a target from here on
-    for (size_t at = from; at < to;) {
+    for (size_t at = from; (at = FindAny(text, at, '\\', '`', '$', ']', '<')) < to;) {
         const char ch = text[at];
         if (ch == '\\') {
             at += 2;
@@ -1919,31 +1942,65 @@ void ApplyHead(const std::vector<YamlEntry>& head, Deck& deck) {
 // ---------------------------------------------------------------------------------------------
 // After the parse
 
-// What the text of an image's source says of its size, and page breaks within a block.
-void SettleBlock(const Deck& deck, Block& block) {
-    const auto settle = [&deck](ImageSource& image) {
-        const size_t mark = image.src.rfind(kSizeMark);
-        if (mark == std::string::npos) return;
-        size_t number = 0;
-        for (size_t at = mark + kSizeMark.size(); at < image.src.size() && IsDigit(image.src[at]) && number < deck.imageSizes.size(); at++) {
-            number = number * 10 + static_cast<size_t>(image.src[at] - '0');
-        }
-        image.src.resize(mark);
-        if (number >= deck.imageSizes.size()) return;
-        const auto [width, height] = deck.imageSizes[number];
-        // As an <img>'s: points at 0.75 a pixel, or a share of the text's width.
-        image.widthPercent = width < 0.0f;
-        image.widthHint = width < 0.0f ? -width : width * 0.75f;
-        image.heightHint = std::max(height, 0.0f) * 0.75f;
-    };
-    if (block.image != nullptr) {
-        settle(*block.image);
-        for (ImageSource& image : block.image->row) settle(image);
+// What the text of an image's source says of its size.
+void SettleImage(const Deck& deck, ImageSource& image) {
+    const size_t mark = image.src.rfind(kSizeMark);
+    if (mark == std::string::npos) return;
+    size_t number = 0;
+    for (size_t at = mark + kSizeMark.size(); at < image.src.size() && IsDigit(image.src[at]) && number < deck.imageSizes.size(); at++) {
+        number = number * 10 + static_cast<size_t>(image.src[at] - '0');
     }
+    image.src.resize(mark);
+    if (number >= deck.imageSizes.size()) return;
+    const auto [width, height] = deck.imageSizes[number];
+    // As an <img>'s: points at 0.75 a pixel, or a share of the text's width.
+    image.widthPercent = width < 0.0f;
+    image.widthHint = width < 0.0f ? -width : width * 0.75f;
+    image.heightHint = std::max(height, 0.0f) * 0.75f;
+}
+
+// A heading as the parse under SlideTextScope leaves it: its Markdown into Block::rows where it is more than its
+// text, which then is what it shows, with formulas and the numbers of footnotes as the parser writes them.
+void SettleHeading(const Footnotes& notes, Block& block) {
+    if (!block.rows.empty() || !NeedsInlineParse(block.text, RayoMd::Text::kByteSymbolLead)) return;
+    ScratchRuns scratch;
+    const InlineRuns& runs = scratch.Runs();
+    ParseInlineRuns(block.text, scratch.Runs());
+    std::string shown;
+    for (const InlineRun& run : runs.runs) {
+        const std::string_view text = runs.Text(run);
+        const bool boxed = run.math == InlineMath::Inline || run.math == InlineMath::Display || run.math == InlineMath::Note;
+        if (boxed) shown += kMathTextOpen;
+        if (run.math == InlineMath::Note) {
+            const auto found = notes.numbers.find(NormalizeReferenceLabel(text));
+            shown += kNoteMark;
+            shown += std::to_string(found != notes.numbers.end() ? found->second : 0);
+        } else {
+            for (const char ch : text) {
+                if (ch != kMathTextOpen && ch != kMathTextClose) shown += ch;
+            }
+        }
+        if (boxed) shown += kMathTextClose;
+        block.hasMath = block.hasMath || boxed;
+    }
+    const std::string_view plain = Trim(shown);
+    if (runs.runs.size() == 1 && runs.runs[0].urlEnd == runs.runs[0].urlBegin && plain == block.text) return;
+    block.rows = TableRows(1, {});
+    block.rows.AddCell(block.text);
+    block.text = std::string(plain);
+}
+
+// Sizes of images, page breaks within a block, headings' texts.
+void SettleBlock(const Deck& deck, const Footnotes& notes, Block& block) {
+    if (block.image != nullptr) {
+        SettleImage(deck, *block.image);
+        for (ImageSource& image : block.image->row) SettleImage(deck, image);
+    }
+    if (block.type == BlockType::Heading && InSlideText()) SettleHeading(notes, block);
     if (block.children.empty()) return;
     block.children.erase(std::remove_if(block.children.begin(), block.children.end(),
         [](const Block& child) { return child.type == BlockType::PageBreak; }), block.children.end());
-    for (Block& child : block.children) SettleBlock(deck, child);
+    for (Block& child : block.children) SettleBlock(deck, notes, child);
 }
 
 // Lines of a text by number, asked in ascending order.
@@ -2033,6 +2090,7 @@ void SettleMarp(Deck& deck) {
         const std::string_view paginate = value(Key::Paginate);
         const bool hold = paginate == "hold"sv;
         if (!hold && paginate != "skip"sv) number++;
+        slide.skipped = paginate == "skip"sv;
         slide.number = hold || IsTrue(paginate) ? std::max(number, 1u) : 0;
         slide.header = value(Key::Header);
         slide.footer = value(Key::Footer);
@@ -2112,8 +2170,11 @@ bool ReadDeck(const std::string& markdown, const PdfOptions& options, Deck& deck
 }
 
 void DivideDeck(Deck& deck, std::vector<Block>& blocks, Footnotes& notes) {
-    for (Block& block : blocks) SettleBlock(deck, block);
-    for (Block& note : notes.notes) SettleBlock(deck, note);
+    {
+        const FootnoteLabels labels(notes.numbers);
+        for (Block& block : blocks) SettleBlock(deck, notes, block);
+        for (Block& note : notes.notes) SettleBlock(deck, notes, note);
+    }
     std::vector<bool> breaks;
     if (deck.syntax != SlideSyntax::Slidev) {
         breaks.assign(blocks.size(), false);
@@ -2154,6 +2215,14 @@ void DivideDeck(Deck& deck, std::vector<Block>& blocks, Footnotes& notes) {
     for (size_t index = 0; index < deck.names.size(); index++) {
         deck.names[index] = std::to_string(index + 1);
         deck.anchors[index] = "slide." + deck.names[index];
+    }
+    deck.titled = HasTitleSlide(deck, blocks);
+    deck.title = deck.meta.title;
+    for (size_t index = 0; index < blocks.size() && deck.title.empty(); index++) {
+        if (blocks[index].type != BlockType::Heading) continue;
+        for (const char ch : blocks[index].text) {
+            if (static_cast<unsigned char>(ch) >= 32) deck.title += ch;
+        }
     }
 }
 

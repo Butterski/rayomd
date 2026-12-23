@@ -64,6 +64,10 @@ inline bool HasThemeBands(const PdfTheme& theme) {
 std::vector<std::string> ThemeBandStreams(const PdfTheme& theme, bool pageNumbers, const ThemeDocument& document,
     size_t pages, const ThemePage& page, const ThemeLogoImage& logo, const ThemeTextFont& font, std::string_view mutedColor);
 
+// A field's text on page `page` of `pages`, its placeholders but {logo} replaced, cut where it is longer
+// than a line `width` points wide can show.
+std::string ThemeFieldText(std::string_view field, const ThemeDocument& document, size_t page, size_t pages, double width);
+
 // The cover page's content stream, centred: the logo, the title in `headingColor` over a short
 // rule in `ruleColor` (PDF colour operands), the subject, and the author and the date near the
 // foot, the subject and the date in `mutedColor` and the author in `textColor` (the theme palette's;

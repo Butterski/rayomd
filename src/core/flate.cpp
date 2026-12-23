@@ -2,17 +2,13 @@
 
 #include "flate.h"
 
+#include "flate_block.h"
 #include "../common/string_growth.h"
 
-#include <array>
 #include <cstring>
 #include <new>
 #include <thread>
 
-#if defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64)
-#include <emmintrin.h>
-#define RAYOMD_FLATE_SSE2 1
-#endif
 // AVX2 where GCC or Clang can compile it for one function: the build stays baseline x86-64 and
 // the CPU is asked once.
 #if RAYOMD_FLATE_SSE2 && (defined(__GNUC__) || defined(__clang__)) && (defined(__x86_64__) || defined(__i386__))
@@ -27,14 +23,9 @@ namespace RayoMd::Flate {
 namespace {
 
 constexpr uint32_t kWindow = 32768;
-constexpr uint32_t kMinMatch = 4;
-constexpr uint32_t kMaxMatch = 258;
 // A token may start only before blockStart + kBlockStart, so a block covers at most
 // 65277 + 258 = 65535 input bytes and a stored fallback is a single stored block.
 constexpr size_t kBlockStart = 65278;
-constexpr unsigned kLitLenSymbols = 286;
-constexpr unsigned kDistanceSymbols = 30;
-constexpr unsigned kPrecodeSymbols = 19;
 constexpr uint64_t kLongMultiplier = 0x9E3779B97F4A7C15ull;
 constexpr uint32_t kShortMultiplier = 0x1E35A7BDu;
 // Inputs are under 2 GB, so a call starting at a base up to here neither overflows its positions
@@ -50,48 +41,6 @@ constexpr size_t kInsertEdge = 4;
 // as LZ4 does. Fonts compress 14 % faster for 1.2 % more bytes; pages rarely have such runs.
 constexpr unsigned kSkipShift = 5;
 
-constexpr uint16_t kLengthBase[29] = { 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67,
-    83, 99, 115, 131, 163, 195, 227, 258 };
-constexpr uint8_t kLengthExtra[29] = { 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5,
-    5, 5, 0 };
-constexpr uint16_t kDistanceBase[30] = { 1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513,
-    769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577 };
-constexpr uint8_t kDistanceExtra[30] = { 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10,
-    11, 11, 12, 12, 13, 13 };
-constexpr uint8_t kPrecodeOrder[19] = { 16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15 };
-constexpr uint8_t kPrecodeExtra[19] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 3, 7 };
-
-// The length symbol (0..28 for 257..285) of each match length 3..258; 258 is 285, never 284.
-constexpr std::array<uint8_t, 259> MakeLengthSymbols() {
-    std::array<uint8_t, 259> symbols{};
-    for (unsigned symbol = 0; symbol < 28; symbol++) {
-        for (unsigned length = kLengthBase[symbol]; length < kLengthBase[symbol + 1]; length++) symbols[length] = (uint8_t)symbol;
-    }
-    symbols[258] = 28;
-    return symbols;
-}
-constexpr std::array<uint8_t, 259> kLengthSymbol = MakeLengthSymbols();
-
-// Each byte with its bits in reverse order: Huffman codes go out most significant bit first.
-constexpr std::array<uint8_t, 256> MakeReversedBytes() {
-    std::array<uint8_t, 256> reversed{};
-    for (unsigned value = 0; value < 256; value++) {
-        for (unsigned bit = 0; bit < 8; bit++) reversed[value] |= (uint8_t)(((value >> bit) & 1) << (7 - bit));
-    }
-    return reversed;
-}
-constexpr std::array<uint8_t, 256> kReversedByte = MakeReversedBytes();
-
-inline unsigned HighestBit(uint32_t value) {
-#if defined(__GNUC__) || defined(__clang__)
-    return 31u - (unsigned)__builtin_clz(value);
-#else
-    unsigned bit = 0;
-    while (value >>= 1) bit++;
-    return bit;
-#endif
-}
-
 inline unsigned FirstDifferentByte(uint64_t difference) {
 #if defined(__GNUC__) || defined(__clang__)
     return (unsigned)__builtin_ctzll(difference) >> 3;
@@ -103,30 +52,6 @@ inline unsigned FirstDifferentByte(uint64_t difference) {
     }
     return bytes;
 #endif
-}
-
-// Little-endian loads and stores on every host, so hashing and output never depend on it.
-inline uint64_t Load64(const uint8_t* at) {
-    uint64_t value;
-    memcpy(&value, at, 8);
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    value = __builtin_bswap64(value);
-#endif
-    return value;
-}
-
-inline void Store64(uint8_t* at, uint64_t value) {
-#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    value = __builtin_bswap64(value);
-#endif
-    memcpy(at, &value, 8);
-}
-
-// The distance symbol of a distance less one.
-inline unsigned DistanceSymbol(uint32_t distanceLessOne) {
-    if (distanceLessOne < 4) return distanceLessOne;
-    const unsigned high = HighestBit(distanceLessOne);
-    return 2 * high + ((distanceLessOne >> (high - 1)) & 1);
 }
 
 // How many leading bytes `earlier` and `here` share, at most `limit`; `here` + `limit` is
@@ -158,287 +83,6 @@ inline uint32_t RowMatchLength(const uint8_t* earlier, const uint8_t* here, uint
     }
 #endif
     return length + MatchLength(earlier + length, here + length, limit - length);
-}
-
-// Writes bits from the least significant on, as DEFLATE wants. At most 55 bits are pending
-// before a Flush (7 left over and a 48-bit match), which stores eight bytes at once: the output
-// has eight bytes of slack.
-struct BitWriter {
-    uint8_t* out;
-    uint64_t buffer = 0;
-    unsigned count = 0;
-
-    void Put(uint64_t bits, unsigned width) {
-        buffer |= bits << count;
-        count += width;
-    }
-    void Flush() {
-        Store64(out, buffer);
-        out += count >> 3;
-        buffer >>= count & ~7u;
-        count &= 7;
-    }
-};
-
-// Code lengths of at most `maxLength` bits for the `count` symbols with frequencies `freq` (none
-// for a frequency of 0): a complete prefix code with at least two codes, which zlib's inflate
-// requires. Huffman's tree, its levels limited as libdeflate does, then the shortest codes to the
-// most frequent symbols.
-void BuildLengths(const uint32_t* freq, unsigned count, unsigned maxLength, uint8_t* lengths) {
-    std::fill(lengths, lengths + count, uint8_t(0));
-    uint64_t leaves[kLitLenSymbols];   // frequency << 9 | symbol: sorts by frequency, then symbol
-    unsigned used = 0;
-    for (unsigned symbol = 0; symbol < count; symbol++) {
-        if (freq[symbol] != 0) leaves[used++] = (uint64_t)freq[symbol] << 9 | symbol;
-    }
-    if (used < 2) {
-        const unsigned first = used == 1 ? (unsigned)(leaves[0] & 511) : 0;
-        lengths[first] = 1;
-        lengths[first == 0 ? 1 : 0] = 1;
-        return;
-    }
-    std::sort(leaves, leaves + used);
-
-    // Two queues: the leaves in order, and the inner nodes, which are made in order of weight.
-    uint64_t weight[2 * kLitLenSymbols];
-    uint16_t parent[2 * kLitLenSymbols];
-    for (unsigned leaf = 0; leaf < used; leaf++) weight[leaf] = leaves[leaf] >> 9;
-    unsigned nextLeaf = 0;
-    unsigned nextInner = used;
-    unsigned made = used;
-    const auto take = [&]() {
-        if (nextLeaf < used && (nextInner == made || weight[nextLeaf] <= weight[nextInner])) return nextLeaf++;
-        return nextInner++;
-    };
-    while (made < 2 * used - 1) {
-        const unsigned first = take();
-        const unsigned second = take();
-        weight[made] = weight[first] + weight[second];
-        parent[first] = parent[second] = (uint16_t)made;
-        made++;
-    }
-    // Codes per length: two leaves under the root, then each inner node, parents first, turns
-    // one leaf of its level into two of the next. Inner nodes come out of the queue deepest
-    // first, so one at the limit or below takes the deepest leaf left above the limit instead:
-    // every step keeps the code complete.
-    unsigned lengthCount[16] = {};
-    lengthCount[1] = 2;
-    uint16_t depth[2 * kLitLenSymbols];
-    depth[made - 1] = 0;
-    for (unsigned node = made - 1; node-- > used;) {
-        unsigned bits = depth[parent[node]] + 1u;
-        depth[node] = (uint16_t)bits;
-        if (bits >= maxLength) {
-            bits = maxLength;
-            do bits--; while (lengthCount[bits] == 0);
-        }
-        lengthCount[bits]--;
-        lengthCount[bits + 1] += 2;
-    }
-    unsigned leaf = 0;
-    for (unsigned bits = maxLength; bits >= 1; bits--) {
-        for (unsigned k = lengthCount[bits]; k > 0; k--) lengths[leaves[leaf++] & 511] = (uint8_t)bits;
-    }
-}
-
-// Canonical codes (RFC 1951 3.2.2) for `lengths`, bit-reversed for the least-significant-first
-// writer.
-void CanonicalCodes(const uint8_t* lengths, unsigned count, uint16_t* codes) {
-    unsigned lengthCount[16] = {};
-    for (unsigned symbol = 0; symbol < count; symbol++) lengthCount[lengths[symbol]]++;
-    lengthCount[0] = 0;
-    unsigned next[16] = {};
-    unsigned code = 0;
-    for (unsigned bits = 1; bits < 16; bits++) {
-        code = (code + lengthCount[bits - 1]) << 1;
-        next[bits] = code;
-    }
-    for (unsigned symbol = 0; symbol < count; symbol++) {
-        const unsigned bits = lengths[symbol];
-        if (bits == 0) continue;
-        const unsigned value = next[bits]++;
-        const unsigned reversed = (unsigned)kReversedByte[value & 0xFF] << 8 | kReversedByte[value >> 8];
-        codes[symbol] = (uint16_t)(reversed >> (16 - bits));
-    }
-}
-
-struct Code {
-    uint8_t litLength[kLitLenSymbols];
-    uint16_t litCode[kLitLenSymbols];
-    uint8_t distanceLength[kDistanceSymbols];
-    uint16_t distanceCode[kDistanceSymbols];
-};
-
-// The fixed code of RFC 1951 3.2.6.
-const Code& FixedCode() {
-    static const Code code = [] {
-        Code fixed{};
-        for (unsigned symbol = 0; symbol < kLitLenSymbols; symbol++) {
-            fixed.litLength[symbol] = symbol < 144 ? 8 : symbol < 256 ? 9 : symbol < 280 ? 7 : 8;
-        }
-        std::fill(fixed.distanceLength, fixed.distanceLength + kDistanceSymbols, uint8_t(5));
-        // The canonical codes of the full 288-symbol alphabet: 286 and 287 only fix the numbering.
-        uint8_t lengths[288];
-        std::copy(fixed.litLength, fixed.litLength + kLitLenSymbols, lengths);
-        lengths[286] = lengths[287] = 8;
-        uint16_t codes[288];
-        CanonicalCodes(lengths, 288, codes);
-        std::copy(codes, codes + kLitLenSymbols, fixed.litCode);
-        CanonicalCodes(fixed.distanceLength, kDistanceSymbols, fixed.distanceCode);
-        return fixed;
-    }();
-    return code;
-}
-
-void EmitTokens(BitWriter& target, const uint32_t* tokens, size_t count, const Code& code) {
-    // A local copy: stores through `out` could alias the caller's writer, which would then be
-    // reloaded from memory for every token.
-    BitWriter writer = target;
-    size_t index = 0;
-    while (index < count) {
-        const uint32_t token = tokens[index++];
-        if (token < 256) {
-            // Up to three literals a flush: 45 bits at most with the 7 left over.
-            writer.Put(code.litCode[token], code.litLength[token]);
-            if (index < count && tokens[index] < 256) {
-                writer.Put(code.litCode[tokens[index]], code.litLength[tokens[index]]);
-                if (++index < count && tokens[index] < 256) {
-                    writer.Put(code.litCode[tokens[index]], code.litLength[tokens[index]]);
-                    index++;
-                }
-            }
-        } else {
-            const unsigned length = (token >> 16) & 0x1FF;
-            const unsigned lengthSymbol = kLengthSymbol[length];
-            writer.Put(code.litCode[257 + lengthSymbol], code.litLength[257 + lengthSymbol]);
-            writer.Put(length - kLengthBase[lengthSymbol], kLengthExtra[lengthSymbol]);
-            const uint32_t distanceLessOne = token & 0xFFFF;
-            const unsigned distanceSymbol = token >> 25;   // the matcher's, counted in its frequencies
-            writer.Put(code.distanceCode[distanceSymbol], code.distanceLength[distanceSymbol]);
-            writer.Put(distanceLessOne + 1 - kDistanceBase[distanceSymbol], kDistanceExtra[distanceSymbol]);
-        }
-        writer.Flush();
-    }
-    writer.Put(code.litCode[256], code.litLength[256]);
-    writer.Flush();
-    target = writer;
-}
-
-// One block of `size` input bytes at `data`, parsed into `tokens`: stored, fixed or dynamic,
-// whichever takes the fewest bits (on a tie in that order).
-void EmitBlock(BitWriter& writer, const uint8_t* data, size_t size, const uint32_t* tokens, size_t count,
-    const uint32_t* litFreq, const uint32_t* distanceFreq, bool final) {
-    uint64_t extraBits = 0;   // the same for the fixed and the dynamic code
-    for (unsigned symbol = 0; symbol < 29; symbol++) extraBits += (uint64_t)litFreq[257 + symbol] * kLengthExtra[symbol];
-    for (unsigned symbol = 0; symbol < kDistanceSymbols; symbol++) {
-        extraBits += (uint64_t)distanceFreq[symbol] * kDistanceExtra[symbol];
-    }
-
-    const Code& fixed = FixedCode();
-    uint64_t fixedBits = 3 + extraBits;
-    for (unsigned symbol = 0; symbol < kLitLenSymbols; symbol++) fixedBits += (uint64_t)litFreq[symbol] * fixed.litLength[symbol];
-    for (unsigned symbol = 0; symbol < kDistanceSymbols; symbol++) fixedBits += (uint64_t)distanceFreq[symbol] * 5;
-
-    Code dynamic;
-    BuildLengths(litFreq, kLitLenSymbols, 15, dynamic.litLength);
-    BuildLengths(distanceFreq, kDistanceSymbols, 15, dynamic.distanceLength);
-    unsigned litCount = kLitLenSymbols;
-    while (litCount > 257 && dynamic.litLength[litCount - 1] == 0) litCount--;
-    unsigned distanceCount = kDistanceSymbols;
-    while (distanceCount > 1 && dynamic.distanceLength[distanceCount - 1] == 0) distanceCount--;
-    // Both length lists as one sequence, run-length coded with symbols 16, 17 and 18.
-    uint8_t lengths[kLitLenSymbols + kDistanceSymbols];
-    std::copy(dynamic.litLength, dynamic.litLength + litCount, lengths);
-    std::copy(dynamic.distanceLength, dynamic.distanceLength + distanceCount, lengths + litCount);
-    const unsigned lengthTotal = litCount + distanceCount;
-    uint8_t items[kLitLenSymbols + kDistanceSymbols];
-    uint8_t itemExtra[kLitLenSymbols + kDistanceSymbols];
-    unsigned itemCount = 0;
-    uint32_t precodeFreq[kPrecodeSymbols] = {};
-    const auto item = [&](unsigned symbol, unsigned extra) {
-        items[itemCount] = (uint8_t)symbol;
-        itemExtra[itemCount++] = (uint8_t)extra;
-        precodeFreq[symbol]++;
-    };
-    for (unsigned at = 0; at < lengthTotal;) {
-        const uint8_t value = lengths[at];
-        unsigned run = 1;
-        while (at + run < lengthTotal && lengths[at + run] == value) run++;
-        at += run;
-        if (value == 0) {
-            while (run >= 11) {
-                const unsigned take = std::min(run, 138u);
-                item(18, take - 11);
-                run -= take;
-            }
-            if (run >= 3) {
-                item(17, run - 3);
-                run = 0;
-            }
-            while (run-- > 0) item(0, 0);
-        } else {
-            item(value, 0);
-            run--;
-            while (run >= 3) {
-                const unsigned take = std::min(run, 6u);
-                item(16, take - 3);
-                run -= take;
-            }
-            while (run-- > 0) item(value, 0);
-        }
-    }
-    uint8_t precodeLength[kPrecodeSymbols];
-    uint16_t precodeCode[kPrecodeSymbols];
-    BuildLengths(precodeFreq, kPrecodeSymbols, 7, precodeLength);
-    unsigned precodeCount = kPrecodeSymbols;
-    while (precodeCount > 4 && precodeLength[kPrecodeOrder[precodeCount - 1]] == 0) precodeCount--;
-    uint64_t dynamicBits = 3 + 5 + 5 + 4 + 3 * (uint64_t)precodeCount + extraBits;
-    for (unsigned index = 0; index < itemCount; index++) {
-        dynamicBits += precodeLength[items[index]] + kPrecodeExtra[items[index]];
-    }
-    for (unsigned symbol = 0; symbol < kLitLenSymbols; symbol++) dynamicBits += (uint64_t)litFreq[symbol] * dynamic.litLength[symbol];
-    for (unsigned symbol = 0; symbol < kDistanceSymbols; symbol++) {
-        dynamicBits += (uint64_t)distanceFreq[symbol] * dynamic.distanceLength[symbol];
-    }
-
-    const unsigned pad = (8 - ((writer.count + 3) & 7)) & 7;
-    const uint64_t storedBits = 3 + pad + 32 + 8 * (uint64_t)size;
-
-    if (storedBits <= fixedBits && storedBits <= dynamicBits) {
-        writer.Put(final ? 1 : 0, 3);
-        writer.Put(0, pad);
-        writer.Put(size, 16);
-        writer.Put(~size & 0xFFFF, 16);
-        writer.Flush();
-        memcpy(writer.out, data, size);
-        writer.out += size;
-        return;
-    }
-    if (fixedBits <= dynamicBits) {
-        writer.Put((final ? 1 : 0) | 1 << 1, 3);
-        EmitTokens(writer, tokens, count, fixed);
-        return;
-    }
-    CanonicalCodes(dynamic.litLength, kLitLenSymbols, dynamic.litCode);
-    CanonicalCodes(dynamic.distanceLength, kDistanceSymbols, dynamic.distanceCode);
-    CanonicalCodes(precodeLength, kPrecodeSymbols, precodeCode);
-    writer.Put((final ? 1 : 0) | 2 << 1, 3);
-    writer.Put(litCount - 257, 5);
-    writer.Put(distanceCount - 1, 5);
-    writer.Put(precodeCount - 4, 4);
-    writer.Flush();
-    for (unsigned index = 0; index < precodeCount; index++) {
-        writer.Put(precodeLength[kPrecodeOrder[index]], 3);
-        if (index % 8 == 7) writer.Flush();
-    }
-    writer.Flush();
-    for (unsigned index = 0; index < itemCount; index++) {
-        const unsigned symbol = items[index];
-        writer.Put(precodeCode[symbol], precodeLength[symbol]);
-        writer.Put(itemExtra[index], kPrecodeExtra[symbol]);
-        writer.Flush();
-    }
-    EmitTokens(writer, tokens, count, dynamic);
 }
 
 #if RAYOMD_FLATE_AVX2
@@ -589,7 +233,7 @@ uint32_t PrepareTables(size_t size, Scratch& scratch, unsigned& bits) {
     scratch.tables.Touch(bits);
     const uint32_t base = scratch.base;
     scratch.base += (uint32_t)size + kWindow;
-    const size_t tokenRoom = std::min(size, kBlockStart);
+    const size_t tokenRoom = std::min(size, kBlockStart) / 2 + 2 + kTokenSlack;   // two bytes a token, at least
     if (scratch.tokenRoom < tokenRoom) {
         scratch.tokens.reset(new uint32_t[tokenRoom]);   // not cleared: a block writes the tokens it reads
         scratch.tokenRoom = tokenRoom;
@@ -604,18 +248,13 @@ void PutAdler(uint8_t* tail, uint32_t adler) {
     tail[3] = (uint8_t)adler;
 }
 
-// The blocks of in[0, size) from `at` on, until one ends at or past `until`: each its matches, then
-// EmitBlock, with the tables PrepareTables gave `base` and `bits`. Returns where the next block
-// starts. `size` is the input's, or (DeflateStream, one block) as many of its bytes as came, at
-// least kBlockStart + kBlockLookahead past `at`: the block reads nothing past them then, and every
-// test against `size` (the block's end, the bytes left to match or to hash, the final block) comes
-// out as against the whole input's. Inlined into each caller with the loop over blocks inside, as
-// ZlibCompress had it: a block a call out of line took 1.2 % more instructions there.
-RAYOMD_HOT_INLINE size_t CompressBlocks(const Scratch& scratch, uint32_t base, unsigned bits, const uint8_t* in,
-    size_t size, size_t at, size_t until, BitWriter& writer) {
+// The blocks of in[0, size), each its matches, then EmitBlock, with the tables PrepareTables gave `base` and
+// `bits`.
+void CompressBlocks(const Scratch& scratch, uint32_t base, unsigned bits, const uint8_t* in, size_t size,
+    BitWriter& writer) {
     uint32_t* const longTable = scratch.tables.Long();
     uint32_t* const shortTable = scratch.tables.Short();
-    uint32_t* const tokens = scratch.tokens.get();
+    uint32_t* const tokens = scratch.Tokens();
     const unsigned longShift = 64 - bits;
     const unsigned shortShift = 33 - bits;
     const auto insert = [&](size_t position, uint64_t sequence) {
@@ -625,18 +264,17 @@ RAYOMD_HOT_INLINE size_t CompressBlocks(const Scratch& scratch, uint32_t base, u
         shortTable[((uint32_t)sequence * kShortMultiplier) >> shortShift] = base + (uint32_t)position;
     };
 
+    size_t at = 0;
     do {
         const size_t blockStart = at;
         const size_t limit = std::min(size, blockStart + kBlockStart);
-        uint32_t litFreq[kLitLenSymbols] = {};
-        uint32_t distanceFreq[kDistanceSymbols] = {};
-        size_t count = 0;
-        size_t literals = 0;   // since the last match
+        uint32_t* token = tokens;
+        size_t literals = at;   // where those since the last match start
+        size_t misses = 0;      // the positions searched since then
         while (at < limit) {
             if (at + 8 > size) {
-                tokens[count++] = in[at];
-                litFreq[in[at++]]++;
-                continue;
+                at = limit;
+                break;
             }
             const uint64_t sequence = Load64(in + at);
             uint32_t* const bucket = longTable + 2 * (size_t)((sequence * kLongMultiplier) >> longShift);
@@ -673,10 +311,8 @@ RAYOMD_HOT_INLINE size_t CompressBlocks(const Scratch& scratch, uint32_t base, u
                 }
             }
             if (best >= kMinMatch) {
-                const unsigned distanceSymbol = DistanceSymbol(bestDistance - 1);
-                tokens[count++] = distanceSymbol << 25 | best << 16 | (bestDistance - 1);
-                litFreq[257 + kLengthSymbol[best]]++;
-                distanceFreq[distanceSymbol]++;
+                token = PutLiterals(token, in, literals, at, size);
+                *token++ = MatchToken(best, DistanceToken(bestDistance));
                 const size_t end = at + best;
                 const size_t insertEnd = std::min(end, size - 7);   // a position needs 8 bytes to hash
                 if (best <= kInsertAll) {
@@ -688,30 +324,16 @@ RAYOMD_HOT_INLINE size_t CompressBlocks(const Scratch& scratch, uint32_t base, u
                         insert(inside, Load64(in + inside));
                     }
                 }
-                at = end;
-                literals = 0;
+                literals = at = end;
+                misses = 0;
             } else {
-                tokens[count++] = in[at];
-                litFreq[in[at++]]++;
-                for (size_t skip = ++literals >> kSkipShift; skip > 0 && at < limit; skip--) {
-                    tokens[count++] = in[at];
-                    litFreq[in[at++]]++;
-                }
+                at = std::min(limit, at + 1 + (++misses >> kSkipShift));
             }
         }
-        litFreq[256] = 1;   // end of block
-        EmitBlock(writer, in + blockStart, at - blockStart, tokens, count, litFreq, distanceFreq, at >= size);
-    } while (at < until);
-    return at;
+        token = PutLiterals(token, in, literals, at, size);
+        EmitBlock(writer, in + blockStart, at - blockStart, tokens, (size_t)(token - tokens), at >= size);
+    } while (at < size);
 }
-
-// What a block reads past its limit: a match of kMaxMatch from the limit's last byte, and the
-// eight bytes a position's hash takes.
-constexpr size_t kBlockLookahead = kMaxMatch + 8;
-
-// The most a block writes: a stored block of 65535 bytes, its header and pending bits, and the
-// writer's eight bytes of slack.
-constexpr size_t kBlockOutputBound = 65535 + 6 + 8;
 
 } // namespace
 
@@ -724,7 +346,7 @@ size_t ZlibCompress(std::string_view input, uint8_t* out, Scratch& scratch) {
 
     unsigned bits = 10;
     const uint32_t base = PrepareTables(size, scratch, bits);
-    CompressBlocks(scratch, base, bits, in, size, 0, size, writer);
+    CompressBlocks(scratch, base, bits, in, size, writer);
 
     if (writer.count > 0) {
         writer.Put(0, 8 - writer.count);
@@ -732,59 +354,6 @@ size_t ZlibCompress(std::string_view input, uint8_t* out, Scratch& scratch) {
     }
     PutAdler(writer.out, Adler32(in, size));
     return (size_t)(writer.out + 4 - out);
-}
-
-size_t DeflateStream::Take(const uint8_t* in, size_t available) {
-    if (available >= at_ + kBlockStart + kBlockLookahead) {
-        // The first block: more than 2^14 bytes came, so the tables have 2^15 buckets whatever
-        // the whole size.
-        if (!started_) {
-            base_ = PrepareTables(available, scratch_, bits_);
-            prepared_ = available;
-            started_ = true;
-        }
-        Extend(available);
-        Block(in, available);
-    }
-    return at_ + kBlockStart + kBlockLookahead;
-}
-
-void DeflateStream::Finish(const uint8_t* in, size_t size) {
-    if (!started_) {
-        base_ = PrepareTables(size, scratch_, bits_);
-        prepared_ = size;
-        started_ = true;
-    }
-    Extend(size);
-    do Block(in, size);
-    while (at_ < size);
-    uint8_t* const begin = reinterpret_cast<uint8_t*>(&out_[0]);
-    BitWriter writer{ begin + outSize_, bitBuffer_, bitCount_ };
-    if (writer.count > 0) {
-        writer.Put(0, 8 - writer.count);
-        writer.Flush();
-    }
-    outSize_ = (size_t)(writer.out - begin);
-}
-
-// The next input's positions start a window past every one this input puts into the tables: before
-// each block, as a stream may be left before Finish (a cancelled build's).
-void DeflateStream::Extend(size_t size) {
-    if (size <= prepared_) return;
-    scratch_.base += (uint32_t)(size - prepared_);
-    prepared_ = size;
-}
-
-void DeflateStream::Block(const uint8_t* in, size_t size) {
-    if (out_.size() < outSize_ + kBlockOutputBound) {
-        ResizeForOverwrite(out_, std::max(2 * out_.size(), outSize_ + kBlockOutputBound));   // the blocks write it
-    }
-    uint8_t* const begin = reinterpret_cast<uint8_t*>(&out_[0]);
-    BitWriter writer{ begin + outSize_, bitBuffer_, bitCount_ };
-    at_ = CompressBlocks(scratch_, base_, bits_, in, size, at_, 0, writer);   // one block
-    outSize_ = (size_t)(writer.out - begin);
-    bitBuffer_ = writer.buffer;
-    bitCount_ = writer.count;
 }
 
 namespace {
@@ -812,7 +381,7 @@ size_t DeflateImageSegmentImpl(const uint8_t* data, size_t history, size_t size,
     unsigned bits = 10;
     const uint32_t base = PrepareTables(end, scratch, bits);
     uint32_t* const longTable = scratch.tables.Long();
-    uint32_t* const tokens = scratch.tokens.get();
+    uint32_t* const tokens = scratch.Tokens();
     const unsigned longShift = 64 - bits;
     const auto insert = [&](size_t at, uint64_t sequence) {
         uint32_t* const bucket = longTable + 2 * (size_t)((sequence * kLongMultiplier) >> longShift);
@@ -828,15 +397,13 @@ size_t DeflateImageSegmentImpl(const uint8_t* data, size_t history, size_t size,
         const size_t limit = std::min(end, blockStart + kBlockStart);
         // A block reads up to a longest match past its last token, and 8 bytes to hash it.
         if (!await(std::min(end, limit + kMaxMatch + 8))) return 0;
-        uint32_t litFreq[kLitLenSymbols] = {};
-        uint32_t distanceFreq[kDistanceSymbols] = {};
-        size_t count = 0;
-        size_t literals = 0;   // since the last match
+        uint32_t* token = tokens;
+        size_t literals = at;   // where those since the last match start
+        size_t misses = 0;      // the positions searched since then
         while (at < limit) {
             if (at + 8 > end) {
-                tokens[count++] = in[at];
-                litFreq[in[at++]]++;
-                continue;
+                at = limit;
+                break;
             }
             const uint64_t sequence = Load64(in + at);
             uint32_t* const bucket = longTable + 2 * (size_t)((sequence * kLongMultiplier) >> longShift);
@@ -864,10 +431,8 @@ size_t DeflateImageSegmentImpl(const uint8_t* data, size_t history, size_t size,
                 }
             }
             if (best >= kMinMatch) {
-                const unsigned distanceSymbol = DistanceSymbol(bestDistance - 1);
-                tokens[count++] = distanceSymbol << 25 | best << 16 | (bestDistance - 1);
-                litFreq[257 + kLengthSymbol[best]]++;
-                distanceFreq[distanceSymbol]++;
+                token = PutLiterals(token, in, literals, at, end);
+                *token++ = MatchToken(best, DistanceToken(bestDistance));
                 const size_t matchEnd = at + best;
                 const size_t insertEnd = std::min(matchEnd, end - 7);   // a position needs 8 bytes to hash
                 if (best <= kInsertAll) {
@@ -879,20 +444,15 @@ size_t DeflateImageSegmentImpl(const uint8_t* data, size_t history, size_t size,
                         insert(inside, Load64(in + inside));
                     }
                 }
-                at = matchEnd;
-                literals = 0;
+                literals = at = matchEnd;
+                misses = 0;
             } else {
-                tokens[count++] = in[at];
-                litFreq[in[at++]]++;
                 constexpr unsigned skipShift = kFast ? kFastSkipShift : kSkipShift;
-                for (size_t skip = ++literals >> skipShift; skip > 0 && at < limit; skip--) {
-                    tokens[count++] = in[at];
-                    litFreq[in[at++]]++;
-                }
+                at = std::min(limit, at + 1 + (++misses >> skipShift));
             }
         }
-        litFreq[256] = 1;   // end of block
-        EmitBlock(writer, in + blockStart, at - blockStart, tokens, count, litFreq, distanceFreq, last && at >= end);
+        token = PutLiterals(token, in, literals, at, end);
+        EmitBlock(writer, in + blockStart, at - blockStart, tokens, (size_t)(token - tokens), last && at >= end);
     } while (at < end);
 
     if (!last) {   // an empty stored block, BFINAL 0: the segment ends on a byte
@@ -935,7 +495,7 @@ size_t ZlibCompressImage(std::string_view input, uint8_t* out, Scratch& scratch,
 // ---- SparseDeflater -----------------------------------------------------------------------------
 namespace {
 
-constexpr size_t kSparseTokens = kBlockStart;   // of a block
+constexpr size_t kSparseTokens = kBlockStart / 2;   // of a block, all that PrepareTables makes room for
 constexpr size_t kSparseWindow = kWindow + SparseDeflater::kMaxPiece + kWindow;
 
 // How many zeros `bytes` starts with, at most `size`.
@@ -967,16 +527,13 @@ SparseDeflater::SparseDeflater(Scratch& scratch, std::string& out, unsigned step
     out_ += '\x5E';
 }
 
-inline void SparseDeflater::Literal(uint8_t value) {
-    scratch_.tokens[count_++] = value;
-    litFreq_[value]++;
-}
+// The next stream's positions are past every one the tables hold, whether this one was finished or given up.
+SparseDeflater::~SparseDeflater() { scratch_.base = base_ + (uint32_t)at_ + kWindow; }
+
+inline void SparseDeflater::Literal(uint8_t value) { scratch_.Tokens()[count_++] = LiteralToken(value); }
 
 inline void SparseDeflater::Match(uint32_t length, uint32_t distance) {
-    const unsigned symbol = DistanceSymbol(distance - 1);
-    scratch_.tokens[count_++] = symbol << 25 | length << 16 | (distance - 1);
-    litFreq_[257 + kLengthSymbol[length]]++;
-    distanceFreq_[symbol]++;
+    scratch_.Tokens()[count_++] = MatchToken(length, DistanceToken(distance));
 }
 
 // The tokens of `count` zeros: matches of the zero before them.
@@ -1069,16 +626,26 @@ void SparseDeflater::Search(size_t end) {
     const size_t step = step_;
     const auto bucketOf = [table](uint64_t sequence) { return table + 2 * (size_t)((sequence * kLongMultiplier) >> (64 - 15)); };
     size_t at = at_;
-    size_t misses = 0;   // since the last match
+    size_t literals = at;   // where those since the last match start
+    size_t misses = 0;      // the positions searched since then
+    const auto putLiterals = [&](size_t to) {
+        while (literals < to) {   // so that a block never has more than its room
+            const size_t until = std::min(to, literals + 2 * kMaxMatch);
+            if (count_ + 2 * kMaxMatch > kSparseTokens) EndBlock(false);
+            count_ = (size_t)(PutLiterals(scratch_.Tokens() + count_, in, literals, until, end) - scratch_.Tokens());
+            literals = until;
+        }
+        if (count_ + 8 > kSparseTokens) EndBlock(false);
+    };
     while (at + 8 <= end) {
-        if (count_ + 2 * kMaxMatch > kSparseTokens) EndBlock(false);
         const uint64_t sequence = Load64(in + at);
         if (sequence == 0) {
+            putLiterals(at);
             if (at > at_) zero_ = in[at - 1] == 0;
             size_t zeros = LeadingZeros(in + at, end - at);
             if (at + zeros < end) zeros -= zeros % step;
             ZeroTokens(zeros);
-            at += zeros;
+            literals = at += zeros;
             misses = 0;
             continue;
         }
@@ -1092,21 +659,20 @@ void SparseDeflater::Search(size_t end) {
             if (at + length < end) length -= (uint32_t)(length % step);
         }
         if (length >= kMinMatch) {
+            putLiterals(at);
             Match(length, here - first);
             const size_t next = at + length;
             for (size_t inside = at + step, hashed = std::min(next, end - 7); inside < hashed; inside += step) {
                 *bucketOf(Load64(in + inside)) = base_ + (uint32_t)inside;
             }
-            at = next;
+            literals = at = next;
             misses = 0;
         } else {
             // One literal of `step` bytes, and more the longer nothing matched.
-            const size_t next = std::min({ end, at + step * (1 + (++misses >> kFastSkipShift)), at + kMaxMatch });
-            while (at < next) Literal(in[at++]);
+            at = std::min({ end, at + step * (1 + (++misses >> kFastSkipShift)), at + kMaxMatch });
         }
     }
-    if (count_ + 8 > kSparseTokens) EndBlock(false);
-    while (at < end) Literal(in[at++]);
+    putLiterals(end);
     at_ = end;
 }
 
@@ -1115,15 +681,12 @@ void SparseDeflater::EndBlock(bool last) {
     const size_t used = out_.size();
     ResizeForOverwrite(out_, used + count_ * 6 + 1024);
     BitWriter writer{ reinterpret_cast<uint8_t*>(&out_[used]), bits_, bitCount_ };
-    litFreq_[256] = 1;   // end of block
     // No stored block: its bytes are not at hand, and what a page's rows hold is smaller coded.
-    EmitBlock(writer, nullptr, size_t(1) << 31, scratch_.tokens.get(), count_, litFreq_, distanceFreq_, last);
+    EmitBlock(writer, nullptr, 0, scratch_.Tokens(), count_, last);
     bits_ = writer.buffer;
     bitCount_ = writer.count;
     ResizeForOverwrite(out_, (size_t)(reinterpret_cast<char*>(writer.out) - out_.data()));
     count_ = 0;
-    std::fill(std::begin(litFreq_), std::end(litFreq_), 0u);
-    std::fill(std::begin(distanceFreq_), std::end(distanceFreq_), 0u);
 }
 
 void SparseDeflater::Finish() {
@@ -1132,7 +695,6 @@ void SparseDeflater::Finish() {
     uint8_t tail[4];
     PutAdler(tail, adler_);
     out_.append(reinterpret_cast<const char*>(tail), 4);
-    scratch_.base = base_ + (uint32_t)at_ + kWindow;   // past every position the tables hold
 }
 
 uint32_t Adler32Combine(uint32_t first, uint32_t second, size_t secondSize) {

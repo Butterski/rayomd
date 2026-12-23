@@ -10,11 +10,13 @@
 
 #include "rayomd/tiny_pdf.h"
 #include "../common/file_io.h"
+#include "../common/file_pieces.h"
 
 #include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -148,5 +150,24 @@ bool ResolveImageSource(LocalImagePolicy& policy, const PdfOptions& options, con
 // when it cannot be read.
 bool ReadResolvedImage(ResolvedImage& image, const PdfOptions& options, UrlFetchBudget& budget, const std::string& src,
     std::string& bytes);
+
+// The first `most` bytes of a local image file of kKeptImageBytes to kMaxImageBytes in `head`, and which it is.
+// False for a smaller one, which is read whole as fast, for a URL, and on Windows.
+constexpr size_t kKeptImageBytes = size_t(32) << 10;
+bool ReadImageHead(const ResolvedImage& image, const PdfOptions& options, size_t most, std::string& head, RayoMd::File::KeptFile& file);
+// A local image file whose bytes an output takes when it is written (RayoMd::File::Pieces). tells(head) is asked
+// with its first bytes, then with more, until it says that they tell what the caller needs. Null when they do not,
+// or as ReadImageHead: ReadResolvedImage then reads it all.
+template <typename Fn>
+std::shared_ptr<const RayoMd::File::KeptFile> KeepResolvedImage(const ResolvedImage& image, const PdfOptions& options, const Fn& tells) {
+    std::string head;
+    // A photo's thumbnail and profile stand before its size.
+    for (const size_t most : { size_t(4) << 10, size_t(64) << 10 }) {
+        auto file = std::make_shared<RayoMd::File::KeptFile>();
+        if (!ReadImageHead(image, options, most, head, *file)) return nullptr;
+        if (tells(std::string_view(head))) return file;
+    }
+    return nullptr;
+}
 
 } // namespace TinyPdf::Internal

@@ -4,6 +4,7 @@
 
 #include "flate.h"
 #include "helper_pool.h"
+#include "../common/large_room.h"
 #include "../common/thread_object.h"
 
 #include <algorithm>
@@ -13,10 +14,6 @@
 #include <cstring>
 #include <mutex>
 #include <vector>
-
-#ifdef __linux__
-#include <sys/mman.h>
-#endif
 
 namespace TinyPdf::Internal {
 namespace {
@@ -66,25 +63,9 @@ KeptMemory& ThreadMemory() {
     return kept;
 }
 
-// At least `bytes` of memory, `got` how much: from 1 MiB on Linux on 2 MB pages (transparent huge
-// pages in "madvise" or "always" mode), which a fresh process faults in twice instead of about 500
-// times a megabyte.
+// At least `bytes` of memory, `got` how much.
 Buffer NewMemory(size_t bytes, size_t& got) {
-#ifdef __linux__
-    constexpr size_t kHugePage = size_t(2) << 20;
-    if (bytes >= kHugePage / 2 && bytes <= SIZE_MAX - kHugePage) {
-        const size_t rounded = (bytes + kHugePage - 1) & ~(kHugePage - 1);
-        Buffer memory(static_cast<uint8_t*>(std::aligned_alloc(kHugePage, rounded)));
-        if (memory) {
-            madvise(memory.get(), rounded, MADV_HUGEPAGE);
-            got = rounded;
-            return memory;
-        }
-    }
-#endif
-    Buffer memory(static_cast<uint8_t*>(std::malloc(bytes)));
-    got = memory ? bytes : 0;
-    return memory;
+    return Buffer(static_cast<uint8_t*>(RayoMd::Memory::LargeRoom(bytes, got)));
 }
 
 } // namespace

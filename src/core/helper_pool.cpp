@@ -2,9 +2,10 @@
 
 #include "helper_pool.h"
 
+#include "../common/thread_object.h"
+
 #include <algorithm>
 #include <deque>
-#include <thread>
 
 namespace TinyPdf::Internal {
 namespace {
@@ -20,10 +21,18 @@ public:
         helpers = std::min(helpers, kMaxHelpers);
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            for (; threads_ < helpers; threads_++) std::thread([this]() { Run(); }).detach();
             for (unsigned helper = 0; helper < helpers; helper++) queue_.push_back(&job);
+            // A thread more for what no waiting one will take. When the system starts none, the job's owner does
+            // the work, as when every helper is busy.
+            while (threads_ < kMaxHelpers && threads_ - busy_ < queue_.size()) {
+                RayoMd::Thread::Worker helper;
+                if (!helper.Start([](void* pool) -> void* { static_cast<HelperPool*>(pool)->Run(); return nullptr; }, this)) break;
+                helper.Detach();
+                threads_++;
+            }
         }
-        queued_.notify_all();
+        if (helpers == 1) queued_.notify_one();
+        else queued_.notify_all();
     }
 
     // No helper takes `job` from now on; those that took it are counted in job.running.
@@ -34,13 +43,14 @@ public:
 
 private:
     void Run() {
-        for (;;) {
-            HelperJob* job = nullptr;
+        for (HelperJob* job = nullptr;;) {
             {
                 std::unique_lock<std::mutex> lock(mutex_);
+                if (job != nullptr) busy_--;
                 queued_.wait(lock, [&]() { return !queue_.empty(); });
                 job = queue_.front();
                 queue_.pop_front();
+                busy_++;
                 job->running.fetch_add(1);
             }
             job->Work();
@@ -55,6 +65,7 @@ private:
     std::condition_variable queued_;
     std::deque<HelperJob*> queue_;
     unsigned threads_ = 0;
+    unsigned busy_ = 0;     // of them, those with a job
 };
 
 } // namespace

@@ -21,6 +21,8 @@ namespace ExactMath = RayoMd::ExactMath;
 constexpr double kMaxMaskSize = 256.0;
 // The masks kept for the process: a page of text shows a few hundred, one of CJK text some thousands.
 constexpr size_t kMaskStoreBytes = size_t(32) << 20;
+// What the masks of a page that is kept to be drawn in bands may take.
+constexpr size_t kMaxPageMaskBytes = size_t(16) << 20;
 // Where a family has no such face: bold is drawn twice this many points apart, as the PDF's own bold is
 // (PaintText), and italics lean by this much.
 constexpr double kBoldShift = 0.28;
@@ -130,8 +132,7 @@ struct PageFonts::Face {
         bool read = false;
         if (sfnt != nullptr) {
             const double unit = 1.0 / sfnt->UnitsPerEm();
-            read = R::GlyphOutline(*sfnt, glyph, path);
-            if (read) path = path.Transformed(R::Matrix::Scale(unit, unit).Multiply(shape));
+            read = R::GlyphOutline(*sfnt, glyph, path, R::Matrix::Scale(unit, unit).Multiply(shape));
         } else if (cff != nullptr) {
             std::string charstring;
             PathSink sink(path, CharstringToEm(*cff, glyph).Multiply(shape));
@@ -154,23 +155,26 @@ struct PageFonts::LatinFaces {
     std::unique_ptr<FaceFile> files[kCount];
     R::FontFace own;   // of a document's font
 
-    // Helvetica's, Helvetica-Bold's and Courier's advances by code.
-    static const uint16_t (&Advances())[3][256] {
+    // The advances by code of Helvetica's faces and Courier, or of Times'.
+    static const uint16_t (&Advances(bool serif, size_t style))[256] {
         static const struct Table {
-            uint16_t advances[3][256];
+            uint16_t advances[2][kCount][256] = {};
             Table() {
-                for (int font = 0; font < 3; font++) {
-                    for (int code = 0; code < 256; code++) {
-                        const char text = static_cast<char>(code);
-                        advances[font][code] = static_cast<uint16_t>(ExactMath::LlRound(
-                            StandardTextWidth(std::string_view(&text, 1), 1000.0, static_cast<StandardTextFont>(font))));
+                static constexpr unsigned kStyles[kCount] = { 0, 1, 0, 2, 3 };   // the bold and italic bits
+                for (int family = 0; family < 2; family++) {
+                    for (size_t style = 0; style < kCount; style++) {
+                        const uint16_t* const widths = StandardTextWidths(family == 1, kStyles[style]);
+                        for (int code = 32; code < 256; code++) {
+                            const uint16_t width = widths[code - 32];
+                            advances[family][style][code] = style == kMono && width != 0 ? static_cast<uint16_t>(600) : width;
+                        }
                     }
                 }
             }
         } table;
-        return table.advances;
+        return table.advances[serif][style];
     }
-    static size_t AdvancesOf(size_t style) { return style == kMono ? 2 : style == kBold || style == kBoldItalic ? 1 : 0; }
+    bool serif = false;   // Times' advances
 
     // The code point of a WinAnsi code, 0 for one without a glyph.
     static uint32_t CodePoint(int code) {
@@ -192,7 +196,7 @@ struct PageFonts::LatinFaces {
         face.sfnt = sfnt;
         face.cff = cff;
         face.glyphs = glyphs[style];
-        face.advances = Advances()[AdvancesOf(style)];
+        face.advances = Advances(serif, style);
         double wanted = 0.0, has = 0.0;
         for (int code = 0; code < 256; code++) {
             const uint32_t codePoint = CodePoint(code);
@@ -212,14 +216,17 @@ struct PageFonts::LatinFaces {
     }
 
     // The faces of the system's files; false when it has no sans family.
-    bool Load() {
+    bool Load(bool times) {
+        serif = times;
         std::string paths[kFaceStyles];
-        files[kRegular] = OpenSystemSans(paths);
+        if (times) files[kRegular] = OpenSystemFamily(FontKind::Serif, paths);
+        if (files[kRegular] == nullptr) files[kRegular] = OpenSystemFamily(FontKind::Sans, paths);
         if (files[kRegular] == nullptr) return false;
         files[kBold] = OpenFaceFile(paths[kBoldFace]);
         files[kItalic] = OpenFaceFile(paths[kItalicFace]);
         files[kBoldItalic] = OpenFaceFile(paths[kBoldItalicFace]);
-        files[kMono] = OpenSystemMono();
+        std::string mono[kFaceStyles];
+        if (!times) files[kMono] = OpenSystemFamily(FontKind::Mono, mono);
         for (size_t style = 0; style < kCount; style++) {
             // Without a file of its own a style is drawn in the nearest there is.
             const FaceFile* file = files[style].get();
@@ -231,7 +238,7 @@ struct PageFonts::LatinFaces {
                 file = files[style == kBoldItalic && files[kBold] != nullptr ? kBold : kRegular].get();
             }
             const R::FontFace& sfnt = file->face;
-            Set(style, static_cast<uint32_t>(1 + style), &sfnt, nullptr,
+            Set(style, static_cast<uint32_t>((times ? 11 : 1) + style), &sfnt, nullptr,
                 [&](uint32_t codePoint) { return sfnt.GlyphForCodePoint(codePoint); },
                 [&](uint32_t, uint16_t glyph) { return static_cast<double>(sfnt.AdvanceWidth(glyph)) / sfnt.UnitsPerEm(); });
         }
@@ -256,27 +263,37 @@ struct PageFonts::LatinFaces {
     static const LatinFaces* System() {
         static const LatinFaces* const system = [] {
             auto* const read = new LatinFaces;
-            if (read->Load()) return static_cast<const LatinFaces*>(read);
+            if (read->Load(false)) return static_cast<const LatinFaces*>(read);
             delete read;
             return static_cast<const LatinFaces*>(nullptr);
         }();
         return system;
     }
+    // The same of Times', for a deck in a serif theme.
+    static const LatinFaces* Times() {
+        static const LatinFaces* const times = [] {
+            auto* const read = new LatinFaces;
+            if (read->Load(true)) return static_cast<const LatinFaces*>(read);
+            delete read;
+            return static_cast<const LatinFaces*>(nullptr);
+        }();
+        return times;
+    }
 };
 
 // The faces by PageFonts::Number.
 struct PageFonts::Faces {
-    enum : int { kText = 0, kHelvetica = 5, kMath = 6, kCount = kMath + kMathFontCount };
+    enum : int { kText = 0, kHelvetica = kDocumentFonts, kMath, kTimes = kMath + kMathFontCount, kCount = kTimes + 5 };
 
     Face owned[kCount];                  // the document's and the formulas'
     const Face* shown[kCount] = {};
-    R::FontFace sfnt[4];                 // the document's
+    R::FontFace sfnt[kDocumentFonts];    // the document's
     std::unique_ptr<LatinFaces> latin;   // the standard fonts drawn in the document's kind of font
 };
 
-PageFonts::PageFonts(const DocumentFont (&document)[4], const DocumentFont& fallback) : faces_(new Faces) {
+PageFonts::PageFonts(const DocumentFont (&document)[kDocumentFonts], const DocumentFont& fallback, bool serif) : faces_(new Faces) {
     Faces& f = *faces_;
-    // Face numbers: 1 to 5 the system's, 6 to 10 the formulas', then eight for each load of a font.
+    // Face numbers: 1 to 5 the system's, 6 to 10 the formulas', 11 to 15 the system's serifs, then eight for each load of a font.
     const auto idOf = [](const DocumentFont& font) { return static_cast<uint32_t>(16 + font.load * 8); };
     for (int face = 0; face < kMathFontCount; face++) {
         Face& math = f.owned[Faces::kMath + face];
@@ -291,24 +308,29 @@ PageFonts::PageFonts(const DocumentFont (&document)[4], const DocumentFont& fall
         latin = f.latin.get();
     }
     if (latin != nullptr) f.shown[Faces::kHelvetica] = &latin->faces[LatinFaces::kRegular];
+    if (serif) {
+        const LatinFaces* const times = LatinFaces::Times();
+        for (size_t style = 0; style < LatinFaces::kCount; style++) {
+            if (times != nullptr || latin != nullptr) f.shown[Faces::kTimes + style] = &(times != nullptr ? times : latin)->faces[style];
+        }
+    }
     if (document[0].font == nullptr) {
         for (size_t style = 0; latin != nullptr && style < LatinFaces::kCount; style++) f.shown[Faces::kText + style] = &latin->faces[style];
         return;
     }
-    static constexpr int kNumbers[4] = { 0, 1, 3, 4 };   // /F1, /F2, /F4 and /F5
-    for (int style = 0; style < 4; style++) {
-        const DocumentFont& font = document[style];
+    for (int number = 0; number < kDocumentFonts; number++) {
+        const DocumentFont& font = document[number];
         if (font.font == nullptr) continue;
-        if (font.cff == nullptr && !f.sfnt[style].Open(reinterpret_cast<const uint8_t*>(font.file.data()), font.file.size())) continue;
-        Face& face = f.owned[Faces::kText + kNumbers[style]];
+        if (font.cff == nullptr && !f.sfnt[number].Open(reinterpret_cast<const uint8_t*>(font.file.data()), font.file.size())) continue;
+        Face& face = f.owned[Faces::kText + number];
         face.id = idOf(font) + 7;
         face.wide = true;
         face.document = font;
         face.glyphs = font.glyphs;
         face.none = font.glyphs[static_cast<unsigned char>('?')];
         face.cff = font.cff;
-        face.sfnt = font.cff == nullptr ? &f.sfnt[style] : nullptr;
-        f.shown[Faces::kText + kNumbers[style]] = &face;
+        face.sfnt = font.cff == nullptr ? &f.sfnt[number] : nullptr;
+        f.shown[Faces::kText + number] = &face;
     }
 }
 
@@ -320,13 +342,31 @@ bool PageFonts::SystemHasFaces() {
 
 int PageFonts::Number(std::string_view name) {
     if (name.size() != 2) return -1;
-    if (name[0] == 'F' && name[1] >= '1' && name[1] <= '5') return Faces::kText + (name[1] - '1');
+    if (name[0] == 'F' && name[1] >= '1' && name[1] < '1' + kDocumentFonts) return Faces::kText + (name[1] - '1');
     if (name == "FN") return Faces::kHelvetica;
+    if (name[0] == 'S' && name[1] >= '1' && name[1] <= '5') return Faces::kTimes + (name[1] - '1');
     if (name[0] == 'M' && name[1] >= '1' && name[1] <= '5') return Faces::kMath + (name[1] - '1');
     return -1;
 }
 
 PageText::PageText(const PageFonts& fonts, const std::atomic<bool>* cancel) : fonts_(fonts), masks_(MaskStore(), cancel) {}
+
+// The letters of `key`'s face, size and slant by their codes.
+PageText::Strike& PageText::StrikeOf(const R::GlyphKey& key) {
+    Strike* strike = nullptr;
+    for (Strike& known : strikes_) {
+        if (known.face != key.face || known.size64 != key.size64 || known.slant != key.slant) continue;
+        if (known.generation == masks_.Generation()) return known;
+        strike = &known;
+    }
+    if (strike == nullptr) {
+        if (strikes_.size() == kMaxStrikes) strikes_.clear();
+        strikes_.emplace_back();
+        strike = &strikes_.back();
+    }
+    *strike = Strike{ key.face, key.size64, key.slant, masks_.Generation(), {} };
+    return *strike;
+}
 
 void PageText::Show(ContentPainter& painter, const std::string& bytes) {
     const ContentState& s = painter.State();
@@ -352,7 +392,15 @@ void PageText::Show(ContentPainter& painter, const std::string& bytes) {
         key.slant = static_cast<uint8_t>(masks ? whole : 0.0);
         key.size64 = static_cast<uint32_t>(ExactMath::LlRound(toDevice.a * 64.0));
     }
+    Strike* const strike = masks && !face->wide ? &StrikeOf(key) : nullptr;
     const R::Paint paint = s.FillPaint();
+    R::Canvas& canvas = painter.Canvas();
+    R::MaskPlace line[64];   // masks not drawn yet
+    size_t placed = 0;
+    const auto draw = [&] {
+        if (placed != 0) canvas.DrawMasks(line, placed, paint.color);
+        placed = 0;
+    };
     const int baseline = masks ? static_cast<int>(ExactMath::Floor(toDevice.f + 0.5)) : 0;
     const double boldShift = face->twice ? kBoldShift * s.ctm.a : 0.0;   // pixels
     double pen = 0.0;   // ems
@@ -366,29 +414,40 @@ void PageText::Show(ContentPainter& painter, const std::string& bytes) {
             bool masked = masks;
             for (int pass = 0; pass <= (face->twice ? 1 : 0); pass++) {
                 if (masked) {
-                    const double left = toDevice.e + x * toDevice.a + pass * boldShift;
+                    const double left = toDevice.e + x * toDevice.a + pass * boldShift + 0.125;   // to the nearest quarter
                     if (!(left > -1e6 && left < 1e6)) break;
-                    const double whole = ExactMath::Floor(left);
+                    int whole = static_cast<int>(left);
+                    whole -= static_cast<double>(whole) > left;
                     key.glyph = glyph;
                     key.phase = static_cast<uint8_t>(static_cast<int>((left - whole) * 4.0) & 3);
-                    const R::GlyphMask& mask = masks_.Get(key, [&](R::Path& path) { face->Outline(glyph, path); });
+                    uint16_t* const place = strike != nullptr ? &strike->places[code * 4 + key.phase] : nullptr;
+                    const R::GlyphCache::Glyph& mask = place != nullptr && *place != 0
+                        ? masks_.At(*place - 1u) : masks_.Get(key, [&](R::Path& path) { face->Outline(glyph, path); });
+                    if (place != nullptr && *place == 0) *place = static_cast<uint16_t>(std::min<uint32_t>(masks_.Place(mask) + 1, 0xFFFF) % 0xFFFF);
                     masked = !mask.asPath;
                     if (masked) {
                         if (mask.width == 0) break;
-                        const int x0 = static_cast<int>(whole) + mask.left, y0 = baseline + mask.top;
-                        painter.Canvas().DrawMask(mask.alpha.data(), mask.width, { x0, y0, x0 + mask.width, y0 + mask.height }, paint.color);
+                        const int x0 = whole + mask.left, y0 = baseline + mask.top;
+                        if (x0 != static_cast<int16_t>(x0) || y0 != static_cast<int16_t>(y0)) break;   // beyond any page
+                        if (placed == std::size(line)) draw();
+                        line[placed++] = { mask.alpha, mask.id, static_cast<int16_t>(x0), static_cast<int16_t>(y0), mask.width, mask.height };
                         continue;
                     }
                 }
                 face->Outline(glyph, outline_);
                 if (outline_.Empty()) break;
+                draw();
                 const R::Matrix place = R::Matrix::Translate(x + pass * kBoldShift / s.fontSize, 0.0).Multiply(toUser);
-                if (fill) painter.Canvas().FillPath(outline_, place.Multiply(s.ctm), R::FillRule::NonZero, paint);
-                if (stroke) painter.Canvas().StrokePath(outline_.Transformed(place), s.ctm, s.style, s.StrokePaint());
+                if (fill) canvas.FillPath(outline_, place.Multiply(s.ctm), R::FillRule::NonZero, paint);
+                if (stroke) canvas.StrokePath(outline_.Transformed(place), s.ctm, s.style, s.StrokePaint());
             }
         }
         pen += face->Advance(code) + spacing;
     }
+    draw();
+    R::DisplayList* const list = canvas.Recording();
+    if (list != nullptr && masks_.PageBytes() > kMaxPageMaskBytes) list->Fail();
+    if (list == nullptr || !list->Whole()) masks_.Release();
     painter.textMatrix = R::Matrix::Translate(pen * s.fontSize, 0.0).Multiply(painter.textMatrix);
 }
 

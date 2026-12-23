@@ -20,6 +20,7 @@
 
 namespace OdtChecks {
 
+using DocxChecks::ElementValues;
 using DocxChecks::EndsWith;
 using DocxChecks::ForEachTag;
 using DocxChecks::Part;

@@ -2,45 +2,59 @@
 
 #pragma once
 
-// A deck's slides (deck.h) drawn by the PDF's renderers (contract: docs/development/native_slides.md).
-// A renderer lays out each column in its own units, text of 11.5 points on a page as large as the column
-// divided by the slide's scale, under one `cm` that scales it and puts it in its place; its colour
-// operands then become the slide's (deck_looks.h, print_colors.h). A slide with more than fits is laid
-// out again, smaller. One copy of these steps serves both renderers, which SlideHost shows them as
-// NoteHost does the page footnotes' (page_notes.h). Built at -Os, out of tiny_pdf.cpp's inlining budget.
+// A deck's slides (deck.h) laid out and drawn, for the PDF's builders and PNG pages, or laid out alone for a
+// PPTX (contract: docs/development/native_slides.md): each slide's columns through SlideFlow (slide_flow.h) in
+// its theme's look, smaller where they hold more than fits, with its background, pictures, header, footer
+// and number. One copy for both builders, which give their fonts and pictures through SlideHost. Built at
+// -Os, out of tiny_pdf.cpp's inlining budget.
 
 #include "deck.h"
 #include "page_notes.h"
-#include "theme.h"
+#include "slide_flow.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace TinyPdf::Internal {
 
-// Where a block of a slide was drawn, in points from the slide's top left corner: one for each image of
+// Where a block of a slide stands, in points from the slide's top left corner: one for each image of
 // a row, in order. `block` is its index in the parse, or that many blocks and the index of a footnote.
 struct PlacedBlock {
     uint32_t block;
     uint8_t column;      // among the slide's, in the order SlideSlot has them
     bool picture;        // an image or a diagram, drawn; else text, also what stands for one
-    bool nested;         // a picture inside of the block before it: a list item's, a quote's, a footnote's
+    bool nested;         // inside of the block before it that is not: what an item, a quote or a footnote holds besides
+                         // text (FlowPlace)
+    bool lead;           // the paragraph after a title, set as SlideFrame::lead
     float x;
     float top;
     float width;
     float bottom;
-    float scale;         // the points of the renderers' unit: text is 11.5 of them
-    float size;          // a heading's text size in points, 0 for others
+    float scale;         // the points of a pixel of the theme's (DeckStyle), of a block of code perhaps fewer
+    float size;          // a heading's text size in points; of a block of code the points of a pixel of its edges
+    uint32_t table;      // a table's number in DeckGeometry::tables
+    uint32_t rgb;        // of a nested block's text
+    uint32_t inside;     // how many of the nested ones after it are in it
+    const Block* inner;  // a nested block, one of DeckGeometry::blocks' or notes'
+};
+
+// A slide's header and footer in the lines they take (EdgeLine).
+struct SlideEdges {
+    std::vector<std::string> header, footer;
 };
 
 // The blocks of each slide, for a PPTX: then no PDF is made of the layout.
 struct DeckGeometry {
     std::vector<std::vector<PlacedBlock>> slides;
-    // The deck's parse, its text as written, which the PPTX is made of and `block` counts in. The layout
-    // draws a copy of it in its fonts' encoding: a parse of the transcoded text may differ (U+2212 is '-'
-    // there, a list's).
+    std::vector<SlideEdges> edges;
+    std::vector<SlideTable> tables;
+    // Appends a formula as plain text, which the PPTX shows where a program knows no other (AppendPlainMath): tables have
+    // room for it.
+    void (*plainMath)(std::string& out, std::string_view tex) = nullptr;
+    // The deck's parse, which the PPTX is made of and `block` counts in.
     std::vector<Block> blocks;
     Footnotes notes;
 };
@@ -49,78 +63,41 @@ struct DeckGeometry {
 
 namespace TinyPdf {
 
-// An image among the document's, /Im(index + 1), and its size in pixels.
-struct SlideImage {
-    int index = -1;
-    int width = 0;
-    int height = 0;
-};
+// What RenderDeck asks a builder for (SlideHost::call); false where it could not. Logo: the theme's.
+enum class SlideCall : uint8_t { NewPage, Picture, Diagram, Vector, Logo };
 
-// What RenderDeck asks a renderer to do (SlideHost::call), each with its `data`; false where it could
-// not: Block and ImageText (`index` its alignment) take a block, Note the index of a footnote. Save and
-// Restore take back the images, failures and glyph counts of a layout thrown away.
-enum class SlideCall : uint8_t { NewPage, Block, AlignedParagraph, MathHeading, ImageText, Note, Picture, Diagram, Vector, Save, Restore };
-
-struct SlideParagraph {
-    const std::string& text;
-    uint8_t align;
-};
-// A heading with formulas or footnote references.
-struct SlideHeading {
-    const Internal::Block& block;
-    double size;
-    std::string_view color;
-    bool bold;
-    uint8_t align;
-};
-// An image by its source, in UTF-8.
+// A picture by its source, a diagram's or an SVG's text.
 struct SlidePicture {
-    const std::string& path;
-    const Internal::ImageSource& source;
-    SlideImage image;
-    const std::string* name = nullptr;   // a path of the blocks that is to be this image too
-};
-// A diagram's or an SVG's text (Diagram: as the blocks have it; Vector).
-struct SlideDrawing {
-    std::string_view text;
-    SlideImage image;
+    std::string_view text;                              // Diagram, Vector
+    const std::string* path = nullptr;                  // Picture
+    const Internal::ImageSource* source = nullptr;
+    const PdfTheme::Palette* palette = nullptr;         // Diagram: its colours
+    Internal::SlideImage image;
 };
 
-// The renderer as RenderDeck sees it: the fields both renderers have, by reference, and what each does
-// its own way, through `call` (tiny_pdf.cpp's DeckLayout fills it).
+// The builder as RenderDeck sees it (tiny_pdf.cpp's DeckLayout fills it): what its renderer has collected so
+// far, by reference, and what it does its own way.
 struct SlideHost {
     void* renderer;
-    double& y;
-    double& margin;
-    double& textBottom;
-    double& bodySize;
-    double& lineHeight;
-    double& pageW;
-    double& pageH;
-    double& fitH;
-    double& fullH;
     std::string& content;
     std::vector<size_t>& pageStarts;
     std::vector<std::vector<LinkRect>>& pageLinks;
     std::vector<HeadingMark>& headings;
     std::vector<HeadingMark>& ids;
     NoteMarks& noteMarks;
-    std::vector<SourceBlock>*& sourceMap;
-    std::vector<Internal::Block>& blocks;  // images inside of them get their size on a slide
-    Internal::Footnotes& footnotes;
-    const Internal::ThemeTextFont& font;   // text of the slide's own, UTF-8
-    bool winAnsi;                          // the blocks' text is WinAnsi
-    bool trueType;                         // code is as wide as its font's characters, not Courier's
-    bool (*call)(void* renderer, SlideCall what, size_t index, void* data);
+    std::vector<SourceBlock>* sourceMap;
+    const std::vector<Internal::Block>& blocks;
+    const Internal::Footnotes& footnotes;
+    Internal::SlideFonts& fonts;
+    Internal::MathGlyphUse* glyphs;
+    bool (*call)(void* renderer, SlideCall what, SlidePicture* picture);
+    int dpi = 0;                           // of the PNG pages the slides become, 0 for a PDF
 };
 
 // The slides of `deck` (DivideDeck), each on a page of its own, from the renderer's first; `options` the
-// caller's, for the slides' colours and page numbers. With `geometry`, where their blocks are.
-void RenderDeck(const SlideHost& host, Internal::Deck& deck, const PdfOptions& options, Internal::DeckGeometry* geometry);
-
-// The parse of a deck that is laid out for its geometry as the layout draws it: with `latin` in WinAnsi, a
-// character without a code there as its base letter, a lookalike or '?'.
-void CopyDeck(const Internal::DeckGeometry& parsed, bool latin, std::vector<Internal::Block>& blocks, Internal::Footnotes& notes);
+// caller's, for the slides' colours, page numbers and a theme's header and footer. With `geometry` only where
+// their blocks are, and nothing drawn. True when a formula was drawn.
+bool RenderDeck(const SlideHost& host, Internal::Deck& deck, const PdfOptions& options, Internal::DeckGeometry* geometry);
 
 // `markdown` read as a deck into `deck` and laid out as BuildPdf lays its slides out, for `geometry`
 // alone: no PDF is made and images are not decoded. Text that Arial has at Helvetica's widths is measured

@@ -343,17 +343,25 @@ Session-only code in `tiny_pdf.cpp` stays behind `RAYOMD_BUILD_SESSION`, with th
 code unchanged (`cmp` of `rayomd` against master's build).
 EPUB 3 output (`BuildEpub`, `BuildBookEpub`; `--format=epub` or an output named `.epub`; contract and
 limits: `docs/development/native_epub.md`) writes the same parse as reflowing XHTML chapters: no PDF
-layout, its own units (`epub.cpp`, `epub_xhtml.cpp`), formulas through `MathFormula::EmitSvg`, the
+layout, its own units (`epub.cpp`, `epub_xhtml.cpp`), formulas through `MathFormula::EmitSvgElement`
+(each `<svg>` complete in itself: KOReader draws one without the rest of its chapter), the
 shared reads of `front_matter.cpp`, `anchors.cpp` and `image_source.cpp`. Links are written as
-target tokens and resolved once every element has its chapter; a new kind of link target goes into
-the index pass (`Builder::Impl::Index`). Every byte of text goes through `AppendXmlText` (plain
+hrefs where their target's chapter is known (in a file without page breaks all but links to notes), else as
+target tokens resolved once every element has its chapter; a new kind of link target goes into the index
+pass (`Builder::Impl::Index`), which gives it a chapter only if it is written there in every case. A chapter
+without a token is packed while the next is written (`PackAhead`). Every byte of text goes through `AppendXmlText` (plain
 ASCII 16 bytes a step), and every EPUB passes `XmlWellFormed` in the tests and the `buildepub` fuzz
-target, and epubcheck in CI. Deflating is most of a build: `container.xml` and `style.css`
-(`PackageEntry::shared`, which only an entry that depends on the options alone may set) are deflated
-once a thread and added again while their bytes stay the same (`ZipWriter::Pack`, `AddPacked`,
+target, and epubcheck in CI. Deflating is most of a build: what every package has alike, whole parts or the
+pieces others are put together of, is in the binary deflated already (`packed_parts.inc`, below) and never written;
+a style sheet of other options (`PackageEntry::shared`, which only an entry that depends on the options alone may
+set) is deflated once a thread and added again while its bytes stay the same (`ZipWriter::Pack`, `AddPacked`,
 through `ZipPackage` in `export_shared.cpp`, which the package formats share).
 Every output but PDF and PNG keeps the status symbols U+2705, U+26A0 and U+274C (`KeepSymbolsScope`, read by
-`ParseInlineRuns` only for text with a 0xE2), which the PDF turns into `[OK]`, `[!]` and `[X]`.
+`ParseInlineRuns` only for text with a 0xE2), which the PDF turns into `[OK]`, `[!]` and `[X]`. EPUB, HTML, DOCX and ODT
+keep images among text (`KeepPicturesScope`: a run `InlineMath::Picture`, its text the alt text, its link
+`PictureTarget`'s bytes); a writer that takes them up must handle that run before it reads a run's link.
+Which way text runs is `text_way.cpp`'s: a block's by its first letter, `ExportParse::fromRight` the document's; only
+EPUB and HTML write `dir`. The widths of a table's words there are `table_words.cpp`'s, at `-O2`: both read two functions a cell.
 A book's PDF and EPUB key a file's image sources by its folder (`ImageRegistry::SetChapter`).
 DOCX output (`BuildDocx`, `BuildBookDocx`; `--format=docx` or an output named `.docx`; contract and
 limits: `docs/development/native_docx.md`) writes the same parse as WordprocessingML in one pass,
@@ -365,7 +373,12 @@ and the ZIP (`export_shared.cpp`), colours (`style_colors.cpp`), and for the Off
 there must keep the bytes of every format. Every DOCX passes `DocxChecks::Problems` (`tests/docx_checks.h`:
 parts, relationships, bookmarks, ids, Office Math placement) in the tests and the `builddocx` fuzz
 target, and the Open XML SDK's validator (`tests/docx_validator`) and LibreOffice in CI. Bookmarks
-nest (a heading's holds a note reference's): each takes its id from `BookmarkStart`. Formulas are
+nest (a heading's holds a note reference's): each takes its id from `BookmarkStart`. A display formula
+in a sentence cuts its paragraph in two, in DOCX and ODT (`ContinueSentence`): the first part's
+properties are then written again (`current`), so a body goes to its stream only when a paragraph has
+ended, an ODT's not from a note inside of one (`inNote`). Text that is no code goes through
+`FlowingText` (one blank for a run of white space); what else is written into a paragraph sets `blank`
+(an ODT's `gap`), or the blank after it is lost. Formulas are
 Office Math written from the parser's node tree (`omml.cpp`, `AppendOmml`), with the characters
 `MathGlyphUnicode` and `MathCompositeUnicode` give (the composites' from the generator's `uni=`); a
 new node kind of the parser goes there too. A theme's font is written by its family (read from the
@@ -396,21 +409,23 @@ entry's bytes through `PackageEntry::Bytes()`). Where the process has a CPU to s
 body is written (`DrawDiagramsAhead`, `FormRasterizer::DrawAhead`), each as the first picture of a
 build, and taken as kept ones are; the build draws a picture no helper took yet, and one waiting
 while a helper draws its own: on four CPUs a fresh export of a document of 16 diagrams 38 % faster.
-A file's pictures are read straight into the string their entry keeps (`ReadResolvedImage`: no
-zero-filled vector, no copy; tester.md's 260 KB PNG made 17 % of a warm build).
-From `EntryStream::kStreamFromBytes` (128 KiB) of body, where the process has a CPU to spare, the
-body is deflated while it is written: at a paragraph's end (`EndParagraph`, `OfferBody`) the writer
+A small picture file, and any for a string or standard output, is read straight into the string its entry keeps
+(`ReadResolvedImage`: no zero-filled vector, no copy; tester.md's 260 KB PNG made 17 % of a warm build); a larger one
+is read as the package is written (`Picture::file`, `PackageEntry::file`; `file_pieces.h`).
+From `EntryStream::kStreamFromBytes` (128 KiB) of body, or 1 MB (`kHereFrom`) where the process has no CPU to
+spare, the body is deflated while it is written: at a paragraph's end (`EndParagraph`, `OfferBody`) the writer
 hands its buffer to an `EntryStream` (`export_shared.cpp`) a step at a time, keeping the last 16
 bytes it reads back (`AfterTable`, `EndWithParagraph`, `Assemble`'s end test); a helper puts the
-pieces together and compresses each DEFLATE block once its bytes and their 266 bytes of look-ahead
-came (`RayoMd::Flate::DeflateStream`: the blocks `ZlibCompress` makes, `CompressBlocks`), and the
-package takes the body packed. So everything the body holds at a paragraph's end is final: a
+pieces together and compresses each DEFLATE block once its bytes and their look-ahead
+came (`RayoMd::Flate::PartStream`: the blocks `DeflatePart` makes), or the building thread does (`Here`), and the
+package takes the body packed. What is compressed is forgotten, so that the body takes some 450 KB of memory whatever
+its size, unless the entries' bytes are to be read (`EntriesFor::Reading`: tests, a viewer). So everything the body holds at a paragraph's end is final: a
 writer that goes back over it (a mark it truncates to, bytes it patches) must do so within a
 paragraph, as `AppendOmml` does; the bytes handed over count toward the output limit in
 `Builder::writtenBytes`, as media do (`Stopped` stays as it was: a test of the stream there cost
 lists.md 0.4 % more instructions on one CPU). The bytes are the same on any number of CPUs
-(`CheckDocxStream`, core check 142); on one nothing streams, and a build runs at most 0.3 % more
-instructions. On four CPUs fresh exports of bodies from 470 KB to 2.3 MB took 7 to 26 % less time;
+(`CheckDocxStream`, core check 142). A batch's workers count as threads that build
+(`RayoMd::Thread::BuildingThread`, `SpareCpus`): where each CPU has one, helpers would only take turns with them. On four CPUs fresh exports of bodies from 470 KB to 2.3 MB took 7 to 26 % less time;
 bodies of about 220 KB that compress 20 to 37 times took up to 10 % more, the helper's start costing
 what their few blocks save.
 WebP images are their alt text.
@@ -420,22 +435,26 @@ option, is a page a slide in a PDF and as PNGs; a PPTX is always slides. `ReadDe
 the source once: what Marp and Slidev mean beyond Markdown (separators, directives, front matters, slots,
 pictures behind a slide, components) leaves the text or is rewritten in place, and is kept by line; one parse
 serves the deck, and `DivideDeck` divides its top-level blocks by `Block::sourceLine`. `RenderDeck`
-(`slides.cpp`) has the unchanged renderers lay each column out in their own units (11.5 pt text) under one
-`cm` patched afterwards, through `DeckLayout<R>::Call` in `tiny_pdf.cpp`, as `NoteHost` is the page notes' way;
-a slide too high is laid out again smaller. `RecolorContent` then turns the renderers' colour operands into the
-slide's over the same bytes: a new colour operand in a renderer goes into `kStyleOperands`, or core check 145
-fails. Whatever a build has beside its text and options comes through one pointer, `BuildExtras` (a deck; its
+(`slides.cpp`) lays each slide's columns out through `SlideFlow` (`slide_flow.cpp`) in the theme's `DeckStyle`
+(`deck_looks.cpp`, read off the tools' style sheets) as a list of items, a slide too high again smaller, and
+`SlidePainter` writes them in their final colours; the renderers of ordinary pages draw nothing of a slide, they only
+hold its pages, links, marks and images (`SlideHost`, `DeckLayout<R>::Call` in `tiny_pdf.cpp`). A new `BlockType` or
+field of `Block` that shows needs its place in `SlideFlow::Add` and in `pptx_shapes.cpp`. Text is UTF-8 throughout;
+`SlideFonts` writes it in the standard fonts (Times for seriph) or the document's. Core check 153
+(`tests/deck_looks_tests.inc`) measures the looks from the PDF's operators and the PPTX's XML.
+Whatever a build has beside its text and options comes through one pointer, `BuildExtras` (a deck and its parse; its
 `geometry`, for a PPTX's layout; `pages`, for PNG), tested once: every other document keeps its code path and
 bytes. `BuildsDeck` looks at the first byte of every document; keep it so.
 PPTX output (`BuildPptx`; `--format=pptx` or an output named `.pptx`; contract and limits:
 `docs/development/native_pptx.md`) lays the deck out as the PDF's slides (`LayOutDeck`, whose `DeckGeometry` has
 the one parse and says where each block of it stands; no PDF is made and images are read for their size alone,
 `ImageBytes::Sized`) and writes each slide's blocks as PowerPoint's own shapes at those places (`pptx_shapes.cpp`):
-text boxes, lists, tables, pictures from the shared `PictureStore`, notes, a master and theme a look of the deck. The
-layout draws a copy of that parse in its fonts' encoding: a new field of `Block` or `ImageSource` goes into `DeckCopy`
-(`slides.cpp`). A formula is Office Math
-(`AppendOmml` with an `OmmlText`) in `mc:AlternateContent` with a picture, or in text its TeX, for readers without
-it. Every PPTX passes `PptxChecks::Problems` (`tests/pptx_checks.h`) in the tests and the `builddeck` fuzz target,
+text boxes, lists, tables, pictures from the shared `PictureStore`, notes, a master and theme a look of the deck. A
+formula is Office Math
+(`AppendOmml` with an `OmmlText`) in `mc:AlternateContent` with a picture, or in text as plain text
+(`math_plain.h`), for readers without it. A slide's part is final once written and goes to a `PackAhead` (`export_shared.h`), which deflates it on a helper
+or, on one CPU, at once, and gives its buffer to a later slide.
+Every PPTX passes `PptxChecks::Problems` (`tests/pptx_checks.h`) in the tests and the `builddeck` fuzz target,
 and the Open XML SDK's validator and LibreOffice in CI. No book is a PPTX.
 PNG pages (`BuildPng`, `BuildBookPng` into a `PngPages`; `--format=png` or an output named `.png`; contract:
 `docs/development/native_png.md`): the pages of a PDF of the same options, drawn from the renderers' operators in
@@ -444,8 +463,13 @@ core names nothing of the PNG units); `page_raster.cpp` draws its pages on the b
 `ContentPainter`. An operator the renderers, the theme, the formulas or `svg.cpp` begin to write goes into
 `ContentPainter::Operator`, or pages and DOCX pictures lack it. The files depend on the input, options and fonts
 alone, not on threads or on what the process kept; `tests/verify_cli.py` holds every page to poppler's picture of
-the PDF. Most of a page's file is rows that repeat: `EncodePagePng` works on the spans the canvas was drawn on
-(`Canvas::TrackRows`), so whatever writes pixels in `canvas.cpp` marks its rows (`Impl::Mark`).
+the PDF. A page is drawn in the colours of a palette, a byte a pixel (`R::Palette`, `IndexedSurface`,
+`IndexedPngEncoder`), unless it shows images or gradients or has too many colours, and then in pixels
+(`PagePngEncoder`, from the spans the canvas was drawn on: whatever writes pixels in `canvas.cpp` marks its rows,
+`Impl::Mark`). Either way it is kept first (`Canvas::Record`, `DisplayList`) and drawn and encoded a band of rows at
+a time, which stays in the second-level cache; a page with an SVG's form is drawn whole, as the form's work budget
+would pay for each band. So a new drawing call of the canvas goes into `DisplayList` too, or fails it (`Fail`). What an
+encoder is told of a page's letters (`LetterRepeats`) goes by their keys, never by addresses.
 HTML output (`BuildHtml`, `BuildBookHtml`, `BuildBookSite`; `--format=html` or an output named `.html`
 or `.htm`; contract and limits: `docs/development/native_html.md`) is the EPUB's body writer with
 another `Flavour` (`epub_xhtml.h`): one page with everything in it, or a book's folder of pages. What
@@ -475,7 +499,8 @@ container (`CloseLists`) and `OpenItem` opens them again under `text:continue-li
 which call it. A note's text stands where it is referred to, so writing one runs inside of a
 paragraph (`Container` sets the lists aside; `runs[1]` its inline runs). LibreOffice's rules the
 markup depends on, each found by looking at its pages: a formula's `svg:y` counts only in an automatic
-style of `content.xml`; a border in an automatic style drops the named style's padding; a filled
+style of `content.xml`; a border in an automatic style drops the named style's padding, one margin its
+other one (`SpaceAfter`); tab stops count from the paragraph's edge, not from its text's; a filled
 paragraph in a list needs its own `fo:margin-left`; paragraphs with the same border and fill join,
 their space too (`KeepApart`); two pages with odd numbers in a row get an empty one between (the
 cover is page 0). Formulas are written twice in one walk, MathML and the StarMath annotation, from
@@ -630,7 +655,16 @@ Important image/link details:
   `image_source.cpp`'s calls of `std::wstring` members are in `string_instances.cpp`.
 
 - `src/core/markdown_parser.cpp`
-  Internal Markdown block model and parser; keep renderer-independent document cleanup here.
+  Internal Markdown block model and parser; keep renderer-independent document cleanup here. A level
+  is parsed from lines, views of one text: a list item's or quote's (`nested`) are the document's own
+  without markers and indentation, joined to a text only where it is rewritten (`JoinLines`:
+  reference links, callouts, a line that still ends in a carriage return).
+
+- `src/core/table_rows.h` and `src/core/table_rows.cpp`
+  A table's cells (`Block::rows`): one string with the text of all, each cell a range of it, read as
+  views; the split of a pipe table's lines (`AddLine`, 16 bytes a step) and the plain cells of a table
+  with formulas or note references (`ShowPlain`). `Block` holds a pointer, so every other block is 40
+  bytes smaller. Built at `-O2`; `CheckRowSplit` holds the split to a byte-at-a-time reference.
 
 - `src/core/footnotes.h` and `src/core/footnotes.cpp`
   Footnotes in the parser: reading a definition's lines, the numbering by first
@@ -649,7 +683,8 @@ Important image/link details:
   Syntax highlighting: the language an info string names (a table made at compile
   time), the lexers that give each byte of a code block a token class, and the colours.
   Built at `-O2`: per-byte code, 1.5 times as fast as at `-Os`. The renderers split a
-  line into runs of one colour (`SplitCodeRuns`) and draw them in one text object.
+  line into runs of one colour (`SplitCodeRuns`) and draw them in one text object; the other
+  outputs take them one by one (`CodeRunEnd`, sixteen classes a step).
 
 - `src/core/html.h`, `src/core/html.cpp` and `src/core/html_blocks.cpp`
   HTML inside Markdown: the elements RayoMD knows (`Html::Tag`: GitHub's sanitizer
@@ -724,7 +759,7 @@ Important image/link details:
   (`RayoMd::File::FileIdentity`, device and inode or volume and file index), not their names.
   From 256 KiB of text `ParseBookFiles` parses the files on up to six threads (`ForEachBookFile`,
   one a usable CPU), each helper under the calling thread's dialect, hidden tags, WinAnsi
-  character references (`WinAnsiReferences::Active`) and status symbols (`KeepSymbols`, which an
+  character references (`WinAnsiReferences::Active`), pictures (`KeepPictures`) and status symbols (`KeepSymbols`, which an
   EPUB build keeps as written); a new thread-local the parser reads must be
   handed to them there too, or a large book parses differently from a small one (`CheckBook`,
   core check 96, builds a 400 KB book with references and Obsidian's syntax on all CPUs and on one).
@@ -739,8 +774,6 @@ Important image/link details:
   heap from the first use, as an outcome depends only on those bytes); only a new one is parsed
   (`Operator`, cold). `PrintColorsScalar`, byte by byte without the memo, is the reference the
   tests hold the vector scans to (`CheckRewriteScans`) and the scan of streams under 64 bytes.
-  `RecolorContent` is the same scan for slides: an `rg` or `RG` whose operands are a table's entry byte for byte
-  gets the entry's colour over them, with as many decimals as fit (`OperandColor`, `slides.cpp`'s `Operands`).
   Built at `-O2`. README.md: 3.9 % more instructions with the flag (18.8 % in 5.2.1).
 
 - `src/core/svg.h` and `src/core/svg.cpp`
@@ -790,9 +823,8 @@ Important image/link details:
 
 - `src/core/rayomd_pdf_source.h` and `src/core/rayomd_pdf_source.cpp`
   Bounded reversible-profile metadata, SHA-256 integrity (SHA-NI where the CPU has it,
-  checked against the portable code by the core tests; a build's digest of a whole document, as
-  an EPUB's identifier, takes the cancel flag, asked every 256 KiB), hostile-input inspection, and
-  byte-exact source recovery. Keep this limited to RayoMD's exact classic-xref profile
+  checked against the portable code by the core tests), hostile-input inspection, and byte-exact
+  source recovery. Keep this limited to RayoMD's exact classic-xref profile
   rather than growing a general PDF parser.
 
 - `src/core/image_cache.h` and `src/core/image_cache.cpp`
@@ -860,7 +892,8 @@ Important image/link details:
 - `src/core/export_options.cpp` and `src/common/text_utils.cpp`
   Shared typed style/margin conversion, CLI option parsing primitives (also theme
   files, `ParseTheme`), and non-public text helpers. `export_options.cpp` is built at
-  `-Os`: it runs once per run.
+  `-Os`: it runs once per run. To find the first of a few bytes use `Text::FindAny`, never
+  `find_first_of`, which calls memchr for each byte of the text.
 
 - `src/core/access_policy.h` and `src/core/access_policy.cpp`
   What builds may reach: the address classes URL images may not connect to, and Windows theme
@@ -903,6 +936,20 @@ Important image/link details:
   an ext4 file to zero made its close start writeback, 0.1 ms per export. Keep it so; the cost
   is that a crash can leave old and new bytes mixed. A read into a `std::string` takes its room
   without filling it first (`ResizeForOverwrite`): the read writes every byte.
+- `src/common/file_pieces.h` and `src/common/file_pieces.cpp`
+  An output in the pieces it was made of (`RayoMd::File::Pieces`), written with `writev` (Windows: one after the
+  other) and never put together: a package's packed parts and pictures lie where they were made. On POSIX an image
+  file of 32 KiB or more (`kKeptImageBytes`) is not even read by the build but for its header (`KeepResolvedImage`):
+  the writer reads it 64 KiB at a time through one buffer, sums it up for the ZIP (the CRC goes into its two headers
+  then) or encodes it for the HTML page, and writes it. Ten photos of 3 MB in a DOCX: 15,330 page faults became 139
+  and 36 MB of memory 3. It takes a file only while it is the one whose header was read (`KeptFile`: device, inode,
+  size, times); if not, or where the output is one of the images or no regular file, `WriteAll` says `Changed` and
+  `RunExport` builds again with the images in memory, as for standard output from the start. A PDF does
+  the same with the streams of its images (`PdfObjects::AddStreamApart`, `PlaceApart` for the cross-reference table;
+  a JPEG stays unread, `ImageRegistry::LeaveUnread`), but not with `--pdfa` and `--embed-source`, whose /ID is made of
+  the file's bytes: ten photos of 3 MB took 45 instead of 263 million cycles. The command lines call
+  the builds of `export_pieces.h`; the public functions put the same bytes into one string through the same code
+  (`Pieces` without `apart`). Built at `-Os`; core check 155, `verify_pictures_written` in `verify_cli.py`.
 
 - `src/common/path.h` and `src/common/path.cpp`
   The file-system layer in place of the C++17 filesystem library, which the engine and both
@@ -939,12 +986,13 @@ Important image/link details:
 
 - `src/hot.ld` and `scripts/hot_sections.py`
   The order in which GNU ld places the code fresh exports run (Release, Linux, dynamic and
-  static), of every format (`--format`): a function goes with the first format that runs it,
-  PDF's first, and of a format what two short notes run before the rest, so a short PDF's path
-  stands together at the front: what every format shares, as diagrams, must not part it. Generated,
+  static), of every format (`--format`): functions the same formats run form a group, and the
+  groups stand so that the exports of each format touch the fewest 64 KB windows, two short notes
+  and the PDF weighing most. The few large arrays of `.bss` go behind the small variables. Generated,
   never edited by hand; regenerate with the script (its docstring has the commands) after larger
-  changes to the code every export runs, and compare fresh exports with the binaries on one file
-  system (`freshstat.py --recache`; a tmpfs maps pages differently). Stale names are harmless.
+  changes to the code every export runs, and compare fresh exports with both binaries copied anew
+  (`cp`) on one file system: a file as the linker wrote it, or read back after its pages were
+  dropped, has smaller folios in the page cache and starts 5 to 15 % slower. Stale names are harmless.
 
 - `src/core/inflate.h` and `src/core/inflate.cpp`
   RayoMD's zlib/DEFLATE decoder (`ZlibReader`): resumable output a piece at a time
@@ -954,38 +1002,77 @@ Important image/link details:
 
 - `src/core/flate.h` and `src/core/flate.cpp`
   The DEFLATE/zlib encoder behind `--compress` and every re-encoded image: greedy
-  matching over two hash tables, per-block stored/fixed/dynamic choice by exact bit
-  count, SSE2 or AVX2 Adler-32. Image rows go through `DeflateImageSegment` (the 8-byte table
+  matching over two hash tables, SSE2 or AVX2 Adler-32. Image rows go through `DeflateImageSegment` (the 8-byte table
   only, segments of `ImageSegmentSize` with `kImageSegmentHistory` bytes of history,
   optionally waiting for input another thread is still writing); `ZlibCompressImage` is
   the same stream made on one thread. Output depends only on the input. Its tables live
   per thread and are never cleared between streams: one calloc block (`HashTables`, 320 KB, so
   mapped fresh), whose entries are written once as a call's hashes first reach them, so a small
   stream faults in a few pages, not 80 (a fresh EPUB of a note 39 % fewer faults, 15 % less CPU).
-  The token room is allocated without zeroing for the same reason (a vector zeroed 255 KB: a fresh
-  DOCX of essay.md 18 % fewer faults); a match's token carries its distance symbol, which the
-  matcher counts anyway. The blocks are `CompressBlocks` (inlined: a block a call out of line cost
-  1.2 % more instructions), which `ZlibCompress` runs over the input and `DeflateStream` a block at
-  a time over an input still being written: a block reads nothing past its limit and 266 bytes, so
-  with those come it is the block of the whole input; a new test against the input's size in a
-  block must keep that. An image segment's matches are extended 16 bytes a step
-  (`RowMatchLength`, SSE2); the other streams keep the byte loop: the SSE2 form in all of them cost
-  EPUB builds up to 1.6 % more instructions (their matches are short). `SparseDeflater` writes the stream of a
-  PNG page: its writer names the runs of zeros (rows that repeat), which cost their tokens and are never looked
-  at, and only the bytes between are matched. Built at `-O2`: within 1 % of `-O3` at half the code.
+  The token room is allocated without zeroing for the same reason (a vector zeroed 255 KB). An image
+  segment's matches are extended 16 bytes a step (`RowMatchLength`, SSE2). `SparseDeflater` writes the
+  stream of a PNG page of pixels: its writer names the runs of zeros (rows that repeat), which cost their
+  tokens and are never looked at, and only the bytes between are matched. The PDF's bytes hang on every
+  choice of the matchers here. Built at `-O2`: within 1 % of `-O3` at half the code.
+
+- `src/core/flate_block.h` and `src/core/flate_block.cpp`
+  The half after the matchers, for all of them: a block's symbols as tokens of one or two literals or a match
+  (`LiteralToken`, `PutLiterals`, `MatchToken`), the choice of stored, fixed or dynamic by exact bit count, code
+  lengths from a radix sort, and the bits, two tokens a store and no branch on their kind (BMI2 where the CPU has
+  it). A block's bits depend on its symbols alone. Built at `-O2`.
+
+- `src/core/part_deflate.h` and `src/core/part_deflate.cpp`
+  The encoder of the packages' parts, XML most of it (`DeflatePart`; `PartStream` a block at a time over a part
+  still being written: a block reads only a little past its limit, so with those bytes come it is the block of the
+  whole part; `DeflateAfter` what follows bytes the reader has): one table of 5-byte hashes, two places each of 16 bits, at most 16 KB, less than that for parts
+  under 8 KB. A step (`StepsWith`, in AVX2 and BMI2 where the CPU has them, to the same bytes) enters four positions
+  and rates four places of the first three without a branch; a match goes on past what was rated and a byte back.
+  Parts up to 512 bytes take DEFLATE's fixed code (`EmitFixedBlock`). Its tables and tokens are the caller's
+  (`PartScratch`, one a thread). It may change the bytes of a package, never of a PDF. Built at `-O2`.
+
+- `src/core/packed_parts.h`, `src/core/packed_parts.cpp`, `src/core/packed_parts.inc` and
+  `scripts/generate_packed_parts.py`
+  The 63 pieces of text (`KnownPart`) that packages have alike, 92 KB deflated by zopfli to 19.8 KB: whole parts of the
+  default options (style sheets, masters, layouts, themes, relationships, settings), and the starts, ends and middles of
+  parts that a title, a date, links or slides stand in (content types, `content.opf`, `core.xml`, a chapter's, a
+  slide's and a document's first bytes). A part's writer names them (`PartWriter::Known`, `KnownEnd`, `export_shared.h`)
+  with the function that writes their text; a package takes the data, their length and CRC (`Crc32Append`) and calls
+  none of those functions. `BuildDocxEntries` and its like still give the text. The rules: what decides that a piece is
+  named must be all that its text depends on. So a style sheet's writer gets one value (`StyleInputs`, `Look`) and
+  nothing else, and that value is compared whole with the default options' (`SameInputs`). Core check 151 writes 19 documents
+  under 37 sets of options in four formats both ways and holds the pieces, the table and the packages to each other;
+  a new option that reaches a part belongs in `Options` of `tests/packed_parts_tests.inc`, a new kind of part in
+  `Documents`. After a change of a piece's text the packages have the old one until the script has run again and the binary
+  is built again (check 151 fails until then); a piece new in `KnownPart` is written as text meanwhile. The script
+  takes the texts from `rayomd-core-tests --packed-parts` and needs the zopfli module. The data of some pieces copy from the piece
+  before them (`PackedPart::after`), 21 to 53 bytes for a part's end; one that does not stand there is written as text.
+
+- `src/core/indexed_png.h` and `src/core/indexed_png.cpp`
+  PNG files a byte a pixel (`IndexedPngEncoder`, a band of rows at a time; `EncodeIndexedPng` for a drawing at once):
+  pages in a palette's colours and the pictures of DOCX, PPTX and ODT. The rows a canvas drew are DEFLATE's window as
+  they stand: their runs and what they share with the row above are read off as bits, 64 pixels a word (AVX2 or
+  SSE2), a row that repeats is filter Up, blank rows are not looked at, and what is left is matched with the letters
+  drawn before, looked up by their first four pixels or, for a kept page, known (`LetterRepeats`). Its bytes do not
+  depend on where bands end. Built at `-O2`; checked by `tests/palette_tests.inc` (core check 150).
 
 - `src/core/image_encoder.h` and `src/core/image_encoder.cpp`
   `ImagePlanesEncoder`: the colour and alpha planes of a re-encoded PNG compressed in
   segments while they are decoded, by the process's helper threads and the decoding thread; the
   bytes do not depend on how many threads take part. DOCX's pictures (`EncodePng`) go through it
-  too. What one encoder leaves to the next on its thread (`KeptMemory`, at most 16 MiB: the
-  planes' output buffers, and the region the segment buffers are carved from, on 2 MB pages from
-  1 MiB on Linux) is mapped once a thread, not once an image (16 diagrams: 1,850 page faults less).
+  too, where a palette does not do. What one encoder leaves to the next on its thread (`KeptMemory`, at
+  most 16 MiB: the planes' output buffers, and the region the segment buffers are carved from, in large
+  rooms) is mapped once a thread, not once an image (16 diagrams: 1,850 page faults less).
+
+- `src/common/large_room.h` and `src/common/large_room.cpp`
+  Room for large buffers, on Linux on 2 MB pages from 512 KB (`LargeRoom`: the image encoder's, `Region`'s and
+  decoded images'), and an allocator for vectors in it that are not cleared first (`R::PixelVector`: whoever
+  resizes one writes every pixel). A page fault costs 6,500 cycles, those of clearing the page among them.
 
 - `src/core/helper_pool.h` and `src/core/helper_pool.cpp`
   The process's helper threads (at most three, started on first use, never stopped) that image
   planes, a package's entries, its pictures drawn ahead and PNG pages share: a `HelperJob` is
-  queued once for each helper it wants, a helper runs its `Work` until nothing is left, and
+  queued once for each helper it wants, at once or one by one as work comes (`PackAhead`; a thread is
+  started when none waits), a helper runs its `Work` until nothing is left, and
   `LeaveHelpers` waits for them. A job's output never depends on how many helpers came.
 
 - `src/core/theme.h` and `src/core/theme.cpp`
@@ -1014,11 +1101,15 @@ Important image/link details:
   `/Length` and centring. 2,000 pages: 950 instructions a page, 3,700 before (performance.md).
   Built at `-Os`.
 
+- `src/core/file_identifier.h` and `src/core/file_identifier.cpp`
+  The 128-bit hash of a PDF's `/ID` and an EPUB's `dc:identifier` (`ContentUuid`), for each of which
+  SHA-256 would be up to 100 times slower. Built at `-Os`.
+
 - `src/core/pdfa.h` and `src/core/pdfa.cpp`
   What PDF/A-3b adds: the 480-byte sRGB ICC profile (a v4.2 display profile written
   as data, SHA-256 in the source), the XMP packet with the PDF/A identification and,
   with an embedded source, the reversible profile's properties and their extension
-  schema, and the file identifier, a 128-bit hash of the body. Built at `-Os`.
+  schema. Built at `-Os`.
 
 - `src/common/batch_report.cpp`
   What both command lines share for batch export: the JSON Lines report (one
@@ -1037,7 +1128,8 @@ Important image/link details:
   export, stdin Markdown export, folder batch, stdin batch, warm serve mode (also
   `--serve --json`, protocol 1 for front ends: `RunServeJson`),
   books, and benchmarks. Built at `-Os` with `batch_report.cpp` and the Windows CLI: the glue
-  runs once a run (`--bench` and `--serve` only call the engine in their loops).
+  runs once a run (`--bench` and `--serve` only call the engine in their loops). What exports free
+  stays the process's (`KeepFreedMemory`, glibc's `mallopt`), but for a single short document.
 
 - `src/cli/serve_request.h` and `src/cli/serve_request.cpp`
   `--serve --json`'s request reader for both command lines: the JSON of one request a line
@@ -1092,9 +1184,11 @@ Important image/link details:
   a format the build lacks is exit 2), the options a format or a book refuses (`OptionConflict`) and `--dpi`.
 
 - `src/cli/output_files.h`
-  One export as both command lines run it (`RunExport`): the build, its messages and its files. A PNG's pages are
+  One export as both command lines run it (`RunExport`): the build, its messages and its files. The build gives its
+  output in pieces (`file_pieces.h`) and is made again without unread files where one changed. A PNG's pages are
   written as they come, from several threads (`PngFiles`; `deck-001.png`, one page under the name given), a book's
-  site is a folder of files (`WriteFiles`), everything else one file. `--skip-unchanged` looks at the first page,
+  site is a folder of files (`WriteFiles`; its large images are read as they are written, `SiteFile`), everything
+  else one file. `--skip-unchanged` looks at the first page,
   which is written last (`CheckedOutput`). In a batch `deck-002.png` can be a page of deck.md and all of deck-002.md:
   `BatchOutputs` notes such names (`PageNames`), and a document that has such a page is refused.
 
@@ -1103,22 +1197,36 @@ Important image/link details:
   in, directives and front matters through `YamlEntries` of `front_matter.cpp`, imported files through a `Vault`)
   into text for the parser and what a slide has besides, `DivideDeck` divides the parse into slides and columns;
   every search ahead is bounded or its failure remembered (core check 144 times hostile decks). `deck_looks.cpp`
-  has the tools' built-in themes as tables: type and distances (`FrameOf`), colours of both looks (`ColorsOf`),
-  pictures in their part of a slide (`PlacePicture`). Built at `-Os`.
+  has the tools' built-in themes as tables in their CSS pixels: type and spaces (`DeckStyle`, `SpaceBetween`), the
+  parts of a slide (`FrameOf`), colours of both looks (`ColorsOf`), pictures in their part (`PlacePicture`), a company
+  theme's header and footer on slides (`ThemeEdges`), quote marks as paths. Built at `-Os`.
 
 - `src/core/slides.h` and `src/core/slides.cpp`
-  Slides laid out and drawn (`RenderDeck`), one copy for both renderers behind `SlideHost`: columns in the
-  renderers' units, headings, pictures and diagrams placed here in the theme's sizes, code smaller before it breaks
-  (`LayCode`), footnotes at a slide's foot, another layout when it is too high, `cm` and colours written at the end,
-  links, marks and source map entries moved with it; for a PPTX where each block stands (`DeckGeometry`). Built at
-  `-Os`; core check 145.
+  Slides laid out and drawn (`RenderDeck`), one copy for both builders behind `SlideHost`: a slide's columns, its
+  title's floor, long lists in columns, another layout when it is too high, footnotes at its foot, background,
+  pictures and edges, links, marks and source map entries; for a PPTX where each block stands (`DeckGeometry`). Built
+  at `-Os`; core check 145.
+
+- `src/core/slide_flow.h` and `src/core/slide_flow.cpp`
+  A slide's blocks as items in points (`SlideFlow`: words, lines, lists, quotes, code, tables, formulas, pictures),
+  what writes them as a page's operators (`SlidePainter`), and the fonts both see (`SlideFonts`,
+  `StandardSlideFonts`: Helvetica or Times, and Courier, in WinAnsiEncoding). A slide's texts are read once and broken
+  again by each of its layouts; one that is not drawn (`Again`) only counts lines (`CountLines`), so a change to how
+  lines break (`Lines`, `PlaceWord`, `CutWord`) needs its twin there (`CheckFlow`). Built at `-Os`; core checks 145
+  and 153.
+
+- `src/core/font_families.h` and `src/core/font_families.cpp`
+  Where the common systems keep sans, serif and monospaced families that look like the standard fonts
+  (`NextSystemFamily`): what a deck is set in that those cannot show (`DeckFonts` in `tiny_pdf.cpp`), and what PNG
+  pages and pictures draw them in (`face_files.cpp`), whose look its order decides. Built at `-Os`.
 
 - `src/core/export_parse.h`, `src/core/export_parse.cpp`, `src/core/style_colors.h`,
   `src/core/style_colors.cpp`, `src/core/picture_store.h`, `src/core/picture_store.cpp`, `src/core/opc.h`,
   `src/core/opc.cpp`, `src/core/font_names.h`, `src/core/font_names.cpp`, `src/core/math_text.h` and
   `src/core/math_text.cpp`
   What outputs share besides `export_shared.cpp`: the parse of a document or a book with its contents, numbers and
-  metadata (`ExportParse`: EPUB, DOCX, ODT, HTML; `BandPieces`, a theme's header fields); the style's or theme's
+  metadata (`ExportParse`: EPUB, DOCX, ODT, HTML; its `parts`, a book's, and `Asian`, which East Asian writing a text has, are
+  DOCX's and ODT's; `BandPieces`, a theme's header fields); the style's or theme's
   colours as RGB, greyed by `--black-text` (`Colors`, `MakeColors`: all of them and the slides); a package's pictures,
   an SVG or diagram with its PNG, within the build's limits (`PictureStore`, `FitPicture`: DOCX, PPTX, ODT); Office
   packages' relationships and properties (`Relationships`: DOCX, PPTX); a font file's family name and a theme's
@@ -1128,7 +1236,8 @@ Important image/link details:
 - `src/core/epub.h`, `src/core/epub.cpp`, `src/core/epub_xhtml.h` and `src/core/epub_xhtml.cpp`
   EPUB output: `epub.cpp` the build, package documents and navigation; `epub_xhtml.cpp` the
   chapters (blocks, inline runs, links as target tokens, notes, images, diagrams, formulas), the
-  style sheet, the embedded fonts and a cover's body, for HTML's pages too (`Flavour`). `epub.h`
+  style sheet, the embedded fonts and a cover's body, for HTML's pages too (`Flavour`). A table's `TableWidth` and
+  the rules of `AppendWideTables` are two ends of one sum: the paddings in both must agree. `epub.h`
   gives the entries (`BuildEpubEntries`) for the tests and the fuzz target. Built at `-Os`; checked
   by `tests/epub_tests.inc` (core checks 139 and 140).
 
@@ -1136,9 +1245,13 @@ Important image/link details:
   HTML output around the text `epub_xhtml.cpp` writes: the document's head and page rules
   (`kPageRules`: the column, what scrolls on its own, print), a book as one page, a site's index, pages,
   links between them and names (`SitePageNames`: no two the same in any letter case), and tokens
-  replaced in one pass (`PageText`, `Join`). Built at `-Os`; checked by `tests/html_export_tests.inc`
+  replaced in one pass (`PageText`, `Join`), a large image's by a piece of the output that is encoded as it is
+  written. Built at `-Os`; checked by `tests/html_export_tests.inc`
   (core check 148) through `tests/html_checks.h`.
 
+- `src/common/process_end.h`
+  Whether the process ends after the build it makes (`--export`, `--stdin`): `ExportParse` then leaves
+  its blocks to the kernel instead of freeing a string an item and cell.
 - `src/common/base64.h` and `src/common/base64.cpp`
   Base64 for the images and fonts in an HTML page: 24 bytes a step with AVX2 where the CPU has it
   (asked once), else three by a table (`EncodeBase64Portable`, which the tests hold the vector code
@@ -1164,7 +1277,20 @@ Important image/link details:
   bytes of a sequential build: on four CPUs tester.md's EPUB 38 % faster, README.md's 15 %, a fresh
   export of README.md 6 %. An entry deflated while it was written (`EntryStream`, DOCX's body) is
   sized without waiting (`PackageEntry::Size`), and the building thread packs the others before
-  it waits for the stream's helper. Built at `-Os`.
+  it waits for the stream's helper. `PackAhead` takes parts that are whole while the builder writes others
+  (a PPTX's slides): the helpers deflate them, or the builder at once, and their buffers serve later parts.
+  `PackKnown` puts known pieces and the text between them together as one DEFLATE stream: up to 160 bytes of text in a
+  stored block, more deflated between them; a text below 32 KB that starts with a known piece
+  (`PackageEntry::StartsWith`) is deflated after it, copying from it (`DeflateAfter`).
+  Parts of up to a kilobyte that are alike are deflated once a package (`SmallEntries`). Built at `-Os`.
+
+- `src/core/table_columns.h`, `src/core/table_columns.cpp`
+  The widths of a table's columns by their content, for DOCX and ODT, whose readers do not all lay columns out.
+  It reads every table's text: a cell shorter than what its column has is only asked, at a few bytes, for
+  a longer word (`FindLonger`), and a sentence counts by its bytes. A table of 4,500 cells: 3 % of its DOCX. A table
+  whose words do not fit side by side takes a smaller look (`kTableLooks`) before a word is cut, and numbers are looked
+  for (`Numbers`, a second reading of the columns it asks about) only when one must be.
+  Core check 154.
 
 - `src/core/docx.h`, `src/core/docx.cpp`, `src/core/docx_body.h`, `src/core/docx_body.cpp`,
   `src/core/omml.h`, `src/core/omml.cpp`, `src/core/image_info.h` and `src/core/image_info.cpp`
@@ -1175,7 +1301,9 @@ Important image/link details:
   formulas as Office Math from the parser's node tree (only what LibreOffice reads too, no empty
   argument, arguments of operators in a row eight deep); `image_info.cpp` the pixel size of a PNG,
   JPEG or GIF from its header. `docx.h` gives the entries (`BuildDocxEntries`) for the tests and
-  the fuzz target. Built at `-Os` (`omml.cpp` with the math units' `small_step_options`); checked
+  the fuzz target. What every table, box, alert or hairline has alike is in a style of `styles.xml`, which
+  LibreOffice reads as Word does (borders, cell margins, `w:tblStylePr`); run `scripts/generate_packed_parts.py` after a
+  change to one. Built at `-Os` (`omml.cpp` with the math units' `small_step_options`); checked
   by `tests/docx_tests.inc` (core checks 141 and 142) through `tests/docx_checks.h`.
 
 - `src/core/pptx.h`, `src/core/pptx.cpp`, `src/core/pptx_shapes.h` and `src/core/pptx_shapes.cpp`
@@ -1199,35 +1327,39 @@ Important image/link details:
 - `src/core/content_painter.h` and `src/core/content_painter.cpp`
   Draws content streams of the engine's own operators on `src/raster/`'s canvas (`ContentPainter`): the forms of
   DOCX's, PPTX's and ODT's pictures and the pages of PNG output, whose hosts (`ContentHost`) draw text and images.
+  A page's upright boxes and rules go on whole pixels (`SnapBoxes`); a form's keep their places.
   Built at `-O2`.
 
 - `src/core/form_raster.h` and `src/core/form_raster.cpp`
   The PNGs of SVG pictures (DOCX, PPTX, ODT): `FormRasterizer` draws a `ConvertSvg` form at two pixels a point
   (text stretched to Helvetica's AFM widths, in the fonts it finds: the theme's TrueType face, `RAYOMD_FONT`, the
-  system's Arial or Liberation Sans ..., `face_files.cpp`), its `SvgHost` (Helvetica's metrics, `data:` PNGs decoded
-  within 2^30 pixels a build), the thread's kept buffers (`Kept`: what passes 8 MiB let go), the kept
+  system's Arial or Liberation Sans ..., `font_families.cpp`), its `SvgHost` (Helvetica's metrics, `data:` PNGs decoded
+  within 2^30 pixels a build), drawn a band of 128 KB of rows at a time from a `DisplayList` where a palette holds
+  its colours, the thread's kept buffers (`Kept`: what passes 8 MiB let go), the kept
   pictures of the process and of the image cache directory (`DrawSvg`, `FindKeptPicture`,
   `KeepDrawnPicture`) and the pictures drawn ahead (`FormRasterizer::Ahead`, a `HelperJob`). Its limits fail
   closed: a picture is drawn whole or not at all. Built at `-O2`, its once-a-picture functions `RAYOMD_COLD`.
 
 - `src/core/png_codec.h` and `src/core/png_codec.cpp`
-  The rasterizer's pixels as PNG files and back: `EncodePng` for those pictures (a clear or repeated
+  The rasterizer's pixels as PNG files and back: `EncodePng` for the pictures that show an image or a gradient
+  or have more colours than a palette (a clear or repeated
   row gets its filter without the heuristic's sums and scores, an RGBA row is filtered over its span of
   unclear pixels only, `UnclearSpan`: the bytes the full heuristic gives), `DecodePng`, which reduces a
-  picture while it reads it, and `Region`, a buffer kept for its thread on 2 MB pages. `EncodePngPixels` and
+  picture while it reads it, and `Region`, a buffer kept for its thread. `EncodePngPixels` and
   `DecodePngPixels` (`form_raster.cpp`) are the tests' way in. Built at `-O2`.
 
 - `src/core/face_files.h` and `src/core/face_files.cpp`
-  Font files whose outlines the rasterizer draws, mapped read-only, and where the common systems keep faces like
-  the standard fonts (`OpenSystemSans`, `OpenSystemMono`): one table for the pictures and the pages; its order decides
-  what DOCX pictures look like. Built at `-Os`.
+  Font files whose outlines the rasterizer draws, mapped read-only (`OpenFaceFile`, `OpenSystemFamily`). Built at
+  `-Os`.
 
 - `src/core/page_scene.h`, `src/core/page_raster.cpp`, `src/core/page_text.h`, `src/core/page_text.cpp`,
   `src/core/page_png.h` and `src/core/page_png.cpp`
   PNG pages: `page_scene.h` what `tiny_pdf.cpp` hands over (`PageScene`, `PageSink`; the only one of them it knows),
-  `page_raster.cpp` the pages drawn in parallel (`PageJob`), pictures at the level they are drawn (`PageImages`), what
-  all SVG forms of a build may take together (`FormLimits`, the same for every page whatever their order) and `BuildPng`; `page_text.cpp` the faces of a page's fonts and strings of kept letters; `page_png.cpp` the files, from
-  the spans drawn on. Built at `-O2`; checked by `tests/png_tests.inc` (core check 147) and against poppler.
+  `page_raster.cpp` the pages drawn in parallel, each in bands (`PageJob`), pictures at the level they are drawn
+  (`PageImages`), what all SVG forms of a build may take together (`FormLimits`, the same for every page whatever
+  their order) and `BuildPng`; `page_text.cpp` the faces of a page's fonts and strings of kept letters; `page_png.cpp`
+  the files of pages in pixels, from the spans drawn on (`PagePngEncoder`). Built at `-O2`; checked by
+  `tests/png_tests.inc` (core check 147), `tests/palette_tests.inc` (core check 150) and against poppler.
 
 - `src/raster/`
   The rasterizer under `content_painter.cpp` (namespace `RayoMd::Raster`): rayomd-gui's `src/gfx` and
@@ -1235,9 +1367,13 @@ Important image/link details:
   cells, strokes and dashes, a canvas with clips, masks, opacity and linear gradients that notes the span of
   each row it draws on (`TrackRows`), TrueType outlines (`sfnt.cpp`, `glyf.cpp`; PostScript ones are read in
   `cff.cpp`), every step bounded by a `WorkBudget` (segments and the rows they cross,
-  pixels painted, dash pieces, the cancel flag). For PNG pages also letters as kept masks (`glyph_masks.cpp`) and a
+  pixels painted, dash pieces, the cancel flag). For PNG pages and pictures also letters as kept masks
+  (`glyph_masks.cpp`: lines flattened once for a letter's four phases, `GlyphLines`), a palette of at most 256 colours that a canvas draws in (`palette.cpp`: coverage in 32 steps,
+  a ramp a colour over another, which entry a colour gets a matter of what was asked before), drawings kept and drawn
+  a band at a time, with where their letters repeat (`display_list.cpp`), small shapes' coverage summed as their lines
+  come (`Rasterizer::ResetSmall`, flattened in place by `flatten.h`), and a
   JPEG decoder (`jpeg.cpp`, its SSE2 arithmetic in `jpeg_kernels.cpp` held to C++ forms by core check 147). Its
-  kernels (`kernels.cpp`: a row's coverage, solid, span and mask blends, bilinear rows) are SSE2 on x86-64
+  kernels (`kernels.cpp`: a row's coverage, solid, span and mask blends, ramps of a palette, bilinear rows) are SSE2 on x86-64
   and AVX2 where the CPU has it (`ActiveKernels`, chosen once), defined exactly in `kernels.h` and held byte
   for byte to the C++ references (`ScalarKernels`) by `CheckRasterKernels`; other targets take the references.
   `kernels.cpp`, `raster.cpp` and `canvas.cpp` are built at `-O2` with `form_raster.cpp` (diagrams.md 11 %
@@ -1338,7 +1474,9 @@ Important image/link details:
   Keep building and timing outside this verifier.
 
 - tests/core_tests.cpp
-  Unit and PDF-level tests linked against the core sources. The math checks live in
+  Unit and PDF-level tests linked against the core sources, with libstdc++'s assertions on
+  (`_GLIBCXX_ASSERTIONS`, as the fuzz targets: Arch builds everything so, and an index past a view's end
+  stopped its packages of 6.1.0). The math checks live in
   `tests/math_markdown_tests.inc`, `tests/math_parser_tests.inc`,
   `tests/math_layout_tests.inc`, and `tests/no_math_golden.inc`, which it includes;
   `tests/inline_lookahead_tests.inc` holds the checks of the inline parser's
@@ -1357,7 +1495,9 @@ Important image/link details:
   renderers, `--hide-tags`); `tests/epub_tests.inc` and `tests/docx_tests.inc` the EPUB and DOCX
   writers, `tests/deck_tests.inc` how a deck is read (syntaxes, directives, limits), `tests/slides_tests.inc`
   slides as PDF (places, sizes, colours, PDF/UA), `tests/pptx_tests.inc`, `tests/odt_tests.inc`,
-  `tests/html_export_tests.inc` and `tests/png_tests.inc` the writers of those formats. DOCX, PPTX, ODT and HTML
+  `tests/html_export_tests.inc` and `tests/png_tests.inc` the writers of those formats, `tests/palette_tests.inc`
+  drawings in a palette and in bands with their encoder, `tests/packed_parts_tests.inc` the parts deflated ahead.
+  DOCX, PPTX, ODT and HTML
   are held to `tests/<format>_checks.h`, which the fuzz targets share.
 
 - `tests/fuzz/`

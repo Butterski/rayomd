@@ -415,68 +415,25 @@ RAYOMD_AVX2 RAYOMD_SHARED void ScanAvx2(char* begin, char* end, OperandMemo& mem
 #endif
 #endif
 
-// RecolorContent's step: the operands of an "rg" or "RG" that are an entry's, byte for byte.
-struct RecolorStep {
-    char* const begin;
-    char* const end;
-    const OperandColor* const colors;
-    const size_t count;
-
-    void operator()(char* at) const {
-        const bool stroke = *at == 'G';
-        if (at - begin < 6 || at[-1] != (stroke ? 'R' : 'r') || (ClassOf(at[-2]) & kSpace) == 0 || !EndsToken(at, end)) return;
-        char* const last = at - 2;   // the white space after the operands
-        for (size_t index = 0; index < count; index++) {
-            const OperandColor& color = colors[index];
-            const auto size = static_cast<ptrdiff_t>(color.from.size());
-            if (last - begin < size || memcmp(last - size, color.from.data(), color.from.size()) != 0) continue;
-            if (last - begin > size && (ClassOf(last[-size - 1]) & kSpace) == 0) continue;
-            Write(last - size, static_cast<size_t>(size), stroke ? color.stroke : color.fill);
-            return;
-        }
-    }
-
-    // `rgb` in the `size` bytes at `out`, with as many decimals as go there, three at most.
-    static void Write(char* out, size_t size, uint32_t rgb) {
-        for (unsigned decimals = 3;; decimals--) {
-            char text[kColorOperandBytes];
-            const size_t length = WriteColorOperands(text, rgb, decimals);
-            if (length > size && decimals > 0) continue;
-            memcpy(out, text, std::min(length, size));
-            if (length < size) memset(out + length, ' ', size - length);
-            return;
-        }
-    }
-};
-
 } // namespace
 
-size_t WriteColorOperands(char* out, uint32_t rgb, unsigned decimals) {
-    static constexpr unsigned kScale[] = { 1, 10, 100, 1000 };
+size_t WriteColorOperands(char* out, uint32_t rgb) {
     char* const start = out;
     for (int shift = 16; shift >= 0; shift -= 8) {
         if (out != start) *out++ = ' ';
-        const unsigned scaled = (((rgb >> shift) & 0xFF) * kScale[decimals] * 2 + 255) / 510;
-        if (scaled == 0 || scaled == kScale[decimals]) {
+        const unsigned scaled = (((rgb >> shift) & 0xFF) * 2000 + 255) / 510;
+        if (scaled == 0 || scaled == 1000) {
             *out++ = scaled == 0 ? '0' : '1';
             continue;
         }
         *out++ = '.';
         unsigned rest = scaled;
-        for (unsigned place = kScale[decimals] / 10; rest != 0; place /= 10) {
+        for (unsigned place = 100; rest != 0; place /= 10) {
             *out++ = static_cast<char>('0' + rest / place);
             rest %= place;
         }
     }
     return static_cast<size_t>(out - start);
-}
-
-void RecolorContent(char* begin, char* end, const OperandColor* colors, size_t count) {
-    const RecolorStep step{ begin, end, colors, count };
-#if RAYOMD_PRINT_SSE2
-    if (end - begin >= 64) return Scan<Sse2>(begin, end, step);
-#endif
-    Reference(begin, end, step);
 }
 
 void PrintColors(char* begin, char* end) {

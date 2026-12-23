@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: Apache-2.0
-"""Generate src/hot.ld, the GNU ld script that groups the code a fresh export runs.
+"""Generate src/hot.ld, the GNU ld script that groups the code and the data a fresh export touches.
 
-A one-shot `rayomd --export` faults its code in by 64 KB windows of the executable. Release
-builds put every function in a section of its own (-ffunction-sections); this script finds the
-sections a set of documents executes and writes a linker script that places them, most used
-first, in one output section before .text:
+A one-shot `rayomd --export` faults its code in by 64 KB windows of the executable, about 12,000
+cycles each, and its zeroed data by pages of 4 KB, about 7,000 each. Release builds put every
+function and every variable in a section of its own (-ffunction-sections, -fdata-sections); this
+script finds the sections a set of documents executes and writes a linker script that places them
+in one output section before .text, and the few large arrays of .bss behind the many small variables:
 
   SECTIONS { .text.hot : { *(.text._ZN...) ... *libc.a:malloc.o(.text) ... } } INSERT BEFORE .text;
+  SECTIONS { .bss.large (NOLOAD) : { *(.bss._ZZN...) ... } } INSERT AFTER .bss;
 
-CMake passes the script to GNU ld for Release builds on Linux (dynamic and RAYOMD_STATIC), where
-the fresh exports of the documents took 3 to 5 fewer page faults. Placement changes no output byte.
-A name that no longer exists matches nothing and is ignored, so a stale list is harmless; it
-only stops helping. Regenerate it after larger changes to the code that every export runs:
+CMake passes the script to GNU ld for Release builds on Linux (dynamic and RAYOMD_STATIC).
+Placement changes no output byte. A name that no longer exists matches nothing and is ignored, so a
+stale list is harmless; it only stops helping. Regenerate it after larger changes to the code that
+every export runs:
 
   cmake -S . -B build/linux -DCMAKE_BUILD_TYPE=Release && cmake --build build/linux
   cmake -S . -B build/static -DCMAKE_BUILD_TYPE=Release -DRAYOMD_STATIC=ON && cmake --build build/static
@@ -21,18 +23,19 @@ only stops helping. Regenerate it after larger changes to the code that every ex
 For each build directory the script relinks rayomd from its objects without -s and without the
 current hot.ld (CMakeFiles/rayomd.dir/link.txt, or the Ninja rule), with a link map, runs
 `valgrind --tool=callgrind --dump-instr=yes` on a fresh --export of every document in every
-format, and maps each executed instruction to the input section that holds it. Sections are
-ordered by the first format (in --format's order) whose exports ran them; of a format, what its exports
-of the script's own two notes ran comes first, as page faults are most of what a short export takes;
-then by how many of that format's exports ran them, then by their place in the default layout. So a
-short PDF's path stands together before everything else, and what only another format runs follows
-the PDF's, where a change to that code moves no PDF code. (Ordered by the exports of all seven
-formats, code they share, as diagrams, parted a note's path: 8 page faults and 7 % of its time.) Archive
-members without function sections (glibc's in the static build) and generic section names of
-single objects are named with their file.
+format, and maps each executed instruction to the input section that holds it. Sections that the same
+formats ran, for the script's own two notes and for the larger documents, form a group, whose order is
+by how many exports ran them, then by their place in the default layout. The groups are put in the
+order in which the exports of each format touch the fewest windows (arrange): simulated annealing with
+a fixed seed, so the same profiles give the same file. A note counts twice a larger document, as page
+faults are most of what a short export takes, and PDF three times another format. What fewer than two
+larger documents ran comes last. (Ordered by the first format that ran them, a note's DOCX touched 15
+windows, its HTML 14, where the PDF took 6 or 7; so they take 6 each.) Archive members without
+function sections (glibc's in the static build) and generic section names of single objects are named
+with their file.
 
-Documents: the repository's README.md, tester.md, docs/slides_marp.md and docs/development/*.md, plus a
-short ASCII note and a short Polish note written by the script, or those given with --doc; formats: all
+Documents: the repository's README.md, tester.md, both sample decks and three of docs/development, plus a
+short ASCII note and a short Polish note written by the script; or those given with --doc; formats: all
 seven, or those given with --format. Exports use the font in RAYOMD_FONT, as usual, and an image cache
 of their own that starts empty, so that images are converted and stored. Needs
 valgrind and the compiler the build directory was configured with; Python 3 standard library only.
@@ -40,8 +43,10 @@ valgrind and the compiler the build directory was configured with; Python 3 stan
 from __future__ import annotations
 
 import argparse
+import math
 import os
 from pathlib import Path
+import random
 import re
 import shlex
 import shutil
@@ -52,6 +57,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FORMATS = ("pdf", "epub", "docx", "pptx", "odt", "html", "png")
+WINDOW = 64 * 1024        # what one fault maps of a file (fault_around_bytes)
+LARGE_BSS = 1024          # bytes from which a zeroed variable goes behind the others
 
 NOTE = """# Meeting notes
 
@@ -90,8 +97,8 @@ Zażółć gęślą jaźń. Pchnąć w tę łódź jeża lub ośm skrzyń fig.
 GENERIC = {".text", ".text.unlikely", ".text.hot", ".text.startup", ".text.exit"}
 
 
-def parse_map(path: Path):
-    """Input sections of the executable's code: (name, address, size, file)."""
+def parse_map(path: Path, kind: str = "text"):
+    """The executable's input sections of `kind` (text, bss): (name, address, size, file)."""
     sections = []
     pending = None
     started = False
@@ -105,11 +112,11 @@ def parse_map(path: Path):
                 sections.append((pending, int(m.group(1), 16), int(m.group(2), 16), m.group(3).strip()))
             pending = None
             continue
-        m = re.match(r" (\.text\S*)\s*$", line)
+        m = re.match(rf" (\.{kind}\S*)\s*$", line)
         if m:
             pending = m.group(1)
             continue
-        m = re.match(r" (\.text\S*)\s+0x([0-9a-f]+)\s+0x([0-9a-f]+)\s+(\S.*)$", line)
+        m = re.match(rf" (\.{kind}\S*)\s+0x([0-9a-f]+)\s+0x([0-9a-f]+)\s+(\S.*)$", line)
         if m:
             sections.append((m.group(1), int(m.group(2), 16), int(m.group(3), 16), m.group(4).strip()))
     return [s for s in sections if s[2] > 0]
@@ -177,6 +184,67 @@ def relink(build: Path, work: Path) -> tuple[Path, Path]:
     return binary, map_file
 
 
+def arrange(groups, sizes, formats):
+    """The order of `groups`, each (formats whose notes ran it, formats whose larger documents did), of the least
+    weighted sum of windows the exports touch, over four places of the group in its window: annealing from the order
+    of the formats."""
+    kinds = []   # weight, the groups its exports run
+    for fmt in formats:
+        weight = 3.0 if fmt == "pdf" else 1.0
+        kinds.append((weight, [fmt in notes for notes, _ in groups]))
+        kinds.append((weight / 2, [fmt in notes or fmt in larger for notes, larger in groups]))
+    users = [[k for k, (_, runs) in enumerate(kinds) if runs[g]] for g in range(len(groups))]
+    places = [WINDOW * p // 4 for p in range(4)]
+
+    def cost(order):
+        last = [-1] * (len(kinds) * len(places))
+        touched = [0] * len(kinds)
+        at = 0
+        for g in order:
+            end = at + sizes[g] - 1
+            for p, place in enumerate(places):
+                first, final = (at + place) // WINDOW, (end + place) // WINDOW
+                for k in users[g]:
+                    seen = last[k * len(places) + p]
+                    if final > seen:
+                        touched[k] += final - max(first, seen + 1) + 1
+                        last[k * len(places) + p] = final
+            at = end + 1
+        return sum(count * weight for count, (weight, _) in zip(touched, kinds)) / len(places)
+
+    chance = random.Random(1)
+    rounds = 40000 if len(groups) > 1 else 0
+    best = None
+    for _ in range(2):
+        order = sorted(range(len(groups)), key=lambda g: (formats.index((groups[g][0] or groups[g][1])[0]),
+                                                          not groups[g][0], -len(groups[g][0]), g))
+        now = cost(order)
+        if best is None:
+            best = (now, order)
+        for step in range(rounds):
+            heat = 2.0 * (1 - step / rounds) ** 2 + 0.005
+            i, j = sorted((chance.randrange(len(order)), chance.randrange(len(order))))
+            trial = order[:]
+            move = chance.random()
+            if move < 0.4:
+                trial.insert(j, trial.pop(i))
+            elif move < 0.6:
+                trial.insert(i, trial.pop(j))
+            elif move < 0.8:
+                trial[i:j + 1] = trial[i:j + 1][::-1]
+            else:
+                part = trial[i:min(j, i + 8)]
+                del trial[i:i + len(part)]
+                to = chance.randrange(len(trial) + 1)
+                trial[to:to] = part
+            then = cost(trial)
+            if then < now or chance.random() < math.exp((now - then) / heat):
+                order, now = trial, then
+                if now < best[0]:
+                    best = (now, order)
+    return best[1]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--build-dir", action="append", required=True, type=Path,
@@ -195,17 +263,21 @@ def main() -> int:
         if not docs:
             notes[0].write_text(NOTE, encoding="utf-8")
             notes[1].write_text(POLISH, encoding="utf-8")
-            docs = [*notes, ROOT / "README.md", ROOT / "tester.md", ROOT / "docs" / "slides_marp.md"]
-            docs += sorted((ROOT / "docs" / "development").glob("*.md"))
+            docs = [*notes, ROOT / "README.md", ROOT / "tester.md", ROOT / "docs" / "slides_marp.md",
+                    ROOT / "docs" / "slides_slidev.md"]
+            docs += [ROOT / "docs" / "development" / f"native_{name}.md" for name in ("math", "mermaid", "html")]
         formats = args.format or list(FORMATS)
-        uses: dict[tuple[str, int], int] = {}
-        first_format: dict[str, int] = {}
-        in_notes: set[tuple[str, int]] = set()
+        uses: dict[str, set[tuple[Path, str]]] = {}   # a section's pattern: the exports that ran it
+        size: dict[str, int] = {}
         order: dict[str, tuple[int, int]] = {}
+        large: dict[str, int] = {}                    # large zeroed variables
         for index, build in enumerate(args.build_dir):
             build = build.resolve()
             binary, map_file = relink(build, work)
             sections = sorted(parse_map(map_file), key=lambda s: s[1])
+            for name, _, bytes_, _ in parse_map(map_file, "bss"):
+                if bytes_ >= LARGE_BSS and name != ".bss":
+                    large[f"*({name})"] = bytes_
             starts = [s[1] for s in sections]
             main_link = symbol_address(binary, "main")
             for doc, fmt in [(doc, fmt) for doc in docs for fmt in formats]:
@@ -233,23 +305,39 @@ def main() -> int:
                     if lo and address < sections[lo - 1][1] + sections[lo - 1][2]:
                         hit.add(lo - 1)
                 for at in hit:
-                    name, address, _, file = sections[at]
+                    name, address, bytes_, file = sections[at]
                     key = pattern(name, file)
-                    at_format = formats.index(fmt)
-                    uses[key, at_format] = uses.get((key, at_format), 0) + 1
-                    first_format[key] = min(first_format.get(key, len(formats)), at_format)
-                    if doc in notes:
-                        in_notes.add((key, at_format))
+                    uses.setdefault(key, set()).add((doc, fmt))
+                    size[key] = max(size.get(key, 0), bytes_)
                     order.setdefault(key, (index, address))
                 print(f"{build.name}: {doc.name} ({fmt}): {len(hit)} sections", file=sys.stderr)
 
-    def rank(key: str):
-        first = first_format[key]
-        return (first, (key, first) not in in_notes, -uses[key, first], order[key])
+    groups: dict[tuple[tuple[str, ...], tuple[str, ...]], list[str]] = {}
+    seldom: list[str] = []
+    for key, exports in uses.items():
+        short = tuple(f for f in formats if any((note, f) in exports for note in notes))
+        longer = tuple(f for f in formats if f not in short
+                       and sum(1 for doc, fmt in exports if fmt == f and doc not in notes) >= min(2, len(docs)))
+        if short or longer:
+            groups.setdefault((short, longer), []).append(key)
+        else:
+            seldom.append(key)
 
-    ranked = sorted(order, key=rank)
+    def rank(key: str):
+        return (-sum(1 for doc, _ in uses[key] if doc in notes), -len(uses[key]), order[key])
+
+    def runners(key: str):
+        exports = uses[key]
+        in_docs = tuple(docs.index(doc) for doc in docs if any(doc == d for d, _ in exports))
+        return (-len(in_docs), in_docs, -len(exports), order[key])
+
+    names = sorted(groups)
+    sizes = [sum((size[key] + 15) & ~15 for key in groups[name]) for name in names]
+    ranked = [key for g in arrange(names, sizes, formats) for key in sorted(groups[names[g]], key=rank)]
+    ranked += sorted(seldom, key=runners)
     lines = [
-        "/* The code fresh exports run, grouped before .text so that they fault in fewer pages.",
+        "/* The code fresh exports run, grouped before .text so that they fault in fewer pages, and the",
+        "   large zeroed arrays behind the small variables, which then share a page or two.",
         "   Generated by scripts/hot_sections.py; regenerate it with that script, never by hand.",
         "   Names that no longer exist match nothing. */",
         "SECTIONS",
@@ -258,7 +346,9 @@ def main() -> int:
         "  {",
     ]
     lines += [f"    {key}" for key in ranked]
-    lines += ["  }", "}", "INSERT BEFORE .text;", ""]
+    lines += ["  }", "}", "INSERT BEFORE .text;", "SECTIONS", "{", "  .bss.large (NOLOAD) :", "  {"]
+    lines += [f"    {key}" for key in sorted(large, key=lambda key: (-large[key], key))]
+    lines += ["  }", "}", "INSERT AFTER .bss;", ""]
     args.out.write_text("\n".join(lines))
     print(f"{args.out}: {len(ranked)} sections", file=sys.stderr)
     return 0

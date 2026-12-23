@@ -5,9 +5,15 @@
 #include "../src/common/batch_report.h"
 #include "../src/common/exact_math.h"
 #include "../src/common/file_io.h"
+#include "../src/common/file_pieces.h"
 #include "../src/core/flate.h"
 #include "../src/core/image_encoder.h"
 #include "../src/core/inflate.h"
+#include "../src/core/flate_block.h"
+#include "../src/core/part_deflate.h"
+#include "../src/core/math_plain.h"
+#include "../src/core/packed_parts.h"
+#include "../src/core/table_columns.h"
 #include "../src/common/text_utils.h"
 #include "../src/core/export_options.h"
 #include "../src/core/long_page.h"
@@ -18,6 +24,7 @@
 #include "../src/core/rayomd_pdf_source.h"
 #include "../src/core/pdfa.h"
 #include "../src/core/highlight.h"
+#include "../src/core/content_painter.h"
 #include "../src/core/contents.h"
 #include "../src/core/front_matter.h"
 #include "../src/core/dialect.h"
@@ -32,6 +39,7 @@
 #include "../src/core/print_colors.h"
 #include "../src/core/theme.h"
 #include "../src/core/word_bounds.h"
+#include "../src/core/text_way.h"
 #include "../src/core/xml_check.h"
 #include "../src/core/zip_writer.h"
 #include "../src/core/epub.h"
@@ -44,14 +52,19 @@
 #include "../src/core/inline_trace.h"
 #include "../src/core/deck.h"
 #include "../src/core/deck_looks.h"
+#include "../src/core/font_families.h"
 #include "../src/core/slides.h"
 #include "../src/core/pptx.h"
 #include "../src/core/page_png.h"
+#include "../src/core/indexed_png.h"
 #include "../src/core/png_codec.h"
 #include "../src/raster/glyph_masks.h"
 #include "../src/raster/jpeg.h"
 #include "../src/raster/jpeg_kernels.h"
 #include "../src/raster/kernels.h"
+#include "../src/raster/canvas.h"
+#include "../src/raster/palette.h"
+#include "../src/raster/raster.h"
 #include "docx_checks.h"
 #include "pptx_checks.h"
 #include "html_checks.h"
@@ -76,10 +89,12 @@
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <random>
 #include <set>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -1051,6 +1066,25 @@ size_t PeakRssBytes() {
     if (getrusage(RUSAGE_SELF, &usage) == 0) return static_cast<size_t>(usage.ru_maxrss) * 1024;
 #endif
     return 0;
+}
+
+// A table's cells as strings, a vector a row.
+std::vector<std::vector<std::string>> Cells(const TinyPdf::Internal::TableRows& rows) {
+    std::vector<std::vector<std::string>> cells;
+    for (const TinyPdf::Internal::TableRows::Row row : rows) {
+        cells.emplace_back();
+        for (const std::string_view cell : row) cells.back().emplace_back(cell);
+    }
+    return cells;
+}
+
+// The table of these cells, whose rows are as long as the first.
+TinyPdf::Internal::TableRows TableOf(const std::vector<std::vector<std::string>>& cells) {
+    TinyPdf::Internal::TableRows rows(cells[0].size(), {});
+    for (const std::vector<std::string>& row : cells) {
+        for (const std::string& cell : row) rows.AddCell(cell);
+    }
+    return rows;
 }
 
 #include "parse_limits_tests.inc"
@@ -2115,6 +2149,88 @@ bool Inflates(std::string_view packed, const std::string& expected) {
         ((uint32_t)trailer[0] << 24 | (uint32_t)trailer[1] << 16 | (uint32_t)trailer[2] << 8 | trailer[3]) == (b << 16 | a);
 }
 
+// The block writer alone (flate_block.h), after each number of bits a block before may leave: blocks in the fixed code
+// that start with every pair of far matches, blocks whose codes are 15 bits long with the most extra bits, matches and
+// pairs of literals, in the order of their widths and in none, and stored ones all inflate.
+bool CheckBlockWriter() {
+    using namespace RayoMd::Flate;
+    uint64_t seed = 88172645463325252ull;
+    const auto next = [&](uint64_t below) {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        return (seed >> 11) % below;
+    };
+    std::string noise(33000, '\0');
+    for (char& c : noise) c = (char)next(256);
+    constexpr uint32_t kWideLengths[] = { 131, 163, 195, 227 }, kWideDistances[] = { 24577, 16385, 12289, 8193 };
+    constexpr uint32_t kLengths[] = { 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23 };
+    enum Kind { FixedMatches, WideMatches, WideLiterals, Stored, Kinds };
+    for (unsigned pending = 0; pending <= kPendingBits; pending++) {
+        for (int kind = 0; kind < Kinds; kind++) {
+            for (int trial = 0; trial < (kind == FixedMatches ? 200 : 6); trial++) {
+                std::string plain, packed(200000, '\0');
+                BitWriter writer{ reinterpret_cast<uint8_t*>(&packed[0]) };
+                std::vector<uint32_t> tokens;
+                const auto literals = [&](uint8_t first, uint8_t second) {
+                    tokens.push_back(first | (uint32_t)second << 9);
+                    plain += (char)first;
+                    plain += (char)second;
+                };
+                const auto match = [&](uint32_t length, uint32_t distance) {
+                    tokens.push_back(MatchToken(length, DistanceToken(distance)));
+                    for (; length > 0; length--) plain += plain[plain.size() - distance];
+                };
+                const auto end = [&](const uint8_t* data, size_t size, bool last) {
+                    EmitBlock(writer, data, size, tokens.data(), tokens.size(), last);
+                    tokens.clear();
+                };
+                // As much as the furthest match reaches, stored, then a fixed block: 10 bits, 8 or 9 a literal.
+                for (size_t at = 0; at < noise.size(); at += 2) literals((uint8_t)noise[at], (uint8_t)noise[at + 1]);
+                end(reinterpret_cast<const uint8_t*>(noise.data()), noise.size(), false);
+                const unsigned longer = (pending + 6) % 8;
+                for (unsigned k = 0; k < 4; k++) literals(2 * k < longer ? 200 : 65, 2 * k + 1 < longer ? 200 : 65);
+                end(nullptr, 0, false);
+                if (writer.count != pending) {
+                    std::cerr << "a fixed block leaves " << writer.count << " bits, not " << pending << std::endl;
+                    return false;
+                }
+                const size_t from = plain.size();
+                if (kind == FixedMatches) {
+                    for (int k = 0; k < 4; k++) match(3 + (uint32_t)next(256), 8193 + (uint32_t)next(24576));
+                } else if (kind == Stored) {
+                    for (size_t at = 0; at < 300; at += 2) literals((uint8_t)next(256), (uint8_t)next(256));
+                } else {
+                    // Fibonacci counts, the rarest first: codes as long as they may be.
+                    std::vector<unsigned> order;
+                    for (unsigned symbol = 0, count = 1, previous = 0; symbol < 18; symbol++, std::swap(count, previous), count += previous) {
+                        order.insert(order.end(), count, symbol);
+                    }
+                    if (trial > 0) for (size_t i = order.size(); i > 1; i--) std::swap(order[i - 1], order[next(i)]);
+                    for (const unsigned symbol : order) {
+                        if (kind == WideLiterals) literals((uint8_t)(40 + symbol), (uint8_t)(40 + symbol));
+                        // Each a length and a distance symbol of its own, the rarest those with the most extra bits.
+                        else if (symbol < 4) match(kWideLengths[symbol] + (uint32_t)next(27), kWideDistances[symbol] + (uint32_t)next(4096));
+                        else match(kLengths[symbol - 4], 1u << (17 - symbol));
+                    }
+                }
+                end(kind == Stored ? reinterpret_cast<const uint8_t*>(plain.data()) + from : nullptr, plain.size() - from, true);
+                writer.Put(0, 7);   // the last byte's bits
+                writer.Flush();
+                packed.resize((size_t)(writer.out - reinterpret_cast<uint8_t*>(&packed[0])));
+                std::string framed = "\x78\x01" + packed;
+                const uint32_t sum = Adler32(reinterpret_cast<const uint8_t*>(plain.data()), plain.size());
+                for (int shift = 24; shift >= 0; shift -= 8) framed.push_back((char)(sum >> shift));
+                if (!Inflates(framed, plain)) {
+                    std::cerr << "a block of kind " << kind << " after " << pending << " bits does not inflate" << std::endl;
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
 // --compress: every content stream, font program and CMap is FlateDecode where that makes it
 // smaller and inflates to what the uncompressed PDF has, the font keeping its own size as
 // /Length1; a stream compression cannot shrink stays as it is. Output does not depend on what
@@ -2197,24 +2313,57 @@ bool CheckCompression() {
             }
         }
     }
-    // DeflateStream: the input handed over in pieces of any size (each a copy that moves), with
-    // a scratch another input used before, is the raw DEFLATE data between ZlibCompress's header
-    // and Adler-32 of the whole input.
-    RayoMd::Flate::Scratch streamScratch;
+    // A package's parts: whole, within the size promised, and handed over in pieces of any size (each a copy that
+    // moves), with a scratch another part used before, to the same data. AVX2 or not makes no difference.
+    std::string markup;   // as a part's: what repeats lies far back too, past 65,536 bytes
+    while (markup.size() < 200000) {
+        markup += "<w:p><w:r><w:t xml:space=\"preserve\">";
+        for (uint64_t letters = next() % 60; letters > 0; letters--) markup += "etaoin shrdlu"[next() % 13];
+        markup += "</w:t></w:r></w:p>";
+    }
+    inputs.push_back(markup);
+    RayoMd::Flate::PartScratch partScratch, streamScratch;
+    streamScratch.plain = true;   // the streams without AVX2, whole parts with it where the CPU has it
     for (const std::string& input : inputs) {
-        std::string whole(RayoMd::Flate::ZlibBound(input.size()), '\0');
-        whole.resize(RayoMd::Flate::ZlibCompress(input, reinterpret_cast<uint8_t*>(&whole[0]), scratch));
-        const std::string_view raw = std::string_view(whole).substr(2, whole.size() - 6);
+        const size_t bound = RayoMd::Flate::PartBound(input.size());
+        std::string raw(bound, '\0');
+        raw.resize(RayoMd::Flate::DeflatePart(input, reinterpret_cast<uint8_t*>(&raw[0]), partScratch));
+        std::string framed = "\x78\x01" + raw;
+        const uint32_t sum = RayoMd::Flate::Adler32(reinterpret_cast<const uint8_t*>(input.data()), input.size());
+        for (int shift = 24; shift >= 0; shift -= 8) framed.push_back((char)(sum >> shift));
+        if (raw.size() > bound - 8 || !Inflates(framed, input)) {
+            std::cerr << "a part of " << input.size() << " bytes does not inflate" << std::endl;
+            return false;
+        }
+        // What comes before a part, deflated after it.
+        const std::string head = input.substr(0, input.size() / 3), rest = input.substr(head.size());
+        std::string pieces(RayoMd::Flate::PartBound(head.size()) + 5 + RayoMd::Flate::PartBound(rest.size()), '\0');
+        size_t written = RayoMd::Flate::DeflateBefore(head, reinterpret_cast<uint8_t*>(&pieces[0]), partScratch);
+        written += RayoMd::Flate::DeflatePart(rest, reinterpret_cast<uint8_t*>(&pieces[written]), partScratch);
+        if (!Inflates("\x78\x01" + pieces.substr(0, written) + framed.substr(framed.size() - 4), input)) {
+            std::cerr << "a part of " << input.size() << " bytes in two does not inflate" << std::endl;
+            return false;
+        }
+        // The rest copying from the head, in two as well.
+        const size_t middle = head.size() + rest.size() / 2;
+        std::string copying(RayoMd::Flate::PartBound(input.size()) + 3 * RayoMd::Flate::PartBound(0), '\0');
+        written = RayoMd::Flate::DeflateBefore(head, reinterpret_cast<uint8_t*>(&copying[0]), partScratch);
+        written += RayoMd::Flate::DeflateAfter(std::string_view(input).substr(0, middle), head.size(), true, reinterpret_cast<uint8_t*>(&copying[written]), partScratch);
+        written += RayoMd::Flate::DeflateAfter(input, middle, false, reinterpret_cast<uint8_t*>(&copying[written]), partScratch);
+        if (!Inflates("\x78\x01" + copying.substr(0, written) + framed.substr(framed.size() - 4), input)) {
+            std::cerr << "a part of " << input.size() << " bytes, copying from its start, does not inflate" << std::endl;
+            return false;
+        }
         for (int trial = 0; trial < 3; trial++) {
-            // One left before its end (a cancelled build's) first: what it put into the tables must be out
-            // of the next stream's reach.
+            // One left before its end (a cancelled build's) first: what it put into the table must not be
+            // found by the next.
             {
-                RayoMd::Flate::DeflateStream left(streamScratch);
+                RayoMd::Flate::PartStream left(streamScratch);
                 for (size_t came = 70000; came < input.size(); came += 20000) {
                     left.Take(reinterpret_cast<const uint8_t*>(input.data()), came);
                 }
             }
-            RayoMd::Flate::DeflateStream stream(streamScratch);
+            RayoMd::Flate::PartStream stream(streamScratch);
             std::string came;
             while (came.size() < input.size()) {
                 const size_t step = trial == 0 ? 70000 : 1 + next() % (trial == 1 ? 9000 : 140000);
@@ -2225,16 +2374,62 @@ bool CheckCompression() {
             }
             stream.Finish(reinterpret_cast<const uint8_t*>(came.data()), came.size());
             if (stream.Bytes() != raw) {
-                std::cerr << "DeflateStream differs from ZlibCompress for " << input.size() << " bytes" << std::endl;
+                std::cerr << "PartStream differs from DeflatePart for " << input.size() << " bytes" << std::endl;
                 return false;
             }
+            // The same with the input let go as soon as no block looks back at it.
+            RayoMd::Flate::PartStream sliding(streamScratch);
+            std::string held;
+            for (size_t at = 0; at < input.size();) {
+                const size_t step = 1 + next() % 100000;
+                held.append(input, at, step);
+                at += std::min(step, input.size() - at);
+                while (sliding.Take(reinterpret_cast<const uint8_t*>(held.data()), held.size()) <= held.size()) {}
+                std::string(held, sliding.Drop()).swap(held);
+            }
+            sliding.Finish(reinterpret_cast<const uint8_t*>(held.data()), held.size());
+            if (sliding.Bytes() != raw || (input.size() > 200000 && held.size() > 200000)) {
+                std::cerr << "PartStream without its past differs for " << input.size() << " bytes" << std::endl;
+                return false;
+            }
+        }
+    }
+    // What cannot be compressed, a few bytes past its last whole block: nothing is written past the room promised.
+    for (size_t size : { 2 * RayoMd::Flate::kPartBlock + 1, 2 * RayoMd::Flate::kPartBlock + 2, 3 * RayoMd::Flate::kPartBlock + 3 }) {
+        std::string noise(size, '\0');
+        for (char& c : noise) c = (char)next();
+        const size_t bound = RayoMd::Flate::PartBound(size);
+        std::string room(bound + 16, '\x5A');
+        RayoMd::Flate::DeflatePart(noise, reinterpret_cast<uint8_t*>(&room[0]), partScratch);
+        if (room.compare(bound, 16, std::string(16, '\x5A')) != 0) {
+            std::cerr << "a part of " << size << " bytes is written past its room" << std::endl;
+            return false;
+        }
+    }
+    // Short parts, in the fixed code: every length of a match, distances up to theirs, every byte.
+    for (size_t size = 0; size <= RayoMd::Flate::kFixedBytes + 1; size++) {
+        std::string input(size, 'a');
+        const size_t unlike = size == 0 ? 0 : next() % (size + 1);   // then what repeats it from there on
+        for (size_t k = 0; k < unlike; k++) input[k] = static_cast<char>(next());
+        for (size_t k = unlike; k < size && unlike != 0; k++) input[k] = input[k - unlike];
+        const size_t bound = RayoMd::Flate::PartBound(size);
+        std::string framed(2 + bound, '\0');
+        framed[0] = '\x78';
+        framed[1] = '\x01';
+        const size_t written = RayoMd::Flate::DeflatePart(input, reinterpret_cast<uint8_t*>(&framed[2]), partScratch);
+        framed.resize(2 + written);
+        const uint32_t sum = RayoMd::Flate::Adler32(reinterpret_cast<const uint8_t*>(input.data()), size);
+        for (int shift = 24; shift >= 0; shift -= 8) framed.push_back((char)(sum >> shift));
+        if (written > bound - 8 || !Inflates(framed, input)) {
+            std::cerr << "a short part of " << size << " bytes does not inflate" << std::endl;
+            return false;
         }
     }
     // Image planes written a piece at a time, up to 300,000 bytes, side by side, straight into the
     // segment buffers or copied, and compressed by helper threads meanwhile, are the bytes of each
     // plane compressed whole, however many helpers; an abandoned plane gets no stream, and an
     // encoder left half written stops.
-    const std::string& alphaRows = inputs.back();
+    const std::string& alphaRows = inputs[inputs.size() - 2];
     std::string wholeAlpha(RayoMd::Flate::ZlibImageBound(alphaRows.size()), '\0');
     wholeAlpha.resize(RayoMd::Flate::ZlibCompressImage(alphaRows, reinterpret_cast<uint8_t*>(&wholeAlpha[0]), scratch));
     for (const std::string& input : inputs) {
@@ -3392,8 +3587,8 @@ bool CheckExactMath() {
     // between glibc versions; every other case must match bit for bit.
     auto binary = [&](double x, double y) {
         const double ours = X::Fmod(x, y), theirs = std::fmod(x, y);
-        const bool same = std::isnan(y) ? std::isnan(ours) && std::isnan(theirs) : bits(ours) == bits(theirs);
-        if (!same && failures++ < 5) {
+        const bool alike = std::isnan(y) ? std::isnan(ours) && std::isnan(theirs) : bits(ours) == bits(theirs);
+        if (!alike && failures++ < 5) {
             std::cerr << "ExactMath::Fmod differs from libm for " << std::hexfloat << x << ", " << y << std::defaultfloat << std::endl;
         }
     };
@@ -3900,6 +4095,61 @@ bool CheckCffSubset() {
     return true;
 }
 
+// The cells of a row as the parser read them before TableRows, a byte at a time: the reference.
+std::vector<std::string> RowCells(std::string line) {
+    const auto trim = [](std::string& text) {
+        text.erase(text.find_last_not_of(" \t\r\n") + 1);
+        text.erase(0, text.find_first_not_of(" \t\r\n"));
+    };
+    trim(line);
+    if (!line.empty() && line.front() == '|') line.erase(0, 1);
+    if (!line.empty() && line.back() == '|') line.pop_back();
+    std::vector<std::string> cells(1);
+    for (size_t at = 0; at < line.size(); at++) {
+        if (line[at] == '|') {
+            cells.emplace_back();
+        } else if (line[at] != '\\') {
+            cells.back() += line[at];
+        } else if (++at < line.size()) {
+            if (line[at] != '|') cells.back() += '\\';
+            cells.back() += line[at];
+        }
+    }
+    for (std::string& cell : cells) trim(cell);
+    return cells;
+}
+
+// TableRows splits rows of every length and place of pipes, blanks and backslashes as RowCells
+// does, cuts or fills them to the header's columns, and leaves out one past the budget.
+bool CheckRowSplit() {
+    uint32_t seed = 7;
+    const auto next = [&seed](uint32_t below) {
+        seed = seed * 1664525u + 1013904223u;
+        return (seed >> 16) % below;
+    };
+    for (size_t size = 0; size < 4000; size++) {
+        std::string line;
+        const bool escapes = next(3) == 0;
+        for (uint32_t left = next(90); left > 0; left--) {
+            const uint32_t pick = next(12);
+            line += pick < 2 ? '|' : pick < 4 ? ' ' : pick == 4 && escapes ? '\\' : static_cast<char>('a' + pick);
+        }
+        TinyPdf::Internal::TableRows rows("a | b | c", {});
+        const std::vector<std::string> cells = RowCells(line);
+        std::vector<std::string> expected = cells;
+        expected.resize(3);
+        size_t budget = 1;
+        const bool fits = cells.size() >= 2;
+        if (rows.AddLine(line, budget) != fits || budget != (cells.size() == 2 ? 0u : 1u) || rows.size() != (fits ? 2u : 1u) ||
+            !rows.AddLine("x|y|z", budget) || Cells(rows).back() != std::vector<std::string>{ "x", "y", "z" } ||
+            (fits && Cells(rows)[1] != expected) || Cells(TinyPdf::Internal::TableRows(line, {}))[0] != cells) {
+            std::cerr << "table row split mismatch: " << line << std::endl;
+            return false;
+        }
+    }
+    return true;
+}
+
 // GFM table rows: a table goes on up to a blank line or the start of another block, a line
 // without pipes is a row too, and every row has the header's number of cells.
 bool CheckTableRows() {
@@ -3909,13 +4159,42 @@ bool CheckTableRows() {
         "| c | d |\n|---|---|\n| x | y |\n\nafter\n");
     const std::vector<std::vector<std::string>> first = {{"a", "b"}, {"one", ""}, {"bare text", ""}, {"1", "2"}};
     const std::vector<std::vector<std::string>> second = {{"c", "d"}, {"x", "y"}};
-    if (blocks.size() != 4 || blocks[0].type != BlockType::Table || blocks[0].rows != first ||
+    if (blocks.size() != 4 || blocks[0].type != BlockType::Table || Cells(blocks[0].rows) != first ||
         blocks[1].type != BlockType::Bullet || blocks[1].text != "item" || blocks[2].type != BlockType::Table ||
-        blocks[2].rows != second || blocks[3].type != BlockType::Paragraph || blocks[3].text != "after") {
+        Cells(blocks[2].rows) != second || blocks[3].type != BlockType::Paragraph || blocks[3].text != "after") {
         std::cerr << "GFM table rows mismatch" << std::endl;
         return false;
     }
-    return true;
+    // As GitHub reads them: separator cells of one or two bytes, and one column where both lines begin with a '|'.
+    const auto shape = [](const std::string& markdown) {
+        std::string drawn;
+        for (const auto& block : TinyPdf::Internal::ParseMarkdown(markdown)) {
+            if (block.type == BlockType::Table) {
+                drawn += "T" + std::to_string(block.rows.Columns()) + "x" + std::to_string(block.rows.size());
+                for (size_t column = 0; column < block.rows.Columns(); column++) drawn += "<|>"[block.rows.Align(column) == 0 ? 1 : block.rows.Align(column) == 1 ? 2 : 0];
+            } else {
+                drawn += block.type == BlockType::Heading ? "H" : block.type == BlockType::Bullet ? "B" : block.type == BlockType::Numbered ? "N" : "P";
+                drawn += "(" + block.text + ")";
+            }
+        }
+        return drawn;
+    };
+    const std::pair<const char*, const char*> cases[] = {
+        { "|a|b|\n|-|-|\n|1|2|\n", "T2x2<<" }, { "|a|b|\n|:-:|--|\n|1|2|\n", "T2x2|<" }, { "a | b\n-|-:\n", "T2x1<>" },
+        { "| a |\n|---|\n| 1 |\n", "T1x2<" }, { "|a|\n|-|\n|1|\n|2|\n", "T1x3<" },
+        { "a |\n---|\n", "P(a | ---|)" }, { "| a |\n|---|---|\n", "P(| a | |---|---|)" }, { "a | b | c\n-|-\n", "P(a | b | c -|-)" },
+        { "a | b\n- | -\n", "P(a | b)B(| -)" }, { "|a|b|\n||-|\n", "P(|a|b| ||-|)" },
+        // A '-' alone below an item is the next item, empty, not the underline of a heading in the item.
+        { "- **B**\n-\n", "B(**B**)B()" }, { "- a\n-\n-\n- b\n", "B(a)B()B()B(b)" }, { "1. a\n-\n", "N(a)B()" },
+        { "- a\n-\n---\n", "B(a)B()P()" }, { "- a\n-\n  b\n", "B(a)B(b)" }, { "- a\n\n-\n", "B(a)B()" }, { "- a\n  -\n", "B()" }, { "a\n-\n", "H(a)" },
+    };
+    for (const auto& [markdown, expected] : cases) {
+        if (shape(markdown) != expected) {
+            std::cerr << "table or item mismatch: " << markdown << "gives " << shape(markdown) << std::endl;
+            return false;
+        }
+    }
+    return CheckRowSplit();
 }
 
 // Table cells show their inline Markdown in both renderers: emphasis in its face, code in
@@ -4237,8 +4516,55 @@ bool CheckColorRunsOf(const char* name) {
     return true;
 }
 
+// CodeRunEnd (highlight.h) against its definition: from every byte of random code to where another colour begins, characters
+// of several bytes whole.
+bool CheckCodeRunEnd() {
+    using namespace TinyPdf::Internal;
+    std::mt19937 random(20261222u);
+    for (int round = 0; round < 400; round++) {
+        const size_t size = 1 + random() % 90;
+        std::string text(size, 'a');
+        std::vector<uint8_t> classes(size);
+        for (size_t at = 0; at < size; at++) {
+            text[at] = static_cast<char>(random() % 6 == 0 ? 0x80 + random() % 128 : ' ' + random() % 90);
+            classes[at] = at > 0 && random() % 8 != 0 ? classes[at - 1] : static_cast<uint8_t>(random() % kCodeClassCount);
+        }
+        for (size_t at = 0; at < size; at++) {
+            const size_t end = at + 1 + random() % (size - at);
+            size_t want = at + 1;
+            while (want < end && ((static_cast<unsigned char>(text[want]) & 0xC0) == 0x80 ||
+                                  kCodeColorOfClass[classes[want]] == kCodeColorOfClass[classes[at]])) {
+                want++;
+            }
+            if (CodeRunEnd(text, classes.data(), at, end) != want) {
+                std::cerr << "CodeRunEnd wrong at " << at << " of " << size << std::endl;
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool CheckColorRuns() {
-    return CheckColorRunsOf<char>("char") && CheckColorRunsOf<wchar_t>("wchar_t");
+    return CheckColorRunsOf<char>("char") && CheckColorRunsOf<wchar_t>("wchar_t") && CheckCodeRunEnd();
+}
+
+// Text::FindAny against std::string_view's search: texts of 0 to 70 bytes in a buffer of their own size, from every byte.
+bool CheckFindAny() {
+    std::mt19937 random(20261222u);
+    for (int round = 0; round < 3000; round++) {
+        const size_t size = random() % 71;
+        const std::unique_ptr<char[]> bytes(new char[size]);
+        for (size_t at = 0; at < size; at++) bytes[at] = random() % (round % 3 == 0 ? 5 : 40) == 0 ? "\t\n\r<"[random() % 4] : static_cast<char>(random());
+        const std::string_view text(bytes.get(), size);
+        for (size_t at = 0; at <= size; at++) {
+            if (RayoMd::Text::FindAny(text, at, '\t', '\n', '\r') != text.find_first_of("\t\n\r", at) || RayoMd::Text::FindAny(text, at, '<') != text.find('<', at)) {
+                std::cerr << "FindAny wrong from " << at << " of " << size << " bytes" << std::endl;
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 // The PNG row filters against the textbook definitions (PNG specification, section 9): the
@@ -4466,11 +4792,17 @@ bool CheckSourceMap() {
 #include "page_notes_tests.inc"
 #include "slides_tests.inc"
 #include "pptx_tests.inc"
+#include "deck_looks_tests.inc"
 #include "png_tests.inc"
+#include "palette_tests.inc"
+#include "packed_parts_tests.inc"
+#include "pieces_tests.inc"
+#include "look_tests.inc"
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 3 && std::string_view(argv[1]) == "--packed-parts") return packed_parts_tests::Write(argv[2]);
     if (!CheckFormatter()) return 1;
     if (!CheckClassicMarkdownPhaseOne()) return 48;
     if (!CheckStructuredContainers()) return 49;
@@ -4513,7 +4845,7 @@ int main() {
     if (!CheckTableHeaderRepeat()) return 86;
     if (!CheckPageSize()) return 87;
     if (!CheckReportJson()) return 88;
-    if (!CheckCompression()) return 89;
+    if (!CheckBlockWriter() || !CheckCompression()) return 89;
     if (!CheckTheme()) return 90;
     if (!CheckPdfA()) return 91;
     if (!CheckFootnotes()) return 92;
@@ -4559,9 +4891,15 @@ int main() {
     if (!deck_tests::CheckDecks()) return 144;
     if (!slides_tests::CheckSlides()) return 145;
     if (!pptx_tests::CheckPptx()) return 146;
+    if (!deck_looks_tests::CheckLooks()) return 153;
     if (!png_tests::CheckPng()) return 147;
     if (!html_export_tests::CheckHtmlExport()) return 148;
     if (!odt_tests::CheckOdt()) return 149;
+    if (!palette_tests::Check()) return 150;
+    if (!packed_parts_tests::Check()) return 151;
+    if (!CheckFindAny()) return 152;
+    if (!pieces_tests::Check()) return 155;
+    if (!look_tests::Check()) return 154;
 #ifdef _WIN32
     if (!CheckDirectImageLinks()) return 123;
 #endif
@@ -4602,17 +4940,12 @@ int main() {
             return 7;
         }
     }
-    // The cancellable digest the same across its 256 KiB pieces, and none once the flag is set.
-    const std::atomic<bool> clear{ false }, set{ true };
-    std::string shaInput, pieced;
+    std::string shaInput;
     for (size_t length = 0; length <= (1u << 20); length = length < 300 ? length + 1 : length * 4) {
         while (shaInput.size() < length) shaInput.push_back((char)(shaInput.size() * 2654435761u >> 11));
         const std::string_view prefix(shaInput.data(), length);
-        const std::string digest = RayoMd::PdfSource::Sha256Hex(prefix);
-        if (digest != RayoMd::PdfSource::Sha256HexPortable(prefix) ||
-            !RayoMd::PdfSource::Sha256Hex(prefix, &clear, pieced) || pieced != digest ||
-            (length >= 64 && RayoMd::PdfSource::Sha256Hex(prefix, &set, pieced))) {
-            std::cerr << "SHA-256 differs from the portable code, or its cancel, for " << length << " bytes" << std::endl;
+        if (RayoMd::PdfSource::Sha256Hex(prefix) != RayoMd::PdfSource::Sha256HexPortable(prefix)) {
+            std::cerr << "SHA-256 differs from the portable code for " << length << " bytes" << std::endl;
             return 7;
         }
     }

@@ -559,22 +559,6 @@ size_t FrontMatterEnd(std::string_view markdown) {
     return 0;
 }
 
-// The first byte of [at, end) that is one of `Bytes`, else `end`: 16 bytes a step in SSE2.
-template <char... Bytes>
-size_t FindAny(const char* text, size_t at, size_t end) {
-#if RAYOMD_DIALECT_SSE2
-    for (; at + 16 <= end; at += 16) {
-        const __m128i chunk = _mm_loadu_si128(reinterpret_cast<const __m128i*>(text + at));
-        __m128i hit = _mm_setzero_si128();
-        ((hit = _mm_or_si128(hit, _mm_cmpeq_epi8(chunk, _mm_set1_epi8(Bytes)))), ...);
-        const unsigned bits = static_cast<unsigned>(_mm_movemask_epi8(hit));
-        if (bits != 0) return at + RayoMd::Text::Detail::LowestBit(bits);
-    }
-#endif
-    while (at < end && ((text[at] != Bytes) && ...)) at++;
-    return at;
-}
-
 // A byte of a tag's name: a letter (any non-ASCII byte), a digit, '_', '-' or '/'.
 bool IsTagByte(unsigned char c) {
     return c >= 0x80 || ((c | 0x20) >= 'a' && (c | 0x20) <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' ||
@@ -719,8 +703,7 @@ void TagHider::Scan(size_t lineStart, size_t lineEnd, size_t from) {
     dollars.Reset(text);
     spans.Reset();
     const size_t size = text.size();
-    for (size_t i = FindAny<'#', '\\', '`', '$', '%', '['>(text.data(), from, size); i < size;
-         i = FindAny<'#', '\\', '`', '$', '%', '['>(text.data(), i, size)) {
+    for (size_t i = from; (i = RayoMd::Text::FindAny(text, i, '#', '\\', '`', '$', '%', '[')) < size;) {
         const char c = text[i];
         const char next = i + 1 < size ? text[i + 1] : '\0';
         if (c == '#') {

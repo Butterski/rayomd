@@ -18,6 +18,7 @@
 
 namespace TinyPdf::Internal {
 struct Block;
+struct ImageSource;
 }
 
 namespace TinyPdf::Internal::Html {
@@ -101,6 +102,9 @@ bool HtmlBlockEnds(std::string_view line, int condition);
 // file: URL, a drive path ("C:\") or a network path ("\\host\share", also with one of the
 // backslashes a slash). HTML and Markdown links and linked images all take this policy.
 bool SafeUrl(std::string_view url, bool image = false);
+
+// Gives `image` the size an <img>'s attributes ask for: pixels, or a width in percent of the text's.
+void SetImageSize(ImageSource& image, std::string_view width, std::string_view height);
 
 // The HTML elements open at one level of a document (the document, a list item, a quote) while
 // ParseMarkdown reads it. An element an HTML block leaves open stays open for the blocks after

@@ -62,7 +62,7 @@ private:
 // The glyph's outline in font units, y up, into `out` (cleared first): contours of quadratics
 // with the implicit on-curve midpoints; composites with offsets, scales and 2x2 transforms,
 // nested at most 8 deep (point-matched components are skipped). An empty glyph is an empty path
-// and true; a malformed one false, with `out` empty.
-bool GlyphOutline(const FontFace& face, uint16_t glyph, Path& out);
+// and true; a malformed one false, with `out` empty. With `m` the points it maps font units to.
+bool GlyphOutline(const FontFace& face, uint16_t glyph, Path& out, const Matrix& m = Matrix());
 
 } // namespace RayoMd::Raster

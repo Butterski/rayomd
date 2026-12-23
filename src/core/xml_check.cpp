@@ -19,6 +19,8 @@
 namespace TinyPdf::Internal {
 namespace {
 
+using RayoMd::Text::FindAny;
+
 constexpr size_t kMaxXmlBytes = size_t(32) << 20;
 constexpr int kMaxDepth = 256;
 constexpr int kMaxAttributes = 64;
@@ -49,26 +51,6 @@ size_t PlainRun(std::string_view text, size_t at) {
     }
 #endif
     return at - from;
-}
-
-// The first of the bytes `a`, `b` and `c` at or after `from`, or npos.
-size_t FindAny(std::string_view text, size_t from, char a, char b, char c) {
-    size_t at = from;
-#if RAYOMD_XML_SSE2
-    const __m128i va = _mm_set1_epi8(a);
-    const __m128i vb = _mm_set1_epi8(b);
-    const __m128i vc = _mm_set1_epi8(c);
-    for (; at + 16 <= text.size(); at += 16) {
-        const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(text.data() + at));
-        const __m128i hit = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, va), _mm_cmpeq_epi8(v, vb)), _mm_cmpeq_epi8(v, vc));
-        const unsigned mask = static_cast<unsigned>(_mm_movemask_epi8(hit));
-        if (mask != 0) return at + static_cast<size_t>(__builtin_ctz(mask));
-    }
-#endif
-    for (; at < text.size(); at++) {
-        if (text[at] == a || text[at] == b || text[at] == c) return at;
-    }
-    return std::string_view::npos;
 }
 
 // Valid UTF-8 of characters XML allows.

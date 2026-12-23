@@ -10,10 +10,12 @@
 namespace TinyPdf::Internal {
 namespace {
 
+// ASCII only, as the options' words are: std::tolower reads the C locale's table, a page of libc nothing else of a
+// short export reads.
 std::string Lower(std::string_view value) {
     std::string result(value);
     std::transform(result.begin(), result.end(), result.begin(),
-        [](unsigned char ch) { return (char)std::tolower(ch); });
+        [](char c) { return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c; });
     return result;
 }
 

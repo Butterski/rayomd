@@ -9,7 +9,6 @@
 #include "image_info.h"
 #include "mermaid.h"
 #include "svg.h"
-#include "xml_check.h"
 #include "../common/file_io.h"
 
 #include <algorithm>
@@ -87,15 +86,32 @@ uint32_t PictureStore::Resolve(const ImageSource& source, std::string_view folde
         if (added != byKey_.end()) {
             index = added->second;
         } else {
-            std::string bytes;
-            const bool read = ReadResolvedImage(resolved, options_, urlBudget_, source.src, bytes);
+            index = Read(resolved, source.src);
             if (Cancelled()) return kNoPicture;   // a cancelled read is no failure to keep
-            if (read) index = AddBytes(std::move(bytes));
             byKey_.emplace(resolved.key, index);
         }
     }
     bySource_.emplace(std::move(sourceKey), index);
     return index;
+}
+
+uint32_t PictureStore::Read(ResolvedImage& image, const std::string& src) {
+    const char* extension = "";
+    const char* type = nullptr;
+    uint32_t width = 0, height = 0;
+    if (keepFiles) {
+        auto file = KeepResolvedImage(image, options_, [&](std::string_view head) {
+            bool stored = false;
+            return ImagePixelSize(head, width, height) && (type = ImageType(head, extension, stored)) != nullptr;
+        });
+        if (file != nullptr && bytes_ + file->identity.size <= kMaxAllImageBytes && Room(1)) {
+            const uint32_t index = New(file->identity.size, extension, type, width, height);
+            all[index].file = std::move(file);
+            return index;
+        }
+    }
+    std::string bytes;
+    return ReadResolvedImage(image, options_, urlBudget_, src, bytes) && !Cancelled() ? AddBytes(std::move(bytes)) : kNoPicture;
 }
 
 uint32_t PictureStore::New(size_t size, const char* extension, const char* type, uint32_t width, uint32_t height) {
@@ -170,21 +186,39 @@ uint32_t PictureStore::Logo() {
     return logo_;
 }
 
-// A diagram's SVG as the body draws it: Mermaid's, in the Helvetica of its layout, grey for
-// --black-text, and well-formed XML (else none).
-bool PictureStore::DiagramSvg(std::string_view source, std::string& svg) {
-    if (!Mermaid::ToSvg(source, Raster().Host(), Mermaid::PaletteFor(options_.theme, options_.blackText), svg) ||
+// A diagram's SVG as the body draws it: Mermaid's, which is well-formed XML (the fuzz target `mermaid` holds it to
+// that), in the Helvetica of its layout, grey for --black-text.
+bool PictureStore::DiagramSvg(std::string_view source, const PdfTheme::Palette* colors, std::string& svg) {
+    PdfTheme theme;
+    if (colors != nullptr) {
+        theme.accentColor = options_.theme.accentColor;
+        theme.palette = *colors;
+    }
+    if (!Mermaid::ToSvg(source, Raster().Host(), Mermaid::PaletteFor(colors != nullptr ? theme : options_.theme, options_.blackText), svg) ||
         svg.compare(0, 4, "<svg") != 0) {
         return false;
     }
     svg.insert(4, " font-family=\"Helvetica, Arial, sans-serif\"");
     if (options_.blackText) svg = GreySvgColors(svg);
-    return XmlWellFormed(svg);
+    return true;
 }
 
-uint32_t PictureStore::Diagram(std::string_view source) {
+namespace {
+
+// What a diagram is known by: its source, after the colours of its own it is drawn in.
+std::string DiagramKey(std::string_view source, const PdfTheme::Palette* colors) {
+    std::string key;
+    if (colors != nullptr) key.assign(reinterpret_cast<const char*>(colors), sizeof(*colors));
+    key += source;
+    return key;
+}
+
+} // namespace
+
+uint32_t PictureStore::Diagram(std::string_view source, const PdfTheme::Palette* colors) {
+    static_assert(std::has_unique_object_representations_v<PdfTheme::Palette>, "a key of its bytes");
     if (Cancelled()) return kNoPicture;
-    std::string key(source);
+    std::string key = DiagramKey(source, colors);
     const auto found = diagrams_.find(key);
     if (found != diagrams_.end()) return found->second;
     uint32_t picture = kNoPicture;
@@ -192,7 +226,7 @@ uint32_t PictureStore::Diagram(std::string_view source) {
     const auto ahead = aheadSvgs_.find(key);
     const bool made = ahead != aheadSvgs_.end();
     if (made) svg = std::move(ahead->second);
-    if (diagramBytes_ < kMaxDiagramBytes && (made || DiagramSvg(source, svg)) &&
+    if (diagramBytes_ < kMaxDiagramBytes && (made || DiagramSvg(source, colors, svg)) &&
         diagramBytes_ + svg.size() <= kMaxDiagramBytes) {
         diagramBytes_ += svg.size();
         picture = AddSvg(std::move(svg), true);
@@ -203,19 +237,34 @@ uint32_t PictureStore::Diagram(std::string_view source) {
 }
 
 void PictureStore::DrawDiagramsAhead(const std::vector<Block>& blocks) {
-    if (!options_.diagrams || !FormRasterizer::CanDrawAhead()) return;
+    std::vector<std::pair<const Block*, const PdfTheme::Palette*>> diagrams;
+    WalkBlocks(blocks, [&diagrams](const Block& block) {
+        if (block.type == BlockType::Code && block.codeLanguage == kMermaidCode) diagrams.emplace_back(&block, nullptr);
+    });
+    DrawAhead(diagrams);
+}
+
+void PictureStore::DrawDiagramsAhead(const std::vector<std::pair<const Block*, PdfTheme::Palette>>& diagrams) {
+    std::vector<std::pair<const Block*, const PdfTheme::Palette*>> views;
+    for (const auto& [block, colors] : diagrams) views.emplace_back(block, &colors);
+    DrawAhead(views);
+}
+
+void PictureStore::DrawAhead(const std::vector<std::pair<const Block*, const PdfTheme::Palette*>>& diagrams) {
+    if (diagrams.empty() || !options_.diagrams || !FormRasterizer::CanDrawAhead()) return;
     std::vector<std::string_view> svgs;
     std::string scratch;
     size_t bytes = diagramBytes_;
-    WalkBlocks(blocks, [&](const Block& block) {
-        if (block.type != BlockType::Code || block.codeLanguage != kMermaidCode || bytes >= kMaxDiagramBytes) return;
-        std::string source(CodeText(block, scratch));
-        if (diagrams_.count(source) != 0 || aheadSvgs_.count(source) != 0) return;
+    for (const auto& [block, colors] : diagrams) {
+        if (bytes >= kMaxDiagramBytes) break;
+        const std::string_view source = CodeText(*block, scratch);
+        std::string key = DiagramKey(source, colors);
+        if (diagrams_.count(key) != 0 || aheadSvgs_.count(key) != 0) continue;
         std::string svg;
-        if (!DiagramSvg(source, svg)) return;
+        if (!DiagramSvg(source, colors, svg)) continue;
         bytes += svg.size();
-        svgs.push_back(aheadSvgs_.emplace(std::move(source), std::move(svg)).first->second);
-    });
+        svgs.push_back(aheadSvgs_.emplace(std::move(key), std::move(svg)).first->second);
+    }
     if (!svgs.empty() && !Cancelled()) Raster().DrawAhead(svgs, kPixelsPerPoint);
 }
 

@@ -15,11 +15,47 @@
 // fiber-local storage callback (FlsAlloc) that Windows calls with the object list itself at thread
 // exit, never through emutls. Elsewhere it is the `static thread_local Type name;` it reads as.
 
+#ifdef _MSC_VER
+#include <thread>
+#else
+#include <pthread.h>
+#endif
+
 namespace RayoMd::Thread {
 
 // The CPUs this process may run on: its affinity mask, which taskset or a container narrows,
 // where std::thread::hardware_concurrency counts the machine's; at least 1.
 unsigned UsableCpus();
+
+// A thread that makes one export after the other (a batch's worker) while it lives.
+class BuildingThread {
+public:
+    BuildingThread();
+    ~BuildingThread();
+    BuildingThread(const BuildingThread&) = delete;
+    BuildingThread& operator=(const BuildingThread&) = delete;
+};
+// The CPUs (UsableCpus as it was when first asked) that helper threads may take: those kept busy neither by such
+// threads nor by the `builds` the caller knows of, its own among them.
+unsigned SpareCpus(unsigned builds = 1);
+
+// A thread the caller can do without. Where the system starts no more (RLIMIT_NPROC, a container's limit on
+// processes) std::thread throws, which ended a program built without exceptions; Start says so instead. A started
+// one is joined or detached before the object goes.
+class Worker {
+public:
+    // Runs `run(context)`; false when no thread was started.
+    bool Start(void* (*run)(void*), void* context);
+    void Join();
+    void Detach();
+
+private:
+#ifdef _MSC_VER
+    std::thread thread_;
+#else
+    pthread_t thread_{};
+#endif
+};
 
 } // namespace RayoMd::Thread
 

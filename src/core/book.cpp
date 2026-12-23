@@ -16,7 +16,6 @@
 #include <cstdint>
 #include <cstring>
 #include <string_view>
-#include <thread>
 #include <unordered_map>
 #include <utility>
 
@@ -146,8 +145,8 @@ void AddLinks(const std::string& text, int depth, bool firstOnly, Summary& summa
 }
 
 // The link targets of inline text, in order, each link once (its spans share its target).
-void AddUrls(const std::string& text, std::vector<std::string>& urls) {
-    if (text.find('(') == std::string::npos && text.find('<') == std::string::npos && text.find(':') == std::string::npos) return;
+void AddUrls(std::string_view text, std::vector<std::string>& urls) {
+    if (text.find('(') == std::string_view::npos && text.find('<') == std::string_view::npos && text.find(':') == std::string_view::npos) return;
     const std::vector<TinyPdf::Internal::InlineSpan> spans = TinyPdf::Internal::ParseInlineSpans(text, false);
     std::string_view previous;
     for (const TinyPdf::Internal::InlineSpan& span : spans) {
@@ -171,8 +170,8 @@ void AddBlockUrls(const std::vector<Block>& blocks, std::vector<std::string>& ur
             break;
         case BlockType::Table:
             if (block.hasMath) break;
-            for (const std::vector<std::string>& row : block.rows) {
-                for (const std::string& cell : row) AddUrls(cell, urls);
+            for (const TinyPdf::Internal::TableRows::Row row : block.rows) {
+                for (const std::string_view cell : row) AddUrls(cell, urls);
             }
             break;
         case BlockType::Image:
@@ -603,8 +602,8 @@ constexpr size_t kBookBytesPerThread = 128 * 1024;
 
 // `parse(index)` for each file of the book, on `threads` threads (this one among them) that each
 // take the next file, until the build is abandoned; false then. Each helper parses under the
-// calling thread's parser state: its dialect, hidden tags, WinAnsi character references and
-// kept status symbols (KeepSymbols; the embeds of a document never are a book's).
+// calling thread's parser state: its dialect, hidden tags, WinAnsi character references, and whether
+// it keeps status symbols and pictures (KeepSymbols, KeepPictures; the embeds of a document never are a book's).
 template <class Parse>
 bool ForEachBookFile(size_t count, unsigned threads, const PdfOptions& options, Parse&& parse) {
     std::atomic<size_t> next{ 0 };
@@ -621,33 +620,39 @@ bool ForEachBookFile(size_t count, unsigned threads, const PdfOptions& options, 
     const MarkdownDialect dialect = ObsidianDialect() ? MarkdownDialect::Obsidian : MarkdownDialect::GitHub;
     const bool hideTags = HiddenTags();
     const bool winAnsi = WinAnsiReferences::Active();
-    const bool keepSymbols = KeepSymbols();
-    std::vector<std::thread> helpers;
-    helpers.reserve(threads - 1);
-    for (unsigned helper = 1; helper < threads; helper++) {
-        helpers.emplace_back([&]() {
-            const DialectScope scope(dialect, hideTags);
-            const KeepSymbolsScope symbols(keepSymbols);
-            if (!winAnsi) return work();
-            const WinAnsiReferences references;
-            work();
-        });
+    const bool keepSymbols = KeepSymbols(), keepPictures = KeepPictures();
+    const auto help = [&]() {
+        const DialectScope scope(dialect, hideTags);
+        const KeepSymbolsScope symbols(keepSymbols);
+        const KeepPicturesScope pictures(keepPictures);
+        if (!winAnsi) return work();
+        const WinAnsiReferences references;
+        work();
+    };
+    std::vector<RayoMd::Thread::Worker> helpers(threads - 1);
+    size_t started = 0;   // fewer where the system starts no more
+    while (started < helpers.size() && helpers[started].Start([](void* context) -> void* {
+        (*static_cast<const decltype(help)*>(context))();
+        return nullptr;
+    }, const_cast<void*>(static_cast<const void*>(&help)))) {
+        started++;
     }
     work();
-    for (std::thread& helper : helpers) helper.join();
+    for (size_t helper = 0; helper < started; helper++) helpers[helper].Join();
     return !stopped.load(std::memory_order_relaxed);
 }
 
 } // namespace
 
-void ParseBookFiles(const std::vector<BookChapter>& chapters, const std::vector<std::string>& texts,
+void ParseBookFiles(const std::vector<BookChapter>& chapters, const std::vector<std::string>* texts,
     const std::vector<std::string>& titles, const PdfOptions& options, BookFiles& files) {
+    const auto text = [&](size_t index) -> const std::string& { return texts != nullptr ? (*texts)[index] : chapters[index].markdown; };
     const size_t count = chapters.size();
     files.blocks.resize(count);
     files.footnotes.resize(count);
     std::vector<uint8_t> markers(count, 0);
     size_t bytes = 0;
-    for (size_t index = 0; index < count; index++) bytes += chapters[index].part ? 0 : texts[index].size();
+    for (size_t index = 0; index < count; index++) bytes += chapters[index].part ? 0 : text(index).size();
     unsigned threads = 1;
     if (bytes >= kParallelBookBytes && !EmbedsActive()) {
         threads = (unsigned)std::min<size_t>({ RayoMd::Thread::UsableCpus(), 6, count, bytes / kBookBytesPerThread });
@@ -655,7 +660,7 @@ void ParseBookFiles(const std::vector<BookChapter>& chapters, const std::vector<
     const bool parsed = ForEachBookFile(count, std::max(threads, 1u), options, [&](size_t index) {
         if (chapters[index].part) return;
         std::vector<Block>& blocks = files.blocks[index];
-        blocks = ParseMarkdown(texts[index], &files.footnotes[index]);
+        blocks = ParseMarkdown(text(index), &files.footnotes[index]);
         markers[index] = MarkContents(blocks);
         if (!titles[index].empty() && !BeginsWithTitle(blocks)) {
             Block title;

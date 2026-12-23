@@ -939,4 +939,16 @@ bool ReadResolvedImage(ResolvedImage& image, const PdfOptions& options, UrlFetch
     return ReadLocalImageInto(image.pathUtf8, bytes, !options.allowUnsafeLocalImages) && bytes.size() <= kMaxImageBytes;
 }
 
+bool ReadImageHead([[maybe_unused]] const ResolvedImage& image, [[maybe_unused]] const PdfOptions& options,
+    [[maybe_unused]] size_t most, [[maybe_unused]] std::string& head, [[maybe_unused]] RayoMd::File::KeptFile& file) {
+#ifdef _WIN32
+    return false;
+#else
+    if (image.url) return false;
+    file.path = image.pathUtf8;
+    return RayoMd::File::ReadHead(file.path, !options.allowUnsafeLocalImages, most, head, file.identity) &&
+        file.identity.size >= kKeptImageBytes && file.identity.size <= kMaxImageBytes;
+#endif
+}
+
 } // namespace TinyPdf::Internal

@@ -105,6 +105,71 @@ inline std::string EmptyInputWarning(const char* format) {
     return std::string("Warning: standard input was empty, so the ") + format + " is blank.\n";
 }
 
+// Whether `markdown` is a deck of Slidev's by what only it writes: a front matter after the first with a
+// `layout` or `transition`, or a line "::right::", outside of code. Not for a deck of Marp's ("marp:" in its
+// first front matter). Its first 16 KiB tell: every export as pages asks.
+inline bool LooksLikeSlidev(std::string_view markdown) {
+    markdown = markdown.substr(0, size_t(16) << 10);
+    constexpr size_t kNone = std::string_view::npos;
+    const auto lineAt = [markdown](size_t at) {
+        std::string_view line = markdown.substr(at, std::min(markdown.find('\n', at), markdown.size()) - at);
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.remove_suffix(1);
+        return line;
+    };
+    const auto lineBefore = [markdown](size_t at) { return at < 2 ? 0 : markdown.rfind('\n', at - 2) + 1; };   // npos + 1 is 0
+    const auto isEntry = [](std::string_view line) { return !line.empty() && (line[0] == ' ' || line[0] == '#' || line.find(':') != kNone); };
+    // Whether the entry at `at` is in a front matter that is not the first: rules above and below entries only.
+    const auto inFrontMatter = [&](size_t at) {
+        constexpr int kMostLines = 64;
+        size_t up = at;
+        for (int lines = 0; up > 0 && lines < kMostLines; lines++) {
+            up = lineBefore(up);
+            const std::string_view line = lineAt(up);
+            if (line == "---") break;
+            if (up == 0 || !isEntry(line)) return false;
+        }
+        if (up == 0 || lineAt(up) != "---") return false;
+        size_t down = at;
+        for (int lines = 0; lines < kMostLines; lines++) {
+            const size_t end = markdown.find('\n', down);
+            if (end == kNone) return false;
+            down = end + 1;
+            const std::string_view line = lineAt(down);
+            if (line == "---") return true;
+            if (!isEntry(line)) return false;
+        }
+        return false;
+    };
+    // Each of them has a colon, of which a text has few.
+    for (size_t colon = markdown.find(':'); colon != kNone; colon = markdown.find(':', colon + 1)) {
+        if (colon + 1 < markdown.size() && markdown[colon + 1] != ':' && (colon < 7 || (markdown[colon - 1] != 't' && markdown[colon - 1] != 'n'))) continue;
+        size_t at = kNone;   // where the line begins that this colon makes Slidev's
+        for (const std::string_view word : { std::string_view("layout"), std::string_view("transition") }) {
+            if (colon > word.size() && markdown.substr(colon - word.size(), word.size()) == word && markdown[colon - word.size() - 1] == '\n' &&
+                inFrontMatter(colon - word.size())) {
+                at = colon - word.size();
+            }
+        }
+        if (markdown.substr(colon, 9) == "::right::" && (colon == 0 || markdown[colon - 1] == '\n') && lineAt(colon) == "::right::") at = colon;
+        if (at == kNone) continue;
+        // In code, or in Marp's?
+        bool fenced = false;
+        for (size_t line = 0; line < at; line = markdown.find('\n', line) + 1) {
+            const std::string_view text = markdown.substr(line, 5);
+            fenced ^= text.substr(0, 3) == "```" || text.substr(0, 3) == "~~~";
+            if (line < 4096 && text == "marp:") return false;
+        }
+        if (!fenced) return true;
+    }
+    return false;
+}
+
+// The note for such a document exported as pages; with its line break.
+inline std::string SlidevNote(const std::string& inputLabel) {
+    return "Note: " + (inputLabel.empty() ? std::string("standard input") : inputLabel) +
+        " looks like a Slidev deck; --slides makes slides of it.\n";
+}
+
 // The warning of a batch whose folder holds no Markdown file; with its line break.
 inline std::string NoMarkdownWarning(const std::string& folder, bool recursive) {
     return "Warning: " + folder + " holds no Markdown files (.md, .markdown)" +

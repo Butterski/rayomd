@@ -46,13 +46,35 @@ struct Layout {
 };
 Layout MakeLayout(const PdfOptions& options);
 
-// A numbering instance of numbering.xml: a list's w:num, of the bullets' or the numbers' abstract
-// definition, starting at `start` on level `level`.
+// The borders of a quote's paragraphs: its bar, and at the other sides, in the colour of its fill, what
+// makes the fill reach past the text. Paragraphs in a row that have the same are one box.
+void AppendQuoteBorders(XmlTail& w, uint32_t bar, uint32_t fill);
+
+// The w:num of every list of bullets: they look alike, as Word's own lists of bullets share theirs.
+constexpr uint32_t kBulletList = 1;
+
+constexpr int kListStep = 360;   // twips a list level moves right (18 points)
+// The left edge of the text of a list item of level `level`, its marker `kListStep` before it.
+constexpr int ListTextIndent(int level) {
+    return kListStep * (level + 2);
+}
+
+// A numbered list's w:num in numbering.xml, starting at `start` on level `level`; its text at `edge`, its numbers
+// `hanging` before it, further than kListStep where they are wide.
 struct ListInstance {
-    bool ordered = false;
     int level = 0;
     int start = 1;
+    int edge = 0;
+    int hanging = 0;
 };
+
+// The space over a heading, the PDF's, and under most text, in twips. Word takes the larger of the space under a
+// paragraph and that over the next, where the PDF has both: a heading's style has their sum.
+constexpr int HeadingBefore(int level) {
+    return level <= 2 ? 240 : 160;
+}
+constexpr int kQuoteHeadingBefore = 100;
+constexpr int kTextAfter = 100;
 
 #ifdef RAYOMD_VIEWER
 // A top-level block, or the list it begins, as a build wrote it: its markup, what that names by numbers
@@ -74,8 +96,12 @@ struct WrittenBlock {
     size_t omml = 0;               // bytes of it that are formulas
     bool pageBreak = false;        // began on a new page
     bool breakLeft = false;        // and left that to the next one
-    bool afterTable = false;       // stood below a table
+    uint8_t behind = 0;            // what it stood below, which sets it off (Builder::Impl::Behind)
+    uint8_t left = 0;              // and what the next one stands below
+    int spaceBehind = 0;           // and the space under them (Builder::Impl::spaceAfter)
+    int spaceLeft = 0;
     bool math = false;
+    bool bullets = false;          // has a list of bullets
     bool own = false;              // depends on more: a note, a picture, a table of contents
 };
 #endif
@@ -93,7 +119,8 @@ struct SourceFile : ParsedFile {
 // bookmarks first, then each file is written in order (Write), after a page break.
 class Builder {
 public:
-    Builder(const PdfOptions& options, const Colors& colors, const Layout& layout, const ExportParse& parse);
+    // `keepWhole`: the body's bytes are read, not just packed (EntryStream::Whole).
+    Builder(const PdfOptions& options, const Colors& colors, const Layout& layout, const ExportParse& parse, bool keepWhole);
     ~Builder();
     Builder(const Builder&) = delete;
     Builder& operator=(const Builder&) = delete;
@@ -101,18 +128,23 @@ public:
     void Write(size_t file);
     // A book's title page, the next block on a new page.
     void WriteTitlePage(std::string_view title);
+    // A part of a book: its title on a page of its own, the next block on a new page.
+    void WritePart(const std::string& title);
     // A book's --toc: the table of contents, the next block on a new page.
     void WriteContentsPage();
     // An inline picture `width` by `height` points into `out`, a part whose relationships are `rels`
     // (a header's, the body's).
     void WritePicture(std::string& out, Relationships& rels, uint32_t picture, double width, double height);
+    // The bookmark "_end" where the text ends: its page is the number of the text's pages after a cover.
+    void MarkEnd();
 
     // What the build made.
     std::string body;                 // the document: the build puts its head first, the body follows
     std::string notes;                // the notes' <w:endnote> (<w:footnote>) elements
     Relationships bodyRelationships, noteRelationships;
     PictureStore pictures;            // word/media/imageN.ext
-    std::vector<ListInstance> lists;  // w:num 1, 2, ... in order
+    std::vector<ListInstance> lists;  // w:num kBulletList + 1, + 2, ... in order
+    bool bullets = false;             // a list of bullets was written
     std::vector<SourceFile> files;
     uint32_t noteCount = 0;           // the notes Word numbers (<w:endnote w:id="1"> ...)
     bool math = false;                // a formula was written as OMML (settings.xml's m:mathPr)
@@ -126,6 +158,7 @@ public:
     bool tableOfContents = false;
     int contentsTop = 1;
     bool footnotes = false;           // --footnotes=page: notes at the foot of the page, else endnotes
+    const bool whole;
     std::unique_ptr<EntryStream> stream;   // `body` deflated as it is written, or none
 #ifdef RAYOMD_VIEWER
     // Where the text comes from in the Markdown, for BuildDocxEntriesWithSource's build; null else.

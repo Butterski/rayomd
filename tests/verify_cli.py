@@ -111,6 +111,37 @@ def verify_batch(binary: Path, root: Path) -> None:
         raise AssertionError(f"unexpected stdin batch report: {records}")
 
 
+def verify_without_threads(binary: Path, root: Path) -> None:
+    """Where the system starts no thread (RLIMIT_NPROC, which root ignores) an export, a batch and a book do all the
+    work on the threads they have, and write what they write otherwise."""
+    if sys.platform != "linux":
+        return
+    import resource
+    folder = root / "no threads"
+    (folder / "in").mkdir(parents=True)
+    source = Path(__file__).resolve().parents[1]
+    for name in ("one.md", "two.md", "three.md"):
+        (folder / "in" / name).write_text("\n".join(f"## {name} {k}\n\nText *{k * k}* of $x^{{{k}}}$, `code` {k}.\n" for k in range(4000)),
+                                          encoding="utf-8")
+    exports = [["--export", str(source / "docs" / "slides_marp.md"), "OUT/deck.pptx", "--no-image-cache"],
+               ["--export", str(folder / "in" / "one.md"), "OUT/one.docx"],
+               ["--batch", str(folder / "in"), "OUT/batch", "--workers=3"],
+               ["--book", str(folder / "in"), "OUT/book.pdf"]]
+    formats = built_formats(binary)
+    exports = [arguments for arguments in exports if not arguments[2].startswith("OUT/") or
+               Path(arguments[2]).suffix[1:] in formats | {""}]
+    for made, limit in (("free", None), ("bound", lambda: resource.setrlimit(resource.RLIMIT_NPROC, (1, 1)))):
+        (folder / made).mkdir()
+        for arguments in exports:
+            done = subprocess.run([str(binary), *(a.replace("OUT", str(folder / made)) if a.startswith("OUT/") else a for a in arguments)],
+                                  capture_output=True, check=False, timeout=120, preexec_fn=limit)
+            if done.returncode != 0:
+                raise AssertionError(f"{arguments} with threads {made}: {done.returncode} {done.stderr[-300:]!r}")
+    for path in (folder / "free").rglob("*"):
+        if path.is_file() and path.read_bytes() != (folder / "bound" / path.relative_to(folder / "free")).read_bytes():
+            raise AssertionError(f"{path.name} differs where no thread starts")
+
+
 def verify_batch_names(binary: Path, root: Path) -> None:
     """--batch takes .md and .markdown files in any letter case and no others; two that would
     write one PDF fail the second with exit 12; a folder without Markdown files says so, exit 0."""
@@ -702,6 +733,115 @@ def verify_help(binary: Path) -> None:
             raise AssertionError(f"{flag}: the help has a tab or lines wider than 79 columns: {wide}")
 
 
+def jpeg_file(size: int, before_frame: int) -> bytes:
+    """A JPEG by its header, 1600 x 1200, of about `size` bytes, `before_frame` of them in segments before the frame
+    header that tells the pixels, as a photo's thumbnail and profile are."""
+    def segment(marker: int, data: bytes) -> bytes:
+        return bytes([0xFF, marker]) + struct.pack(">H", len(data) + 2) + data
+    data = b"\xff\xd8" + segment(0xE0, b"JFIF\0\1\1\0\0\1\0\1\0\0")
+    while before_frame > 0:
+        data += segment(0xE1, bytes(k * 7 % 251 for k in range(min(before_frame, 60000))))
+        before_frame -= 60000
+    data += segment(0xDB, b"\0" + b"\x10" * 64)
+    data += segment(0xC0, struct.pack(">BHHB", 8, 1200, 1600, 3) + b"\1\x22\0\2\x11\0\3\x11\0")
+    data += segment(0xC4, b"\0\0\1" + b"\0" * 15) + segment(0xDA, b"\3\1\0\2\0\3\0\0\x3f\0")
+    return data + bytes(k * k % 253 for k in range(size - len(data))) + b"\xff\xd9"
+
+
+def verify_pictures_written(binary: Path, root: Path, formats: set[str]) -> None:
+    """Large images are read as the output is written. The file is byte for byte what standard output gets, for which
+    they are read first: beside each other, over a longer file, from a batch, through a pipe, and as an output that is
+    one of the images. A full disk and an output that may not be written end as with any document."""
+    if sys.platform == "linux":
+        import resource
+    folder = root / "pictures written"
+    folder.mkdir()
+    for name, size, before in (("small.jpg", 20000, 0), ("one.jpg", 50000, 1000), ("exif.jpg", 200000, 30000),
+                               ("profile.jpg", 300000, 90000)):
+        (folder / name).write_bytes(jpeg_file(size, before))
+    (folder / "cut.jpg").write_bytes(jpeg_file(100000, 70000)[:65000])   # no frame header: its alt text
+    note = folder / "note.md"
+    note.write_text("# Pictures\n\n" + "\n\n".join(f"Text.\n\n![A picture]({name})" for name in (
+        "one.jpg", "small.jpg", "exif.jpg", "./exif.jpg", "cut.jpg", "profile.jpg", "missing.jpg")) + "\n\nEnd.\n", encoding="utf-8")
+    for word in sorted(formats - {"png"}):
+        piped = subprocess.run([str(binary), "--export", str(note), "-", f"--format={word}"], capture_output=True, check=False, timeout=60)
+        if piped.returncode != 0 or len(piped.stdout) < 500000:
+            raise AssertionError(f"pictures as {word} on standard output: {piped.returncode} {len(piped.stdout)} {piped.stderr!r}")
+        output = folder / f"note.{word}"
+        output.write_bytes(b"x" * 2000000)
+        run(binary, "--export", str(note), str(output))
+        if output.read_bytes() != piped.stdout:
+            raise AssertionError(f"pictures read as the {word} is written gave other bytes")
+        for options in (["--compress"], ["--pdfa"], ["--embed-source"], ["--toc", "--page-numbers"]) if word == "pdf" else ():
+            expected = subprocess.run([str(binary), "--export", str(note), "-", *options], capture_output=True, check=True, timeout=60)
+            run(binary, "--export", str(note), str(output), *options)
+            if output.read_bytes() != expected.stdout:
+                raise AssertionError(f"pictures read as a PDF is written with {options} gave other bytes")
+        run(binary, "--export", str(note), str(output))
+        batch = folder / "batch"
+        batch.mkdir(exist_ok=True)
+        for copy in range(6):
+            (batch / f"{copy}.md").write_text(note.read_text(encoding="utf-8").replace("](", "](../"), encoding="utf-8")
+        run(binary, "--batch", str(batch), str(folder / "made"), f"--format={word}", "--workers=3", "--allow-unsafe-local-images")
+        made = {path.read_bytes() for path in (folder / "made").glob(f"*.{word}")}
+        if len(made) != 1 or len(next(iter(made))) < 500000:
+            raise AssertionError(f"a batch of documents with pictures as {word} made {len(made)} different files")
+        if sys.platform != "linux":
+            continue
+        # A name that is an image's too: the image is what it was when it was read.
+        shown = folder / f"itself.{word}"
+        shown.write_bytes(jpeg_file(100000, 0))
+        own = folder / "own.md"
+        own.write_text(f"![Itself](itself.{word})\n", encoding="utf-8")
+        expected = subprocess.run([str(binary), "--export", str(own), "-", f"--format={word}"], capture_output=True, check=True, timeout=60)
+        run(binary, "--export", str(own), str(shown))
+        if shown.read_bytes() != expected.stdout or len(expected.stdout) < 100000:
+            raise AssertionError(f"a {word} written over its own picture")
+        if word != "pptx":
+            stdout = folder / f"stdout.{word}"
+            stdout.symlink_to("/proc/self/fd/1")
+            expected = subprocess.run([str(binary), "--book", str(note), str(own), str(stdout)], capture_output=True, check=True, timeout=60)
+            run(binary, "--book", str(note), str(own), str(folder / f"book.{word}"))
+            if (folder / f"book.{word}").read_bytes() != expected.stdout or len(expected.stdout) < 500000:
+                raise AssertionError(f"a book with pictures as {word}")
+        if word == "html":
+            # A site stores the images as they are.
+            run(binary, "--book", str(note), str(own), str(folder / "site"), "--format=html")
+            images = {path.read_bytes() for path in (folder / "site" / "img").iterdir()}
+            if images != {(folder / name).read_bytes() for name in ("small.jpg", "one.jpg", "exif.jpg", "profile.jpg", "cut.jpg")}:
+                raise AssertionError("a site's images are not the files the notes show")
+        fifo = folder / f"pipe.{word}"
+        os.mkfifo(fifo)
+        with open(folder / "read", "wb") as copy:
+            reader = subprocess.Popen(["cat", str(fifo)], stdout=copy)
+        run(binary, "--export", str(note), str(fifo))
+        reader.wait(timeout=60)
+        if (folder / "read").read_bytes() != piped.stdout:
+            raise AssertionError(f"a {word} with pictures through a named pipe")
+        full = folder / f"full.{word}"
+        full.symlink_to("/dev/full")
+        refused = run(binary, "--export", str(note), str(full), expect=12)
+        if b"No space left on device" not in refused.stdout:
+            raise AssertionError(f"a full disk said {refused.stdout!r}")
+        # In the middle of a picture: 100 KB fit. Python ignores SIGXFSZ, and so then does the export.
+        refused = subprocess.run([str(binary), "--export", str(note), str(folder / f"cut.{word}")], capture_output=True, check=False,
+                                 timeout=60, restore_signals=False,
+                                 preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (100000, 100000)))
+        if refused.returncode != 12 or b"File too large" not in refused.stderr:
+            raise AssertionError(f"a disk that fills up said {refused.returncode} {refused.stderr!r}")
+        with open("/dev/full", "wb") as disk:
+            refused = subprocess.run([str(binary), "--export", str(note), "-", f"--format={word}"], stdout=disk, stderr=subprocess.PIPE,
+                                     check=False, timeout=60)
+        if refused.returncode != 12 or b"No space left on device" not in refused.stderr:
+            raise AssertionError(f"a full disk behind standard output: {refused.returncode} {refused.stderr!r}")
+        if os.geteuid() != 0:
+            before = output.read_bytes()
+            output.chmod(0o444)
+            refused = run(binary, "--export", str(note), str(output), expect=12)
+            if b"Permission denied" not in refused.stdout or output.read_bytes() != before:
+                raise AssertionError(f"an output that may not be written said {refused.stdout!r}")
+
+
 def verify_warnings(binary: Path, root: Path) -> None:
     """Warnings on standard error, the PDF written (exit 0): images that could not be shown (with
     the flags that would admit them), standard input that was empty, a RAYOMD_FONT nobody can read
@@ -841,6 +981,14 @@ def verify_output_paths(binary: Path, root: Path) -> None:
     replaced = run(binary, "--export", str(same), expect=2)
     if b"would replace the input" not in replaced.stdout or same.read_text(encoding="utf-8") != "# Markdown named .pdf\n":
         raise AssertionError("an output that is the input was not refused")
+    if os.name == "posix":
+        source = folder / "linked.md"
+        source.write_text("# Linked\n", encoding="utf-8")
+        for link, make in (("symbolic.pdf", os.symlink), ("hard.pdf", os.link)):
+            make(source, folder / link)
+            linked = run(binary, "--export", str(source), str(folder / link), expect=2)
+            if b"would replace the input" not in linked.stdout or source.read_text(encoding="utf-8") != "# Linked\n":
+                raise AssertionError(f"an output that is the input through a {link} was not refused")
     for args in (["--stdin", "--toc"], ["--stdin", str(pdfs) + os.sep]):
         run(binary, *args, stdin="# x\n", expect=2)
     if any(pdfs.iterdir()):
@@ -966,6 +1114,16 @@ def verify_slides(binary: Path, root: Path) -> None:
     expect(folder / "marp.pdf", 2, 2)
     run(binary, "--export", str(folder / "marp.md"), str(folder / "pages.pdf"), "--no-slides")
     expect(folder / "pages.pdf", 1, 0)
+    # Pages of a Slidev deck: what makes slides of it is said, for no other document and no choice made.
+    hint = b"looks like a Slidev deck; --slides makes slides of it"
+    said = run(binary, "--export", str(folder / "slidev.md"), str(folder / "hinted.pdf"))
+    if hint not in said.stdout:
+        raise AssertionError(f"no hint for a Slidev deck: {said.stdout!r}")
+    (folder / "about.md").write_text("# On decks\n\n```md\n---\nlayout: center\n---\n\n::right::\n```\n\n---\n\nlayout: none\n", encoding="utf-8")
+    for name, options in (("slidev.md", ["--slides"]), ("slidev.md", ["--no-slides"]), ("about.md", []), ("marp.md", [])):
+        said = run(binary, "--export", str(folder / name), str(folder / "quiet.pdf"), *options)
+        if hint in said.stdout:
+            raise AssertionError(f"a hint for {name} {options}: {said.stdout!r}")
     run(binary, "--export", str(folder / "slidev.md"), str(folder / "slidev.pdf"), "--slides")
     expect(folder / "slidev.pdf", 3, 3)
     run(binary, "--export", str(folder / "slidev.md"), str(folder / "forced.pdf"), "--slides=marp")
@@ -1021,9 +1179,16 @@ def verify_epub(binary: Path, root: Path) -> None:
     run(binary, "--export", str(tester), str(again), "--no-image-cache")
     if again.read_bytes() != out.read_bytes():
         raise AssertionError("two exports of one document gave different EPUBs")
+    # Text from the right, whose directions a style sheet must not give; a table wider than its page; a picture among text.
+    other = folder / "other.md"
+    other.write_text("# \u05e9\u05dc\u05d5\u05dd `x`\n\n> \u05e6\u05d9\u05d8\u05d5\u05d8\n\nEnglish `--with=an-option and/a/long/path`\n\n- "
+        "![dot](dot.png) \u05d0\n\n```\ncode\n```\n\n" + ("|extraordinary" * 9 + "|\n") + "|---" * 9 + "|\n" + "|\u05d0" * 9 + "|\n", encoding="utf-8")
+    shutil.copy(tester.parent / "docs" / "assets" / "branding" / "rayomd.png", folder / "dot.png")
+    run(binary, "--export", str(other), str(folder / "other.epub"), "--no-image-cache")
+    check_epub(folder / "other.epub")
     jar = os.environ.get("EPUBCHECK_JAR")
-    if jar:
-        checked = subprocess.run(["java", "-jar", jar, str(out)], capture_output=True, check=False, timeout=300)
+    for checked_epub in (out, folder / "other.epub") if jar else ():
+        checked = subprocess.run(["java", "-jar", jar, str(checked_epub)], capture_output=True, check=False, timeout=300)
         if checked.returncode != 0 or b"No errors or warnings detected" not in checked.stdout + checked.stderr:
             raise AssertionError(f"epubcheck refused the EPUB: {checked.stdout!r} {checked.stderr!r}")
 
@@ -1197,7 +1362,7 @@ def verify_pptx(binary: Path, root: Path) -> None:
 
 def read_png(path: Path) -> tuple[int, int, int, dict[bytes, bytes], list[bytes]]:
     """An 8-bit PNG: its width and height, the bytes a pixel takes, its chunks but the data, each checked
-    against its CRC, and its rows."""
+    against its CRC, and its rows, those of a palette as the RGB they stand for."""
     data = path.read_bytes()
     if data[:8] != b"\x89PNG\r\n\x1a\n" or data[-12:] != png_chunk(b"IEND", b""):
         raise AssertionError(f"{path}: not a whole PNG")
@@ -1217,7 +1382,7 @@ def read_png(path: Path) -> tuple[int, int, int, dict[bytes, bytes], list[bytes]
     width, height, depth, color, _, _, interlace = struct.unpack(">IIBBBBB", chunks[b"IHDR"])
     if depth != 8 or interlace != 0:
         raise AssertionError(f"{path}: depth {depth}, interlacing {interlace}")
-    bpp = {0: 1, 2: 3, 6: 4}[color]
+    bpp = {0: 1, 2: 3, 3: 1, 6: 4}[color]
     stride = width * bpp
     raw = zlib.decompress(packed)
     if len(raw) != (stride + 1) * height:
@@ -1251,6 +1416,11 @@ def read_png(path: Path) -> tuple[int, int, int, dict[bytes, bytes], list[bytes]
                 row[x] = row[x] + guess & 255
             above = bytes(row)
         rows.append(above)
+    if color == 3:
+        palette = [chunks[b"PLTE"][at:at + 3] for at in range(0, len(chunks[b"PLTE"]), 3)]
+        if max(max(row) for row in rows) >= len(palette):
+            raise AssertionError(f"{path}: a pixel past its palette of {len(palette)}")
+        return width, height, 3, chunks, [b"".join(map(palette.__getitem__, row)) for row in rows]
     return width, height, bpp, chunks, rows
 
 
@@ -1982,6 +2152,7 @@ def verify(binary: Path, keep: Path | None) -> None:
         if "odt" in formats:
             verify_odt(binary, root)
         verify_format_options(binary, root, formats)
+        verify_pictures_written(binary, root, formats)
         if "pdf" not in formats:
             print(f"RayoMD CLI verification passed: {binary}")
             return
@@ -2042,6 +2213,7 @@ def verify(binary: Path, keep: Path | None) -> None:
         verify_svg(binary, root)
         verify_pdfua(binary, root)
         verify_batch(binary, root)
+        verify_without_threads(binary, root)
         verify_batch_names(binary, root)
 
         if os.name == "nt":

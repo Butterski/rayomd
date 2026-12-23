@@ -23,6 +23,12 @@ inline bool HasAvx2(bool bmi = false) {
     return (b & bit_AVX2) && (!bmi || (b & bit_BMI));
 }
 
+// BMI2: shifts by any register. Its state is that of the general registers.
+inline bool HasBmi2() {
+    unsigned a = 0, b = 0, c = 0, d = 0;
+    return __get_cpuid_count(7, 0, &a, &b, &c, &d) && (b & bit_BMI2);
+}
+
 // SSSE3: byte shuffles in the SSE registers, as for PCLMULQDQ.
 inline bool HasSsse3() {
     unsigned a = 0, b = 0, c = 0, d = 0;

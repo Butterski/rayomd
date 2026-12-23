@@ -499,9 +499,50 @@ bool Run() {
         Expect(typeset >= 2, "the 8,000-atom formula and the 64 x 24 matrix are typeset");
     }
 
-    // Formulas as SVG (EPUB): every glyph program decodes whole into closed outlines, and the
-    // documents are well-formed SVG, ASCII, the same on every call.
+    // Formulas as SVG (EPUB): every glyph program decodes whole into closed outlines, whose data leads
+    // through the outline's own points, and the documents are well-formed SVG, ASCII, the same on every call.
     {
+        // An outline's points and the relative path data that would lead through them.
+        struct Points final : TinyPdf::Internal::Cff::OutlineSink {
+            std::vector<double> at;
+            void Move(double x, double y) override { Add({x, y}); }
+            void Line(double x, double y) override { Add({x, y}); }
+            void Curve(double x1, double y1, double x2, double y2, double x3, double y3) override { Add({x1, y1, x2, y2, x3, y3}); }
+            void Close() override {}
+            void Add(std::initializer_list<double> points) { at.insert(at.end(), points); }
+        };
+        const auto pointsOf = [](const std::string& data) {
+            std::vector<double> at;
+            double x = 0, y = 0, startX = 0, startY = 0;
+            for (size_t k = 0; k < data.size();) {
+                const char command = data[k++];
+                if (command == 'z') {
+                    x = startX;
+                    y = startY;
+                    continue;
+                }
+                double numbers[6] = {};
+                size_t count = 0;
+                while (k < data.size() && !std::isalpha(static_cast<unsigned char>(data[k]))) {
+                    size_t used = 0;
+                    numbers[count++] = std::stod(data.substr(k), &used);
+                    k += used;
+                }
+                if (command == 'h' || command == 'v') {
+                    (command == 'h' ? x : y) += numbers[0];
+                    at.insert(at.end(), {x, y});
+                    continue;
+                }
+                for (size_t pair = 0; pair < count; pair += 2) at.insert(at.end(), {x + numbers[pair], y + numbers[pair + 1]});
+                x = at[at.size() - 2];
+                y = at.back();
+                if (command == 'm') {
+                    startX = x;
+                    startY = y;
+                }
+            }
+            return at;
+        };
         size_t glyphs = 0, outlines = 0;
         std::string d;
         for (int face = 0; face < TinyPdf::Internal::kMathFontCount; ++face) {
@@ -512,7 +553,12 @@ bool Run() {
                 Expect(complete, "SVG: a glyph program reads to endchar");
                 if (d.empty()) continue;
                 ++outlines;
-                Expect(d[0] == 'M' && Count(d, "M") == Count(d, "Z") && d.back() == 'Z', "SVG: glyph outlines are closed");
+                Expect(d[0] == 'm' && Count(d, "m") == Count(d, "z") && d.back() == 'z', "SVG: glyph outlines are closed");
+                Points outline;
+                const std::vector<double> led = pointsOf(d);
+                bool same = TinyPdf::Internal::MathGlyphOutline(face, code, outline) && led.size() == outline.at.size();
+                for (size_t k = 0; same && k < led.size(); ++k) same = std::fabs(led[k] - outline.at[k]) < 0.006;
+                Expect(same, "SVG: path data leads through a glyph's points");
             }
         }
         Expect(glyphs == 549 && outlines >= 540, "SVG: every glyph program has an outline");

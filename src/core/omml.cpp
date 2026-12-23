@@ -54,7 +54,8 @@ RunStyle Normal(bool bold = false, bool italic = false) {
 // One formula's OMML: the nodes of its parse in order, characters of one style in one m:r.
 class Writer {
 public:
-    Writer(const MathParseResult& parsed, std::string& out, const OmmlText* drawing) : p_(parsed), out_(out), drawing_(drawing) {}
+    Writer(const MathParseResult& parsed, std::string& out, const OmmlText* drawing, uint32_t rgb)
+        : p_(parsed), out_(out), drawing_(drawing), rgb_(rgb) {}
 
     void Formula(bool display) {
         List(p_.root, display);
@@ -90,12 +91,6 @@ private:
         Lit(out_, "<m:r>");
         if (style_.normal) {
             Lit(out_, "<m:rPr><m:nor/></m:rPr>");
-            if (drawing_ == nullptr && (style_.bold || style_.italic)) {
-                Lit(out_, "<w:rPr>");
-                if (style_.bold) Lit(out_, "<w:b/>");
-                if (style_.italic) Lit(out_, "<w:i/>");
-                Lit(out_, "</w:rPr>");
-            }
         } else if (style_.sty != kStyDefault || style_.scr != kScrNone) {
             Lit(out_, "<m:rPr>");
             if (style_.scr == kScrDoubleStruck) Lit(out_, "<m:scr m:val=\"double-struck\"/>");
@@ -105,7 +100,20 @@ private:
             else if (style_.sty == kStyBoldItalic) Lit(out_, "<m:sty m:val=\"bi\"/>");
             Lit(out_, "</m:rPr>");
         }
-        if (drawing_ != nullptr) RunProperties(style_.normal && style_.bold, style_.normal && style_.italic);
+        const bool bold = style_.normal && style_.bold, italic = style_.normal && style_.italic;
+        if (drawing_ != nullptr) {
+            RunProperties(bold, italic);
+        } else if (bold || italic || rgb_ != 0) {
+            Lit(out_, "<w:rPr>");
+            if (bold) Lit(out_, "<w:b/>");
+            if (italic) Lit(out_, "<w:i/>");
+            if (rgb_ != 0) {
+                Lit(out_, "<w:color w:val=\"");
+                XmlTail(out_).Hex(rgb_);
+                Lit(out_, "\"/>");
+            }
+            Lit(out_, "</w:rPr>");
+        }
         // Spaces kept: ASCII ones of text, and U+2000 to U+203F (the spaces and U+200B), which
         // LibreOffice trims as white space otherwise.
         if (text_.find(' ') != std::string::npos || text_.find("\xE2\x80") != std::string::npos) {
@@ -727,6 +735,7 @@ private:
     const MathParseResult& p_;
     std::string& out_;
     const OmmlText* const drawing_;
+    const uint32_t rgb_;
     std::string text_;   // the open run's characters
     RunStyle style_;     // and its style
     bool open_ = false;
@@ -737,14 +746,14 @@ private:
 
 } // namespace
 
-bool AppendOmml(std::string& out, std::string_view tex, bool display, MathParseResult& parsed, const OmmlText* drawing) {
+bool AppendOmml(std::string& out, std::string_view tex, bool display, MathParseResult& parsed, const OmmlText* drawing, uint32_t rgb) {
     ParseMath(tex, display, true, parsed);
     if (parsed.sourceFallback || parsed.root == 0) return false;
     const size_t start = out.size();
     if (display) Lit(out, "<m:oMathPara><m:oMathParaPr><m:jc m:val=\"center\"/></m:oMathParaPr>");
     Lit(out, "<m:oMath>");
     const size_t body = out.size();
-    Writer(parsed, out, drawing).Formula(display);
+    Writer(parsed, out, drawing, rgb).Formula(display);
     if (out.size() == body) {
         out.resize(start);
         return false;

@@ -26,6 +26,7 @@ bool Traced(const std::string& input, std::string& shown) {
     std::vector<InlinePiece> pieces;
     {
         const TinyPdf::Internal::KeepSymbolsScope symbols(true);
+        const TinyPdf::Internal::KeepPicturesScope pictures(true);
         TinyPdf::Internal::ParseInlineRuns(input, plain);
     }
     TinyPdf::Internal::TraceInlineRuns(input, traced, pieces);
@@ -68,8 +69,8 @@ bool CheckTrace() {
         { "`` a ` b `` and ` c `", "a ` b and c" },
         { "H<sub>2</sub>O<sup>a&lt;b</sup> <u>u</u>", "H2Oa<&lt;=<>b u" },
         { "$x$ and $$y$$ 5$", "<$x$=x> and <$$y$$=y> 5$" },
-        { "![alt](a.png) z", "<![alt](a.png)=image: alt> z" },
-        { "[![alt](a.png)](b) z", "<![alt](a.png)=image: alt> z" },
+        { "![alt](a.png) z", "<![alt](a.png)=alt> z" },
+        { "[![alt](a.png)](b) z", "<![alt](a.png)=alt> z" },
         { "one<br>two<!-- no -->three", "one<<br>= >twothree" },
         { "<q>z</q> \xE2\x9C\x85", "<<q>=\xE2\x80\x9C>z<</q>=\xE2\x80\x9D> \xE2\x9C\x85" },
         { "un**believ**able *open", "unbelievable *open" },
@@ -220,7 +221,7 @@ bool CheckSource() {
         { "- a\n  - b\n    1. c\n\n    more\n- [x] d\n- \n", "{a} a\n{b} b\n{c} c\n{more} more\n{d} ?\xE2\x98\x91 ?d\n{} \n", "", false },
         { "> [!NOTE]\n> text\n", "?Note?\n{text} text\n", "", false },
         { "| a | b\\|c |\n|---|---|\n| | *d* |\n| e |\n", "{a} a\n{b\\|c} b<\\|=|>c\n{} \n{*d*} d\n{e} e\n\n", "", false },
-        { "| a |\n|--|\n", "{| a |\n|--|} | a |<\n= >|--|\n", "", false },
+        { "| a |\n|--|--|\n", "{| a |\n|--|--|} | a |<\n= >|--|--|\n", "", false },
         { "```c\nint  a;\n\n  b\n```\n", "{int  a;} int  a;\n{} \n{  b}   b\n", "", false },
         { "1. x\n   ```\n   y\n   ```\n", "{x} x\n{y} y\n", "", false },
         { "```\na\n\n>\n> b\n```\n", "{a} a\n{} \n{>} >\n{> b} > b\n", "", false },
@@ -229,13 +230,15 @@ bool CheckSource() {
         { "    code\n", "{code} code\n", "", false },
         { "$$\nx\n$$\n\na $y$\n", "{$$\nx\n$$} <<$$\nx\n$$>>\n{a $y$} a <<$y$>>\n", "", false },
         { "---\n\n[a][r] and [r] ![p][r]\n\n[r]: https://e.com\n",
-          "{---} \n{[a][r] and [r] ![p][r]} a and r <![p][r]=image: p>\n", "", false },
+          "{---} \n{[a][r] and [r] ![p][r]} a and r <![p][r]=p>\n", "", false },
         { "a[^1] b[^1]\n\n[^1]: Note *text*\n    \n    more\n",
           "{a[^1] b[^1]} a<<[^1]>> b<<[^1]>>?1?\n", "\n\n{Note *text*} ? ?Note text\n{more} more\n", false },
         { "# H[^n]\n\n[^n]: N\n", "{H[^n]} H<<[^n]>>\n", "\n\n{N} ? ?N\n", false },
         { "<div>x <b>y</b></div>\n\nz\n", "?x ??y?\n{z} z\n", "", false },
         { "a \xFF" "b\x01" "c\n", "{a \xFF" "b\x01" "c} a <\xFF=\xEF\xBF\xBD>b<\x01=>c\n", "", false },
-        { "a ==b== %%c%% [[N|d_e]] [[N]]\n", "{a ==b== %%c%% [[N|d_e]] [[N]]} a b  d<_=_>e N\n", "", true },
+        { "a ==b== %%c%% [[N|d_e]] [[N]]\n", "{a ==b== %%c%% [[N|d_e]] [[N]]} a b d<_=_>e N\n", "", true },
+        { "a\tb  c `d  e`\n", "{a\tb  c `d  e`} a<\t= >b c d  e\n", "", false },
+        { "x $$y$$ z\n", "{x $$y$$ z} x \n<<$$y$$>>\nz\n", "", false },
         { "> [!tip]- T *i*\n> x ^id\n", "{T *i*} T i\n{x ^id} x\n", "", true },
     };
     std::string body, notes;
@@ -423,11 +426,12 @@ bool CheckPixels() {
         !rasterizer.DrawPixels(form, decoded.width, decoded.height, drawn) || drawn.width != decoded.width || drawn.opaque) {
         return Fail("a form drawn into pixels");
     }
-    // The PNG's pixels are the drawn ones, but for the rounding of straight alpha.
+    // The PNG's pixels are the drawn ones, but for a palette's 32 steps at an edge (raster/palette.h) and the rounding
+    // of straight alpha.
     for (size_t k = 0; k < drawn.pixels.size(); k++) {
         for (int shift = 0; shift < 32; shift += 8) {
             const int a = static_cast<int>(drawn.pixels[k] >> shift & 0xFF), b = static_cast<int>(decoded.pixels[k] >> shift & 0xFF);
-            if (a - b > 1 || b - a > 1) return Fail("the pixels are the PNG's");
+            if (a - b > 7 || b - a > 7) return Fail("the pixels are the PNG's");
         }
     }
     return !rasterizer.DrawPixels(form, 0, 5, drawn) && !rasterizer.DrawPixels(form, 20000, 5, drawn) ? true

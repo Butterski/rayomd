@@ -2,6 +2,7 @@
 
 #include "highlight.h"
 #include "../common/compiler.h"
+#include "../common/text_utils.h"
 
 #include <algorithm>
 #include <array>
@@ -2068,6 +2069,29 @@ void ClassifyCode(uint8_t language, std::string_view code, uint8_t* classes) {
     case kDiffMode: ClassifyDiff(text, n); break;
     default: break;
     }
+}
+
+size_t CodeRunEnd(std::string_view text, const uint8_t* classes, size_t at, size_t end) {
+    const uint8_t color = kCodeColorOfClass[classes[at] & 15];
+    size_t next = at + 1;
+#if RAYOMD_LEXER_SSE2
+    // Most runs are a token, bytes of one class: their end is one step away.
+    const __m128i first = _mm_set1_epi8(static_cast<char>(classes[at]));
+    while (next < end && next + 16 <= text.size()) {
+        const __m128i same = _mm_cmpeq_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(classes + next)), first);
+        const unsigned others = static_cast<unsigned>(_mm_movemask_epi8(same)) ^ 0xFFFFu;
+        if (others == 0) {
+            next += 16;
+            continue;
+        }
+        next += RayoMd::Text::Detail::LowestBit(others);
+        if (next >= end || ((static_cast<unsigned char>(text[next]) & 0xC0) != 0x80 && kCodeColorOfClass[classes[next] & 15] != color)) break;
+        next++;
+    }
+    if (next >= end) return end;
+#endif
+    while (next < end && ((static_cast<unsigned char>(text[next]) & 0xC0) == 0x80 || kCodeColorOfClass[classes[next] & 15] == color)) next++;
+    return next;
 }
 
 std::string_view CodeColor(uint8_t colorIndex) {

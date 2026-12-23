@@ -13,7 +13,6 @@
 #include <cstdint>
 #include <cstring>
 #include <string_view>
-#include <thread>
 #include <vector>
 
 namespace RayoMd::Batch {
@@ -306,15 +305,16 @@ void RunJobs(size_t count, unsigned workers, uint64_t (*size)(void*, size_t),
     // One a CPU the process may run on (a container's or taskset's, not the machine's), at most 6.
     if (workers == 0) workers = std::min(RayoMd::Thread::UsableCpus(), 6u);
     workers = static_cast<unsigned>(std::min<size_t>(workers, count));
+    const bool several = workers > 1;
     std::atomic<size_t> sizing{ 0 };
     std::atomic<size_t> next{ 0 };
     std::mutex mutex;
     std::condition_variable sized;
     unsigned arrived = 0;
-    unsigned active = workers;
+    unsigned expected = workers;   // under `mutex`, as what stands around it: fewer when some do not start
     uint64_t largest = 0;
     const auto work = [&](unsigned id) {
-        if (workers > 1) {
+        if (several) {
             uint64_t mine = 0;
             for (size_t index; (index = sizing.fetch_add(1, std::memory_order_relaxed)) < count;) {
                 const uint64_t bytes = size(context, index);
@@ -322,23 +322,42 @@ void RunJobs(size_t count, unsigned workers, uint64_t (*size)(void*, size_t),
             }
             std::unique_lock<std::mutex> lock(mutex);
             largest = std::max(largest, mine);
-            if (++arrived == workers) {
-                if (largest > 64u * 1024u * 1024u) active = 1;
-                else if (largest > 16u * 1024u * 1024u) active = std::min(workers, 2u);
-                sized.notify_all();
-            } else {
-                sized.wait(lock, [&]() { return arrived == workers; });
-            }
+            if (++arrived == expected) sized.notify_all();
+            sized.wait(lock, [&]() { return arrived == expected; });
+            const unsigned active = largest > 64u * 1024u * 1024u ? 1 : largest > 16u * 1024u * 1024u ? 2 : expected;
             if (id >= active) return;
         }
+        const RayoMd::Thread::BuildingThread building;
         std::string buffer;
         buffer.reserve(1024 * 1024);
         for (size_t index; (index = next.fetch_add(1, std::memory_order_relaxed)) < count;) run(context, index, buffer);
     };
-    std::vector<std::thread> threads;
-    threads.reserve(workers);
-    for (unsigned id = 0; id < workers; id++) threads.emplace_back(work, id);
-    for (std::thread& thread : threads) thread.join();
+    struct Started {
+        const decltype(work)* body;
+        unsigned id;
+        RayoMd::Thread::Worker thread;
+    };
+    std::vector<Started> threads(workers);
+    unsigned started = 0;
+    for (; started < workers; started++) {
+        Started& self = threads[started];
+        self.body = &work;
+        self.id = started;
+        if (!self.thread.Start([](void* started_) -> void* {
+                const Started& mine = *static_cast<const Started*>(started_);
+                (*mine.body)(mine.id);
+                return nullptr;
+            }, &self)) {
+            break;
+        }
+    }
+    if (started < workers) {
+        std::lock_guard<std::mutex> lock(mutex);
+        expected = std::max(started, 1u);
+        sized.notify_all();
+    }
+    if (started == 0) work(0);
+    for (unsigned id = 0; id < started; id++) threads[id].thread.Join();
 }
 
 } // namespace RayoMd::Batch

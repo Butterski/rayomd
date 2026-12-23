@@ -58,8 +58,11 @@ page (`--page-size=WIDTHxauto`) is as high as what stands on it.
    pages and for the pictures of DOCX, PPTX and ODT (`form_raster.cpp`): `q Q cm`, paths, fills, strokes and
    clips, colours, line styles, `gs`, `sh`, text and `Do`. Text and `Do` go to a host. A clip to a rectangle on
    whole pixels, as every picture behind a slide has, needs no mask.
-3. **Text** (`page_text.h`). A letter up to 256 pixels an em is a mask (`raster/glyph_masks.h`), at quarter-pixel
-   places along the line and whole pixels across it, leaning ones too; larger, turned and outlined letters
+   On a page, not in a picture's form, upright boxes and straight rules stand on whole pixels (`SnapBoxes`), as in
+   poppler: a filled box's edges at the nearest, a border or a rule at least one pixel thick, as thick wherever it
+   stands and in its full colour, and an edge that two boxes share, written a hundredth of a point apart, on one.
+3. **Text** (`page_text.h`). A letter up to 256 pixels an em is a mask (`raster/glyph_masks.h`), at the nearest quarter
+   of a pixel along the line and whole pixels across it, leaning ones too; larger, turned and outlined letters
    are paths. Masks are kept for the process (32 MiB), so a document's second page, and a batch's second
    file, blend what the first drew. The pen moves by the advances the PDF gives a viewer.
 4. **Pictures** (`PageImages` in `page_raster.cpp`). A picture is read at the level its place asks for: halved as
@@ -67,15 +70,30 @@ page (`--page-size=WIDTHxauto`) is as high as what stands on it.
    (`DecodePng`), a JPEG in its blocks (`raster/jpeg.h`). The first page that asks decodes it, the others wait;
    256 MiB of them are kept, the longest unused let go. An SVG's form is drawn where it stands, with the work
    budget of a picture its size.
-5. **The file** (`page_png.h`). Most rows of a page repeat the row above or differ from it in a part. The canvas
-   notes the span of each row it draws on (`Canvas::TrackRows`); outside those spans every pixel is the
-   background, so a page of the size and background of the last one is not filled again, and rows are compared
-   within them only. A row that repeats is 23 tokens of DEFLATE (`Flate::SparseDeflater`), written without
-   looking at its bytes; of another, only the part that differs is filtered (Up or Paeth, whichever leaves
-   less) and searched for matches, a pixel a step. A page without a colour is grey, a third of the bytes.
+5. **Bands.** What a page draws is kept first, its fills, strokes, letters, clips and images in order
+   (`Canvas::Record` into a `raster/display_list.h`), then drawn on 128 KB of rows at a time (256 KB in pixels),
+   which are encoded and forgotten before the next: they stay in the second-level cache, whatever the page's size
+   and however many threads draw pages. A page that shows an SVG's form is drawn whole, as the form's work budget
+   would pay for each band.
+6. **A palette.** A page of text, tables and rules has a few colours, and the edges of its letters mix them. It is
+   drawn a byte a pixel in a palette of at most 256 colours (`raster/palette.h`), an edge's coverage in 32 steps
+   for 256: a pixel differs by at most 17 of 255 from the exact mix, which no eye sees, and the page takes a
+   quarter of the memory and of the encoder's work. Colours asked for by name (text, fills) are exact. Which entry
+   a colour gets depends on what the page asked before alone.
+7. **The file in a palette** (`indexed_png.h`). A row's runs and what it shares with the row above are read off as
+   bits, 64 pixels a word; a row that repeats is PNG's filter Up, blank rows cost their tokens. What is left is
+   letters: the kept page knows how many bytes before a letter the same one was drawn last (`LetterRepeats`), and
+   the encoder matches it there; without a list (a page with a form, a DOCX's picture) it looks up the first four
+   pixels. The zlib stream is written into the file behind room for the palette, which is known last.
+8. **The file in pixels** (`page_png.h`), for a page with images or gradients or of more colours. Most rows repeat
+   the row above or differ from it in a part. The canvas notes the span of each row it draws on
+   (`Canvas::TrackRows`), and rows are compared within them only. A row that repeats is 23 tokens of DEFLATE
+   (`Flate::SparseDeflater`), written without looking at its bytes; of another, only the part that differs is
+   filtered (Up or Paeth, whichever leaves less) and searched for matches, a pixel a step. A page without a
+   colour is grey, a third of the bytes.
 
 Pages are taken one after another by the building thread and up to three helper threads (`helper_pool.h`),
-within a build's share of the CPUs.
+within a build's share of the CPUs. The files do not depend on where bands end.
 
 ### Fonts
 
@@ -83,7 +101,7 @@ A document in TrueType fonts (a theme's, or one whose text the standard fonts la
 PDF embeds, TrueType or PostScript outlines, formulas with RayoMD's own. The standard fonts a PDF only names are
 drawn in the system's faces that look like them: the first of Liberation Sans, Arial, DejaVu Sans, Noto Sans,
 FreeSans and Roboto (Windows: Arial, Segoe UI, Tahoma), and Liberation Mono, Courier New, DejaVu Sans Mono, Noto
-Sans Mono or FreeMono for code (`face_files.cpp`). A family whose small letters are wider or narrower than
+Sans Mono or FreeMono for code (`font_families.cpp`). A family whose small letters are wider or narrower than
 Helvetica's is drawn smaller or larger by that ratio, as the lines are measured with Helvetica. Without a bold
 file bold text is drawn twice, 0.28 pt apart; without an italic one it leans; without a monospaced one code is
 set in the sans face, each letter in the middle of its cell. A system with none of them is asked for the font a
@@ -127,8 +145,11 @@ always draws the document named as a page again, and looks for the other's one p
 ## Checking a change
 
 - Core check 147 (`tests/png_tests.inc`): the JPEG kernels against their C++ forms, JPEGs against libjpeg-turbo's pixels,
-  random pages through `EncodePagePng` and back, documents, decks and books, one picture on many pages in ten runs,
-  cancelled builds. Core check 141 holds the raster kernels to theirs.
+  random pages through `EncodePagePng` and back, whole and in bands, documents, decks and books, one picture on many
+  pages in ten runs, cancelled builds. Core check 141 holds the raster kernels to theirs.
+- Core check 150 (`tests/palette_tests.inc`): a palette's entries, its kernels against their C++ forms, drawings in
+  entries against the same in pixels, a kept drawing on a band against the drawing, the encoder's files decoded,
+  whole, in random bands and with known letters.
 - `tests/verify_cli.py`: poppler, one CPU against all, names and reports, a batch of documents named as pages.
 - Fuzz targets `buildpng` (BuildPdf's inputs at 36 pixels an inch) and `jpeg`.
 - Speed: `rayomd --bench FILE OUT 20 modern normal --format=png` on one CPU and on four, and `freshstat.py` (skill

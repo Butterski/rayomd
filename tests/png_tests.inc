@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Needs <filesystem>, <fstream>, <mutex>, <string>, <vector>, epub_tests::TempFolder, parse_limits_tests::Bounded, ../src/core/flate.h,
-// ../src/core/page_png.h, ../src/core/png_codec.h, ../src/raster/glyph_masks.h, ../src/raster/jpeg.h, ../src/raster/jpeg_kernels.h,
+// ../src/core/content_painter.h, ../src/core/page_png.h, ../src/core/png_codec.h, ../src/raster/canvas.h, ../src/raster/glyph_masks.h, ../src/raster/jpeg.h, ../src/raster/jpeg_kernels.h,
 // ../src/common/crc32.h, Build's RAYOMD_TEST_SOURCE_DIR.
 // PNG pages: the JPEG decoder and its kernels, the page's PNG writer against the pixels it was given, and the
 // pages of documents, decks and books: their sizes, what stands on them, their order, cancellation.
@@ -160,7 +160,7 @@ bool CheckPageWriter() {
             return 0xFF000000u | (grey ? (value & 0xFF) * 0x010101u : value & 0xFFFFFF);
         };
         const uint32_t background = random(3) == 0 ? color() : 0xFFFFFFFFu;
-        std::vector<uint32_t> pixels(width * height, background);
+        RayoMd::Raster::PixelVector pixels(width * height, background);
         std::vector<RowSpan> drawn(height);
         for (uint32_t shape = random(12); shape > 0; shape--) {
             const size_t x0 = random(static_cast<uint32_t>(width)), y0 = random(static_cast<uint32_t>(height));
@@ -189,9 +189,16 @@ bool CheckPageWriter() {
         std::string again;
         TinyPdf::Internal::EncodePagePng(pixels.data(), width, height, drawn.data(), background, dpi, again);
         if (again != png) return Fail("one page gave two PNGs");
+        TinyPdf::Internal::PagePngEncoder encoder(width, height, !colored, dpi, again);
+        for (size_t top = 0, count = 0; top < height; top += count) {
+            count = std::min<size_t>(height - top, 1 + random(40));
+            encoder.Encode(pixels.data() + top * width, count, drawn.data() + top);
+        }
+        encoder.Finish();
+        if (again != png) return Fail("a page in bands gave another PNG");
     }
     // Noise fills a block's tokens many times over.
-    std::vector<uint32_t> noise(700 * 500);
+    RayoMd::Raster::PixelVector noise(700 * 500);
     for (uint32_t& pixel : noise) pixel = 0xFF000000u | (random() & 0xFFFFFF);
     std::vector<RowSpan> all(500);
     for (RowSpan& row : all) row.Add(0, 700);
@@ -202,7 +209,7 @@ bool CheckPageWriter() {
     // Rows that differ in a few bytes: pieces shorter than a step of the search, at every distance from a full block.
     for (size_t first = 1; first <= 12; first++) {
         const size_t width = 64, height = 16000;
-        std::vector<uint32_t> pixels(width * height, 0xFFFFFFFFu);
+        RayoMd::Raster::PixelVector pixels(width * height, 0xFFFFFFFFu);
         std::vector<RowSpan> drawn(height);
         for (size_t y = 0; y < height; y++) {
             const size_t count = y == 0 ? first : 6;
@@ -229,6 +236,25 @@ bool CheckPageWriter() {
         deflater.Finish();
     }
     if (streams[0] != streams[1]) return Fail("a stream depends on what was written before it");
+    // Nor what a page given up half-way, as a cancelled build's is, left in them.
+    for (int round = 0; round < 6; round++) {
+        const size_t width = 1200, height = 400;
+        std::vector<RowSpan> whole(height);
+        for (RowSpan& row : whole) row.Add(0, static_cast<int>(width));
+        std::vector<uint32_t> pages[2];
+        for (std::vector<uint32_t>& page : pages) {   // rare colours among two, so that places left behind look like matches
+            for (size_t k = 0; k < width * height; k++) page.push_back(0xFF000000u | (random(4) != 0 ? random(2) * 0x090909u : random() & 0xFFFFFFu));
+        }
+        std::string first, again;
+        TinyPdf::Internal::EncodePagePng(pages[0].data(), width, height, whole.data(), 0xFFFFFFFFu, 0, first);
+        {
+            std::string left;
+            TinyPdf::Internal::PagePngEncoder encoder(width, height, false, 0, left);
+            encoder.Encode(pages[1].data(), 250, whole.data());
+        }
+        TinyPdf::Internal::EncodePagePng(pages[0].data(), width, height, whole.data(), 0xFFFFFFFFu, 0, again);
+        if (first != again) return Fail("a page depends on one given up before it");
+    }
     return true;
 }
 
@@ -255,7 +281,7 @@ bool CheckPageImages() {
     const std::string tall = file(1, 18000, 0, {}, std::string(2 * 18000, '\0'));
     if (Decode(tall, image) || !TinyPdf::Internal::DecodePng(tall, image, budget, 1, true) || image.height != 9000) return Fail("an image taller than a picture may be");
     const std::string indexed = file(3, 1, 3, std::string("\x10\x20\x30\x40\x50\x60", 6), std::string("\0\0\x01\x09", 4));
-    if (Decode(indexed, image) || !TinyPdf::Internal::DecodePng(indexed, image, budget, 0, true) || image.pixels != std::vector<uint32_t>{ 0xFF102030u, 0xFF405060u, 0xFF405060u }) {
+    if (Decode(indexed, image) || !TinyPdf::Internal::DecodePng(indexed, image, budget, 0, true) || image.pixels != RayoMd::Raster::PixelVector{ 0xFF102030u, 0xFF405060u, 0xFF405060u }) {
         return Fail("an index past the palette");
     }
     RayoMd::Raster::GlyphKey key;
@@ -271,6 +297,122 @@ bool CheckPageImages() {
     for (int line = 0; line < 300000; line++) dense.LineTo(line % 2 ? 0.0f : 1.0f, static_cast<float>(line % 97) / 97.0f);
     dense.Close();
     if (RayoMd::Raster::MakeGlyphMask(dense, key).width != 0) return Fail("a letter of 300,000 lines");
+    return true;
+}
+
+// ---- shapes --------------------------------------------------------------------------------------------
+// The coverage of a sweep, row by row.
+struct CoverageSink final : RayoMd::Raster::SpanSink {
+    CoverageSink(int width, int height) : stride(width), alpha(static_cast<size_t>(width * height)) {}
+    void Span(int y, int x0, int width, const uint8_t* row) override { std::copy_n(row, width, alpha.begin() + y * stride + x0); }
+    int stride;
+    std::vector<uint8_t> alpha;
+};
+
+// Boxes, which have a sweep of their own, against the same with a slanted line beside them, which has not.
+bool CheckBoxes() {
+    using namespace RayoMd::Raster;
+    constexpr int kWidth = 340, kCompared = 300, kHeight = 90;
+    Random random;
+    Rasterizer raster;
+    for (int round = 0; round < 400; round++) {
+        Path boxes;
+        for (uint32_t box = 1 + random(12); box > 0; box--) {
+            const auto part = [&](uint32_t below) { return static_cast<float>(random(below * 64)) / 64.0f; };
+            const float x = part(280) - 10.0f, y = part(100) - 5.0f, w = random(4) ? part(60) : 1.0f, h = random(4) ? part(60) : 0.5f;
+            boxes.AddRect(random(3) ? x : 40.0f, random(3) ? y : 20.0f, std::min(w, 290.0f - x), random(2) ? h : -h);
+        }
+        Path beside = boxes;
+        beside.MoveTo(310.0f, 0.0f);
+        beside.LineTo(330.0f, 90.0f);
+        beside.LineTo(310.0f, 90.0f);
+        beside.Close();
+        for (const FillRule rule : { FillRule::NonZero, FillRule::EvenOdd }) {
+            CoverageSink apart(kWidth, kHeight), cells(kWidth, kHeight);
+            raster.Reset({ 0, 0, kWidth, kHeight });
+            raster.AddPath(boxes, Matrix());
+            raster.Sweep(rule, apart);
+            raster.Reset({ 0, 0, kWidth, kHeight });
+            raster.AddPath(beside, Matrix());
+            raster.Sweep(rule, cells);
+            for (int y = 0; y < kHeight; y++) {
+                if (!std::equal(&apart.alpha[static_cast<size_t>(y * kWidth)], &apart.alpha[static_cast<size_t>(y * kWidth + kCompared)], &cells.alpha[static_cast<size_t>(y * kWidth)])) {
+                    return Fail("boxes " + std::to_string(round) + " swept apart, row " + std::to_string(y));
+                }
+            }
+        }
+    }
+    return true;
+}
+
+// A letter's mask from its kept lines against the one from its outline.
+bool CheckLetterLines() {
+    using namespace RayoMd::Raster;
+    Path ring;
+    ring.MoveTo(0.05f, 0.35f);
+    ring.CubicTo(0.05f, 0.9f, 0.7f, 0.9f, 0.7f, 0.35f);
+    ring.QuadTo(0.4f, -0.45f, 0.05f, 0.35f);
+    ring.Close();
+    ring.MoveTo(0.2f, 0.35f);
+    ring.QuadTo(0.4f, 0.0f, 0.55f, 0.35f);
+    ring.LineTo(0.3f, 0.6f);
+    GlyphLines lines;
+    GlyphKey key;
+    for (uint32_t round = 0; round < 700; round++) {   // more than are kept
+        key.glyph = static_cast<uint16_t>(round);
+        key.size64 = 300 + round * 9;
+        key.slant = static_cast<uint8_t>(round % 3 * 10);
+        for (key.phase = 0; key.phase < 4; key.phase++) {
+            const GlyphLines::Shape* shape = lines.Find(key);
+            if ((shape != nullptr) != (key.phase != 0)) return Fail("a letter's lines are not kept");
+            if (shape == nullptr) shape = lines.Add(key, ring);
+            if (shape == nullptr) return Fail("a letter without lines");
+            const GlyphMask kept = lines.Mask(*shape, key), made = MakeGlyphMask(ring, key);
+            if (kept.alpha != made.alpha || kept.left != made.left || kept.top != made.top || kept.width != made.width || kept.height != made.height) {
+                return Fail("letter " + std::to_string(round) + " from its lines");
+            }
+        }
+    }
+    return true;
+}
+
+// Boxes on whole pixels: cells whose shared border is written a hundredth of a point apart, a rule, and bars that
+// overlap a little.
+bool CheckSnappedBoxes() {
+    using namespace RayoMd::Raster;
+    struct Host final : TinyPdf::Internal::ContentHost {
+        int Font(std::string_view) override { return -1; }
+        void ShowText(TinyPdf::Internal::ContentPainter&, const std::string&) override {}
+        void Draw(TinyPdf::Internal::ContentPainter&, std::string_view) override {}
+    } host;
+    constexpr int kSide = 200;
+    for (int place = 0; place < 60; place++) {
+        const auto number = [](int hundredths) { return std::to_string(hundredths / 100) + (hundredths % 100 < 10 ? ".0" : ".") + std::to_string(hundredths % 100); };
+        const int y = 2000 + place * 3, x = 1000 + place * 7;
+        const std::string content = "0.45 w " + number(x) + " " + number(y) + " 30 20 re S " + number(x + 3001) + " " + number(y + 1) + " 30 19.99 re S " +
+            number(x) + " " + number(y + 2999) + " m " + number(x + 6000) + " " + number(y + 2999) + " l S " +
+            number(x) + " " + number(y + 4000) + " 3 9.31 re f " + number(x) + " " + number(y + 4929) + " 3 9.31 re f";
+        std::vector<uint32_t> pixels(static_cast<size_t>(kSide * kSide), 0xFFFFFFFFu);
+        Canvas canvas(Surface{ pixels.data(), kSide, kSide, kSide });
+        WorkBudget budget;
+        TinyPdf::Internal::ContentPainter painter(host, canvas, budget, Matrix{ 2, 0, 0, 2, 0, 0 });
+        painter.SnapBoxes();
+        if (!painter.Run(content)) return Fail("boxes not drawn");
+        const auto dark = [&](int column, int row, int right, int down) {   // from there on, or -1 for a shade between
+            int count = 0;
+            for (; column < kSide && row < kSide; column += right, row += down) {
+                const uint32_t pixel = pixels[static_cast<size_t>(row * kSide + column)];
+                if (pixel != 0xFFFFFFFFu && pixel != 0xFF000000u) return -1;
+                count += pixel == 0xFF000000u;
+            }
+            return count;
+        };
+        const int middle = (y + 1000) / 50, left = x / 50;
+        if (dark(0, middle, 1, 0) != 3) return Fail("the borders of two cells at " + number(x));
+        if (dark(left + 30, 0, 0, 1) != 3 || dark(left + 90, 0, 0, 1) != 3) return Fail("the borders and the rule at " + number(y));
+        const int bar = dark(left + 3, middle + 50, 0, 1);
+        if (bar != 37 && bar != 38) return Fail("two bars with a seam at " + number(y));
+    }
     return true;
 }
 
@@ -332,6 +474,10 @@ double Ink(const Image& page, double x, double y, double width, double height, u
     return static_cast<double>(ink) / std::max(1, (x1 - x0) * (y1 - y0));
 }
 
+bool AllGrey(const Image& page) {
+    return std::all_of(page.pixels.begin(), page.pixels.end(), [](uint32_t pixel) { return (pixel >> 16 & 0xFF) == (pixel & 0xFF) && (pixel >> 8 & 0xFF) == (pixel & 0xFF); });
+}
+
 TinyPdf::PdfOptions Options() {
     TinyPdf::PdfOptions options;
     options.sourcePath = std::string(RAYOMD_TEST_SOURCE_DIR) + "/docs/test.md";
@@ -347,10 +493,10 @@ bool CheckDocuments() {
     if (Ink(plain.pages[0], 0.05, 0.03, 0.9, 0.1) < 0.005 || Ink(plain.pages[0], 0.0, 0.5, 1.0, 0.5) != 0.0) return Fail("a document's text is not at its top");
     options.dpi = 72;
     const Built link("# Title\n\n[a link](https://example.com)\n", options);
-    if (!link.problem.empty() || link.pages[0].width != 595 || link.pages[0].height != 842 || link.files[0][25] != 2) return Fail("a page of 72 pixels an inch with a link");
+    if (!link.problem.empty() || link.pages[0].width != 595 || link.pages[0].height != 842 || AllGrey(link.pages[0])) return Fail("a page of 72 pixels an inch with a link");
     options.dpi = 144;
     const Built bare("Text\n", options);
-    if (bare.files.empty() || bare.files[0][25] != 0) return Fail("a page without colours is not grey");
+    if (bare.files.empty() || bare.files[0][25] != 3 || !AllGrey(bare.pages[0])) return Fail("a page of text is not in a palette of greys");
     // The same bytes again, in this process, from kept masks.
     if (Built("Text\n", options).files != bare.files) return Fail("one document gave two pages");
 
@@ -364,6 +510,11 @@ bool CheckDocuments() {
         }
     }
     options.pageNumbers = false;
+
+    // Text that names an image as the operators do shows none: its page is what it is beside no picture.
+    const std::string named = "\n\n<!-- pagebreak -->\n\n(say \\\\ \"q /Im1 Do Q\") /Im1 Do and `/Im1 `)\n";
+    const Built beside("```mermaid\ngraph TD; A-->B\n```" + named, options), alone("Text" + named, options);
+    if (!beside.problem.empty() || beside.files.size() != 2 || alone.files.size() != 2 || beside.files[1] != alone.files[1]) return Fail("a text that names an image");
 
     // Everything at once, in both fonts: formulas, a diagram, a table, code, an SVG and a JPEG, page notes, a TOC.
     for (const char* first : { "# Everything\n\n", "# Everything \xCE\xA9\n\n" }) {
@@ -396,7 +547,7 @@ bool CheckDocuments() {
     options.theme = TinyPdf::PdfTheme();
     options.blackText = true;
     const Built black("[a link](https://example.com) and `code`\n", options);
-    if (!black.problem.empty() || black.files[0][25] != 0) return Fail("black text is not grey");
+    if (!black.problem.empty() || !AllGrey(black.pages[0])) return Fail("black text is not grey");
     return true;
 }
 
@@ -433,7 +584,7 @@ bool CheckDecksAndBooks() {
         if (page.width != 1920 || page.height != 1080) return Fail("a slide's size");
     }
     if (deck.pages[1].pixels.front() != 0xFF102030u || deck.pages[1].pixels.back() != 0xFF102030u || Ink(deck.pages[1], 0.05, 0.4, 0.4, 0.2, 0xFF102030u) < 0.01) return Fail("a dark slide");
-    if (Ink(deck.pages[2], 0.0, 0.0, 0.5, 1.0) < 0.1) return Fail("a slide's picture at its left");
+    if (Ink(deck.pages[2], 0.0, 0.0, 0.5, 1.0) < 0.1 || deck.files[2][25] != 2 || deck.files[1][25] != 3) return Fail("a slide's picture at its left, in full colour");
     // A ratio whose width is no whole number of pixels: the background reaches both edges.
     const Built odd("---\nlayout: cover\naspectRatio: 1.7777\n---\n\n# T\n\n---\nbackground: \"#112233\"\n---\n\nx\n", [&] {
         TinyPdf::PdfOptions slides = options;
@@ -524,7 +675,7 @@ bool CheckStops() {
 }
 
 bool CheckPng() {
-    return CheckJpeg() && CheckPageWriter() && CheckPageImages() && CheckDocuments() && CheckShared() && CheckDecksAndBooks() && CheckStops();
+    return CheckJpeg() && CheckBoxes() && CheckLetterLines() && CheckSnappedBoxes() && CheckPageWriter() && CheckPageImages() && CheckDocuments() && CheckShared() && CheckDecksAndBooks() && CheckStops();
 }
 
 } // namespace png_tests

@@ -5,7 +5,9 @@
 #include "../common/text_utils.h"
 #include "shared_url.h"
 
+#include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -20,11 +22,16 @@ enum class InlineMath : unsigned char {
     Note,     // a footnote reference, "[^label]", whose text is the label: one box, like a formula
     Sup,      // <sup>: its text, plain, raised and smaller in a box of its own, like a note
     Sub,      // <sub>: the same, lowered
+    Picture,  // an image among text (KeepPictures): its alt text, and PictureTarget's bytes for its link
 };
 
 // <sup> or <sub>: text in a box, which readers of formulas and notes take as text.
 constexpr bool IsScript(InlineMath math) {
     return math == InlineMath::Sup || math == InlineMath::Sub;
+}
+// A run whose text is shown where nothing but text can be: not a formula or a footnote reference.
+constexpr bool HoldsText(InlineMath math) {
+    return math == InlineMath::None || math >= InlineMath::Sup;
 }
 
 // InlineRun::decor and InlineSpan::decor bits: HTML's <u> and <ins>, and <mark>.
@@ -65,7 +72,16 @@ struct InlineRun {
     bool lineBreak = false; // <br>: one space, at which the wrappers end the line
     uint8_t decor = 0;      // kDecor* bits
     InlineMath math = InlineMath::None;
+    uint8_t unused = 0;     // the last of Format's eight bytes
+
+    // The eight bytes from `bold` on, to compare what two runs look like at once.
+    uint64_t Format() const {
+        uint64_t format;
+        std::memcpy(&format, &bold, sizeof(format));
+        return format;
+    }
 };
+static_assert(sizeof(InlineRun) == offsetof(InlineRun, bold) + 8, "InlineRun::Format reads its last eight bytes");
 
 struct InlineRuns {
     std::string text;
@@ -157,6 +173,39 @@ private:
     bool previous;
 };
 bool KeepSymbols();
+// Images in lines of text as pictures (InlineMath::Picture) in the parse on this thread while one lives, instead of
+// their alt text behind "image: ": for outputs that set them there (EPUB, HTML). A book's helper threads take the caller's.
+class KeepPicturesScope {
+public:
+    explicit KeepPicturesScope(bool keep);
+    ~KeepPicturesScope();
+    KeepPicturesScope(const KeepPicturesScope&) = delete;
+    KeepPicturesScope& operator=(const KeepPicturesScope&) = delete;
+
+private:
+    const bool previous;
+};
+bool KeepPictures();
+// What an InlineMath::Picture's run has for a link: what the link around it leads to, empty without one, the picture's
+// source, and its width and height attributes as written.
+struct PictureTarget {
+    std::string_view link, source, width, height;
+    explicit PictureTarget(std::string_view url);
+};
+// Text for slides (slides.h) on this thread while one lives. The parse keeps the inline Markdown of headings, and of
+// a table with formulas or footnotes, which documents show without it: a heading's text is then its Markdown
+// (DivideDeck makes it plain and keeps the Markdown), and no table has Block::hasMath.
+class SlideTextScope {
+public:
+    SlideTextScope();
+    ~SlideTextScope();
+    SlideTextScope(const SlideTextScope&) = delete;
+    SlideTextScope& operator=(const SlideTextScope&) = delete;
+
+private:
+    const bool previous;
+};
+bool InSlideText();
 // recognizeMath == false keeps every '$' and "\(" literal. It exists for text that has
 // already been through the inline parser once and is only being re-read as plain text.
 //
@@ -167,6 +216,9 @@ bool KeepSymbols();
 constexpr size_t kDefaultLookaheadBudget = static_cast<size_t>(-1);
 std::vector<InlineSpan> ParseInlineSpans(std::string_view input, bool recognizeMath = true,
     size_t lookaheadBudget = kDefaultLookaheadBudget);
+// Whether ParseInlineRuns, with KeepSymbols(), makes of `input` itself in one run without a format: no byte of
+// it can start inline syntax. A pass over it, where the parse searches it four times and copies it.
+bool PlainInline(std::string_view input);
 // The same parse into `out`, which is cleared first and must not hold `input`. The runs,
 // read in order, cover out.text without a gap. `maySymbols` false: the caller knows `input` has no
 // 0xE2 (ParagraphRunsTest), so no status symbol is looked for (as with KeepSymbols()).
@@ -241,7 +293,8 @@ void NonAsciiCodepoints(std::string_view text, CidList& out);
 // codes, the bytes of the standard renderer's text, instead of UTF-8.
 class WinAnsiReferences {
 public:
-    WinAnsiReferences();
+    // With `active` false references are UTF-8 while it lives.
+    explicit WinAnsiReferences(bool active = true);
     ~WinAnsiReferences();
     WinAnsiReferences(const WinAnsiReferences&) = delete;
     WinAnsiReferences& operator=(const WinAnsiReferences&) = delete;

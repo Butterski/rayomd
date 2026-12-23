@@ -3,7 +3,9 @@
 // clips. Colours are premultiplied 0xAARRGGBB (surface.h).
 #pragma once
 
+#include "display_list.h"
 #include "geometry.h"
+#include "palette.h"
 #include "path.h"
 #include "raster.h"
 #include "stroke.h"
@@ -48,7 +50,7 @@ struct Paint {
 // and the premultiplied sample of every pixel in it (Canvas::SampleImage).
 struct ImageSamples {
     RectI rect;
-    std::vector<uint32_t> pixels;  // rect.Width() per row
+    PixelVector pixels;  // rect.Width() per row
     bool opaque = true;
 };
 
@@ -77,6 +79,16 @@ public:
     // a taller surface of which `target` holds rows [top, top + height), so a band of a picture
     // drawn with the same matrices gets the pixels of the same rows of the whole picture.
     void SetTarget(const Surface& target, int top = 0);
+    // The same in the colours of `palette`, which is asked for the entries. What a palette cannot take, an image, a
+    // gradient or one colour too many, fails it (Palette::Failed): nothing more is drawn then, and the surface
+    // means nothing. Coverage takes 32 steps.
+    void SetTarget(const IndexedSurface& target, Palette& palette, int top = 0);
+    // Keeps in `list`, emptied first, what is drawn from now on, as on a surface of this size, instead of drawing it.
+    // The masks must stay until it is drawn.
+    void Record(DisplayList& list, int width, int height);
+    DisplayList* Recording() const;   // null when it draws
+    // Draws what `list` holds on the target: the pixels of those rows that the calls kept would have drawn.
+    void Draw(const DisplayList& list);
     const Surface& Target() const;
     int TargetTop() const;
 
@@ -91,6 +103,8 @@ public:
     // `smooth`, else nearest), times `opacity`. An opaque image at an integer translation and
     // scale 1, with no clip mask, is copied row by row.
     void DrawImage(const Image& image, const Matrix& unitSquareToDevice, uint8_t opacity, bool smooth);
+    // The same, which a list can keep.
+    void DrawImage(const std::shared_ptr<const Image>& image, const Matrix& unitSquareToDevice, uint8_t opacity, bool smooth);
     // Where DrawImage copies `image` row by row when the clip has no mask: an opaque, complete
     // image at full opacity, scale 1 and an integer translation, its device rectangle in
     // `rect` (before clipping); false for any other drawing.
@@ -105,8 +119,10 @@ public:
     void DrawSamples(const ImageSamples& samples, const Matrix& unitSquareToDevice, uint8_t opacity);
 
     // An 8-bit coverage mask (glyphs, icons) in `color`: alpha row r starts at alpha + r * stride
-    // and covers dst.y0 + r; dst's size is the mask's.
+    // and covers dst.y0 + r; dst's size is the mask's. Bytes of a row past the mask's width are 0.
     void DrawMask(const uint8_t* alpha, int stride, RectI dst, uint32_t color);
+    // The letters of a line, in one colour.
+    void DrawMasks(const MaskPlace* places, size_t count, uint32_t color);
 
     // Clips: a rectangle intersects the current clip; a path is rasterized into an 8-bit mask
     // over its bounds within the current clip, times any mask already there. PopClip restores

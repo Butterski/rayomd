@@ -3,6 +3,7 @@
 
 #include "../common/compiler.h"
 #include "../common/exact_math.h"
+#include "../raster/flatten.h"
 
 #include <algorithm>
 #include <cstring>
@@ -481,8 +482,105 @@ void ContentPainter::Operator(std::string_view name) {
     }
 }
 
+// The pixel edge nearest to `at`, or the one that an edge as good as there went to.
+int ContentPainter::Snap(size_t axis, double at) {
+    const ContentState& s = State();
+    const double near = std::min(0.25, 0.025 * std::max(s.ctm.a, -s.ctm.a));   // points
+    size_t& count = edgeCount_[axis];
+    for (size_t k = 0; k < std::min(count, kEdges); k++) {
+        const Edge& edge = edges_[axis][(count - 1 - k) % kEdges];
+        if (edge.at - at <= near && at - edge.at <= near) return edge.pixel;
+    }
+    const int pixel = static_cast<int>(ExactMath::Floor(at + 0.5));
+    edges_[axis][count++ % kEdges] = { at, pixel };
+    return pixel;
+}
+
+// The pixels of a box between two places on an axis. A thin one is as thick wherever it stands.
+void ContentPainter::SnapSpan(size_t axis, double from, double to, int& first, int& end) {
+    if (from > to) std::swap(from, to);
+    if (to - from >= 4.0) {
+        first = Snap(axis, from);
+        end = Snap(axis, to);
+        return;
+    }
+    const int thick = std::max(1, static_cast<int>(ExactMath::Floor(to - from + 0.5)));
+    first = Snap(axis, (from + to - thick) * 0.5);
+    end = first + thick;
+}
+
+// Fills the path, or draws its lines, where it is upright boxes or one straight rule; false when it is not.
+bool ContentPainter::PaintSnapped(bool fill, bool stroke) {
+    const ContentState& s = State();
+    const R::PathView<R::Verb> verbs = path_.Verbs();
+    const R::PathView<R::PointF> points = path_.Points();
+    if (fill == stroke || s.ctm.b != 0.0 || s.ctm.c != 0.0 || (stroke && !s.style.dash.empty())) return false;
+    const auto place = [&](size_t index) {
+        double x = 0, y = 0;
+        s.ctm.Apply(points[index].x, points[index].y, x, y);
+        return R::Pt{ x, y };
+    };
+    const auto near = [](R::Pt p) { return p.x > -1e6 && p.x < 1e6 && p.y > -1e6 && p.y < 1e6; };
+    const double across = s.style.width * std::max(s.ctm.a, -s.ctm.a) * 0.5, down = s.style.width * std::max(s.ctm.d, -s.ctm.d) * 0.5;
+    if (stroke && !(across < 1e5 && down < 1e5)) return false;
+    if (stroke && verbs.size() == 2 && verbs[0] == R::Verb::MoveTo && verbs[1] == R::Verb::LineTo) {
+        const R::Pt a = place(0), b = place(1);
+        const bool level = a.y == b.y;
+        if (!near(a) || !near(b) || level == (a.x == b.x) || s.style.cap != R::LineCap::Butt) return false;
+        R::RectI rule;
+        SnapSpan(0, a.x - (level ? 0 : across), b.x + (level ? 0 : across), rule.x0, rule.x1);
+        SnapSpan(1, a.y - (level ? down : 0), b.y + (level ? down : 0), rule.y0, rule.y1);
+        canvas_.FillRect(rule, s.StrokePaint().color);
+        return true;
+    }
+    static constexpr R::Verb kBox[] = { R::Verb::MoveTo, R::Verb::LineTo, R::Verb::LineTo, R::Verb::LineTo, R::Verb::Close };
+    const size_t boxes = verbs.size() / 5;
+    if (boxes == 0 || verbs.size() % 5 != 0 || (stroke && s.style.join != R::LineJoin::Miter)) return false;
+    // Boxes of one path may overlap, which a colour that is not opaque would show.
+    if (boxes > 1 && (fill ? s.fillAlpha : s.strokeAlpha) != 255) return false;
+    for (size_t box = 0; box < boxes; box++) {
+        if (!std::equal(std::begin(kBox), std::end(kBox), verbs.begin() + 5 * box)) return false;
+        const R::Pt a = place(4 * box), b = place(4 * box + 1), c = place(4 * box + 2), d = place(4 * box + 3);
+        if (!near(a) || !near(c) || a.y != b.y || b.x != c.x || c.y != d.y || d.x != a.x) return false;
+        if (stroke && (a.x == c.x || a.y == c.y)) return false;
+        // Boxes wound against each other leave holes.
+        if (box > 0 && ((c.x > a.x) == (c.y > a.y)) != ((place(2).x > place(0).x) == (place(2).y > place(0).y))) return false;
+    }
+    for (size_t box = 0; box < boxes; box++) {
+        const R::Pt a = place(4 * box), c = place(4 * box + 2);
+        if (fill) {
+            if (a.x == c.x || a.y == c.y) continue;   // no area: a fill shows nothing of it
+            R::RectI rect;
+            SnapSpan(0, a.x, c.x, rect.x0, rect.x1);
+            SnapSpan(1, a.y, c.y, rect.y0, rect.y1);
+            canvas_.FillRect(rect, s.FillPaint().color);
+            continue;
+        }
+        const uint32_t color = s.StrokePaint().color;
+        R::RectI first, last;   // the lines at the left and top, and at the right and bottom
+        const double x0 = std::min(a.x, c.x), x1 = std::max(a.x, c.x), y0 = std::min(a.y, c.y), y1 = std::max(a.y, c.y);
+        SnapSpan(0, x0 - across, x0 + across, first.x0, first.x1);
+        SnapSpan(1, y0 - down, y0 + down, first.y0, first.y1);
+        SnapSpan(0, x1 - across, x1 + across, last.x0, last.x1);
+        SnapSpan(1, y1 - down, y1 + down, last.y0, last.y1);
+        if (first.x1 >= last.x0 || first.y1 >= last.y0) {   // nothing inside
+            canvas_.FillRect({ first.x0, first.y0, last.x1, last.y1 }, color);
+            continue;
+        }
+        canvas_.FillRect({ first.x0, first.y0, last.x1, first.y1 }, color);
+        canvas_.FillRect({ first.x0, first.y1, first.x1, last.y0 }, color);
+        canvas_.FillRect({ last.x0, first.y1, last.x1, last.y0 }, color);
+        canvas_.FillRect({ first.x0, last.y0, last.x1, last.y1 }, color);
+    }
+    return true;
+}
+
 void ContentPainter::Paint(bool fill, bool stroke, R::FillRule rule) {
     const ContentState& s = State();
+    if (snaps_ && !clip_ && !path_.Curved() && PaintSnapped(fill, stroke)) {
+        path_.Clear();
+        return;
+    }
     if (fill) canvas_.FillPath(path_, s.ctm, rule, s.FillPaint());
     if (stroke) canvas_.StrokePath(path_, s.ctm, s.style, s.StrokePaint());
     if (clip_) Clip();

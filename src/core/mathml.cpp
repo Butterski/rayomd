@@ -948,12 +948,17 @@ private:
 } // namespace
 
 bool AppendMathMl(std::string& out, std::string_view tex, bool display, MathParseResult& parsed, std::string& star,
-    MathMlBox& box) {
+    MathMlBox& box, uint32_t rgb) {
     ParseMath(tex, display, true, parsed);
     if (parsed.sourceFallback || parsed.root == 0) return false;
     const size_t start = out.size();
     Lit(out, "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"");
     if (display) Lit(out, " display=\"block\"");
+    if (rgb != 0) {
+        Lit(out, " mathcolor=\"#");
+        XmlTail(out).Hex(rgb);
+        Lit(out, "\"");
+    }
     Lit(out, "><semantics>");
     star.clear();
     const Box shown = Writer(parsed, out, star).Formula(display);
@@ -963,7 +968,16 @@ bool AppendMathMl(std::string& out, std::string_view tex, bool display, MathPars
     }
     while (!star.empty() && star.back() == ' ') star.pop_back();
     Lit(out, "<annotation encoding=\"StarMath 5.0\">");
+    if (rgb != 0) {
+        Lit(out, "color rgb ");
+        for (int shift = 16; shift >= 0; shift -= 8) {
+            AppendUnsigned(out, rgb >> shift & 255);
+            out += ' ';
+        }
+        out += '{';
+    }
     AppendXmlText(out, star);
+    if (rgb != 0) out += '}';
     Lit(out, "</annotation></semantics></math>");
     box.width = shown.width;
     box.ascent = shown.up;

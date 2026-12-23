@@ -5,6 +5,7 @@
 // What the Office packages share (DOCX: docx.cpp, PPTX: pptx.cpp), the Open Packaging
 // Conventions' parts: relationships, the package's own, the document's properties. Built at -Os.
 
+#include "export_shared.h"
 #include "front_matter.h"
 #include "xml_text.h"
 
@@ -56,13 +57,12 @@ void AppendBlip(std::string& s, uint32_t relationship, uint32_t svg);
 void AppendRelationship(std::string& s, const char* id, const char* type, const char* target);
 // A part's relationships file of its <Relationship/> elements.
 std::string RelationshipsPart(const std::string& xml);
-// _rels/.rels: the package's main part (`mainPart`, "word/document.xml") and its properties.
-std::string PackageRelationships(const char* mainPart);
-
+// _rels/.rels: the package's main part (`mainPart`, "word/document.xml") and its properties. `known`: the piece it is.
+PackageEntry PackageRelationships(KnownPart known, const char* mainPart, bool whole);
 // docProps/core.xml: what the front matter says, as the PDF's /Info has it; `date`, the package's
 // (PackageDate), as its dates.
-std::string CoreProperties(const DocumentMetadata& front, const std::string& title, const std::string& date);
+PackageEntry CoreProperties(const DocumentMetadata& front, const std::string& title, const std::string& date, bool whole);
 // docProps/app.xml: the application that wrote the package.
-std::string AppProperties();
+PackageEntry AppProperties(bool whole);
 
 } // namespace TinyPdf::Internal

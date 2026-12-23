@@ -91,7 +91,7 @@ std::vector<ContentsEntry> ListedEntries(const std::vector<Block>& blocks, const
         const Block& block = blocks[index];
         const int level = std::clamp(block.level, 1, 6);
         if (!IsListedHeading(block) || index == census.title || level > last) continue;
-        entries[entry++] = { level - top + 1, VisibleHeading(block.text), block.text.data() };
+        entries[entry++] = { level - top + 1, VisibleHeading(block.text), block.text.data(), block.hasMath };
     }
     return entries;
 }
@@ -181,12 +181,13 @@ std::vector<ContentsEntry> BookContents(const std::vector<BookContentsFile>& fil
     std::vector<ContentsEntry> entries;
     for (const BookContentsFile& file : files) {
         if (file.blocks == nullptr) {
-            if (!file.title->empty()) entries.push_back({ 1, *file.title, file.title->data() });
+            if (!file.title->empty()) entries.push_back({ 1, *file.title, file.title->data(), false });
             continue;
         }
         for (const Block& block : *file.blocks) {
             if (!IsListedHeading(block)) continue;
-            entries.push_back({ std::min(6, std::clamp(block.level, 1, 6) + file.shift), VisibleHeading(block.text), block.text.data() });
+            entries.push_back({ std::min(6, std::clamp(block.level, 1, 6) + file.shift), VisibleHeading(block.text), block.text.data(),
+                                block.hasMath });
         }
     }
     int top = 7;

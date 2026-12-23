@@ -9,6 +9,7 @@
 #include "inline_markdown.h"
 #include "../common/text_utils.h"
 #include "../common/compiler.h"
+#include "../common/string_growth.h"
 #include "../common/thread_object.h"
 #ifdef RAYOMD_BUILD_SESSION
 #include "session_parse.h"
@@ -286,7 +287,7 @@ static void ForEachEscapedTableCell(std::string_view body, Fn fn) {
     fn(TrimView(cell));
 }
 
-// Number of cells SplitTableCells returns for this line without a limit.
+// The number of cells of this line as a table's row, without a limit (TableRows::AddLine).
 static size_t CountTableCells(std::string_view line) {
     std::string_view s = TableRowBody(line);
     size_t cells = 1;
@@ -299,44 +300,9 @@ static size_t CountTableCells(std::string_view line) {
     return cells;
 }
 
-// The cells of a row with a backslash in it: split at every pipe that is not escaped, keeping
-// every backslash except the one that escapes a pipe, so "\*" and "\alpha" reach the inline
-// parser as written. At most `maxCells` cells, the first ones of the row.
-static std::vector<std::string> SplitTableRowRaw(std::string_view line, size_t maxCells) {
-    std::string_view s = TableRowBody(line);
-
-    std::vector<std::string> cells;
-    cells.reserve(4);
-    std::string cell;
-    bool escaped = false;
-    for (char c : s) {
-        if (escaped) {
-            if (c != '|') cell.push_back('\\');
-            cell.push_back(c);
-            escaped = false;
-            continue;
-        }
-        if (c == '\\') {
-            escaped = true;
-            continue;
-        }
-        if (c == '|') {
-            std::string_view v = TrimView(cell);
-            cells.emplace_back(v.data(), v.size());
-            if (cells.size() == maxCells) return cells;
-            cell.clear();
-        } else {
-            cell.push_back(c);
-        }
-    }
-    std::string_view v = TrimView(cell);
-    cells.emplace_back(v.data(), v.size());
-    return cells;
-}
-
 static bool IsTableSeparatorCell(std::string_view cell, int& align) {
     std::string_view s = TrimView(cell);
-    if (s.size() < 3) return false;
+    if (s.empty()) return false;
 
     bool left = s.front() == ':';
     bool right = s.back() == ':';
@@ -352,12 +318,14 @@ static bool IsTableSeparatorCell(std::string_view cell, int& align) {
     return true;
 }
 
-static bool ParseTableSeparator(std::string_view line, std::vector<int>& aligns) {
+// `brief`: a cell has less than three bytes ("-", ":-").
+static bool ParseTableSeparator(std::string_view line, std::vector<int>& aligns, bool& brief) {
     std::vector<int> parsed;
     bool valid = true;
     auto check = [&](std::string_view cell) {
         int align = -1;
         valid = valid && IsTableSeparatorCell(cell, align);
+        brief = brief || cell.size() < 3;
         if (valid) parsed.push_back(align);
     };
     if (line.find('\\') == std::string_view::npos) ForEachPlainTableCell(TableRowBody(line), check);
@@ -384,10 +352,16 @@ static bool IsTableStart(const std::vector<std::string_view>& lines, size_t i, s
         lines[i].find('|') == std::string_view::npos) {
         return false;
     }
+    if (lines[i].size() > TableRows::kMaxTextBytes) return false;
     const size_t cells = CountTableCells(lines[i]);
-    if (cells < 2 || cells > kMaxTableColumns) return false;
+    // A table of one column begins both lines with a '|'.
+    if (cells > kMaxTableColumns || (cells < 2 && (separator[0] != '|' || LTrimView(lines[i])[0] != '|'))) return false;
     std::vector<int> parsed;
-    if (!ParseTableSeparator(lines[i + 1], parsed)) return false;
+    bool brief = false;
+    if (!ParseTableSeparator(lines[i + 1], parsed, brief)) return false;
+    // One column or a cell of one or two bytes must be meant, as GitHub reads them: as many cells as the
+    // header, and no list item ("- |").
+    if ((brief || cells < 2) && (parsed.size() != cells || (separator[0] == '-' && IsSpace(separator[1])))) return false;
     if (aligns) *aligns = std::move(parsed);
     return true;
 }
@@ -471,29 +445,20 @@ static void AppendWithoutMathTextBytes(std::string& out, std::string_view text) 
     }
 }
 
-static void EraseMathTextBytes(std::string& text) {
-    if (memchr(text.data(), kMathTextOpen, text.size()) == nullptr && memchr(text.data(), kMathTextClose, text.size()) == nullptr) {
-        return;   // memchr itself: std::string::find is a call of its own that calls it
-    }
-    std::string cleaned;
-    cleaned.reserve(text.size());
-    AppendWithoutMathTextBytes(cleaned, text);
-    text.swap(cleaned);
-}
-
 std::string StripInlineMarkdownKeepMath(std::string_view input, bool& hasMath) {
     hasMath = false;
+    if (InSlideText()) return ToString(TrimView(input));   // a heading of a slide keeps its Markdown
     if (!MayContainMath(input)) return StripInlineMarkdown(input);
     ScratchRuns scratch;
     const InlineRuns& runs = scratch.Runs();
     ParseInlineRuns(input, scratch.Runs());
     // A script (<sup>, <sub>) is text here; a formula or note keeps its bytes around it.
-    for (const InlineRun& run : runs.runs) hasMath = hasMath || (run.math != InlineMath::None && !IsScript(run.math));
+    for (const InlineRun& run : runs.runs) hasMath = hasMath || !HoldsText(run.math);
     if (!hasMath) return ToString(TrimView(runs.text));
     std::string visible;
     visible.reserve(input.size() + 8);
     for (const InlineRun& run : runs.runs) {
-        if (run.math == InlineMath::None || IsScript(run.math)) {
+        if (HoldsText(run.math)) {
             AppendWithoutMathTextBytes(visible, runs.Text(run));
             continue;
         }
@@ -699,29 +664,20 @@ static std::string_view StripQuoteMarker(std::string_view line) {
 // out of `quote`. 0 for any other quote, and for a marker with no text after it, which stays a
 // plain quote as on GitHub. Out of line: inlined, it grew ParseMarkdownImpl past what GCC
 // inlines into it, and a string constructor there became a call.
-static RAYOMD_NOINLINE uint8_t TakeAlertMarker(std::string& quote) {
-    const std::string_view text = quote;
-    const std::string_view head = LTrimView(text);
-    if (head.size() < 5 || head[0] != '[' || head[1] != '!') return 0;
-    const size_t lineEnd = text.find('\n');
-    if (lineEnd == std::string_view::npos) return 0;
-    const std::string_view line = TrimView(text.substr(0, lineEnd));
-    if (line.size() < 5 || line.back() != ']' || TrimView(text.substr(lineEnd + 1)).empty()) return 0;
+static RAYOMD_NOINLINE uint8_t TakeAlertMarker(std::vector<std::string_view>& quote) {
+    const std::string_view line = TrimView(quote.front());
+    if (line.size() < 5 || line[0] != '[' || line[1] != '!' || line.back() != ']') return 0;
+    size_t text = 1;
+    while (text < quote.size() && TrimView(quote[text]).empty()) text++;
+    if (text == quote.size()) return 0;
     static constexpr std::string_view kAlerts[] = { "NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION" };
     const std::string_view name = line.substr(2, line.size() - 3);
     for (size_t kind = 0; kind < 5; kind++) {
         if (!EqualsAsciiInsensitive(name, kAlerts[kind])) continue;
-        quote.erase(0, lineEnd + 1);
+        quote.erase(quote.begin());
         return (uint8_t)(kind + 1);
     }
     return 0;
-}
-
-// The marker on the first line of a quote: a GitHub alert at the top level, or in Obsidian's
-// dialect a callout at any level that parses its content, whose title goes into `title`.
-static RAYOMD_NOINLINE uint8_t TakeQuoteMarker(std::string& quote, int depth, std::string& title) {
-    if (ObsidianDialect()) return depth < 8 ? TakeCallout(quote, title) : 0;
-    return depth == 0 ? TakeAlertMarker(quote) : 0;
 }
 
 static std::string_view StripLeadingColumns(std::string_view line, int columnsToRemove) {
@@ -1010,6 +966,62 @@ static bool IsSingleParagraphLine(std::string_view text) {
     return info.kind == LineKind::Plain;
 }
 
+// The lines of a list item or quote are read as views of the text around it, without its markers and
+// indentation: a level of its own without a copy of the text. JoinLines is that copy, for what
+// rewrites it (reference links, a callout's marker) or reads it as text.
+static RAYOMD_NOINLINE std::string JoinLines(const std::vector<std::string_view>& lines) {
+    size_t size = 0;
+    for (const std::string_view line : lines) size += line.size() + 1;
+    std::string text;
+    text.reserve(size);
+    for (size_t index = 0; index < lines.size(); index++) {
+        if (index != 0) text.push_back('\n');
+        text.append(lines[index].data(), lines[index].size());
+    }
+    return text;
+}
+
+static RAYOMD_NOINLINE bool AnyLineHas(const std::vector<std::string_view>& lines, std::string_view wanted) {
+    for (const std::string_view line : lines) {
+        if (line.find(wanted) != std::string_view::npos) return true;
+    }
+    return false;
+}
+
+// Whether SplitLineViews would find other lines in JoinLines' text than `lines`: it takes off a byte
+// order mark and a '\r' at a line's end, which only a line that ended in "\r\r\n" still has.
+static RAYOMD_NOINLINE bool SplitsOtherwise(const std::vector<std::string_view>& lines) {
+    if (StartsWith(lines.front(), std::string_view("\xEF\xBB\xBF", 3))) return true;
+    for (const std::string_view line : lines) {
+        if (!line.empty() && line.back() == '\r') return true;
+    }
+    return false;
+}
+
+// A paragraph's lines [first, end) as one text into `text`, without the blanks around each line:
+// a space between two, or a line feed after a line that ends in two spaces. The lines lie in one
+// text, whose bytes from the first line to the last are room enough.
+static RAYOMD_NOINLINE void JoinParagraph(const std::vector<std::string_view>& lines, const std::vector<LineInfo>& infos,
+    size_t first, size_t end, std::string& text) {
+    if (end - first == 1 && !HasHardLineBreak(lines[first])) {
+        text.assign(infos[first].trimmed.data(), infos[first].trimmed.size());
+        return;
+    }
+    const std::string_view last = lines[end - 1];
+    ResizeForOverwrite(text, static_cast<size_t>(last.data() + last.size() - lines[first].data()));
+    char* const begin = &text[0];
+    char* out = begin;
+    bool hardBreak = false;
+    for (size_t index = first; index < end; index++) {
+        if (out != begin) *out++ = hardBreak ? '\n' : ' ';
+        hardBreak = HasHardLineBreak(lines[index]);
+        const std::string_view line = hardBreak ? RTrimView(lines[index]) : infos[index].trimmed;
+        memcpy(out, line.data(), line.size());
+        out += line.size();
+    }
+    text.resize(static_cast<size_t>(out - begin));
+}
+
 static Block& AppendBlock(std::vector<Block>& blocks, BlockType type) {
     blocks.emplace_back();
     blocks.back().type = type;
@@ -1090,36 +1102,15 @@ static std::string JoinTrimmedLines(const std::vector<LineInfo>& infos, size_t f
     return text;
 }
 
-struct TableMathCell {
-    size_t row = 0;
-    size_t column = 0;
-    std::string text;
-};
-
-// The cells of a table row as inline Markdown: split at every pipe that is not escaped,
-// with the backslash of an escaped pipe removed, as GFM does also inside code spans.
-// Every other backslash stays for the inline parser. At most `maxCells` cells, the first ones:
-// a data row stops at its header's count, so a line of pipes makes no more cells than that.
-static std::vector<std::string> SplitTableCells(std::string_view line, size_t maxCells = SIZE_MAX) {
-    if (line.find('\\') != std::string_view::npos) return SplitTableRowRaw(line, maxCells);
-    std::vector<std::string> cells;
-    cells.reserve(4);
-    ForEachPlainTableCell(TableRowBody(line), [&](std::string_view cell) { cells.emplace_back(cell.data(), cell.size()); },
-        maxCells);
-    return cells;
-}
-
-// Parks the formula cells of a row (as split by SplitTableCells) in mathCells, as visible
-// text with their formulas, and empties them. Only a row with '$' or "\(" can hold one.
-static void FindTableMath(std::string_view line, size_t rowIndex, std::vector<std::string>& row,
-    std::vector<TableMathCell>& mathCells) {
-    if (!MayContainMath(line)) return;
-    for (size_t column = 0; column < row.size(); column++) {
+// Parks the formula cells of a table's row `row`, its Markdown `line`, in `special`, as visible text
+// with their formulas. Only a line with '$' or "\(" can hold one.
+static void FindTableMath(std::string_view line, size_t row, const TableRows& rows, std::vector<TableRows::Special>& special) {
+    if (!MayContainMath(line) || InSlideText()) return;
+    const TableRows::Row cells = rows[row];
+    for (size_t column = 0; column < cells.size(); column++) {
         bool hasMath = false;
-        std::string text = StripInlineMarkdownKeepMath(row[column], hasMath);
-        if (!hasMath) continue;
-        mathCells.push_back({ rowIndex, column, std::move(text) });
-        row[column].clear();
+        std::string text = StripInlineMarkdownKeepMath(cells[column], hasMath);
+        if (hasMath) special.push_back({ row, column, std::move(text) });
     }
 }
 
@@ -1136,42 +1127,43 @@ static RAYOMD_NOINLINE bool LineMayReferToNote(std::string_view line) {
 // FindTableMath for each row of the table at lines[start] once all are read: its header there,
 // its separator on the next line and its data rows on the lines after that.
 static RAYOMD_NOINLINE void FindTableMathAfterRows(const std::vector<std::string_view>& lines, size_t start,
-    std::vector<std::vector<std::string>>& rows, std::vector<TableMathCell>& mathCells) {
+    const TableRows& rows, std::vector<TableRows::Special>& special) {
     for (size_t row = 0; row < rows.size(); row++) {
-        FindTableMath(lines[row == 0 ? start : start + 1 + row], row, rows[row], mathCells);
+        FindTableMath(lines[row == 0 ? start : start + 1 + row], row, rows, special);
     }
 }
 
-// The lines of a nested level (list items, quotes, footnotes) and their classes, kept by each
-// thread from one parse of that depth to the next, also of later documents, so that items do not
-// allocate them each time. A level parsed while another of its depth holds them gets empty ones;
-// those a large item grew go back to the allocator. The document's own level is not kept: a
-// one-shot export would hold its lines to the end, and later allocations would take new pages.
+// The line classes of a nested level (list items, quotes, footnotes) and the lines of the item or
+// quote being read for a level of its own, kept by each thread from one parse of that depth to the
+// next, also of later documents, so that items do not allocate them each time. A level parsed while
+// another of its depth holds them gets empty ones; those a large item grew go back to the
+// allocator. The document's own level is not kept: a one-shot export would hold its classes to the
+// end, and later allocations would take new pages.
 class LevelLines {
 public:
     explicit LevelLines(int depth) : slot(depth >= 1 && depth < kLevels ? &Slots()[depth] : nullptr) {
         if (slot == nullptr) return;
-        lines.swap(slot->lines);
         infos.swap(slot->infos);
+        nested.swap(slot->nested);
     }
     ~LevelLines() {
         if (slot == nullptr) return;
-        if (lines.capacity() * sizeof(lines[0]) + infos.capacity() * sizeof(infos[0]) > kKeptBytes) return;
-        lines.swap(slot->lines);
+        if (infos.capacity() * sizeof(infos[0]) + nested.capacity() * sizeof(nested[0]) > kKeptBytes) return;
         infos.swap(slot->infos);
+        nested.swap(slot->nested);
     }
     LevelLines(const LevelLines&) = delete;
     LevelLines& operator=(const LevelLines&) = delete;
 
-    std::vector<std::string_view> lines;
     std::vector<LineInfo> infos;
+    std::vector<std::string_view> nested;
 
 private:
     static constexpr int kLevels = 9;               // depth 0 to 8: nested parses stop at 8
     static constexpr size_t kKeptBytes = 1u << 20;
     struct Slot {
-        std::vector<std::string_view> lines;
         std::vector<LineInfo> infos;
+        std::vector<std::string_view> nested;
     };
     static Slot* Slots() {
         RAYOMD_THREAD_OBJECT(Slot[kLevels], slots);
@@ -1212,17 +1204,28 @@ static RAYOMD_NOINLINE void FenceText(const std::vector<std::string_view>& lines
     }
 }
 
-static std::vector<Block> ParseMarkdownImpl(const std::string& markdown, int depth, FootnoteParse* notes) {
+static std::vector<Block> ParseMarkdownText(const std::string& markdown, int depth, FootnoteParse* notes);
+
+// `lines` are views of one text, in order. `definitionSyntax`: one of them has "]:", which every link
+// or footnote definition has; a document without it can refer to no note.
+static std::vector<Block> ParseMarkdownImpl(const std::vector<std::string_view>& lines, bool definitionSyntax, int depth,
+    FootnoteParse* notes) {
 #define RAYOMD_SESSION_LEVEL 0
 #include "markdown_parser_level.inc"
 #undef RAYOMD_SESSION_LEVEL
+}
+
+static std::vector<Block> ParseMarkdownText(const std::string& markdown, int depth, FootnoteParse* notes) {
+    std::vector<std::string_view> lines;
+    SplitLineViews(markdown, lines);
+    return ParseMarkdownImpl(lines, markdown.find("]:") != std::string::npos, depth, notes);
 }
 
 std::vector<Block> ParseMarkdownLevel(const std::string& markdown, int depth, FootnoteParse* notes) {
 #ifdef RAYOMD_BUILD_SESSION
     if (depth == 0 && notes != nullptr && SessionDocumentSet()) return ParseSessionDocument(markdown, depth, notes);
 #endif
-    return ParseMarkdownImpl(markdown, depth, notes);
+    return ParseMarkdownText(markdown, depth, notes);
 }
 
 // Obsidian's dialect: its syntax turned into RayoMD's first (RewriteDocument, RewriteObsidian with
@@ -1234,7 +1237,7 @@ static RAYOMD_NOINLINE std::vector<Block> ParseObsidian(const std::string& markd
     std::string converted;
     const std::string& text = RewriteDocument(markdown, converted) ? converted : markdown;
     const ParseBudget budget(text.size());
-    return footnotes == nullptr ? ParseMarkdownImpl(text, 0, nullptr) : ParseWithFootnotes(text, *footnotes);
+    return footnotes == nullptr ? ParseMarkdownText(text, 0, nullptr) : ParseWithFootnotes(text, *footnotes);
 }
 
 std::vector<Block> ParseMarkdown(const std::string& markdown, Footnotes* footnotes) {
@@ -1243,7 +1246,7 @@ std::vector<Block> ParseMarkdown(const std::string& markdown, Footnotes* footnot
 #endif
     if (ObsidianDialect()) return ParseObsidian(markdown, footnotes);
     const ParseBudget budget(markdown.size());
-    return footnotes == nullptr ? ParseMarkdownImpl(markdown, 0, nullptr) : ParseWithFootnotes(markdown, *footnotes);
+    return footnotes == nullptr ? ParseMarkdownText(markdown, 0, nullptr) : ParseWithFootnotes(markdown, *footnotes);
 }
 
 

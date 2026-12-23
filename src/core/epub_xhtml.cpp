@@ -6,12 +6,16 @@
 #include "book.h"
 #include "embeds.h"
 #include "highlight.h"
+#include "html.h"
 #include "image_source.h"
 #include "inline_markdown.h"
 #include "math_layout.h"
 #include "mermaid.h"
 #include "svg.h"
+#include "table_words.h"
+#include "text_way.h"
 #include "xml_check.h"
+#include "../common/compiler.h"
 #include "../common/exact_math.h"
 #include "../common/file_io.h"
 #include "../common/path.h"
@@ -20,8 +24,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cassert>
-#include <charconv>
 #include <cstring>
+#include <optional>
 #include <unordered_set>
 
 // The chapters of an EPUB and the pages of HTML output: the blocks of the parse as XHTML, their
@@ -46,22 +50,28 @@ constexpr size_t kMaxChapters = 10000;
 constexpr size_t kMaxAllImageBytes = size_t(256) << 20;
 constexpr size_t kMaxFormulaBytes = size_t(64) << 20;
 constexpr size_t kMaxDiagramBytes = size_t(64) << 20;
-constexpr size_t kReserveFromBytes = size_t(256) << 10;   // Write: a chapter's room taken once
+constexpr size_t kReserveFromBytes = size_t(256) << 10;   // Write: the room of a page of a site or book taken once
+constexpr size_t kPageHeadBytes = size_t(12) << 10;       // an HTML page's head and style sheet
+constexpr size_t kKeptCode = 24, kReaderKeptCode = 12;   // bytes of code in a line that is not broken at its '-' and '/'
+constexpr size_t kJoinedBytes = 12;         // the longest text on each side of a formula that a line keeps with it
+constexpr double kSmallPage = 340.0;        // pixels between the margins of a phone's page
+constexpr double kTextColumn = 700.0;       // and, about, between those of a window's
+constexpr double kWideFormula = 20.0;       // em of a formula that has no room there
+// What a browser's column and a sheet of paper have for a table, and an EPUB's page: a phone's of large text (290 pixels
+// at 0.9 of 24). A table that needs more is a `wide` one, whose cells stand closer with more than kManyColumns.
+constexpr TablePage kPage{ 44.0, 12.5, 10.0, 16 };
+constexpr TablePage kReaderPage{ 12.5, 11.0, 8.0, 8 };
+constexpr double kCellPadding = 1.15, kCloseCellPadding = 0.45;   // AppendWideTables has them
+constexpr size_t kManyColumns = 6;
 
-void AppendInt(std::string& out, long long value) {
-    char buffer[24];
-    const auto result = std::to_chars(buffer, buffer + sizeof(buffer), value);
-    out.append(buffer, static_cast<size_t>(result.ptr - buffer));
-}
-
-// Characters the formula fonts lack: measured roughly, never painted, so that such a formula shows
-// its TeX source (EmitSvg declines formulas with fallback text) instead of question marks.
+// Characters the formula fonts lack: measured roughly; a formula's <svg> has them as text of that width in the
+// font of the text around it.
 double MeasureFallback(void*, std::string_view utf8, double size) {
     std::string latin;
     RayoMd::Text::TranscodeToWinAnsiLossy(utf8, latin);
     return StandardTextWidth(latin, size, StandardTextFont::Regular);
 }
-const MathFallbackFont kSourceOnlyFallback{ nullptr, &MeasureFallback, nullptr, 0.75, 0.25 };
+const MathFallbackFont kTextFallback{ nullptr, &MeasureFallback, nullptr, 0.75, 0.25 };
 
 // Mermaid's labels measured as the standard renderer's Helvetica measures them; the SVG names
 // Helvetica, which the reading system or browser substitutes.
@@ -73,7 +83,7 @@ public:
         RayoMd::Text::TranscodeToWinAnsiLossy(text, latin);
         return StandardTextWidth(latin, size, bold ? StandardTextFont::Bold : StandardTextFont::Regular);
     }
-    void AppendText(std::string&, std::string_view, bool) override {}
+    void AppendText(std::string&, std::string_view, bool, double) override {}
     bool HasBoldFace() const override { return true; }
     int AddImage(std::string_view, int&, int&) override { return -1; }
     bool Cancelled() const override { return CancelSet(cancel); }
@@ -85,30 +95,42 @@ private:
 
 } // namespace
 
+static void AppendChapterName(XmlTail& out, size_t index) {
+    out.Byte('c');
+    out.Unsigned(static_cast<uint64_t>(index + 1), 4);
+    out.Lit(".xhtml");
+}
+
 void AppendChapterName(std::string& out, size_t index) {
-    out += 'c';
-    AppendUnsigned(out, static_cast<uint64_t>(index + 1), 4);
-    Lit(out, ".xhtml");
+    XmlTail tail(out);
+    AppendChapterName(tail, index);
 }
 
 namespace {
 
 // A decimal with at most three places: "1.5", "-0.083".
-void AppendDecimal3(std::string& out, double value) {
+void AppendDecimal3(XmlTail& out, double value) {
     long long thousandths = RayoMd::ExactMath::LlRound(value * 1000.0);
     if (thousandths < 0) {
-        out += '-';
+        out.Byte('-');
         thousandths = -thousandths;
     }
-    AppendInt(out, thousandths / 1000);
+    out.Int(thousandths / 1000);
     const int fraction = static_cast<int>(thousandths % 1000);
     if (fraction == 0) return;
     char digits[3] = { static_cast<char>('0' + fraction / 100), static_cast<char>('0' + fraction / 10 % 10),
                        static_cast<char>('0' + fraction % 10) };
     size_t length = 3;
     while (digits[length - 1] == '0') length--;
-    out += '.';
-    out.append(digits, length);
+    out.Byte('.');
+    out.Bytes(digits, length);
+}
+
+// A token: `kind`, then the index it stands for.
+void AppendToken(XmlTail& out, char kind, uint32_t index) {
+    const char token[kTokenBytes] = { kind, static_cast<char>(index & 0xFF), static_cast<char>(index >> 8 & 0xFF),
+                                      static_cast<char>(index >> 16 & 0xFF), static_cast<char>(index >> 24) };
+    out.Bytes(token, kTokenBytes);
 }
 
 // Whether `id` can stand in an id attribute as it is: characters AppendXmlText keeps, none of them
@@ -160,74 +182,51 @@ void AppendUrlPart(std::string& out, std::string_view text) {
     }
 }
 
-// The dots of a URL's path segment that is no name: 1 for ".", 2 for "..", each also as "%2e"; 0 for
-// any other.
-int DotSegment(std::string_view segment) {
-    int dots = 0;
-    for (size_t at = 0; at < segment.size(); dots++) {
-        if (segment[at] == '.') at++;
-        else if (segment.size() - at >= 3 && segment[at] == '%' && segment[at + 1] == '2' && (segment[at + 2] | 0x20) == 'e') at += 3;
-        else return 0;
-    }
-    return dots <= 2 ? dots : 0;
-}
-
-// `url`, a relative one of a file in `folder`, a URL's path without dots but in front, as it is from
-// where that path begins. What would then read as more than a path ("x:y", "//x") begins with "./".
-std::string UrlAboveFolder(std::string_view folder, std::string_view url) {
-    const std::string_view path = url.substr(0, url.find_first_of("?#"));
-    std::vector<std::string_view> segments;
-    for (size_t at = 0; at <= folder.size();) {
-        const size_t end = std::min(folder.find('/', at), folder.size());
-        segments.push_back(folder.substr(at, end - at));
+// The width in pixels at which the PDF draws an SVG image that has a viewBox but no size: a browser makes it as wide as
+// the page. 0 for any other.
+unsigned ViewBoxWidth(std::string_view svg) {
+    constexpr std::string_view kBlank = " \t\r\n";
+    unsigned width = 0;
+    size_t at = svg.find("<svg");
+    if (at == std::string_view::npos) return 0;
+    for (at = svg.find_first_of(kBlank, at); at != std::string_view::npos;) {
+        at = svg.find_first_not_of(kBlank, at);
+        if (at == std::string_view::npos || svg[at] == '>' || svg[at] == '/') break;
+        const size_t equals = svg.find('=', at), quote = svg.find_first_of("\"'", at);
+        if (equals == std::string_view::npos || quote == std::string_view::npos) break;
+        const size_t end = svg.find(svg[quote], quote + 1);
+        if (end == std::string_view::npos) break;
+        const std::string_view name = svg.substr(at, std::min(equals, svg.find_first_of(kBlank, at)) - at);
+        std::string_view value = svg.substr(quote + 1, end - quote - 1);
         at = end + 1;
+        if ((name == "width" || name == "height") && value.find('%') == std::string_view::npos && value != "auto") return 0;
+        if (name != "viewBox") continue;
+        for (int skipped = 0; skipped < 2; skipped++) {   // x and y
+            value.remove_prefix(std::min(value.find_first_not_of(" \t\r\n,"), value.size()));
+            value.remove_prefix(std::min(value.find_first_of(" \t\r\n,"), value.size()));
+        }
+        value.remove_prefix(std::min(value.find_first_not_of(" \t\r\n,"), value.size()));
+        size_t digit = 0;
+        for (; digit < value.size() && digit < 5 && value[digit] >= '0' && value[digit] <= '9'; digit++) {
+            width = width * 10 + static_cast<unsigned>(value[digit] - '0');
+        }
+        if (digit + 1 < value.size() && value[digit] == '.' && value[digit + 1] >= '5' && value[digit + 1] <= '9') width++;
     }
-    for (size_t at = 0; at <= path.size();) {
-        const size_t end = std::min(path.find('/', at), path.size());
-        const std::string_view segment = path.substr(at, end - at);
-        const int dots = DotSegment(segment);
-        if (dots == 2 && !segments.empty() && DotSegment(segments.back()) != 2) segments.pop_back();
-        else if (dots != 1) segments.push_back(segment);
-        if (dots != 0 && end == path.size()) segments.push_back({});   // a folder: "x/.." is "./"
-        at = end + 1;
-    }
-    std::string joined;
-    joined.reserve(folder.size() + url.size() + 3);
-    if (segments[0].empty() || segments[0].find(':') != std::string_view::npos) joined = "./";
-    for (size_t k = 0; k < segments.size(); k++) {
-        if (k > 0) joined += '/';
-        joined += segments[k];
-    }
-    joined += url.substr(path.size());
-    return joined;
+    return width;
 }
 
 } // namespace
 
-std::string PathInBook(const std::string& path, const std::string& directory) {
-    std::string root = directory.empty() ? "." : directory;
-    RayoMd::File::Normalize(root);
-    RayoMd::File::Path absolute;
-    if (!RayoMd::File::IsAbsolute(std::string_view(root)) || RayoMd::File::IsAbsolute(std::string_view(path)) ||
-        !RayoMd::File::Absolute(RayoMd::File::PathFromUtf8(path), absolute)) {
-        return RayoMd::File::RelativePath(path, root);
-    }
-    std::string whole = RayoMd::File::PathToUtf8(absolute);
-    RayoMd::File::Normalize(whole);
-    return RayoMd::File::RelativePath(whole, root);
-}
-
 class Builder::Impl {
 public:
-    Impl(Builder& owner, const PdfOptions& buildOptions, const Colors& buildColors, const ExportParse& buildParse)
-        : b(owner), options(buildOptions), colors(buildColors), parse(buildParse), policy(buildOptions) {}
+    Impl(Builder& owner, const PdfOptions& buildOptions, const ExportParse& buildParse)
+        : b(owner), options(buildOptions), parse(buildParse), policy(buildOptions), fromRight(buildParse.fromRight) {}
 
     Builder& b;
     const PdfOptions& options;
-    const Colors& colors;
     const ExportParse& parse;
     LocalImagePolicy policy;
-    std::string folder;   // LinkFolder of the file being written
+    std::string folder;   // ExportParse::LinkFolder of the file being written
     UrlFetchBudget urlBudget;
     InlineRuns runs;
 
@@ -237,23 +236,27 @@ public:
     uint32_t anchors = 0;
     uint32_t notes = 0;
     uint32_t madeIds = 0;   // IndexPage's "id.N"
+    uint32_t nextChapter = 0;   // Index: the chapter the next file begins, kNone after a file with page breaks
 
     // The file and chapter being written, and the notes the chapter refers to first, which it ends
     // with.
     size_t file = 0;
     uint32_t chapter = kNone;
-    std::string* out = nullptr;
+    std::optional<XmlTail> tail;   // writes the chapter's body
+    XmlTail* out = nullptr;        // `tail` once there is a chapter
     std::vector<size_t> queue;
     std::vector<bool> queued;
     std::vector<bool> referenced;
     bool contentsWritten = false;
+    bool fromRight;   // the way of what is around the element being written
 
     // Media: images by what they were read as (the resolved path or URL; failedKeys those that
     // cannot be shown), and by source as a document names them (a failed one by an empty name), as
-    // MediaReference names them; formulas by TeX, style and colour.
+    // MediaReference names them; formulas by TeX and style.
     std::unordered_map<std::string, std::string> imageNames;
     std::unordered_set<std::string> failedKeys;
     std::unordered_map<std::string, std::string> sourceNames;
+    std::unordered_map<std::string, unsigned> viewBoxWidths;   // by name, those that have one (ViewBoxWidth)
     size_t imageBytes = 0;
     uint32_t imageCount = 0;
     uint32_t diagramCount = 0;
@@ -261,28 +264,27 @@ public:
     std::unordered_map<std::string, std::string> diagramNames;
     size_t diagramBytes = 0;
     struct Formula {
-        std::string name;   // empty: shown as its source; in an HTML page its <svg> element itself
-        double width = 0.0, height = 0.0, drop = 0.0, overhang = 0.0;   // em
+        std::string element;   // <svg ...>; empty: shown as its source
         uint32_t glyphs = 0;   // an HTML page's: in formulaGlyphs
     };
     std::unordered_map<std::string, Formula> formulas;
     std::vector<MathGlyphUse> formulaGlyphs;
     size_t formulaBytes = 0;
-    uint32_t formulaCount = 0;
     std::vector<uint8_t> codeClasses;
     std::string codeText;   // a code block's text with CRLF line ends made LF
+    TableWords words;       // of the table being written
 
     // Whether writing ends: the build was cancelled, or the chapters and media written so far
     // passed kMaxOutputBytes, long before the ZIP would refuse them. Notes which in the builder's
     // `cancelled` and `tooLarge`, which the build reports.
     bool Stopped() {
         if (!b.cancelled && CancelSet(options.cancel)) b.cancelled = true;
-        if (!b.tooLarge && b.writtenBytes + (out != nullptr ? out->size() : 0) > kMaxOutputBytes) b.tooLarge = true;
+        if (!b.tooLarge && b.writtenBytes + (out != nullptr ? out->Size() : 0) > kMaxOutputBytes) b.tooLarge = true;
         return b.cancelled || b.tooLarge;
     }
 
-    uint32_t NewTarget(std::string id, size_t owner) {
-        b.targets.push_back({ std::move(id), kNone, static_cast<uint32_t>(owner) });
+    uint32_t NewTarget(std::string id, size_t owner, uint32_t inChapter = kNone) {
+        b.targets.push_back({ std::move(id), inChapter, static_cast<uint32_t>(owner) });
         return static_cast<uint32_t>(b.targets.size() - 1);
     }
 
@@ -291,11 +293,12 @@ public:
     // Writes `target`'s id attribute, the element being written in the current chapter.
     void Place(uint32_t target) {
         Target& placed = b.targets[target];
+        assert(Html() || placed.chapter == kNone || placed.chapter == chapter);   // links to it name that one
         placed.chapter = chapter;
-        Lit(*out, " id=\"");
-        if (Html()) AppendXmlText(*out, placed.id, true);   // an HTML id is the document's text
-        else *out += placed.id;
-        *out += '"';
+        out->Lit(" id=\"");
+        if (Html()) out->Text(placed.id, true);   // an HTML id is the document's text
+        else out->Bytes(placed.id);
+        out->Byte('"');
     }
 
     // ---- index ----------------------------------------------------------------------------------
@@ -306,15 +309,22 @@ public:
             IndexPage(index);
             return;
         }
-        f.top = NewTarget({}, index);
+        // The chapter of the file and, without a page break in it, of all its headings and anchors, each
+        // of which is written (a callout without a body holds none). Notes go where they are referred to.
+        const uint32_t first = nextChapter;
+        const bool whole = std::none_of(f.blocks->begin(), f.blocks->end(),
+            [](const Block& block) { return block.type == BlockType::PageBreak; });
+        const uint32_t only = whole ? first : kNone;
+        nextChapter = whole && first != kNone ? std::min<uint32_t>(first + 1, kMaxChapters - 1) : kNone;
+        f.top = NewTarget({}, index, first);
         IndexAnchors(f, [&](char kind, const Block& block, const std::string&) {
             if (kind == 'h') {
-                const uint32_t target = NewTarget("h" + std::to_string(headings++), index);
+                const uint32_t target = NewTarget("h" + std::to_string(headings++), index, only);
                 headingTargets.emplace(block.text.data(), target);
                 return target;
             }
             if (kind == 'a') {
-                const uint32_t target = NewTarget("a" + std::to_string(anchors++), index);
+                const uint32_t target = NewTarget("a" + std::to_string(anchors++), index, only);
                 anchorTargets.emplace(&block, target);
                 return target;
             }
@@ -354,32 +364,49 @@ public:
     }
 
     // ---- chapters -------------------------------------------------------------------------------
-    void NewChapter() {
-        if (!Html() && b.chapters.size() >= kMaxChapters) return;
-        if (out != nullptr) b.writtenBytes += out->size();
-        b.chapters.emplace_back();
-        if (Html()) b.glyphs.emplace_back();
-        chapter = static_cast<uint32_t>(b.chapters.size() - 1);
-        out = &b.chapters.back();
+    // Begins a chapter with `room` for its text. Past kMaxChapters a file of a book goes on in the last one.
+    void NewChapter(size_t room = 0) {
+        const bool full = !Html() && b.chapters.size() >= kMaxChapters;
+        if (full && out != nullptr) return;
+        EndChapter();
+        if (full) {
+            b.writtenBytes -= b.chapters.back().size();
+        } else {
+            if (b.ahead != nullptr && !b.chapters.empty()) b.PackChapter(b.chapters.size() - 1);
+            b.chapters.push_back(b.ahead != nullptr ? b.ahead->Buffer() : std::string());
+            if (Html()) b.glyphs.emplace_back();
+            chapter = static_cast<uint32_t>(b.chapters.size() - 1);
+            b.chapters.back().reserve(room);
+            b.chapters.back() += b.chapterStart;
+        }
+        out = &tail.emplace(b.chapters.back());
+    }
+
+    // The chapter's body becomes its string's: nothing may read the string before, nor move it.
+    void EndChapter() {
+        if (out == nullptr) return;
+        b.writtenBytes += out->Size();
+        out = nullptr;
+        tail.reset();
     }
 
     // The notes the chapter referred to first, after its text, and those they refer to.
     void FinishChapter() {
         if (queue.empty()) return;
         const SourceFile& f = b.files[file];
-        Lit(*out, "<section class=\"footnotes\" role=\"doc-endnotes\">\n");
+        out->Lit("<section class=\"footnotes\" role=\"doc-endnotes\">\n");
         for (size_t at = 0; at < queue.size() && !Stopped(); at++) {
             const size_t number = queue[at];
             const Block& note = f.notes->notes[number - 1];
-            if (Html()) Lit(*out, "<aside role=\"doc-footnote\"");
-            else Lit(*out, "<aside epub:type=\"footnote\" role=\"doc-footnote\"");
+            if (Html()) out->Lit("<aside role=\"doc-footnote\"");
+            else out->Lit("<aside epub:type=\"footnote\" role=\"doc-footnote\"");
             Place(f.noteTargets[number - 1]);
-            Lit(*out, ">\n");
+            out->Lit(">\n");
             WriteParagraph(note.text, 0);
             WriteBlocks(note.children);
-            Lit(*out, "</aside>\n");
+            out->Lit("</aside>\n");
         }
-        Lit(*out, "</section>\n");
+        out->Lit("</section>\n");
         queue.clear();
     }
 
@@ -387,34 +414,36 @@ public:
         if (queued[number - 1]) return;
         queued[number - 1] = true;
         queue.push_back(number);
+        b.targets[b.files[file].noteTargets[number - 1]].chapter = chapter;   // which FinishChapter ends with it
     }
 
     void Write(size_t index) {
         file = index;
         SourceFile& f = b.files[index];
         if (parse.book != nullptr) policy.SetChapter(f.path);   // as the PDF does, for every file
-        if (parse.book != nullptr && Html()) folder = LinkFolder(f);
+        if (parse.book != nullptr && Html()) folder = parse.LinkFolder(f.bookIndex);
         const size_t noteCount = f.notes != nullptr ? f.notes->notes.size() : 0;
         queued.assign(noteCount, false);
         referenced.assign(noteCount, false);
         std::unique_ptr<FootnoteLabels> labels;
         if (noteCount != 0) labels.reset(new FootnoteLabels(f.notes->numbers));
-        NewChapter();
-        // A chapter's XHTML is mostly 1.1 to 1.7 times its Markdown. From 256 KiB of Markdown room is
-        // taken once (mapped, so what is not written is not touched) instead of doubling the text
-        // again and again, each doubling holding the old text and the new at once; below, the
-        // doublings cost less than the room taken.
-        if (f.sourceBytes >= kReserveFromBytes) out->reserve(f.sourceBytes + f.sourceBytes / 2);
+        // A chapter's XHTML is mostly 1.1 to 1.7 times its Markdown, more with formulas. An EPUB's takes its
+        // room once: what is not written is not touched, while each doubling of the text would hold the old one and the new. A
+        // document's one page becomes the output where it lies (html_export.cpp's WriteInPlace), with room
+        // for its head.
+        NewChapter(Html() ? 0 : (size_t(64) << 10) + 2 * f.sourceBytes);
+        if (Html() && parse.book == nullptr) out->Reserve(f.sourceBytes + f.sourceBytes / 2 + kPageHeadBytes);
+        else if (Html() && f.sourceBytes >= kReserveFromBytes) out->Reserve(f.sourceBytes + f.sourceBytes / 2);
         f.firstChapter = chapter;
         b.targets[f.top].chapter = chapter;
         const std::vector<Block>& blocks = *f.blocks;
-        if (blocks.empty()) *out += kEmptyDocument;
+        if (blocks.empty()) out->Bytes(kEmptyDocument);
         // A page break begins a chapter where something follows it, after something: blocks that
         // write nothing (Writes) count as neither. An HTML page breaks there when it is printed.
         bool content = false;
         bool pendingBreak = false;
         for (size_t at = 0; at < blocks.size();) {
-            if (Stopped()) return;
+            if (Stopped()) break;
             if (blocks[at].type == BlockType::PageBreak) {
                 pendingBreak = content;
                 at++;
@@ -425,7 +454,7 @@ public:
                 continue;
             }
             if (pendingBreak && Html()) {
-                Lit(*out, "<div class=\"page-break\"></div>\n");
+                out->Lit("<div class=\"page-break\"></div>\n");
             } else if (pendingBreak && b.chapters.size() < kMaxChapters) {
                 FinishChapter();
                 NewChapter();
@@ -437,6 +466,7 @@ public:
         // Notes no written reference placed: at the end of the file's last chapter.
         for (size_t number = 1; number <= noteCount; number++) Enqueue(number);
         FinishChapter();
+        EndChapter();
     }
 
 #ifdef RAYOMD_VIEWER
@@ -448,10 +478,10 @@ public:
             : impl(owner), noted(owner.b.sourceBlocks != nullptr && block != nullptr && block->sourceLine != kNoSourceLine) {
             if (!noted) return;
             index = impl.b.sourceBlocks->size();
-            impl.b.sourceBlocks->push_back({ block->sourceLine, block->sourceLines, impl.chapter, impl.out->size(), 0 });
+            impl.b.sourceBlocks->push_back({ block->sourceLine, block->sourceLines, impl.chapter, impl.out->Size(), 0 });
         }
         ~SourceNote() {
-            if (noted) (*impl.b.sourceBlocks)[index].end = impl.out->size();
+            if (noted) (*impl.b.sourceBlocks)[index].end = impl.out->Size();
         }
         SourceNote(const SourceNote&) = delete;
         SourceNote& operator=(const SourceNote&) = delete;
@@ -492,16 +522,16 @@ public:
         case BlockType::Code: WriteCode(block); break;
         case BlockType::MathBlock: WriteMathBlock(block); break;
         case BlockType::Table: WriteTable(block); break;
-        case BlockType::Rule: Lit(*out, "<hr/>\n"); break;
+        case BlockType::Rule: out->Lit("<hr/>\n"); break;
         case BlockType::PageBreak: break;
         case BlockType::Image: WriteImage(block); break;
         case BlockType::Contents: WriteContents(); break;
         case BlockType::Anchor: {
             const auto found = anchorTargets.find(&block);
             if (found == anchorTargets.end()) break;
-            Lit(*out, "<span");
+            out->Lit("<span");
             Place(found->second);
-            Lit(*out, "></span>\n");
+            out->Lit("></span>\n");
             break;
         }
         }
@@ -512,112 +542,166 @@ public:
         return align == 2 ? " class=\"c\"" : align == 3 ? " class=\"r\"" : "";
     }
 
+    // Writes the dir attribute of an element whose text runs `way`, where what is around it runs the other: what is in the
+    // element does too from here on. Returns the way around it, which fromRight takes again behind it.
+    bool Direct(TextWay way) {
+        const bool around = fromRight;
+        if (way == TextWay::None || (way == TextWay::Right) == around) return around;
+        fromRight = !around;
+        b.turned = true;
+        out->Bytes(fromRight ? " dir=\"rtl\"" : " dir=\"ltr\"");
+        return around;
+    }
+    RAYOMD_HOT_INLINE bool Direct(std::string_view text) {
+        return OfThisWay(text) ? fromRight : DirectText(text);
+    }
+    RAYOMD_NOINLINE bool DirectText(std::string_view text) { return Direct(WayOf(text, fromRight)); }
+    // Whether text runs as what is around it by its first letter, as most does.
+    bool OfThisWay(std::string_view text) const {
+        return !fromRight && !text.empty() && static_cast<unsigned char>((text[0] | 0x20) - 'a') < 26;
+    }
+
     void WriteHeading(const Block& block) {
         const char level = static_cast<char>('0' + std::clamp(block.level, 1, 6));
-        Lit(*out, "<h");
-        *out += level;
+        out->Lit("<h");
+        out->Byte(level);
         const auto target = headingTargets.find(block.text.data());
         if (target != headingTargets.end()) Place(target->second);
-        *out += AlignClass(block.align);
-        *out += '>';
+        out->Bytes(AlignClass(block.align));
+        const bool around = Direct(block.text);
+        out->Byte('>');
         const auto number = parse.numbers.find(block.text.data());
         if (number != parse.numbers.end()) {
-            Lit(*out, "<span class=\"num\">");
-            AppendXmlText(*out, number->second);
-            Lit(*out, "</span> ");
+            out->Lit("<span class=\"num\">");
+            out->Text(number->second);
+            out->Lit("</span> ");
         }
-        if (block.hasMath) WriteMathText(block.text, colors.heading, true);
-        else AppendXmlText(*out, block.text);
-        Lit(*out, "</h");
-        *out += level;
-        Lit(*out, ">\n");
+        if (block.hasMath) WriteMathText(block.text, true);
+        else out->Text(block.text);
+        out->Lit("</h");
+        out->Byte(level);
+        out->Lit(">\n");
+        fromRight = around;
     }
 
     void WriteParagraph(std::string_view text, uint8_t align) {
-        Lit(*out, "<p");
-        *out += AlignClass(align);
-        *out += '>';
+        out->Lit("<p");
+        out->Bytes(AlignClass(align));
+        const bool around = Direct(text);
+        out->Byte('>');
         WriteInlineText(text);
-        Lit(*out, "</p>\n");
+        out->Lit("</p>\n");
+        fromRight = around;
     }
 
     void WriteQuote(const Block& block) {
+        const TextWay way = block.alert == 0 && block.children.empty() ? WayOf(std::string_view(block.text), fromRight)
+                                                                       : WayOf(block.children, fromRight);
         if (block.alert == 0) {
-            Lit(*out, "<blockquote>\n");
+            out->Lit("<blockquote");
+            const bool around = Direct(way);
+            out->Lit(">\n");
             if (block.children.empty()) {
                 if (!block.text.empty()) WriteParagraph(block.text, 0);
             } else {
                 WriteBlocks(block.children);
             }
-            Lit(*out, "</blockquote>\n");
+            out->Lit("</blockquote>\n");
+            fromRight = around;
             return;
         }
         const unsigned alert = std::min<unsigned>(block.alert, 7);
-        Lit(*out, "<div class=\"alert a");
-        *out += static_cast<char>('0' + alert);
-        Lit(*out, "\" role=\"note\"><p class=\"alert-title\">");
-        if (block.text.empty()) *out += kAlertTitles[alert];
+        out->Lit("<div class=\"alert a");
+        out->Byte(static_cast<char>('0' + alert));
+        out->Byte('"');
+        const bool around = Direct(way);
+        out->Lit(" role=\"note\"><p class=\"alert-title\">");
+        if (block.text.empty()) out->Bytes(kAlertTitles[alert]);
         else WriteRuns(block.text);   // a callout's title: its emphasis, links and note references
-        Lit(*out, "</p>\n");
+        out->Lit("</p>\n");
         if (block.text.empty() || CalloutHasBody(block)) WriteBlocks(block.children);
-        Lit(*out, "</div>\n");
+        out->Lit("</div>\n");
+        fromRight = around;
     }
 
-    // Consecutive items of one kind as one list; nested lists are an item's children.
+    // Consecutive items of one kind as one list, tasks among bullets; nested lists are an item's children.
     size_t WriteList(const std::vector<Block>& blocks, size_t begin) {
         const Block& first = blocks[begin];
-        const bool task = first.task != 0;
-        const bool ordered = first.type == BlockType::Numbered && !task;
+        const auto numbered = [](const Block& item) { return item.type == BlockType::Numbered && item.task == 0; };
+        const bool ordered = numbered(first);
         size_t end = begin + 1;
-        while (end < blocks.size() && blocks[end].type == first.type && (blocks[end].task != 0) == task) end++;
-        if (task) {
-            Lit(*out, "<ul class=\"task\">\n");
-        } else if (!ordered) {
-            Lit(*out, "<ul>\n");
+        while (end < blocks.size() && blocks[end].type == first.type && numbered(blocks[end]) == ordered) end++;
+        out->Bytes(ordered ? "<ol" : "<ul");
+        const bool around = Direct(OfThisWay(first.text) ? TextWay::None : WayOf(first, fromRight));
+        if (!ordered) {
+            out->Lit(">\n");
         } else {
-            Lit(*out, "<ol");
             if (first.number != 1) {
-                Lit(*out, " start=\"");
-                AppendInt(*out, first.number);
-                *out += '"';
+                out->Lit(" start=\"");
+                out->Int(first.number);
+                out->Byte('"');
             }
-            Lit(*out, ">\n");
+            // The numbers stand in the indent: four digits and more need a larger one.
+            int digits = 1;
+            for (long long number = std::max(first.number, blocks[end - 1].number); number >= 10; number /= 10) digits++;
+            if (digits > 3) {
+                out->Bytes(fromRight ? " style=\"padding-right:" : " style=\"padding-left:");
+                AppendDecimal3(*out, 0.9 + 0.56 * digits);
+                out->Lit("em\"");
+            }
+            out->Lit(">\n");
         }
         long long expected = first.number;
         for (size_t at = begin; at < end && !Stopped(); at++) {
             const Block& item = blocks[at];
             RAYOMD_SOURCE(const SourceNote note(*this, &item);)
-            Lit(*out, "<li");
+            if (item.task != 0) out->Lit("<li class=\"task\"");
+            else out->Lit("<li");
             if (ordered && item.number != expected) {
-                Lit(*out, " value=\"");
-                AppendInt(*out, item.number);
-                *out += '"';
+                out->Lit(" value=\"");
+                out->Int(item.number);
+                out->Byte('"');
             }
-            *out += '>';
+            const bool list = Direct(at == begin || OfThisWay(item.text) ? TextWay::None : WayOf(item, fromRight));
+            out->Byte('>');
             expected = static_cast<long long>(item.number) + 1;
-            if (task) *out += item.task == 2 ? "\xE2\x98\x91 " : "\xE2\x98\x90 ";
+            // The box hangs where a bullet stands.
+            if (item.task == 2) out->Lit("<span class=\"box\">\xE2\x98\x91 </span>");
+            else if (item.task != 0) out->Lit("<span class=\"box\">\xE2\x98\x90 </span>");
             WriteInlineText(item.text);
             if (!item.children.empty()) {
-                *out += '\n';
+                out->Byte('\n');
                 WriteBlocks(item.children);
             }
-            Lit(*out, "</li>\n");
+            out->Lit("</li>\n");
+            fromRight = list;
         }
-        *out += task || !ordered ? "</ul>\n" : "</ol>\n";
+        out->Bytes(ordered ? "</ol>\n" : "</ul>\n");
+        fromRight = around;
         return end;
+    }
+
+    // An element of code, up to its first '>': code runs from the left wherever it is. By the attribute, as an EPUB's style
+    // sheet must not say it.
+    template <size_t N>
+    void OpenCode(const char (&tag)[N]) {
+        out->Lit(tag);
+        if (fromRight) out->Lit(" dir=\"ltr\"");
+        out->Byte('>');
     }
 
     void WriteCode(const Block& block) {
         const std::string_view text = CodeText(block, codeText);
         if (block.codeLanguage == kMermaidCode && options.diagrams && WriteDiagram(text)) return;
-        Lit(*out, "<pre class=\"code\"><code>");
+        OpenCode("<pre class=\"code\"");
+        out->Lit("<code>");
         const uint8_t language = block.codeLanguage;
         if (language != 0 && language != kMermaidCode && options.highlightCode && !text.empty()) {
             WriteHighlighted(text, language);
         } else {
-            AppendXmlText(*out, text);
+            out->Text(text);
         }
-        Lit(*out, "</code></pre>\n");
+        out->Lit("</code></pre>\n");
     }
 
     // Each run of one colour a <span class="tN">, a UTF-8 character in the colour of its first
@@ -633,24 +717,20 @@ public:
             lineEnd = lineEnd == std::string_view::npos ? text.size() : lineEnd + 1;
             const uint8_t first = codeClasses[line];
             const bool tinted = first == kCodeInserted || first == kCodeDeleted;
-            if (tinted) out->append(first == kCodeInserted ? "<span class=\"li\">" : "<span class=\"ld\">", kSpanBytes);
+            if (tinted) out->Bytes(first == kCodeInserted ? "<span class=\"li\">" : "<span class=\"ld\">", kSpanBytes);
             for (size_t at = line; at < lineEnd;) {
                 const uint8_t color = kCodeColorOfClass[codeClasses[at] & 15];
-                size_t end = at + 1;
-                while (end < lineEnd && ((static_cast<unsigned char>(text[end]) & 0xC0) == 0x80 ||
-                                         kCodeColorOfClass[codeClasses[end] & 15] == color)) {
-                    end++;
-                }
+                const size_t end = CodeRunEnd(text, codeClasses.data(), at, lineEnd);
                 if (color != 0) {
                     char open[] = "<span class=\"t0\">";
                     open[14] = static_cast<char>('0' + color);
-                    out->append(open, kSpanBytes);
+                    out->Bytes(open, kSpanBytes);
                 }
-                AppendXmlText(*out, text.substr(at, end - at));
-                if (color != 0) out->append("</span>", 7);
+                out->Text(text.substr(at, end - at));
+                if (color != 0) out->Bytes("</span>", 7);
                 at = end;
             }
-            if (tinted) out->append("</span>", 7);
+            if (tinted) out->Bytes("</span>", 7);
             line = lineEnd;
         }
     }
@@ -668,9 +748,11 @@ public:
                 svg.compare(0, 4, "<svg") == 0) {
                 svg.insert(4, " font-family=\"Helvetica, Arial, sans-serif\"");
                 if (options.blackText) svg = GreySvgColors(svg);
-                if (XmlWellFormed(svg) && diagramBytes + svg.size() <= kMaxDiagramBytes) {
+                assert(XmlWellFormed(svg));   // its source is XML text (Mermaid's IsXmlText) and its labels escaped
+                if (diagramBytes + svg.size() <= kMaxDiagramBytes) {
                     diagramBytes += svg.size();
                     if (Html()) {
+                        KeepReadable(svg);
                         name = std::move(svg);
                     } else {
                         name = "img/d" + std::to_string(diagramCount++) + ".svg";
@@ -682,71 +764,145 @@ public:
         }
         if (found->second.empty()) return false;
         if (Html()) {
-            Lit(*out, "<figure class=\"diagram\" role=\"img\" aria-label=\"");
-            AppendXmlText(*out, source, true);
-            Lit(*out, "\">\n");
-            *out += found->second;
-            Lit(*out, "</figure>\n");
+            out->Lit("<figure class=\"diagram\" role=\"img\" aria-label=\"");
+            out->Text(source, true);
+            out->Lit("\">\n");
+            out->Bytes(found->second);
+            out->Lit("</figure>\n");
         } else {
-            Lit(*out, "<figure class=\"diagram\"><img src=\"");
-            *out += found->second;
-            Lit(*out, "\" alt=\"");
-            AppendXmlText(*out, source, true);
-            Lit(*out, "\"/></figure>\n");
+            out->Lit("<figure class=\"diagram\"><img src=\"");
+            out->Bytes(found->second);
+            out->Lit("\" alt=\"");
+            out->Text(source, true);
+            out->Lit("\"/></figure>\n");
         }
         b.visual = true;
         return true;
     }
 
+    // A page narrows a diagram to itself, but not below 0.85 of its size, where its labels are 10 to 12 pixels high:
+    // from there on it scrolls.
+    static void KeepReadable(std::string& svg) {
+        const size_t at = svg.find(" width=\"");
+        double width = 0.0;
+        for (size_t digit = at == std::string::npos ? svg.size() : at + 8; digit < svg.size() && svg[digit] >= '0' && svg[digit] <= '9'; digit++) {
+            width = width * 10.0 + (svg[digit] - '0');
+        }
+        if (width * 0.85 <= kSmallPage) return;
+        std::string style = width > kTextColumn ? " class=\"wide\" style=\"min-width:" : " style=\"min-width:";   // wide: wider than the text where the window is
+        style += std::to_string(static_cast<int>(width * 0.85));
+        style += "px\"";
+        svg.insert(4, style);
+    }
+
     void WriteMathBlock(const Block& block) {
-        std::string image;
-        if (FormulaImage(block.text, true, false, colors.text, image)) {
-            Lit(*out, "<p class=\"math\">");
-            *out += image;
-            Lit(*out, "</p>\n");
+        if (WriteFormula("<p class=\"math\">", block.text, true, false)) {
+            out->Lit("</p>\n");
             return;
         }
-        Lit(*out, "<pre class=\"math-source\"><code>");
-        AppendXmlText(*out, block.text);
-        Lit(*out, "</code></pre>\n");
+        OpenCode("<pre class=\"math-source\"");
+        out->Lit("<code>");
+        out->Text(block.text);
+        out->Lit("</code></pre>\n");
     }
 
     void WriteTable(const Block& block) {
         if (block.rows.empty()) return;
-        Lit(*out, "<table>\n<thead><tr>");
-        WriteRow(block, 0, true);
-        Lit(*out, "</tr></thead>\n");
-        if (block.rows.size() > 1) {
-            Lit(*out, "<tbody>\n");
-            for (size_t row = 1; row < block.rows.size() && !Stopped(); row++) {
-                Lit(*out, "<tr>");
-                WriteRow(block, row, false);
-                Lit(*out, "</tr>\n");
-            }
-            Lit(*out, "</tbody>\n");
+        // Words stay whole while they fit a page side by side. A table that needs more takes the room beside the text
+        // from a browser's window, and scrolls; on paper and in a reading system it gets smaller letters, and long words
+        // break in columns that have room for a part of them.
+        const TablePage& page = Html() ? kPage : kReaderPage;
+        const bool many = block.rows.Columns() > kManyColumns;
+        words.Read(block.rows, page, many ? kCloseCellPadding : kCellPadding);
+        const bool wide = words.Width() > page.width;
+        if (wide) {
+            out->Bytes(many ? "<div class=\"wide many\" style=\"--t:" : "<div class=\"wide\" style=\"--t:");
+            AppendDecimal3(*out, words.Width());
+            out->Lit("\">\n");
         }
-        Lit(*out, "</table>\n");
+        out->Lit("<table");
+        const std::string_view text = block.rows.Text();
+        const bool ways = fromRight || (words.Foreign() && MayRunFromRight(text));   // whether a cell may run another way
+        const bool breaks = text.find('\n') != std::string_view::npos;
+        const bool around = Direct(ways ? WayOf(block, fromRight) : TextWay::None);
+        out->Lit(">\n<thead><tr>");
+        const TableRows::Row header = block.rows[0];
+        for (size_t column = 0; column < header.size(); column++) {
+            out->Lit("<th");
+            OpenCell(words.Notes(0)[column], words.Align(column), wide ? words.Width(column) : 0.0);
+            const bool table = ways ? Direct(header[column]) : fromRight;
+            out->Byte('>');
+            WriteCell(block, header[column], breaks, true);
+            out->Lit("</th>");
+            fromRight = table;
+        }
+        out->Lit("</tr></thead>\n");
+        if (block.rows.size() > 1) {
+            out->Lit("<tbody>\n");
+            for (size_t row = 1; row < block.rows.size() && !Stopped(); row++) {
+                out->Lit("<tr>");
+                WriteRow(block, row, ways, breaks);
+                out->Lit("</tr>\n");
+            }
+            out->Lit("</tbody>\n");
+        }
+        out->Lit("</table>\n");
+        fromRight = around;
+        if (wide) out->Lit("</div>\n");
     }
 
-    void WriteRow(const Block& block, size_t row, bool header) {
-        const std::vector<std::string>& cells = block.rows[row];
+    void WriteRow(const Block& block, size_t row, bool ways, bool breaks) {
+        const TableRows::Row cells = block.rows[row];
+        const uint8_t* const noted = words.Notes(row);
         for (size_t column = 0; column < cells.size(); column++) {
-            const int align = column < block.aligns.size() ? block.aligns[column] : -1;
-            *out += header ? "<th" : "<td";
-            *out += align == 0 ? " class=\"c\"" : align == 1 ? " class=\"r\"" : "";
-            *out += '>';
-            if (block.hasMath) WriteMathText(cells[column], colors.text, header);
-            else WriteInlineText(cells[column]);
-            *out += header ? "</th>" : "</td>";
+            const std::string_view cell = cells[column];
+            out->Lit("<td");
+            const int align = words.Align(column);
+            if (noted[column] != 0 || align != -1) OpenCell(noted[column], align, 0.0);
+            const bool table = ways ? Direct(cell) : fromRight;
+            out->Byte('>');
+            WriteCell(block, cell, breaks, false);
+            out->Lit("</td>");
+            fromRight = table;
         }
+    }
+
+    // `width`: of a wide table's header, what its column needs.
+    RAYOMD_NOINLINE void OpenCell(unsigned noted, int align, double width) {
+        // w: one with a word its column must not be as wide as; p: one of more text than a narrow column should hold;
+        // k: a number and its unit.
+        if (!Html()) noted &= ~TableWords::kProse;
+        if (noted != 0 || align == 0 || align == 1) {
+            out->Lit(" class=\"");
+            if (noted & TableWords::kLongWord) out->Lit("w ");
+            if (noted & TableWords::kProse) out->Lit("p ");
+            if (noted & TableWords::kUnit) out->Lit("k ");
+            if (align == 0) out->Byte('c');
+            else if (align == 1) out->Byte('r');
+            else out->Cut(out->Size() - 1);
+            out->Byte('"');
+        }
+        if (width != 0.0) {
+            out->Lit(" style=\"--w:");
+            AppendDecimal3(*out, width);
+            out->Byte('"');
+        }
+    }
+
+    RAYOMD_HOT_INLINE void WriteCell(const Block& block, std::string_view cell, bool breaks, bool bold) {
+        if (block.hasMath) WriteMathText(cell, bold);
+        else if (breaks) WriteInlineText(cell);
+        else WriteRuns(cell);
     }
 
     void WriteContents() {
         if (contentsWritten || parse.contentsPage || parse.contents.empty()) return;
         contentsWritten = true;
-        Lit(*out, "<section class=\"toc\" role=\"doc-toc\"><h2>Contents</h2>\n");
-        b.AppendContentsList(*out, parse.contents, false);
-        Lit(*out, "</section>\n");
+        out->Lit("<section class=\"toc\" role=\"doc-toc\"><h2>Contents</h2>\n");
+        std::string list;
+        b.AppendContentsList(list, parse.contents, false);
+        out->Bytes(list);
+        out->Lit("</section>\n");
     }
 
     // ---- images ---------------------------------------------------------------------------------
@@ -780,9 +936,16 @@ public:
                 name = added->second;
             } else {
                 std::string data;
-                const bool read = ReadResolvedImage(resolved, options, urlBudget, source.src, data);
+                auto kept = b.keepFiles ? KeepResolvedImage(resolved, options, [&data](std::string_view head) {
+                    const char* extension = "";
+                    bool stored = false;   // not of an SVG, whose end is looked at too
+                    if (ImageType(head, extension, stored) == nullptr || !stored) return false;
+                    data = head;
+                    return true;
+                }) : nullptr;
+                const bool read = kept != nullptr || ReadResolvedImage(resolved, options, urlBudget, source.src, data);
                 if (Stopped()) return std::string();   // a cancelled read is no failure to keep
-                if (read && !b.AddImage(resolved.key, std::move(data), name)) name.clear();
+                if (read && !b.AddImage(resolved.key, std::move(data), name, std::move(kept))) name.clear();
                 if (name.empty()) failedKeys.insert(resolved.key);
             }
         }
@@ -810,60 +973,67 @@ public:
             return;
         }
         b.visual = true;
-        Lit(*out, "<div class=\"img");
-        *out += block.align == 1 ? " l" : block.align == 3 ? " r" : "";
-        Lit(*out, "\">");
+        out->Lit("<div class=\"img");
+        if (items.size() > 1) out->Lit(" row");
+        out->Bytes(block.align == 1 ? " l" : block.align == 3 ? " r" : "");
+        out->Lit("\">");
         for (const Shown& item : items) {
             const bool linked = !item.source->link.empty() && OpenLink(item.source->link);
             if (item.name.empty()) {
-                AppendXmlText(*out, ImageFallbackText(*item.source, *item.alt));
+                out->Text(ImageFallbackText(*item.source, *item.alt));
             } else {
-                Lit(*out, "<img src=\"");
-                *out += item.name;
-                Lit(*out, "\" alt=\"");
-                AppendXmlText(*out, *item.alt, true);
-                *out += '"';
-                AppendSizeStyle(*item.source);
-                Lit(*out, "/>");
+                out->Lit("<img src=\"");
+                out->Bytes(item.name);
+                out->Lit("\" alt=\"");
+                out->Text(*item.alt, true);
+                out->Byte('"');
+                AppendSize(*item.source, item.name);
+                out->Lit("/>");
             }
-            if (linked) Lit(*out, "</a>");
+            if (linked) out->Lit("</a>");
         }
-        Lit(*out, "</div>\n");
+        out->Lit("</div>\n");
     }
 
     // An <img>'s width and height attributes as the PDF reads them (points, pixels times 0.75), in
-    // CSS pixels; a width in percent of the text's. In an HTML page an image narrowed to the page
-    // keeps the shape it was given.
-    void AppendSizeStyle(const ImageSource& source) {
-        if (source.widthHint <= 0.0f && source.heightHint <= 0.0f) return;
-        Lit(*out, " style=\"");
+    // CSS pixels; a width in percent of the text's. An image narrowed to the page keeps the shape it was
+    // given. One without them has its file's size.
+    void AppendSize(const ImageSource& source, const std::string& name) {
+        if (source.widthHint <= 0.0f && source.heightHint <= 0.0f) {
+            const auto width = viewBoxWidths.find(name);
+            if (width == viewBoxWidths.end()) return;
+            out->Lit(" width=\"");
+            out->Unsigned(width->second);
+            out->Byte('"');
+            return;
+        }
+        out->Lit(" style=\"");
         if (source.widthHint > 0.0f) {
-            Lit(*out, "width:");
+            out->Lit("width:");
             if (source.widthPercent) {
                 AppendDecimal3(*out, std::min(100.0, static_cast<double>(source.widthHint) * 100.0));
-                *out += '%';
+                out->Byte('%');
             } else {
                 AppendDecimal3(*out, static_cast<double>(source.widthHint) / 0.75);
-                Lit(*out, "px");
+                out->Lit("px");
             }
-            *out += ';';
+            out->Byte(';');
         }
         if (source.heightHint > 0.0f && !source.widthPercent) {
             const double height = static_cast<double>(source.heightHint) / 0.75;
-            if (Html() && source.widthHint > 0.0f) {
-                Lit(*out, "aspect-ratio:");
+            if (source.widthHint > 0.0f) {
+                out->Lit("aspect-ratio:");
                 AppendDecimal3(*out, static_cast<double>(source.widthHint) / 0.75);
-                *out += '/';
+                out->Byte('/');
                 AppendDecimal3(*out, height);
-                *out += ';';
+                out->Byte(';');
             } else {
-                Lit(*out, "height:");
+                out->Lit("height:");
                 AppendDecimal3(*out, height);
-                Lit(*out, "px;");
-                if (Html()) Lit(*out, "object-fit:contain;");
+                out->Lit("px;object-fit:contain;");
             }
         }
-        *out += '"';
+        out->Byte('"');
     }
 
     // What the PDF shows for an image it cannot: its alt text, else its source, as a paragraph;
@@ -876,18 +1046,18 @@ public:
             WriteParagraph(fallback, block.align);
             return;
         }
-        Lit(*out, "<p");
-        *out += AlignClass(block.align);
-        *out += '>';
+        out->Lit("<p");
+        out->Bytes(AlignClass(block.align));
+        out->Byte('>');
         const auto item = [&](const ImageSource& source, const std::string& alt, bool first) {
-            if (!first) Lit(*out, " \xC2\xB7 ");
+            if (!first) out->Lit(" \xC2\xB7 ");
             const bool linked = !source.link.empty() && OpenLink(source.link);
-            AppendXmlText(*out, ImageFallbackText(source, alt));
-            if (linked) Lit(*out, "</a>");
+            out->Text(ImageFallbackText(source, alt));
+            if (linked) out->Lit("</a>");
         };
         item(image, block.text, true);
         for (const ImageSource& source : image.row) item(source, source.alt, false);
-        Lit(*out, "</p>\n");
+        out->Lit("</p>\n");
     }
 
     // ---- inline text ----------------------------------------------------------------------------
@@ -899,12 +1069,14 @@ public:
             const size_t end = text.find('\n', start);
             WriteRuns(text.substr(start, end == std::string_view::npos ? std::string_view::npos : end - start));
             if (end == std::string_view::npos) return;
-            Lit(*out, "<br/>");
+            out->Lit("<br/>");
             start = end + 1;
         }
     }
 
     void WriteRuns(std::string_view text) {
+        if (text.empty()) return;
+        text.remove_prefix(out->PlainText(text));
         if (text.empty()) return;
         ParseInlineRuns(text, runs);
         // The target last asked for: its range in runs.urls, which the runs of one link share, so
@@ -913,13 +1085,21 @@ public:
         std::string_view open;
         size_t openBegin = 0, openEnd = 0;
         bool asked = false, linked = false, refused = false;
-        for (const InlineRun& run : runs.runs) {
+        size_t written = 0;   // of the run's text, with the formula before it
+        for (size_t index = 0; index < runs.runs.size(); index++) {
+            const InlineRun& run = runs.runs[index];
             if (Stopped()) break;   // a line of formulas grows thirty times its source
             const std::string_view url = runs.Url(run);
+            if (run.math == InlineMath::Picture) {
+                if (linked) out->Lit("</a>");
+                linked = asked = false;
+                WritePicture(runs.Text(run), PictureTarget(url));
+                continue;
+            }
             const bool note = run.math == InlineMath::Note;
             const bool same = asked && run.urlBegin == openBegin && run.urlEnd == openEnd;
             if (linked && (note || (!same && url != open))) {
-                Lit(*out, "</a>");
+                out->Lit("</a>");
                 linked = false;
             }
             if (!note && !url.empty() && !same) {
@@ -936,14 +1116,69 @@ public:
             } else if (!note && same && !linked && !refused) {
                 linked = OpenLink(url);   // the link a footnote reference closed
             }
-            WriteRun(run);
+            if (run.math == InlineMath::Inline) {
+                const InlineRun* const next = index + 1 < runs.runs.size() ? &runs.runs[index + 1] : nullptr;
+                const bool plain = next != nullptr && next->math == InlineMath::None && !next->lineBreak && !next->bold && !next->italic &&
+                    !next->strike && !next->code && next->decor == 0 && next->urlBegin == run.urlBegin && next->urlEnd == run.urlEnd;
+                written = WriteJoined(plain ? runs.Text(*next) : std::string_view(), [&] { WriteRun(run, 0); });
+                continue;
+            }
+            WriteRun(run, written);
+            written = 0;
         }
-        if (linked) Lit(*out, "</a>");
+        if (linked) out->Lit("</a>");
     }
 
-    void WriteRun(const InlineRun& run) {
-        const std::string_view text = runs.Text(run);
-        std::string image;
+    // An image among text, in the link around it.
+    void WritePicture(std::string_view alt, const PictureTarget& target) {
+        ImageSource image;
+        image.src = target.source;
+        Html::SetImageSize(image, target.width, target.height);
+        const std::string name = ShowImage(image);
+        const bool linked = !target.link.empty() && OpenLink(target.link);
+        if (name.empty()) {
+            b.failedImages++;
+            out->Text(ImageFallbackText(image, std::string(alt)));
+        } else {
+            b.visual = true;
+            out->Lit("<img class=\"t\" src=\"");
+            out->Bytes(name);
+            out->Lit("\" alt=\"");
+            out->Text(alt, true);
+            out->Byte('"');
+            AppendSize(image, name);
+            out->Lit("/>");
+        }
+        if (linked) out->Lit("</a>");
+    }
+
+    // A line may end on either side of a formula's <svg>. What touches it, "(x", "n-th" or the comma after it,
+    // stays with it in one element: writes that from the text before, the formula and the start of `after`, whose bytes
+    // it returns.
+    template <typename Write>
+    size_t WriteJoined(std::string_view after, const Write& formula) {
+        const auto letter = [](char c) { return c > ' ' && c < 0x7F && c != '>'; };
+        const std::string_view before = out->Written();
+        size_t behind = 0, ahead = 0;
+        while (behind < before.size() && behind <= kJoinedBytes && letter(before[before.size() - 1 - behind])) behind++;
+        if (behind > kJoinedBytes) {
+            for (behind = 0; std::strchr("([{", before[before.size() - 1 - behind]) != nullptr;) behind++;
+        }
+        while (ahead < after.size() && ahead <= kJoinedBytes && letter(after[ahead])) ahead++;
+        if (ahead > kJoinedBytes || (ahead < after.size() && after[ahead] != ' ')) {
+            for (ahead = 0; ahead < after.size() && ahead < kJoinedBytes && std::strchr(")]},.;:!?%", after[ahead]) != nullptr;) ahead++;
+        }
+        if (behind + ahead != 0) out->Insert(behind, "<span class=\"k\">");
+        formula();
+        if (behind + ahead == 0) return 0;
+        out->Text(after.substr(0, ahead));
+        out->Lit("</span>");
+        return ahead;
+    }
+
+    // The run's text from `from` on.
+    void WriteRun(const InlineRun& run, size_t from) {
+        const std::string_view text = runs.Text(run).substr(from);
         switch (run.math) {
         case InlineMath::Note: {
             if (const Footnotes* footnotes = b.files[file].notes) {
@@ -953,119 +1188,145 @@ public:
                     return;
                 }
             }
-            Lit(*out, "[^");
-            AppendXmlText(*out, text);
-            *out += ']';
+            out->Lit("[^");
+            out->Text(text);
+            out->Byte(']');
             return;
         }
         case InlineMath::Inline:
         case InlineMath::Display: {
             const bool display = run.math == InlineMath::Display;
-            if (display) Lit(*out, "<span class=\"md\">");
-            if (FormulaImage(text, display, false, colors.text, image)) {
-                *out += image;
-            } else {
-                Lit(*out, "<code>");
-                AppendXmlText(*out, display ? "$$" : "$");
-                AppendXmlText(*out, text);
-                AppendXmlText(*out, display ? "$$" : "$");
-                Lit(*out, "</code>");
+            if (display) out->Lit("<span class=\"md\">");
+            if (!WriteFormula("", text, display, false)) {
+                OpenCode("<code");
+                out->Text(display ? "$$" : "$");
+                out->Text(text);
+                out->Text(display ? "$$" : "$");
+                out->Lit("</code>");
             }
-            if (display) Lit(*out, "</span>");
+            if (display) out->Lit("</span>");
             return;
         }
         default:
             break;
         }
         if (run.lineBreak) {
-            Lit(*out, "<br/>");
+            out->Lit("<br/>");
             return;
         }
         if (text.empty()) return;
         const bool script = IsScript(run.math);
-        if (run.bold) Lit(*out, "<strong>");
-        if (run.italic) Lit(*out, "<em>");
-        if (run.strike) Lit(*out, "<del>");
-        if (run.decor & kDecorUnderline) Lit(*out, "<u>");
-        if (run.decor & kDecorMark) Lit(*out, "<mark>");
-        if (script) *out += run.math == InlineMath::Sup ? "<sup>" : "<sub>";
-        if (run.code) Lit(*out, "<code>");
-        AppendXmlText(*out, text);
-        if (run.code) Lit(*out, "</code>");
-        if (script) *out += run.math == InlineMath::Sup ? "</sup>" : "</sub>";
-        if (run.decor & kDecorMark) Lit(*out, "</mark>");
-        if (run.decor & kDecorUnderline) Lit(*out, "</u>");
-        if (run.strike) Lit(*out, "</del>");
-        if (run.italic) Lit(*out, "</em>");
-        if (run.bold) Lit(*out, "</strong>");
+        if (run.bold) out->Lit("<strong>");
+        if (run.italic) out->Lit("<em>");
+        if (run.strike) out->Lit("<del>");
+        if (run.decor & kDecorUnderline) out->Lit("<u>");
+        if (run.decor & kDecorMark) out->Lit("<mark>");
+        if (script) out->Bytes(run.math == InlineMath::Sup ? "<sup>" : "<sub>");
+        if (run.code) {
+            const size_t most = Html() ? kKeptCode : kReaderKeptCode;
+            if (text.size() > most) WriteLongCode(text, most);
+            else {
+                if (text.find_first_of("-/") != std::string_view::npos) OpenCode("<code class=\"k\"");
+                else OpenCode("<code");
+                out->Text(text);
+            }
+            out->Lit("</code>");
+        } else if (text.size() > kKeptCode && run.urlEnd != run.urlBegin && text.find(' ') == std::string_view::npos) {
+            WritePath(text);
+        } else {
+            out->Text(text);
+        }
+        if (script) out->Bytes(run.math == InlineMath::Sup ? "</sup>" : "</sub>");
+        if (run.decor & kDecorMark) out->Lit("</mark>");
+        if (run.decor & kDecorUnderline) out->Lit("</u>");
+        if (run.strike) out->Lit("</del>");
+        if (run.italic) out->Lit("</em>");
+        if (run.bold) out->Lit("</strong>");
+    }
+
+    // An address or a path, whose lines may end after its slashes: browsers would cut it anywhere.
+    void WritePath(std::string_view text) {
+        size_t written = 0;
+        for (size_t at = text.find('/', 1); at != std::string_view::npos && at + 1 < text.size(); at = text.find('/', at + 1)) {
+            if (text[at - 1] == '/' || text[at + 1] == '/' || text[at + 1] == ' ') continue;
+            out->Text(text.substr(written, at + 1 - written));
+            out->Lit("<wbr/>");
+            written = at + 1;
+        }
+        out->Text(text.substr(written));
+    }
+
+    // Code that lines may break, but not after the dashes of its options ("--page-size=A5").
+    void WriteLongCode(std::string_view text, size_t most) {
+        OpenCode("<code");
+        size_t written = 0;
+        for (size_t at = 0; at < text.size();) {   // where a word begins
+            const size_t end = std::min(text.find(' ', at), text.size());
+            if (text[at] == '-' && end - at > 2 && end - at <= most) {
+                WritePath(text.substr(written, at - written));
+                out->Lit("<span class=\"k\">");
+                out->Text(text.substr(at, end - at));
+                out->Lit("</span>");
+                written = end;
+            }
+            at = end + 1;
+        }
+        WritePath(text.substr(written));
     }
 
     // Heading and cell text with formulas (Block::hasMath): plain text, formulas and note marks.
-    void WriteMathText(std::string_view text, uint32_t rgb, bool bold) {
+    void WriteMathText(std::string_view text, bool bold) {
+        size_t written = 0;   // of the segment, with the formula before it
         ForEachMathTextSegment(text, [&](std::string_view segment, bool isMath) {
             if (!isMath) {
-                AppendXmlText(*out, segment);
+                out->Text(segment.substr(written));
+                written = 0;
                 return;
             }
             if (segment[0] == kNoteMark) {
                 WriteNoteReference(NoteMarkNumber(segment));
                 return;
             }
-            std::string image;
-            if (FormulaImage(segment, false, bold, rgb, image)) {
-                *out += image;
-            } else {
-                Lit(*out, "<code>$");
-                AppendXmlText(*out, segment);
-                Lit(*out, "$</code>");
-            }
+            const auto formula = [&] {
+                if (WriteFormula("", segment, false, bold)) return;
+                OpenCode("<code");
+                out->Byte('$');
+                out->Text(segment);
+                out->Lit("$</code>");
+            };
+            const std::string_view rest = text.substr(static_cast<size_t>(segment.data() + segment.size() - text.data()) + 1);
+            written = WriteJoined(rest.substr(0, rest.find(kMathTextOpen)), formula);
         });
     }
 
     void WriteNoteReference(size_t number) {
         const SourceFile& f = b.files[file];
         if (number == 0 || number > f.noteTargets.size()) return;
-        if (Html()) Lit(*out, "<sup><a role=\"doc-noteref\" href=\"");
-        else Lit(*out, "<sup><a epub:type=\"noteref\" role=\"doc-noteref\" class=\"fn\" href=\"");
+        Enqueue(number);
+        if (Html()) out->Lit("<sup><a role=\"doc-noteref\" href=\"");
+        else out->Lit("<sup><a epub:type=\"noteref\" role=\"doc-noteref\" class=\"fn\" href=\"");
         b.AppendTarget(*out, f.noteTargets[number - 1]);
-        *out += '"';
+        out->Byte('"');
         if (!referenced[number - 1]) {
             referenced[number - 1] = true;
             Place(f.referenceTargets[number - 1]);
         }
-        *out += '>';
-        AppendUnsigned(*out, number);
-        Lit(*out, "</a></sup>");
-        Enqueue(number);
+        out->Byte('>');
+        out->Unsigned(number);
+        out->Lit("</a></sup>");
     }
 
     // ---- links ----------------------------------------------------------------------------------
     // Writes "<a href=...>" and returns true, or nothing when `url` leads nowhere the output has.
     bool OpenLink(std::string_view url) {
-        const size_t mark = out->size();
-        Lit(*out, "<a href=\"");
+        const size_t mark = out->Size();
+        out->Lit("<a href=\"");
         if (!AppendHref(url)) {
-            out->resize(mark);
+            out->Cut(mark);
             return false;
         }
-        Lit(*out, "\">");
+        out->Lit("\">");
         return true;
-    }
-
-    // The folder of a book's file `f` in the book's, as a URL's path; empty for one right in it.
-    std::string LinkFolder(const SourceFile& f) const {
-        const std::string path = PathInBook(parse.bookPaths[f.bookIndex], parse.book->directory);
-        std::string url;
-        for (const char c : RayoMd::File::ParentOf(std::string_view(path))) {
-            if (c == '%') Lit(url, "%25");
-            else if (c == '?') Lit(url, "%3F");
-            else if (c == '#') Lit(url, "%23");
-#ifdef _WIN32
-            else if (c == '\\') url += '/';
-#endif
-            else url += c;
-        }
-        return url;
     }
 
     bool AppendHref(std::string_view url) {
@@ -1103,87 +1364,82 @@ public:
     }
 
     // ---- formulas -------------------------------------------------------------------------------
-    // The <img> of a formula's SVG, its file shared by every formula of the same TeX, style and
-    // colour, or in an HTML page the <svg> element, in the text's colour; false when it shows its
-    // source instead (a math limit, characters the formula fonts lack, the build's 64 MiB of
-    // formulas spent).
-    bool FormulaImage(std::string_view tex, bool display, bool bold, uint32_t rgb, std::string& image) {
+    // Writes `before` and the <svg> element of a formula, made once for the same TeX and style, in the text's
+    // colour; false, with nothing written, when it shows its source instead (a math limit, the build's 64 MiB
+    // of formulas spent). An EPUB's has its glyphs' outlines in
+    // itself, each time it is shown, and counts each time: readers that draw an <svg> on its own
+    // (KOReader's crengine) find no outlines defined elsewhere in the chapter. In an HTML page its glyphs
+    // are <use> elements.
+    bool WriteFormula(std::string_view before, std::string_view tex, bool display, bool bold) {
         if (Stopped()) return false;
         std::string key(tex);
         key += '\0';
         key += display ? 'd' : 't';
         key += bold ? 'b' : 'r';
-        AppendColor(key, Html() ? 0 : rgb);
         auto found = formulas.find(key);
         if (found == formulas.end()) {
             Formula entry;
-            std::string svg;
-            if (formulaBytes < kMaxFormulaBytes && b.media.size() < kMaxMediaFiles) {
-                const MathFormula formula = MathFormula::Layout(tex, kMathSize, display, &kSourceOnlyFallback, 0.0, bold, 0.0);
+            if (formulaBytes < kMaxFormulaBytes) {
+                const MathFormula formula = MathFormula::Layout(tex, kMathSize, display, &kTextFallback, 0.0, bold, 0.0);
+                std::string svg;
                 MathGlyphUse glyphs;
                 if (!formula.Empty() && !formula.SourceFallback() &&
-                    (Html() ? formula.EmitSvgUses(svg, glyphs) : formula.EmitSvg(svg, rgb)) &&
+                    (Html() ? formula.EmitSvgUses(svg, glyphs) : formula.EmitSvgElement(svg)) &&
                     formulaBytes + svg.size() <= kMaxFormulaBytes) {
-                    formulaBytes += svg.size();
-                    const double pad = formula.SvgPad(), overhang = formula.SvgOverhang();
-                    entry.width = (formula.Width() + 2.0 * overhang) / kBodySize;
-                    entry.height = (formula.Ascent() + formula.Descent() + 2.0 * pad) / kBodySize;
-                    entry.drop = (formula.Descent() + pad) / kBodySize;
-                    entry.overhang = overhang / kBodySize;
+                    const bool wide = AppendInlineFormula(entry.element, formula, tex, svg);
+                    if (wide && !display) b.wideFormula = true;
                     if (Html()) {
-                        AppendInlineFormula(entry, tex, svg);
+                        formulaBytes += svg.size();
                         entry.glyphs = static_cast<uint32_t>(formulaGlyphs.size());
                         formulaGlyphs.push_back(glyphs);
-                    } else {
-                        entry.name = "math/m" + std::to_string(formulaCount++) + ".svg";
-                        if (!b.AddMedia({ entry.name, std::move(svg), "image/svg+xml", false })) entry.name.clear();
                     }
                 }
             }
             found = formulas.emplace(std::move(key), std::move(entry)).first;
         }
         const Formula& formula = found->second;
-        if (formula.name.empty()) return false;
-        b.visual = true;
+        if (formula.element.empty()) return false;
         if (Html()) {
-            image += formula.name;
             MathGlyphUse& page = b.glyphs[chapter];
             const MathGlyphUse& own = formulaGlyphs[formula.glyphs];
             for (int face = 0; face < kMathFontCount; face++) {
                 for (int word = 0; word < 4; word++) page.bits[face][word] |= own.bits[face][word];
             }
-            return true;
+        } else {
+            if (formulaBytes + formula.element.size() > kMaxFormulaBytes) return false;
+            formulaBytes += formula.element.size();
+            b.svgChapters.resize(b.chapters.size());
+            b.svgChapters[chapter] = 1;
         }
-        Lit(image, "<img class=\"mi\" src=\"");
-        image += formula.name;
-        Lit(image, "\" alt=\"");
-        AppendXmlText(image, tex, true);
-        AppendFormulaStyle(image, formula);
-        Lit(image, "/>");
+        b.visual = true;
+        out->Bytes(before);
+        out->Bytes(formula.element);
         return true;
     }
 
-    // Ends the attribute before it: a formula's size and place on the line, in em of the text.
-    static void AppendFormulaStyle(std::string& out, const Formula& formula) {
-        Lit(out, "\" style=\"width:");
-        AppendDecimal3(out, formula.width);
-        Lit(out, "em;height:");
-        AppendDecimal3(out, formula.height);
-        Lit(out, "em;vertical-align:");
-        AppendDecimal3(out, -formula.drop);
-        Lit(out, "em;margin:0 ");
-        AppendDecimal3(out, -formula.overhang);
-        Lit(out, "em\"");
-    }
-
-    // `entry`'s element: `svg` ("<svg viewBox=...", EmitSvgUses) with its label and style.
-    static void AppendInlineFormula(Formula& entry, std::string_view tex, std::string_view svg) {
+    // `svg` ("<svg ...", EmitSvgElement, EmitSvgUses) of `formula` with its label, and its size and place
+    // on the line in em of the text. Whether it is wider than a phone's page.
+    static bool AppendInlineFormula(std::string& to, const MathFormula& formula, std::string_view tex, std::string_view svg) {
         constexpr size_t kElement = 4;   // "<svg"
-        entry.name.reserve(svg.size() + 2 * tex.size() + 120);
-        Lit(entry.name, "<svg class=\"mi\" role=\"img\" aria-label=\"");
-        AppendXmlText(entry.name, tex, true);
-        AppendFormulaStyle(entry.name, entry);
-        entry.name += svg.substr(kElement);
+        const double pad = formula.SvgPad(), overhang = formula.SvgOverhang();
+        to.reserve(svg.size() + 2 * tex.size() + 120);
+        XmlTail element(to);
+        const double width = (formula.Width() + 2.0 * overhang) / kBodySize;
+        element.Lit("<svg class=\"mi");
+        if (width > kWideFormula) element.Lit(" w");
+        element.Lit("\" role=\"img\" aria-label=\"");
+        element.Text(tex, true);
+        element.Lit("\" style=\"width:");
+        AppendDecimal3(element, width);
+        element.Lit("em;height:");
+        AppendDecimal3(element, (formula.Ascent() + formula.Descent() + 2.0 * pad) / kBodySize);
+        element.Lit("em;vertical-align:");
+        AppendDecimal3(element, -((formula.Descent() + pad) / kBodySize));
+        element.Lit("em;margin:0 ");
+        AppendDecimal3(element, -(overhang / kBodySize));
+        element.Lit("em\"");
+        element.Bytes(svg.substr(kElement));
+        return width > kWideFormula;
     }
 };
 
@@ -1191,8 +1447,9 @@ const char* PageKey(const SourceFile& file) {
     return reinterpret_cast<const char*>(file.blocks);
 }
 
-Builder::Builder(const PdfOptions& options, const Colors& colors, const ExportParse& parse, Flavour outputFlavour)
-    : flavour(outputFlavour), impl(new Impl(*this, options, colors, parse)) {
+Builder::Builder(const PdfOptions& options, const ExportParse& parse, Flavour outputFlavour)
+    : flavour(outputFlavour), impl(new Impl(*this, options, parse)) {
+    turned = parse.fromRight;
     files.reserve(parse.files.size());
     for (const ParsedFile& file : parse.files) {
         files.emplace_back(file);
@@ -1211,16 +1468,22 @@ uint32_t Builder::HeadingTarget(const char* text) const {
     return found == impl->headingTargets.end() ? kNone : found->second;
 }
 
-static void AppendToken(std::string& out, char kind, uint32_t index) {
-    out += kind;
-    for (int shift = 0; shift < 32; shift += 8) out += static_cast<char>((index >> shift) & 0xFF);
+void Builder::AppendTarget(XmlTail& out, uint32_t target) const {
+    if (flavour == Flavour::Epub && targets[target].chapter != kNone) AppendTargetHref(out, target);
+    else AppendToken(out, kTargetToken, target);
 }
 
 void Builder::AppendTarget(std::string& out, uint32_t target) const {
-    AppendToken(out, kTargetToken, target);
+    XmlTail tail(out);
+    AppendTarget(tail, target);
 }
 
 void Builder::AppendTargetHref(std::string& out, uint32_t index, bool fragment) const {
+    XmlTail tail(out);
+    AppendTargetHref(tail, index, fragment);
+}
+
+void Builder::AppendTargetHref(XmlTail& out, uint32_t index, bool fragment) const {
     // Every writer of document text drops the token's byte, so only AppendTarget makes one; were
     // that ever broken, a stray token still names a chapter.
     assert(index < targets.size());
@@ -1237,8 +1500,8 @@ void Builder::AppendTargetHref(std::string& out, uint32_t index, bool fragment) 
     }
     AppendChapterName(out, chapter == kNone ? 0 : chapter);
     if (fragment && !target.id.empty()) {
-        out += '#';
-        out += target.id;
+        out.Byte('#');
+        out.Bytes(target.id);
     }
 }
 
@@ -1257,40 +1520,26 @@ void Builder::AppendPageHref(std::string& out, uint32_t index, uint32_t page) co
     AppendUrlPart(out, target->id);
 }
 
-void Builder::AppendResolved(std::string& out, std::string_view text) const {
-    size_t at = 0;
-    for (;;) {
-        const size_t token = text.find(kTargetToken, at);
-        if (token == std::string_view::npos || token + 5 > text.size()) break;
-        out.append(text.data() + at, token - at);
-        AppendTargetHref(out, TokenIndex(text, token));
-        at = token + 5;
-    }
-    out.append(text.data() + at, text.size() - at);
-}
-
-void Builder::Resolve(std::string& text, std::string_view start, std::string_view end) const {
+void Builder::Resolve(std::string& text) const {
     // Each token's place and its href, all hrefs in one string.
     std::vector<size_t> tokens, hrefEnds;
     std::string hrefs;
-    for (size_t at = text.find(kTargetToken); at != std::string::npos && at + 5 <= text.size();
-         at = text.find(kTargetToken, at + 5)) {
+    for (size_t at = text.find(kTargetToken); at != std::string::npos && at + kTokenBytes <= text.size();
+         at = text.find(kTargetToken, at + kTokenBytes)) {
         AppendTargetHref(hrefs, TokenIndex(text, at));
-        assert(hrefs.size() - (hrefEnds.empty() ? 0 : hrefEnds.back()) >= 5);
+        assert(hrefs.size() - (hrefEnds.empty() ? 0 : hrefEnds.back()) >= kTokenBytes);
         tokens.push_back(at);
         hrefEnds.push_back(hrefs.size());
     }
+    if (tokens.empty()) return;
     // Every href is longer than its token ("c0001.xhtml" at least), so the text only moves right:
     // from its end back, each piece lands at or after where it was, never on text not yet moved.
-    const size_t size = text.size();
-    const size_t total = start.size() + size - 5 * tokens.size() + hrefs.size() + end.size();
-    text.resize(total);
+    size_t from = text.size();   // text before here is not moved yet
+    size_t to = from - kTokenBytes * tokens.size() + hrefs.size();
+    text.resize(to);
     char* const p = &text[0];
-    size_t to = total - end.size();
-    std::memcpy(p + to, end.data(), end.size());
-    size_t from = size;   // text before here is not moved yet
     for (size_t k = tokens.size(); k-- > 0;) {
-        const size_t after = tokens[k] + 5;
+        const size_t after = tokens[k] + kTokenBytes;
         to -= from - after;
         std::memmove(p + to, p + after, from - after);
         const size_t href = k == 0 ? 0 : hrefEnds[k - 1];
@@ -1298,21 +1547,43 @@ void Builder::Resolve(std::string& text, std::string_view start, std::string_vie
         std::memcpy(p + to, hrefs.data() + href, hrefEnds[k] - href);
         from = tokens[k];
     }
-    assert(to == start.size() + from);
-    std::memmove(p + start.size(), p, from);
-    std::memcpy(p, start.data(), start.size());
+    assert(to == from);
+}
+
+void Builder::PackChapter(size_t index) {
+    std::string& text = chapters[index];
+    if (text.find(kTargetToken) != std::string::npos) return;   // a link to what is not written yet
+    text += chapterEnd;
+    PackageEntry entry({}, std::move(text));
+    if (pageStart != 0) entry.StartsWith(KnownPart::EpubPage, pageStart);
+    ahead->Take(entry);
+    ended.resize(index + 1);
+    ended[index] = { true, entry.ahead };
+    text = std::move(entry.data);   // a short one stays
+}
+
+PackageEntry Builder::TakeChapter(size_t index, std::string name) {
+    PackageEntry entry(std::move(name), std::move(chapters[index]));
+    if (index < ended.size() && ended[index].whole) {
+        entry.ahead = ended[index].ahead;
+    } else {
+        Resolve(entry.data);
+        entry.data += chapterEnd;
+    }
+    if (pageStart != 0 && entry.ahead == nullptr) entry.StartsWith(KnownPart::EpubPage, pageStart);
+    return entry;
 }
 
 #ifdef RAYOMD_VIEWER
-size_t Builder::PlaceSource(size_t first, size_t index, std::string_view body, size_t start, size_t entry) const {
-    size_t token = body.find(kTargetToken);
-    size_t grown = start;   // what Resolve adds before the place looked at
+size_t Builder::PlaceSource(size_t first, size_t index, std::string_view text, size_t entry) const {
+    size_t token = text.find(kTargetToken);
+    size_t grown = 0;   // what Resolve adds before the place looked at
     std::string href;
     const auto place = [&](size_t& at) {
-        for (; token < at; token = body.find(kTargetToken, token + 5)) {
+        for (; token < at; token = text.find(kTargetToken, token + kTokenBytes)) {
             href.clear();
-            AppendTargetHref(href, TokenIndex(body, token));
-            grown += href.size() - 5;
+            AppendTargetHref(href, TokenIndex(text, token));
+            grown += href.size() - kTokenBytes;
         }
         at += grown;
     };
@@ -1376,7 +1647,8 @@ size_t Builder::AppendContentsList(std::string& out, const std::vector<ContentsE
     return items.size();
 }
 
-bool Builder::AddImage(const std::string& key, std::string&& bytes, std::string& name) {
+bool Builder::AddImage(const std::string& key, std::string&& bytes, std::string& name,
+    std::shared_ptr<const RayoMd::File::KeptFile> file) {
     const auto found = impl->imageNames.find(key);
     if (found != impl->imageNames.end()) {
         name = found->second;
@@ -1385,18 +1657,31 @@ bool Builder::AddImage(const std::string& key, std::string&& bytes, std::string&
     const char* extension = "";
     bool stored = true;
     const char* type = ImageType(bytes, extension, stored);
-    if (type == nullptr || impl->imageBytes + bytes.size() > kMaxAllImageBytes || media.size() >= kMaxMediaFiles)
+    MediaFile image{ {}, {}, type, stored, nullptr, std::move(file) };
+    const unsigned width = type != nullptr && !stored ? ViewBoxWidth(bytes) : 0;
+    if (!image.file) image.data = std::move(bytes);
+    if (type == nullptr || impl->imageBytes + image.Size() > kMaxAllImageBytes || media.size() >= kMaxMediaFiles)
         return false;
-    impl->imageBytes += bytes.size();
-    AddMedia({ "img/i" + std::to_string(impl->imageCount++) + '.' + extension, std::move(bytes), type, stored });
+    impl->imageBytes += image.Size();
+    image.name = "img/i" + std::to_string(impl->imageCount++) + '.' + extension;
+    AddMedia(std::move(image));
     name = MediaReference(media.size() - 1);
+    if (width != 0) impl->viewBoxWidths.emplace(name, width);
     impl->imageNames.emplace(key, name);
     return true;
 }
 
 bool Builder::AddMedia(MediaFile file) {
     if (media.size() >= kMaxMediaFiles) return false;
-    writtenBytes += file.data.size();
+    writtenBytes += file.Size();
+    // Without helpers an SVG packed between two paragraphs only pushes the writer's code and data out of
+    // the caches: +3.5 % user cycles on tester.md.
+    if (ahead != nullptr && ahead->HasHelpers() && !file.stored) {
+        PackageEntry entry({}, std::move(file.data));
+        ahead->Take(entry);
+        file.data = std::move(entry.data);
+        file.ahead = entry.ahead;
+    }
     media.push_back(std::move(file));
     return true;
 }
@@ -1404,80 +1689,177 @@ bool Builder::AddMedia(MediaFile file) {
 std::string Builder::MediaReference(size_t index) const {
     if (flavour != Flavour::Html) return media[index].name;
     std::string token;
-    AppendToken(token, kMediaToken, static_cast<uint32_t>(index));
+    {
+        XmlTail tail(token);
+        AppendToken(tail, kMediaToken, static_cast<uint32_t>(index));
+    }
     return token;
 }
 
-void AppendStyleSheet(std::string& css, const Colors& c, const std::string& fontFaces) {
+namespace {
+
+// `rgb` as light as a night theme's black shows at 4.5:1 or more: its luminance, with squares for WCAG's curve, past what
+// the curve gives there.
+uint32_t OnBlack(uint32_t rgb) {
+    const uint32_t from[3] = { rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255 };
+    uint32_t to[3] = { from[0], from[1], from[2] };
+    for (uint32_t step = 1; step <= 16 && 2126 * to[0] * to[0] + 7152 * to[1] * to[1] + 722 * to[2] * to[2] < 2200u * 255 * 255; step++) {
+        for (int channel = 0; channel < 3; channel++) to[channel] = from[channel] + (255 - from[channel]) * step / 16;
+    }
+    return to[0] << 16 | to[1] << 8 | to[2];
+}
+
+// "#RRGGBBAA": what shows as `rgb` on white and hides as little as can be of what is under it.
+void AppendClearColor(std::string& css, uint32_t rgb) {
+    const uint32_t channels[3] = { rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255 };
+    const uint32_t least = std::min({ channels[0], channels[1], channels[2] }), alpha = 255 - least;
+    uint32_t clear = 0;
+    for (const uint32_t channel : channels) clear = clear << 8 | (alpha == 0 ? 0 : ((channel - least) * 255 + alpha / 2) / alpha);
+    AppendColor(css, clear);
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    css += kHex[alpha >> 4];
+    css += kHex[alpha & 15];
+}
+
+} // namespace
+
+void AppendWideTables(std::string& css) {
+    Lit(css, ".wide { --pad: 1.15; } .many { --pad: 0.45; } .many th, .many td { padding: 0.3em 0.2em; }\n"
+             ".wide > table { font-size: max(0.5em, min(0.9em, calc(var(--page) / var(--t)))); }\n"
+             ".wide th, .wide td { overflow-wrap: anywhere; min-width: 0; } .wide .k { white-space: normal; }\n"
+             ".wide th { min-width: min(calc(1em * var(--w)), "
+             "calc(var(--page) * (var(--w) + var(--pad)) / var(--t) - 1em * var(--pad))); }\n");
+}
+
+void AppendStyleSheet(std::string& css, const Colors& c, const std::string& fontFaces, bool reader, bool turned) {
     css += fontFaces;
     const auto color = [&css](const char* before, uint32_t rgb, const char* after) {
         css += before;
         AppendColor(css, rgb);
         css += after;
     };
-    // A word wider than the line is cut, as the PDF cuts it; in table cells anywhere, so a table
-    // of many columns fits the screen instead of running off it.
+    // A word wider than the line is cut, as the PDF cuts it.
+    // Between blocks of text is half a line of it, around the others two thirds.
     Lit(css, "body { font-family: ");
     if (!fontFaces.empty()) Lit(css, "\"RayoTheme\", ");
-    color("sans-serif; color: ", c.text, "; line-height: 1.35; overflow-wrap: break-word; }\n");
-    color("h1, h2, h3, h4, h5, h6 { color: ", c.heading,
-          "; font-weight: bold; line-height: 1.2; margin: 1em 0 0.45em; page-break-after: avoid; break-after: avoid; }\n");
+    // A reading system's night theme recolours what has no colour of its own: text and headings that
+    // are a black say nothing of it to an EPUB's reader.
+    const auto black = [reader](uint32_t rgb) { return reader && rgb >> 16 == (rgb & 0xFF) && (rgb >> 8 & 0xFF) == (rgb & 0xFF); };
+    Lit(css, "sans-serif; ");
+    if (!black(c.text)) color("color: ", c.text, "; ");
+    Lit(css, "line-height: 1.35; overflow-wrap: break-word; }\nh1, h2, h3, h4, h5, h6 { ");
+    if (!black(c.heading)) color("color: ", c.heading, "; ");
+    css += "font-weight: bold; line-height: 1.2; margin: 1.1em 0 0.45em; page-break-after: avoid; break-after: avoid; }\n";
     css += "h1 { font-size: 2.26em; } h2 { font-size: 1.91em; } h3 { font-size: 1.57em; } h4 { font-size: 1.3em; } "
            "h5 { font-size: 1.13em; } h6 { font-size: 1.04em; }\n"
-           "p { margin: 0 0 0.45em; }\n"
-           ".c { text-align: center; } .r { text-align: right; }\n";
+           "@media (max-width: 40em) { h1 { font-size: 1.8em; } h2 { font-size: 1.55em; } h3 { font-size: 1.35em; } "
+           "h4 { font-size: 1.2em; } }\n"
+           "p, ul, ol { margin: 0 0 0.75em; } ul, ol { padding-left: 2.5em; } li + li { margin-top: 0.2em; }\n"
+           "li > ul, li > ol { margin: 0.2em 0 0; } li > p { margin: 0.5em 0; }\n"
+           "th { text-align: left; } .c { text-align: center; } .r { text-align: right; }\n"
+           "sup, sub { font-size: 0.7em; line-height: 0; } sup + sup { margin-left: 0.25em; }\n";
     // Links are underlined in text, where colour alone would not tell them (WCAG 1.4.1); the
     // navigation and tables of contents are lists of links only.
-    color("a { color: ", c.link, "; }\nsection.toc a, nav a { text-decoration: none; }\n");
+    if (black(c.link)) Lit(css, "a { color: inherit; }\n");
+    else color("a { color: ", c.link, "; }\n");
+    Lit(css, "section.toc a, nav a { text-decoration: none; }\n");
     // "monospace, monospace": a lone "monospace" makes web engines size code from 13 px, not the
     // text's 16 (code a fifth smaller than the PDF draws it).
     color("code { font-family: monospace, monospace; color: ", c.codeText, "; ");
-    color("background: ", c.codeFill, "; padding: 0 0.15em; }\n");
+    color("background: ", c.codeFill, "; padding: 0 0.15em; font-size: 0.9em; line-height: 1; } .k { white-space: nowrap; }\n");
     color("pre.code, pre.math-source { font-family: monospace, monospace; background: ", c.codeTile,
-          "; padding: 0.5em 0.7em; white-space: pre-wrap; overflow-wrap: break-word; tab-size: 4; font-size: 0.83em; "
-          "line-height: 1.35; }\n");
+          "; margin: 1.2em 0; padding: 0.6em 0.8em; white-space: pre-wrap; overflow-wrap: break-word; tab-size: 4; "
+          "font-size: 0.83em; line-height: 1.35; }\na code { color: inherit; }\n");
     color("pre.math-source { background: ", c.mathTile, "; }\n");
-    color("pre code { background: none; padding: 0; color: ", c.plainCode, "; }\n");
+    color("pre code { background: none; padding: 0; font-size: 1em; line-height: inherit; color: ", c.plainCode, "; }\n");
     for (int index = 1; index <= 9; index++) {
         Lit(css, ".t");
         css += static_cast<char>('0' + index);
         color(" { color: ", c.tokens[index], "; }\n");
     }
-    Lit(css, ".li, .ld { display: block; }");
+    Lit(css, ".li, .ld { display: block; margin: 0 -0.8em; padding: 0 0.8em; }");
     color(" .li { background: ", c.inserted, "; }");
     color(" .ld { background: ", c.deleted, "; }\n");
-    color("blockquote, .alert { margin: 0.5em 0; padding: 0.3em 0.8em; border-left: 0.26em solid ", c.quoteBar, "; ");
+    color("blockquote, .alert { margin: 1em 0; padding: 0.6em 0.9em; border: 0 solid ", c.quoteBar, "; border-left-width: 0.26em; ");
     color("background: ", c.quoteFill, "; ");
     color("color: ", c.quoteText, "; }\n");
-    Lit(css, ".alert-title { font-weight: bold; margin: 0 0 0.3em; }\n");
+    css += "blockquote > :first-child, .alert > :first-child { margin-top: 0; } "
+           "blockquote > :last-child, .alert > :last-child, aside > :last-child { margin-bottom: 0; }\n"
+           ".alert-title { font-weight: bold; margin: 0 0 0.3em; } .alert > .alert-title + * { margin-top: 0.3em; }\n";
     for (int index = 1; index <= 7; index++) {
         const char digit = static_cast<char>('0' + index);
         Lit(css, ".a");
         css += digit;
-        color(" { border-left-color: ", c.alerts[index], "; }");
+        color(" { border-color: ", c.alerts[index], "; }");
         Lit(css, " .a");
         css += digit;
         color(" .alert-title { color: ", c.alertTitles[index], "; }\n");
     }
-    Lit(css, "table { border-collapse: collapse; margin: 0.5em 0; font-size: 0.83em; }\n");
+    Lit(css, "table { border-collapse: collapse; margin: 1.1em 0; font-size: 0.9em; }\n");
     color("th, td { border: 0.04em solid ", c.border,
-          "; padding: 0.25em 0.45em; vertical-align: top; overflow-wrap: anywhere; }\n");
-    color("th { background: ", c.tableFill, "; font-weight: bold; }\n");
-    color("hr { border: none; border-top: 0.07em solid ", c.rule, "; margin: 0.45em 0 1.1em; }\n");
-    Lit(css, "ul.task { list-style: none; padding-left: 1.2em; }\n");
-    color("mark { background: ", c.mark, "; color: inherit; }\n");
-    css += "img { max-width: 100%; }\n"
-           ".img { text-align: center; margin: 0.9em 0; } .img.l { text-align: left; } .img.r { text-align: right; }\n"
-           ".img img { margin: 0 0.25em; vertical-align: bottom; }\n"
-           "figure.diagram { margin: 0.9em 0; text-align: center; }\n"
-           "p.math { text-align: center; margin: 0.45em 0 0.8em; }\n"
-           "span.md { display: block; text-align: center; margin: 0.3em 0; }\n"
+          "; padding: 0.3em 0.55em; vertical-align: top; overflow-wrap: break-word; }\n"
+          ".w { max-width: 24em; overflow-wrap: anywhere; min-width: ");
+    if (reader) {
+        // Two pages stand side by side in a wide window.
+        Lit(css, "min(7em, 40vw); }\n.wide { --page: min(88vw, 40rem); } @media (min-width: 60em) { .wide { --page: min(42vw, 40rem); } }\n");
+        AppendWideTables(css);
+    } else {
+        Lit(css, "12em; }\n");
+    }
+    // A colour with each fill: a night theme changes the text around them. A browser shows by a shadow under the cells
+    // that a table goes on.
+    Lit(css, "th { background: ");
+    if (reader) AppendColor(css, c.tableFill);
+    else AppendClearColor(css, c.tableFill);
+    color("; color: ", c.text, "; font-weight: bold; }\n");
+    color("hr { border: none; border-top: 0.07em solid ", c.rule, "; margin: 1.5em 0; } hr + h1, hr + h2, hr + h3, hr + h4, hr + h5, "
+          "hr + h6 { margin-top: 0; }\n");
+    Lit(css, "li.task { list-style: none; } .box { display: inline-block; width: 1.3em; margin-left: -1.3em; }\n");
+    color("mark { background: ", c.mark, "; ");
+    color("color: ", c.text, "; }\n");
+    css += "img { max-width: 100%; height: auto; } img:not([style]) { max-height: 95vh; }\n"
+           ".img { text-align: center; margin: 1em 0; } .img.l { text-align: left; } .img.r { text-align: right; } "
+           ".img img { vertical-align: bottom; } img.t { vertical-align: middle; }\n"
+           ".row { display: flex; flex-wrap: wrap; gap: 0.5em; justify-content: center; align-items: flex-end; } "
+           ".row.l { justify-content: flex-start; } .row.r { justify-content: flex-end; } .row > * { max-width: 100%; }\n"
+           "figure.diagram { margin: 1em 0; text-align: center; }\n"
+           "p.math { text-align: center; margin: 0.9em 0; }\n"
+           "span.md { display: block; text-align: center; margin: 0.6em 0; }\n"
+           // A formula's drawing is wider than its room on the line by what its letters may reach past it.
+           "svg.mi { max-width: calc(100% + 0.44em); }\n"
            ".num { font-weight: bold; }\n";
     color("section.footnotes { font-size: 0.85em; border-top: 0.04em solid ", c.rule,
-          "; margin-top: 1.5em; padding-top: 0.5em; }\n");
+          "; margin-top: 1.5em; padding-top: 0.5em; } aside + aside { margin-top: 0.5em; }\n");
     css += "section.toc ol, nav ol { list-style: none; padding-left: 0; } "
-           "section.toc ol ol, nav ol ol { padding-left: 1.5em; }\n"
+           "section.toc ol ol, nav ol ol { padding-left: 1.5em; } "
+           "section.toc li, nav li { padding-left: 1.2em; text-indent: -1.2em; }\n"
            ".cover, h1.title { text-align: center; } .cover { margin-top: 30%; }\n";
+    if (reader) {
+        // On a night theme's black: what is dark on a clear ground has its white, a theme's headings and links are
+        // lighter. A link on a fill has the PDF's blue: its own is one for both white and black.
+        Lit(css, "img { background: #fff; }\n");
+        const bool own = c.link == kReaderLinkColor;
+        color("blockquote a, .alert a, th a, mark a, a code { color: ", own ? kStyleColors.link : c.link, "; }\n");
+        if (!black(c.heading) || (!own && !black(c.link))) {
+            Lit(css, "@media (prefers-color-scheme: dark) {");
+            if (!black(c.heading)) color(" h1, h2, h3, h4, h5, h6 { color: ", OnBlack(c.heading), "; }");
+            if (!own) color(" :not(blockquote):not(.alert) > * > a, section.toc a, nav a { color: ", OnBlack(c.link), "; }");
+            Lit(css, " }\n");
+        }
+    }
+    if (turned) {
+        // The sides turn with text that runs from the right, but not in drawings, whose text an image has for itself.
+        if (!reader) Lit(css, "svg { direction: ltr; }\n");
+        css += "th { text-align: start; }\n"
+               "blockquote, .alert { border-width: 0; border-inline-start-width: 0.26em; }\n"
+               "ul, ol { padding-left: 0; padding-inline-start: 2.5em; } .box { margin-left: 0; margin-inline-start: -1.3em; }\n"
+               "section.toc ol, nav ol { padding-inline-start: 0; } "
+               "section.toc ol ol, nav ol ol { padding-left: 0; padding-inline-start: 1.5em; }\n"
+               "section.toc li, nav li { padding-left: 0; padding-inline-start: 1.2em; } "
+               "sup + sup { margin-left: 0; margin-inline-start: 0.25em; }\n"
+               ".row.l { justify-content: left; } .row.r { justify-content: right; } "
+               "table[dir=\"rtl\"] { margin-left: auto; } table[dir=\"ltr\"] { margin-right: auto; }\n";
+    }
 }
 
 // --embed-fonts: the theme's font files whole, at most 32 MiB in all, as @font-face rules; none

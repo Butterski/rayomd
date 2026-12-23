@@ -112,18 +112,22 @@ private:
         }
     }
 
+    static bool MayBeSpecial(std::string_view input) {
+        return MayContainMath(input) || input.find("[^") != std::string_view::npos;
+    }
+
     // Heading or cell text as StripInlineMarkdownKeepMath makes it, its footnote references as
     // kMathTextOpen + kNoteMark + number + kMathTextClose; `special` when it has either.
     std::string Visible(std::string_view input, bool& special) {
         special = false;
-        if (!MayContainMath(input) && input.find("[^") == std::string_view::npos) return StripInlineMarkdown(input);
+        if (!MayBeSpecial(input)) return StripInlineMarkdown(input);
         ParseInlineRuns(input, runs);
-        for (const InlineRun& run : runs.runs) special = special || (run.math != InlineMath::None && !IsScript(run.math));
+        for (const InlineRun& run : runs.runs) special = special || !HoldsText(run.math);
         if (!special) return Trimmed(runs.text);
         std::string visible;
         visible.reserve(input.size() + 8);
         for (const InlineRun& run : runs.runs) {
-            if (run.math == InlineMath::None || IsScript(run.math)) {
+            if (HoldsText(run.math)) {
                 AppendWithoutMarkers(visible, runs.Text(run));
                 continue;
             }
@@ -141,37 +145,35 @@ private:
 
     void Settle(Block& block) {
         block.notesPending = 0;
+        if (InSlideText()) {
+            // Slides show the Markdown; only its references are counted here.
+            bool special = false;
+            if (block.type == BlockType::Heading) Visible(block.text, special);
+            for (const TableRows::Row row : block.rows) {
+                for (const std::string_view cell : row) {
+                    if (MayBeSpecial(cell)) Visible(cell, special);
+                }
+            }
+            return;
+        }
         if (block.type == BlockType::Heading) {
             block.text = Visible(block.text, block.hasMath);
             return;
         }
         // A table with a formula or a footnote reference shows its other cells as plain text,
         // as the parser makes a table with formulas.
-        std::vector<std::vector<std::string>> visible(block.rows.size());
-        std::vector<std::vector<unsigned char>> special(block.rows.size());
-        bool any = false;
+        std::vector<TableRows::Special> special;
         for (size_t row = 0; row < block.rows.size(); row++) {
-            for (const std::string& cell : block.rows[row]) {
+            for (size_t column = 0; column < block.rows.Columns(); column++) {
+                const std::string_view cell = block.rows[row][column];
+                if (RayoMd::Text::FindAny(cell, 0, '$', '\\', '^') == std::string_view::npos || !MayBeSpecial(cell)) continue;
                 bool cellSpecial = false;
-                visible[row].push_back(Visible(cell, cellSpecial));
-                special[row].push_back(cellSpecial ? 1 : 0);
-                any = any || cellSpecial;
+                std::string text = Visible(cell, cellSpecial);
+                if (cellSpecial) special.push_back({ row, column, std::move(text) });
             }
         }
-        if (!any) return;
-        constexpr unsigned char kSyntax = RayoMd::Text::kByteInlineSyntax | RayoMd::Text::kByteSymbolLead;
-        for (size_t row = 0; row < block.rows.size(); row++) {
-            for (size_t column = 0; column < block.rows[row].size(); column++) {
-                std::string& cell = block.rows[row][column];
-                if (special[row][column] != 0) {
-                    cell = std::move(visible[row][column]);
-                    continue;
-                }
-                if (RayoMd::Text::ContainsByteClass(cell, kSyntax)) cell = StripInlineMarkdown(cell);
-                cell.erase(std::remove_if(cell.begin(), cell.end(),
-                    [](char ch) { return ch == kMathTextOpen || ch == kMathTextClose; }), cell.end());
-            }
-        }
+        if (special.empty()) return;
+        block.rows.ShowPlain(special);
         block.hasMath = true;
     }
 

@@ -36,6 +36,8 @@ within the lists below and the output looks as intended.
   `--allow-unsafe-local-images`). HTTP/HTTPS images load only with `--allow-url-images`, on
   Windows and the Linux `-curl` build.
 - A missing or unreadable image prints its alt text, so always write alt text.
+- Give an image a line of its own. Inside a sentence, list item or cell it is drawn only in HTML, EPUB, DOCX and
+  ODT; a PDF and slides print `image: ALT` there.
 
 ### HTML inside Markdown
 

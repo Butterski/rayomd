@@ -11,6 +11,7 @@
 namespace RayoMd::Raster {
 
 struct WorkBudget;
+struct Pt;   // flatten.h
 
 enum class FillRule : uint8_t { NonZero, EvenOdd };
 
@@ -41,9 +42,8 @@ protected:
 // any segment touched: where the row is long, a Splittable sink gets its touched runs and the
 // untouched runs of nonzero coverage between them, and the untouched runs of zero coverage (the
 // inside of a stroked box, the gaps between a row's glyph outlines) are neither accumulated nor
-// handed over. An outline of vertical segments only (rectangles) is swept apart: a row whose
-// segments, and the row above's, cover both rows whole repeats the row above, so it is neither
-// rendered nor accumulated, and such rows go to the sink together (SpanSink::Rows). AddPath
+// handed over. An outline of vertical segments only (rectangles) is swept apart, without cells: rows that the
+// same segments cover whole are worked out once and go to the sink together (SpanSink::Rows). AddPath
 // flattens a curve that lies wholly beyond one edge of the clip as its chord (FlattenCull),
 // which covers the clip the same.
 //
@@ -60,21 +60,30 @@ public:
 
     // Forgets every segment and sets the clip; an empty clip draws nothing.
     void Reset(RectI clip);
+    // The same for a small clip, of 16,384 pixels at most: its lines are summed into the pixels as they come,
+    // in 1/65536 of one, which takes a third of the time of keeping, sorting and rendering them; every row the
+    // lines reach goes to the sink whole. False, and as Reset, for a larger clip.
+    bool ResetSmall(RectI clip);
     void AddPath(const Path& path, const Matrix& m, float tolerance = kFlattenTolerance);
     // One device-space segment; a closed outline's segments must sum to zero cover on each row.
     void AddLine(PointF from, PointF to);
     void Sweep(FillRule rule, SpanSink& sink);
+    // The nonzero coverage of closed polygons within a small box, `height` rows of `width` bytes, each at `stride` from
+    // the one before. `points` lie in it once `dx` and `dy` are added; polygon k ends before point ends[k]. As
+    // ResetSmall, AddPath and Sweep give it, without a budget. False for a box too large for ResetSmall.
+    bool CoverPolygons(const Pt* points, const uint32_t* ends, size_t count, double dx, double dy, int width, int height, uint8_t* alpha, size_t stride);
 
     // The budget later calls draw on (nullptr: unlimited); it must outlive them.
     void SetBudget(WorkBudget* budget);
     // Frees buffers grown beyond about `bytes` (after an unusually large path).
     void Trim(size_t bytes);
 
-    // The device rows and columns any segment touched, within the clip (empty if none).
+    // The device rows and columns any segment touched, within the clip (empty if none). Not after ResetSmall.
     RectI Bounds() const;
 
 private:
     struct Impl;
+    struct SummedLines;
     Impl* impl_;
 };
 

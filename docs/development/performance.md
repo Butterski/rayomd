@@ -41,6 +41,172 @@ said; a fresh export is a new `rayomd --export` process, start to exit.
   (4.0: digit-pair numbers, one-lookup widths, formulas without a string per
   word, the static runtime).
 
+## EPUB, DOCX, PPTX, ODT, HTML and PNG made faster (2026-12-22 and 23)
+
+Measured against 6.1.0 in fresh processes: g++ 13.3, Docker, Ryzen 5 PRO 4650GE, both binaries on
+ext4, `--no-image-cache`, one pinned CPU unless said. Every PDF of a document is 6.1.1's byte for byte (760 pairs of a
+document and options; tables with separators of a dash or two and items without text, which the parser reads now, aside).
+The other outputs also look otherwise than 6.1.0's, tables above all: what that takes is in these numbers.
+
+Milliseconds of a fresh export, medians of 60, 6.1.0 and now:
+
+| Document | EPUB | DOCX | PPTX | ODT | HTML | PNG |
+|---|---:|---:|---:|---:|---:|---:|
+| Short note | 0.84 → 0.69 | 1.03 → 0.74 | 1.43 → 1.05 | 1.14 → 0.74 | 0.70 → 0.66 | 6.66 → 2.98 |
+| Essay, 10,000 words | 1.56 → 1.14 | 1.64 → 1.16 | 4.24 → 2.25 | 1.63 → 1.13 | 1.02 → 0.92 | 107.8 → 27.9 |
+| `tester.md` without images | 1.98 → 1.37 | 1.36 → 0.98 | 4.11 → 3.12 | 1.59 → 1.11 | 1.13 → 1.07 | 17.1 → 6.8 |
+| `tester.md` with its PNG | 2.49 → 1.67 | 1.91 → 1.30 | 4.93 → 3.40 | 2.12 → 1.38 | 2.03 → 1.74 | 34.0 → 21.6 |
+| README.md, four diagrams | 2.55 → 1.75 | 15.5 → 4.8 | 19.0 → 6.7 | 15.4 → 4.8 | 1.94 → 1.56 | 72.6 → 27.7 |
+| `docs/slides_marp.md` | 1.72 → 1.26 | 3.73 → 1.93 | 5.68 → 2.90 | 3.82 → 1.98 | 1.46 → 1.20 | 33.1 → 18.4 |
+| 160 KB of tables | 5.17 → 3.55 | 6.05 → 4.30 | 25.1 → 12.5 | 6.41 → 4.48 | 3.29 → 2.67 | 480.4 → 113.8 |
+| Essay, four CPUs | 1.50 → 1.10 | 1.59 → 1.14 | 3.93 → 2.06 | 1.57 → 1.10 | 0.99 → 0.86 | 44.0 → 12.3 |
+| README.md, four CPUs | 2.47 → 1.80 | 11.4 → 4.5 | 14.5 → 6.1 | 11.4 → 4.4 | 1.89 → 1.55 | 36.0 → 18.3 |
+| 160 KB of tables, four CPUs | 4.97 → 3.74 | 5.51 → 3.51 | 22.7 → 10.6 | 6.18 → 3.66 | 3.51 → 2.90 | 168.8 → 38.0 |
+
+A batch of 240 documents on four CPUs: DOCX 88 → 42 ms, EPUB 62 → 34, ODT 77 → 42, HTML 29 → 25, PPTX 260 → 108, PNG
+5,090 → 1,068 (3,440 pages). Peak memory: 2.0 MiB for a note in any of them (2.4 to 2.9; as PNG 3.4 for 12.3), README.md
+as DOCX or ODT 4.5 for 11.5, pages of text as PNG 4 to 7 for 13 to 16. PNG files are 2.5 to 3.2 times smaller (a page of the
+essay 426 → 157 KB), a DOCX 19 %, an ODT 17 and a PPTX 14, an EPUB 1.5 % larger (six documents together). `rayomd` grew from 2,116,928 to 2,448,768 bytes. An export of ten photos is
+[further down](#from-the-finished-parts-to-the-file-2026-12-23).
+
+What it took, the largest first:
+
+- **PNG pages in a palette.** Four bytes a pixel, filtered, packed and searched, became one: a page has a few colours and
+  their edges, 32 steps each (`raster/palette.h`). The rows a canvas draws are DEFLATE's window as they stand, and what a
+  row shares with the one above is a compare of 64 pixels. Letters' coverage is summed as their lines come, without cells.
+- **A band of rows at a time.** With whole pages, four threads took 20 % more cycles for the same pages than one: each
+  page of 2.2 MB, filled with `rep stosb`, pushed the others out of the third-level cache. Drawn into 128 KB from a list
+  of the page's calls, they take what one thread takes. To draw the page anew for each band (its operators read again)
+  cost 77 %; the list costs nothing that shows.
+- **Letters known to repeat.** A list of what is drawn knows where the same letter stood before. The encoder compares
+  there, finds the whole letter, and needs no table: smaller files in less time. A letter's outline is read, flattened and
+  turned once for its four places in a pixel, and its mask found by its code.
+- **Boxes, not shapes.** The borders of a table were a third of its pages' cycles, cut into cells as any outline is. An upright
+  box is a few rows that are alike: they are worked out once.
+- **An encoder for packages.** The PDF's DEFLATE has two tables, 320 KB, for streams of megabytes; a package's parts are
+  a few KB of XML each. One table of 16-bit places, several rated at once for each position, blocks written with no branch
+  on what a token is. The next section has its figures.
+- **What never changes** is in the binary, deflated by zopfli, whole parts and pieces of others, and is not even written: a
+  note as DOCX, ODT, PPTX and EPUB took 17 to 30 % fewer instructions than when it was written and then recognised.
+- **A slide laid out, not drawn.** A PPTX asked the PDF's renderer where things stand on a slide, up to four times a full
+  one, and threw the drawing away. Now a slide's texts are read once, as words and their widths, and each layout breaks them
+  at its scale, counting lines (`slide_flow.h`); only one that is drawn makes a list of what to draw.
+- **What a cell, a run or a slide says once.** A quarter of a DOCX table's markup said nothing, half of a PPTX table's was four
+  identical borders: styles, and the start of a column's cells made once for all its rows.
+- **The process.** The parse of an export that ends its process is not freed, the locale is not asked for, the output is not
+  flushed before it is written, headers, code and constants are one mapping, and each format's code lies in the fewest
+  windows of 64 KB (`src/hot.ld`): six windows for a note in each format instead of up to 15.
+- **Page faults.** One costs 6,500 cycles, the page it clears with it. Buffers from 512 KB lie on 2 MB pages, decoded images
+  are not cleared first, a long body is deflated and forgotten as it is written, and the command line keeps what an export
+  frees (`mallopt`): a warm DOCX of 150 KB of tables faulted 430 pages a build, now none.
+- **`find_first_of` calls memchr for each byte of the text.** Three loops of the deck reader and the PPTX writer did it,
+  up to a quarter of a deck's instructions.
+
+Learned on the way:
+
+- A mispredicted branch costs until it is known, not 15 cycles: here the loads and compares it waits for. GCC turns
+  `a & b & c` of compares into three branches; `min(x, 2 * y) >= 4` stays one. With one branch in place of three the
+  encoder's step took 6 % less time at 5 % more instructions; with none 10 % more, as every choice was then computed.
+- Two rows encoded side by side, to overlap their chains of loads, gained nothing: a misprediction in one throws the
+  other's work away too.
+- Hints keyed by the address of a letter's mask made a page depend on the thread that drew it. `verify_cli.py` compares
+  one CPU with four and found it; keys come from what the letter is.
+- A distance to an earlier letter can lead before the first row, for a letter partly above the page. A decoder refuses
+  such a file, and only a buffer that happens to look right hides it.
+- A fixed DEFLATE block's three header bits and two long tokens are more than the 64 bits the writer held: one byte in some
+  thousand parts was wrong, and no test of random text had met it. The writer's bits are now summed up and checked in the
+  tests at the widest codes there are.
+- Compare the cycles of all threads, not the time: `perf stat` on one and on four CPUs showed the 20 % that the
+  bands took away. And a binary just written lies in the page cache otherwise than one that was copied: 4 to 5 % of a note.
+- What a process does not do is the floor. An empty C program takes 46 % of the cycles of a note's DOCX, the dynamic loader a
+  quarter. The static edition takes 25 to 41 % fewer cycles for a note than the dynamic one and is 0.9 MB larger.
+
+Lost:
+
+- **Whole PNG pages as lists, without their pixels**: each letter's rows made once as DEFLATE's tokens and laid out in the
+  order of the page. An essay 1 to 6 % fewer cycles, code 14 % more, notes 3: a letter is used 1.7 to 5 times on most pages, not often
+  enough to be made first, and the tokens' bits take a fifth of the time either way. For lines of text alone an
+  essay took 18 % less, with files 6 % larger and 24 KB of code.
+- **The table's columns of an HTML page read byte for byte** for what words take side by side: a page of tables 16 % more
+  instructions. A bit a byte for blanks, 64 at a time, and a look at the words longer than any before: 6 %.
+
+## The package parts' DEFLATE, second round (2026-12-23)
+
+Cycles a byte and size in % of the input, warm, the best of 60 rounds a part, on the parts of 13 documents in four formats:
+
+| Parts | Before | Now | libdeflate 1 | igzip 1 (AVX2) |
+|---|---:|---:|---:|---:|
+| Tables: `document.xml`, `content.xml`, chapter | 7.3 (15.00) | 6.2 (15.17) | 9.2 (15.56) | 4.0 (16.24) |
+| Code | 6.7 (12.83) | 5.7 (13.08) | 9.2 (13.13) | 3.8 (13.96) |
+| Prose | 7.4 (14.58) | 6.1 (14.68) | 9.5 (15.45) | 4.1 (16.15) |
+| README.md, `tester.md` | 9.9 (19.78) | 7.7 (19.96) | 11.7 (20.08) | 5.5 (21.24) |
+| Slides of decks | 11.9 (21.19) | 9.3 (21.52) | 13.4 (21.35) | 7.7 (22.70) |
+| 70 parts of 4 to 20 KB | 10.5 (19.10) | 8.1 (19.28) | 12.0 (19.48) | 6.5 (20.28) |
+| 70 parts of 1 to 4 KB | 18.5 (28.69) | 14.8 (29.05) | 20.7 (28.62) | 12.7 (29.51) |
+
+igzip looks at one place a position; with one our parts are 4 % larger too. What was learned about them:
+
+- A match comes every 25 bytes, and seven of ten start where the last one ended. So where a step starts hangs on the
+  one before, through a load, a hash, the table, the compare and the choice: some 40 cycles which nothing overlaps. What
+  need not be in that chain (the byte before a match, its literals, its tokens) must be computed beside it.
+- With its branches known (a part of 60 KB packed again and again) the encoder takes 5.4 cycles a byte instead of 6.3:
+  mispredictions, down from 57 to 38 a KB, are no longer what costs most.
+- `target` functions do not inline through a template without a target: `flatten` on the outer one does it (GCC 13).
+
+## From the finished parts to the file (2026-12-23)
+
+An image was read into fresh pages, copied into the package (a JPEG in a PDF twice) and written. A page fault with the page
+it clears costs 6,500 cycles, 4 KB copied 400: a document of photos was page faults. Now an output is written in pieces
+(`file_pieces.h`), and an image file of 32 KB or more is read when it is written, 64 KB at a time through one buffer.
+
+Fresh processes on one CPU, medians of 9, user and kernel cycles in millions, faults and peak memory:
+
+| Document | | PDF | DOCX | ODT | EPUB | PPTX | HTML |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Ten photos of 300 KB | cycles | 38 → 15 | 32 → 14 | 32 → 13 | 30 → 12 | 53 → 17 | 34 → 13 |
+| | faults | 2390 → 312 | 1639 → 145 | 1639 → 137 | 1625 → 123 | 3184 → 160 | 1874 → 126 |
+| Ten photos of 3 MB | cycles | 326 → 58 | 249 → 67 | 244 → 60 | 244 → 60 | 436 → 63 | 277 → 79 |
+| | MiB | | 35.9 → 3.1 | 36.1 → 3.2 | 35.7 → 3.1 | 92.3 → 3.6 | 71.9 → 2.9 |
+| `tester.md` with its PNG | cycles | -2 % | -17 % | -16 % | -11 % | -15 % | -21 % |
+
+Text without images runs the code it ran: +0.0 to +0.4 % instructions (1,700 on a note, two system calls' symbols among
+them), none to three faults. A copy of ten files of 3 MB through one buffer of 64 KB, without a line of RayoMD's, took 57
+of those 60 to 67.
+
+- **A file read later may have changed.** Its device, inode, size and times are compared when it is opened again, and the
+  output is made again with the images in memory if they differ. A mapping would be as fast (a window of 64 KB costs what
+  a fault does), but a file cut short under it ends the process with SIGBUS, and one written to between the checksum
+  and the write makes a ZIP that says it is broken.
+- **A helper for every worker's document** cost a batch 4 to 6 % of its CPU time where each CPU had a worker already.
+
+## Reading Markdown (2026-12-23)
+
+The parse every format begins with, and how the writers read it: fresh exports before and after, user
+instructions on one CPU, 41 runs each; 35 to 70 page faults fewer on the two large documents, whose cycles follow
+(-8 to -19 %). Those of the small ones are within the noise of 2 %.
+
+| Document | HTML | DOCX | PDF |
+|---|---:|---:|---:|
+| Short note | -1.0 % | -0.5 % | -1.1 % |
+| Essay | -1.3 % | -1.1 % | -0.5 % |
+| README.md | -3.5 % | -0.5 % | -0.1 % |
+| 95 KB of code | -0.7 % | -4.0 % | -0.4 % |
+| 160 KB of tables | -21.8 % | -10.8 % | -11.0 % |
+| 300 KB of mixed text | -16.8 % | -9.8 % | -7.4 % |
+
+- **A table is one string.** Cells were a `std::string` each in a vector a row; now their lines are copied into one text
+  and a cell is a place in it (`TableRows`), split 16 bytes a step where a row took a `memchr` a cell.
+- **Nested levels read the document's lines.** An item's or quote's text was joined into a string, which its own level
+  split again, once a level it was deep. Its lines are now views of the document. A paragraph's lines are
+  joined in one allocation of the right size.
+- **Fewer passes over inline text.** One search answers three questions of a short text (a status symbol, `$`, `\(`),
+  the marker that closes an emphasis is looked for 16 bytes a step, and pieces are appended without a call.
+- **A line of code in a DOCX read once.** The search for its tabs and line breaks and the escaping are one pass
+  (`XmlTail::TextToBreak`).
+- Lost: the notes of a paragraph numbered by a scan from one byte of inline syntax to the next, without its parse. It must
+  give up at a link, a tag, a formula or a URL, and saved nothing measurable. Styles of a DOCX as views, without
+  their `strlen`: even.
+
 ## Slides, PPTX, PNG, HTML and ODT (2026-12-22)
 
 6.1.0's four outputs and slide decks, measured against 6.0.0: g++ 13.3, Docker, Ryzen 5 PRO 4650GE, both
@@ -1974,6 +2140,42 @@ that.
 
 Each was measured, lost, and is described in full in the
 [Performance History](https://github.com/Butterski/rayomd/wiki/Performance-History).
+
+Slides laid out again (2026-12-23):
+- `slide_flow.cpp` at `-O2`: 33 KB for 2 % of a PPTX's instructions. The last paragraph's and run's properties of a PPTX
+  kept and written again where the next has the same: 0.5 to 2 % more instructions, also in tables.
+
+Packages and PNG pages (2026-12-22):
+- The parts' matcher: 32-byte SSE2 steps (its gain over the PDF's encoder fell from 13.8 to 4.7 %), stopping at a match
+  "good enough" (24 to 64 bytes: no time, up to 0.6 % larger), two candidates without a branch, blocks smaller for XML
+  (larger and slower), a BMI2 clone (0.5 %), `-O3` (slower).
+- The parts' matcher, second round (2026-12-23; cycles and sizes of the encoder alone):
+  the last distance tried first: only 1 to 3 % of the matches repeat it (11 % in parts of 1 to 4 KB), and 82 to 98 % have
+  none of the last 16. Matches only at tags and where one ended: 30 % larger; only at tags 63 %. A code made ahead for
+  small parts: 7.7 % larger at best for 1 to 4 KB, 3.1 % for 4 to 20 KB, within 1 % of a part's own for 4 of 237. A block
+  in two halves side by side, each with a table: 7 % larger on long parts. One place a position, three or four
+  positions: 4.4 % larger. A step without any branch that writes its tokens: 5 to 8 % slower. A hash of four bytes: 2 %
+  slower, of six: 3.6 % larger. A table of 8 KB: 3 % faster, 2 % larger. Places out of the window cleared every 32 KB: 1 % on
+  long parts. A long match followed 32 bytes at a time: a tenth fewer mispredictions, 2.5 % slower. The step left
+  early where its first place matches 16 bytes: even. For small parts: counts of 16 bits and a sort by six bits: even.
+- PNG rows: Sub, Up or Paeth on palette pages (larger), no matches with the row above (2.7 % larger for 1 % of the
+  time), the encoder built for AVX2 and BMI2 (1.2 %), a table of letters that fits the first-level cache (no faster,
+  0.8 % larger), two rows side by side, a step without branches (above).
+- Bands of 64, 96 or 192 KB instead of 128: even. 2 MB pages for buffers of 161 KB: 38 faults less, more cycles.
+- The package writers (`docx_body.cpp`, `odt_body.cpp`, `epub_xhtml.cpp`) at `-O2`: 2 to 6 % fewer user cycles for 86 KB
+  of code; their struct copies as vector loops: 1 % for DOCX, nothing for the others.
+- Prefaulting the heap or the text (`MADV_POPULATE_WRITE`, `MADV_POPULATE_READ`): the heap even, the text 15 % more
+  cycles. A larger heap step (`M_TOP_PAD`): even.
+
+Outputs in pieces (2026-12-23):
+- `copy_file_range` and `sendfile` for pieces that are neither summed nor encoded (a JPEG in a PDF, a site's images): 2
+  to 7 % of a document of photos, for a second path. Chunks of 32, 128 and 256 KB: even, even, up to 20 % slower.
+- An EPUB's one large chapter deflated while it is written, as a DOCX's body: 1.5 to 2.5 % more cycles for 100 to 330 KB of
+  Markdown on one CPU, on four busy ones up to 5 % more and 4 to 12 % more time; 3 MB of Markdown even. XHTML is made
+  faster than the helper takes it over.
+- A DOCX's body streamed on its own thread from 256 KB on: 1 to 2 % more cycles below 1 MB, for 10 to 30 faults less.
+- Batches otherwise: a document costs two opens, a read, a write, two closes and four calls that ask; half of the
+  kernel's time is the opens, a warm worker faults 2 to 5 pages a document. Nothing left above 1 %.
 
 Text and layout:
 - Round 3 (2026-10-19): `WrapUnits` shared by the cells of a table (the last one of a size and

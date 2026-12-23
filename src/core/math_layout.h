@@ -91,6 +91,10 @@ struct StandardWordAdvances {
 };
 extern const std::array<StandardWordAdvances, 3> kStandardWordAdvances;
 
+// The advances of codes 32 to 255 in WinAnsiEncoding of the standard text font in `style`, 1 bold and 2
+// italic: Times' faces, or Helvetica's, whose italics are as wide as its upright ones.
+const uint16_t* StandardTextWidths(bool serif, unsigned style);
+
 // ---- fallback for characters the standard fonts cannot show --------------------------------
 // The Unicode renderer provides one, and the standard renderer for Latin text. The struct and
 // its context must outlive every MathFormula laid out with it. `measure` is called during
@@ -196,6 +200,9 @@ public:
     // glyphs that overhang the box (SvgPad, SvgOverhang). `rgb` 0xRRGGBB. False for an empty
     // formula, a source fallback and one with fallback text items. Writes no non-ASCII byte.
     bool EmitSvg(std::string& svg, uint32_t rgb) const;
+    // The same as an element of an XHTML page, drawn in `currentColor`; it needs nothing outside itself. Fallback
+    // text is a <text> in the font around the element, squeezed or spread to the width it was laid out at.
+    bool EmitSvgElement(std::string& svg) const;
     // The same picture for an HTML page: an <svg> without a namespace, drawn in `currentColor`, whose
     // glyphs are <use> elements of the outlines the page defines once (AppendMathGlyphDefs); marks in
     // `use` those it takes. False as EmitSvg.

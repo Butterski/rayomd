@@ -95,8 +95,11 @@ double PageNotes::Collect(double room) {
     }
     line.clear();
     Fit(room);
-    if (clusterCount == 0) return 0.0;
-    return clustered + (pendingCount == 0 ? kRule : 0.0);
+    return Need();
+}
+
+double PageNotes::Need() const {
+    return clusterCount == 0 ? 0.0 : clustered + (pendingCount == 0 ? kRule : 0.0);
 }
 
 void PageNotes::Fit(double room) {
@@ -243,8 +246,8 @@ bool MayReferText(std::string_view text) {
 // the parser made plain (kNoteMark, in heading and cell text).
 bool MayRefer(const Internal::Block& block) {
     if (MayReferText(block.text)) return true;
-    for (const std::vector<std::string>& row : block.rows) {
-        for (const std::string& cell : row) {
+    for (const Internal::TableRows::Row row : block.rows) {
+        for (const std::string_view cell : row) {
             if (MayReferText(cell)) return true;
         }
     }

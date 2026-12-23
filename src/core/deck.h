@@ -59,6 +59,7 @@ struct Slide {
     bool vertical = false;           // the pictures one below the other, not side by side
     bool shade = false;              // a dark film over the pictures
     bool light = false;              // the text white on the pictures
+    bool skipped = false;            // Marp's "paginate: skip": no theme's header and footer either
     bool pictureShown = false;       // set by the layout: one of the pictures could be shown
     float share = 0.5f;
     float zoom = 1.0f;
@@ -90,7 +91,7 @@ struct DeckDirective {
 struct Deck {
     SlideSyntax syntax = SlideSyntax::Marp;   // Marp or Slidev
     DeckTheme theme = DeckTheme::MarpDefault;
-    DeckLook look = DeckLook::Normal;         // what its front matter sets; its diagrams are drawn in it
+    DeckLook look = DeckLook::Normal;         // what its front matter sets (class, colorSchema)
     double width = 960.0;                     // a slide's, in points
     double height = 540.0;
     double pixel = 0.75;                      // the points of a CSS pixel
@@ -100,6 +101,8 @@ struct Deck {
     std::string bands;                        // the headers and footers, for the choice of fonts
     DocumentMetadata meta;
     std::vector<Slide> slides;
+    std::string title;                        // the front matter's title, else the first heading's text
+    bool titled = false;                      // the first slide is the deck's title (HasTitleSlide)
     std::vector<std::string> names;           // "1" to "N", the slides' link targets, which a heading may have too
     std::vector<std::string> anchors;         // "slide.1" to "slide.N", which none can: the targets of links the pass writes
 
@@ -146,9 +149,14 @@ inline bool BuildsDeck(const std::string& markdown, const PdfOptions& options) {
 // Reads the deck in the syntax options.slides names or `markdown` shows; false once options.cancel is
 // set. Slidev's `src` slides are read from the folder of options.sourcePath.
 bool ReadDeck(const std::string& markdown, const PdfOptions& options, Deck& deck);
+// The inline Markdown of a heading's text (Block::text shows none), which DivideDeck keeps in Block::rows where it
+// says more than the text.
+inline std::string_view HeadingMarkdown(const Block& heading) {
+    return heading.rows.empty() ? std::string_view(heading.text) : heading.rows[0][0];
+}
 // Which of `blocks`, the parse of deck.text with its `notes`, stand on which slide (slides, columns, names), and
 // what the pass told of them: images take their sizes, and page breaks inside lists, quotes and footnotes go,
-// which would end a slide's page. The blocks at the top level stay where they are; contents, page breaks and
+// which would end a slide's page. Under SlideTextScope headings get their plain text here. The blocks at the top level stay where they are; contents, page breaks and
 // separators are in no column. May run again, on this parse or another of the same text.
 void DivideDeck(Deck& deck, std::vector<Block>& blocks, Footnotes& notes);
 

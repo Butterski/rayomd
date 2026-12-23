@@ -66,6 +66,16 @@ int OpenRegular(const Path& path, uint64_t& size) {
     return fd;
 }
 
+int OpenRegular(const Path& path, FileIdentity& identity) {
+    identity = FileIdentity();
+    struct stat info {};
+    const int fd = OpenStat(path, info);
+    if (fd < 0) return -1;
+    IdentityOf(info, identity);
+    identity.opened = true;
+    return fd;
+}
+
 void IdentityOf(const struct stat& info, FileIdentity& identity) {
 #ifdef __APPLE__
     const struct timespec modified = info.st_mtimespec, changed = info.st_ctimespec;
@@ -193,19 +203,40 @@ static bool ReadAllInto(const Path& path, size_t maximum, Bytes& content) {
 #endif
 }
 
-template <class Bytes>
-static bool ReadCanonicalInto(const Path& canonical, size_t maximum, Bytes& content) {
+#ifndef _WIN32
+// Whether the file open as `fd` is the one its `canonical` path names, where the system tells (ReadCanonical).
+static bool OpenedAt([[maybe_unused]] int fd, [[maybe_unused]] const Path& canonical) {
 #ifdef __linux__
-    uint64_t size = 0;
-    const int fd = OpenRegular(canonical, size);
-    if (fd < 0) return false;
     char link[32];
     std::snprintf(link, sizeof(link), "/proc/self/fd/%d", fd);
     const std::string& expected = canonical;
     // One byte more than expected: a longer target is another file too.
     std::string target(expected.size() + 1, '\0');
     const ssize_t length = ::readlink(link, &target[0], target.size());
-    if (length < 0 || (size_t)length != expected.size() || target.compare(0, expected.size(), expected) != 0) {
+    return length >= 0 && (size_t)length == expected.size() && target.compare(0, expected.size(), expected) == 0;
+#else
+    return true;
+#endif
+}
+
+bool ReadHead(const Path& path, bool canonical, size_t most, std::string& head, FileIdentity& identity) {
+    const int fd = OpenRegular(path, identity);
+    if (fd < 0) return false;
+    if (canonical && !OpenedAt(fd, path)) {
+        ::close(fd);
+        return false;
+    }
+    return ReadOpened(fd, std::min<uint64_t>(identity.size, most), most, head);
+}
+#endif
+
+template <class Bytes>
+static bool ReadCanonicalInto(const Path& canonical, size_t maximum, Bytes& content) {
+#ifndef _WIN32
+    uint64_t size = 0;
+    const int fd = OpenRegular(canonical, size);
+    if (fd < 0) return false;
+    if (!OpenedAt(fd, canonical)) {
         ::close(fd);
         return false;
     }
@@ -248,12 +279,8 @@ bool ReadAll(const Path& path, size_t maximum, std::string& content, FileIdentit
     identity.opened = true;
     return ReadOpened((HANDLE)handle, identity.size, maximum, content);
 #else
-    // OpenStat's fstat is the identity's.
-    struct stat info {};
-    const int fd = OpenStat(path, info);
+    const int fd = OpenRegular(path, identity);
     if (fd < 0) return false;
-    IdentityOf(info, identity);
-    identity.opened = true;
     return ReadOpened(fd, identity.size, maximum, content);
 #endif
 }
@@ -266,15 +293,10 @@ bool WriteAll(const Path& path, std::string_view content, [[maybe_unused]] bool 
     if (std::fclose(file) != 0) written = false;
     return written;
 #else
-    // Overwrites an existing file in place and cuts it to the new size afterwards, instead of
-    // fopen("wb")'s O_TRUNC: truncating an ext4 file to zero frees its blocks, and its close then
-    // starts writeback (auto_da_alloc), about 0.1 ms per export onto an existing PDF. The cost: no
-    // such flush, so a crash can leave old and new bytes mixed, as any in-place overwrite can.
-    const int fd = ownerOnly ? ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600)
-                             : ::open(path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
+    uint64_t oldSize = 0;
+    const int fd = OpenOutput(path, ownerOnly, oldSize);
     if (fd < 0) return false;
-    struct stat st;
-    bool written = ::fstat(fd, &st) == 0;
+    bool written = true;
     const char* data = content.data();
     size_t left = content.size();
     while (written && left != 0) {
@@ -286,16 +308,35 @@ bool WriteAll(const Path& path, std::string_view content, [[maybe_unused]] bool 
             written = false;
         }
     }
-    // Only a regular file that was longer has old bytes left past the end; pipes and devices
-    // cannot be truncated.
-    if (written && S_ISREG(st.st_mode) && st.st_size > (off_t)content.size() &&
-        ::ftruncate(fd, (off_t)content.size()) != 0) {
-        written = false;
-    }
-    if (::close(fd) != 0) written = false;
-    return written;
+    return CloseOutput(fd, oldSize, content.size(), written);
 #endif
 }
+
+#ifndef _WIN32
+int OpenOutput(const Path& path, bool ownerOnly, uint64_t& oldSize) {
+    // Overwrites an existing file in place and cuts it to the new size afterwards, instead of
+    // fopen("wb")'s O_TRUNC: truncating an ext4 file to zero frees its blocks, and its close then
+    // starts writeback (auto_da_alloc), about 0.1 ms per export onto an existing PDF. The cost: no
+    // such flush, so a crash can leave old and new bytes mixed, as any in-place overwrite can.
+    const int fd = ownerOnly ? ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600)
+                             : ::open(path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0666);
+    if (fd < 0) return -1;
+    struct stat st;
+    if (::fstat(fd, &st) != 0) {
+        ::close(fd);
+        return -1;
+    }
+    // Only a regular file that was longer has old bytes left past the end; pipes and devices cannot be truncated.
+    oldSize = S_ISREG(st.st_mode) ? (uint64_t)st.st_size : 0;
+    return fd;
+}
+
+bool CloseOutput(int fd, uint64_t oldSize, uint64_t size, bool written) {
+    if (written && oldSize > size && ::ftruncate(fd, (off_t)size) != 0) written = false;
+    if (::close(fd) != 0) written = false;
+    return written;
+}
+#endif
 
 Stamp StampOf(const Path& path) {
     Stamp stamp;

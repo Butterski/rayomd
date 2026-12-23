@@ -2,11 +2,11 @@
 #pragma once
 
 // Font files whose TrueType outlines the rasterizer of src/raster/ draws: DOCX's and PPTX's pictures
-// (form_raster.h) and PNG pages (page_text.h). Where the common systems keep faces that look like the
-// PDF's standard fonts, and one opened. Built at -Os.
+// (form_raster.h) and PNG pages (page_text.h), opened. Built at -Os.
 
 #include "../common/file_io.h"
 #include "../raster/sfnt.h"
+#include "font_families.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -37,12 +37,8 @@ struct FaceFile {
 // (a regular file of at most kMaxFontBytes) and one without TrueType outlines.
 std::unique_ptr<FaceFile> OpenFaceFile(const std::string& path);
 
-// The regular face of the first of the system's sans families that opens, Helvetica's look first
-// (Liberation Sans, Arial), and the paths of the family's faces: regular, bold, italic, bold italic,
-// which need not all be there. Null, with no paths, when the system has none of them.
-enum FaceStyle : size_t { kRegularFace, kBoldFace, kItalicFace, kBoldItalicFace, kFaceStyles };
-std::unique_ptr<FaceFile> OpenSystemSans(std::string (&paths)[kFaceStyles]);
-// A monospaced face, Courier's advances first (Liberation Mono, Courier New); null when there is none.
-std::unique_ptr<FaceFile> OpenSystemMono();
+// The regular face of the first of the system's families of `kind` that opens, and the paths of the family's
+// faces (NextSystemFamily). Null, with no paths, when the system has none of them.
+std::unique_ptr<FaceFile> OpenSystemFamily(FontKind kind, std::string (&paths)[kFaceStyles]);
 
 } // namespace TinyPdf::Internal

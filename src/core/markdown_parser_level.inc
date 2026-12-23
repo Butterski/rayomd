@@ -9,9 +9,8 @@
 
 #if !RAYOMD_SESSION_LEVEL
     LevelLines level(depth);
-    std::vector<std::string_view>& lines = level.lines;
     std::vector<LineInfo>& infos = level.infos;
-    SplitLineViews(markdown, lines);
+    std::vector<std::string_view>& nested = level.nested;
     infos.clear();
     infos.reserve(lines.size());
     bool hasMathOpeners = false;
@@ -25,8 +24,6 @@
     ReferenceDefinitions definitions;
     // Lines that are a link definition (1) or a footnote definition (2), which leave the text.
     std::vector<unsigned char> suppressed;
-    // Every link or footnote definition has "]:", and a document without it can refer to no note.
-    const bool definitionSyntax = markdown.find("]:") != std::string::npos;
     if (notes != nullptr && depth == 0) notes->possible = definitionSyntax;
     // Text that may refer to a footnote waits in headings and tables until all are known.
     const bool notesPossible = notes != nullptr && notes->possible;
@@ -83,6 +80,7 @@
     ParseLines& level = ClassifyInSession(markdown, definitionSyntax, definitions, *notes, change);
     std::vector<std::string_view>& lines = level.lines;
     std::vector<LineInfo>& infos = level.infos;
+    std::vector<std::string_view> nested;
     std::vector<unsigned char>& suppressed = NextRecord(*tSessionDocument).suppressed;
 #endif
     // The footnotes defined at this level, parsed once its link definitions are known.
@@ -119,13 +117,15 @@
     const bool stampLines = depth == 0;
     size_t stamped = 0;
     size_t passStart = i;
+    // Line i is a '-' alone that ended the list item before it: an empty item, no text or heading.
+    bool emptyItem = false;
     while (i < lines.size()) {
         if (stampLines) {
             if (blocks.size() > stamped) StampSourceLines(blocks, stamped, passStart, i);
             passStart = i;
         }
 #if RAYOMD_SESSION_LEVEL
-        if (DocumentPass(*tSessionDocument, i, blocks.size(), htmlState.depth == 0)) break;
+        if (DocumentPass(*tSessionDocument, i, blocks.size(), htmlState.depth == 0 && !emptyItem)) break;
 #endif
         if (isSuppressed(i)) {
             i++;
@@ -140,7 +140,7 @@
         }
 
         int setextLevel = 0;
-        if (info.kind == LineKind::Plain && i + 1 < lines.size() && !isSuppressed(i + 1) &&
+        if (info.kind == LineKind::Plain && !emptyItem && i + 1 < lines.size() && !isSuppressed(i + 1) &&
             ParseSetextUnderline(lines[i + 1], setextLevel)) {
             if (notesPossible && trimmed.find("[^") != std::string_view::npos) {
                 AppendPendingHeading(blocks, setextLevel, trimmed, definitions, *notes);
@@ -253,9 +253,10 @@
 
         std::vector<int> aligns;
         if (IsTableStart(lines, i, &aligns)) {
-            std::vector<std::vector<std::string>> rows;
-            std::vector<TableMathCell> mathCells;
-            rows.reserve(8);
+            // The rows go into the table in place: nothing else is appended to `blocks` meanwhile.
+            TableRows& rows = AppendBlock(blocks, BlockType::Table).rows;
+            rows = TableRows(lines[i], std::move(aligns));
+            std::vector<TableRows::Special> special;
             // A table that may refer to a footnote, one with a "[^" in a line it takes, keeps its
             // cells as Markdown, formulas included, until all footnotes are known; its formulas are
             // then found once its rows are read. (A look for "[^" up to the next block, past the
@@ -263,18 +264,18 @@
             const size_t start = i;
             bool notesPending = notesPossible && (LineMayReferToNote(lines[i]) || LineMayReferToNote(lines[i + 1]));
             // Reference links resolve cell by cell, so a link target cannot split a row.
-            auto addRow = [&](std::string_view rowLine, std::vector<std::string> row) {
-                if (!definitions.empty()) {
-                    for (std::string& cell : row) {
-                        if (cell.find('[') != std::string::npos) cell = ResolveReferenceLinks(cell, definitions);
+            const auto finishRow = [&](std::string_view rowLine) {
+                const size_t row = rows.size() - 1;
+                if (!definitions.empty() && rowLine.find('[') != std::string_view::npos) {
+                    for (size_t column = 0; column < rows.Columns(); column++) {
+                        const std::string_view cell = rows[row][column];
+                        if (cell.find('[') != std::string_view::npos) rows.Set(row, column, ResolveReferenceLinks(cell, definitions));
                     }
                 }
-                if (!notesPossible) FindTableMath(rowLine, rows.size(), row, mathCells);
+                if (!notesPossible) FindTableMath(rowLine, row, rows, special);
                 else if (!notesPending) notesPending = LineMayReferToNote(rowLine);
-                rows.push_back(std::move(row));
             };
-            addRow(lines[i], SplitTableCells(lines[i]));
-            const size_t columns = rows[0].size();
+            finishRow(lines[i]);
             i += 2;
 
             // As in GFM, the rows go on up to a blank line or the start of another block, and
@@ -285,39 +286,20 @@
             size_t ownCells = ParseBudget::kPaddedCells;
             size_t& cellsLeft = budget != nullptr ? budget->paddedCells : ownCells;
             while (i < lines.size() && infos[i].kind == LineKind::Plain && !isSuppressed(i)) {
-                std::vector<std::string> row = SplitTableCells(lines[i], columns);
-                if (row.size() < columns) {
-                    if (columns - row.size() > cellsLeft) break;
-                    cellsLeft -= columns - row.size();
-                }
-                row.resize(columns);
-                addRow(lines[i], std::move(row));
+                if (!rows.AddLine(lines[i], cellsLeft)) break;
+                finishRow(lines[i]);
                 i++;
             }
-            if (notesPossible && !notesPending) FindTableMathAfterRows(lines, start, rows, mathCells);
+            if (notesPossible && !notesPending) FindTableMathAfterRows(lines, start, rows, special);
 
-            Block table;
-            table.type = BlockType::Table;
-            table.rows = std::move(rows);
-            table.aligns = std::move(aligns);
             if (notesPending) {
-                table.notesPending = 1;
+                blocks.back().notesPending = 1;
                 notes->pending = true;
-            } else if (!mathCells.empty()) {
-                // A table with formulas shows its other cells as plain text. Literal control
-                // bytes leave every cell first, so the only kMathText* bytes in this table
-                // are the ones written below.
-                constexpr unsigned char kSyntax = RayoMd::Text::kByteInlineSyntax | RayoMd::Text::kByteSymbolLead;
-                for (auto& row : table.rows) {
-                    for (auto& cell : row) {
-                        if (RayoMd::Text::ContainsByteClass(cell, kSyntax)) cell = StripInlineMarkdown(cell);
-                        EraseMathTextBytes(cell);
-                    }
-                }
-                for (TableMathCell& cell : mathCells) table.rows[cell.row][cell.column] = std::move(cell.text);
-                table.hasMath = true;
+            } else if (!special.empty()) {
+                // A table with formulas shows its other cells as plain text.
+                rows.ShowPlain(special);
+                blocks.back().hasMath = true;
             }
-            blocks.push_back(std::move(table));
             continue;
         }
 
@@ -382,13 +364,14 @@
             continue;
         }
 
-        if (info.kind == LineKind::Bullet || info.kind == LineKind::Numbered) {
+        if (emptyItem || info.kind == LineKind::Bullet || info.kind == LineKind::Numbered) {
             // Built in place: nothing else is appended to `blocks` while `item` is in use.
-            Block& item = AppendBlock(blocks, info.kind == LineKind::Bullet ? BlockType::Bullet : BlockType::Numbered);
-            item.level = info.level;
+            Block& item = AppendBlock(blocks, info.kind == LineKind::Numbered ? BlockType::Numbered : BlockType::Bullet);
+            item.level = emptyItem ? std::min(4, CountIndent(line) / 4) : info.level;
+            emptyItem = false;
             item.number = info.number;
             int baseIndent = LeadingColumns(line);
-            const int contentColumn = ListItemContentColumn(line, info.kind == LineKind::Bullet);
+            const int contentColumn = ListItemContentColumn(line, info.kind != LineKind::Numbered);
             // "[ ]", "[x]" or "[X]" and white space before the text make a task list item.
             std::string_view first = info.text;
             if (first.size() >= 4 && first[0] == '[' && first[2] == ']' && (first[3] == ' ' || first[3] == '\t') &&
@@ -396,7 +379,7 @@
                 item.task = first[1] == ' ' ? 1 : 2;
                 first = LTrimView(first.substr(4));
             }
-            std::string itemMarkdown(first);
+            nested.assign(1, first);
             bool sawBlank = false;
             i++;
             while (i < lines.size()) {
@@ -405,7 +388,7 @@
                     continue;
                 }
                 if (infos[i].kind == LineKind::Empty) {
-                    itemMarkdown += "\n\n";
+                    nested.insert(nested.end(), 2, std::string_view(""));
                     sawBlank = true;
                     i++;
                     continue;
@@ -415,28 +398,39 @@
                 // belongs to an outer list; one that does is nested in this item.
                 if ((infos[i].kind == LineKind::Bullet || infos[i].kind == LineKind::Numbered) &&
                     continuationIndent < contentColumn) break;
+                emptyItem = infos[i].trimmed == "-" && continuationIndent < std::min(contentColumn, 4);
+                if (emptyItem) break;
                 bool indented = continuationIndent > baseIndent;
                 if (!indented && (sawBlank || IsBlockStart(infos[i]))) break;
                 std::string_view continuation = indented ?
                     StripLeadingColumns(lines[i], contentColumn) : infos[i].trimmed;
-                if (!itemMarkdown.empty() && itemMarkdown.back() != '\n') itemMarkdown.push_back('\n');
-                itemMarkdown.append(continuation);
+                // Into the line that blank lines, or a marker with nothing after it, left empty.
+                if (nested.back().empty()) nested.back() = continuation;
+                else nested.push_back(continuation);
                 sawBlank = false;
                 i++;
             }
-            if (!definitions.empty() && itemMarkdown.find('[') != std::string::npos) itemMarkdown = ResolveReferenceLinks(itemMarkdown, definitions);
+            std::string resolved;
+            const bool rewrite = !definitions.empty() && AnyLineHas(nested, "[");
+            if (rewrite) {
+                resolved = ResolveReferenceLinks(JoinLines(nested), definitions);
+                SplitLineViews(resolved, nested);
+            }
             if (depth < 8) {
-                // Blank lines after the item only add line feeds, which the nested parse skips.
-                std::string_view single = itemMarkdown;
-                while (!single.empty() && single.back() == '\n') single.remove_suffix(1);
-                if (IsSingleParagraphLine(single)) {
-                    itemMarkdown.resize(single.size());
-                    item.text = std::move(itemMarkdown);
+                // Blank lines after the item's only line are skipped by the nested parse.
+                size_t count = nested.size();
+                while (count > 1 && nested[count - 1].empty()) count--;
+                if (count == 1 && IsSingleParagraphLine(nested[0])) {
+                    item.text.assign(nested[0].data(), nested[0].size());
                 } else {
-                    item.children = ParseMarkdownImpl(itemMarkdown, depth + 1, notes);
+                    if (!rewrite && SplitsOtherwise(nested)) {
+                        resolved = JoinLines(nested);
+                        SplitLineViews(resolved, nested);
+                    }
+                    item.children = ParseMarkdownImpl(nested, definitionSyntax && AnyLineHas(nested, "]:"), depth + 1, notes);
                 }
             } else {
-                item.text = StripInlineMarkdown(itemMarkdown);
+                item.text = StripInlineMarkdown(rewrite ? resolved : JoinLines(nested));
             }
             if (!item.children.empty() && item.children.front().type == BlockType::Paragraph) {
                 item.text = std::move(item.children.front().text);
@@ -446,59 +440,75 @@
         }
 
         if (info.kind == LineKind::Quote) {
-            std::string quoteMarkdown;
+            nested.clear();
             bool allowLazyContinuation = true;
             while (i < lines.size()) {
                 if (infos[i].kind == LineKind::Quote) {
-                    if (!quoteMarkdown.empty()) quoteMarkdown.push_back('\n');
                     std::string_view quoted = StripQuoteMarker(lines[i]);
-                    quoteMarkdown.append(quoted);
+                    if (nested.size() == 1 && nested[0].empty()) nested[0] = quoted;    // blank lines at its start
+                    else nested.push_back(quoted);
                     allowLazyContinuation = !TrimView(quoted).empty();
                     i++;
                     continue;
                 }
                 // A footnote definition starts a block of its own, which no lazy line can go into.
                 if (allowLazyContinuation && infos[i].kind == LineKind::Plain && (suppressed.empty() || suppressed[i] != 2)) {
-                    quoteMarkdown.push_back('\n');
-                    quoteMarkdown.append(lines[i]);
+                    nested.push_back(lines[i]);
                     i++;
                     continue;
                 }
                 break;
             }
-            // A GitHub alert names itself before references resolve: its marker looks like one.
+            // The marker on the first line: in Obsidian's dialect a callout at any level that parses its
+            // content, else a GitHub alert at the top level, which names itself before references
+            // resolve: its marker looks like one.
             std::string calloutTitle;
-            const uint8_t alert = TakeQuoteMarker(quoteMarkdown, depth, calloutTitle);
-            if (!definitions.empty() && quoteMarkdown.find('[') != std::string::npos) quoteMarkdown = ResolveReferenceLinks(quoteMarkdown, definitions);
+            std::string rewritten;
+            uint8_t alert = 0;
+            bool rewrite = false;
+            if (ObsidianDialect()) {
+                rewrite = depth < 8;
+                if (rewrite) {
+                    rewritten = JoinLines(nested);
+                    alert = TakeCallout(rewritten, calloutTitle);
+                }
+            } else if (depth == 0) {
+                alert = TakeAlertMarker(nested);
+            }
+            if (!definitions.empty() && (rewrite || AnyLineHas(nested, "["))) {
+                rewritten = ResolveReferenceLinks(rewrite ? rewritten : JoinLines(nested), definitions);
+                rewrite = true;
+            }
+            if (rewrite) SplitLineViews(rewritten, nested);
             Block& quote = AppendBlock(blocks, BlockType::Quote);
             quote.alert = alert;
             if (depth < 8) {
-                if (IsSingleParagraphLine(quoteMarkdown)) {
-                    AppendBlock(quote.children, BlockType::Paragraph).text = std::move(quoteMarkdown);
+                if (nested.size() == 1 && IsSingleParagraphLine(nested[0])) {
+                    AppendBlock(quote.children, BlockType::Paragraph).text.assign(nested[0].data(), nested[0].size());
                 } else {
-                    quote.children = ParseMarkdownImpl(quoteMarkdown, depth + 1, notes);
+                    if (!rewrite && SplitsOtherwise(nested)) {
+                        rewritten = JoinLines(nested);
+                        SplitLineViews(rewritten, nested);
+                        rewrite = true;
+                    }
+                    quote.children = ParseMarkdownImpl(nested, definitionSyntax && AnyLineHas(nested, "]:"), depth + 1, notes);
                 }
-            } else {
-                quote.text = StripInlineMarkdown(quoteMarkdown);
             }
-            if (quote.children.empty()) quote.text = StripInlineMarkdown(quoteMarkdown);
+            if (quote.children.empty()) quote.text = StripInlineMarkdown(rewrite ? rewritten : JoinLines(nested));
             if (!calloutTitle.empty()) quote.text = std::move(calloutTitle);
             continue;
         }
 
         std::string paragraph;
-        bool previousHardBreak = false;
         // Line i was checked above and starts no table; only the lines after it can.
         const size_t paragraphStart = i;
         while (i < lines.size() && !isSuppressed(i) && !IsBlockStart(infos[i]) &&
             (i == paragraphStart || !IsTableStart(lines, i))) {
-            if (!paragraph.empty()) paragraph += previousHardBreak ? "\n" : " ";
-            std::string_view v = HasHardLineBreak(lines[i]) ? RTrimView(lines[i]) : infos[i].trimmed;
-            paragraph.append(v.data(), v.size());
-            previousHardBreak = HasHardLineBreak(lines[i]);
             i++;
         }
-        if (paragraph.empty()) {
+        if (i != paragraphStart) {
+            JoinParagraph(lines, infos, paragraphStart, i, paragraph);
+        } else {
             paragraph = ToString(trimmed);
             i++;
         }

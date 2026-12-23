@@ -31,9 +31,14 @@ constexpr double kQuoteInset = 14.0;     // a quote's text from the margin, its 
 constexpr double kQuoteBar = 2.25;       // between them
 constexpr double kQuotePadding = 8.0;
 constexpr double kQuoteMargin = kQuoteInset - kQuoteBar - kQuotePadding;
+constexpr double kQuoteRight = 8.5;      // from its text to the right edge
 constexpr double kHeadingSizes[6] = { 26, 22, 18, 15, 13, 12 };
-constexpr double kCellSize = 9.6;
+constexpr double kQuoteHeadingSizes[6] = { 18, 16, 14, 13, 12, 11.5 };   // in a quote, the PDF's
 constexpr double kNoteFactor = 0.85;     // a note's text to the body's
+constexpr double kNoteIndent = 16.0;     // its blocks after the first paragraph from the edge
+
+// What a list's items have for labels: bullets, numbers, or none, where their text shows its own (a task's box).
+enum class ListKind : uint8_t { Bullets, Numbers, Tasks };
 
 // The left edge of the text of a list item of level `level`, its label `kListStep` before it.
 constexpr double ListTextIndent(int level) {
@@ -55,6 +60,14 @@ Layout MakeLayout(const PdfOptions& options);
 void AppendPoints(XmlTail& w, double points);
 void AppendPoints(std::string& out, double points);
 
+// The borders and padding of a quote's paragraphs: its bar, `left` from the text, and at the other sides, in
+// the colour of its fill, what makes the fill reach past the text. LibreOffice joins paragraphs in a row
+// that have the same into one box.
+void AppendQuoteBorders(std::string& out, uint32_t bar, uint32_t fill, double left);
+
+// Level `level`, from 0 on, of a list style: its text `edge` from the margin, its label `hanging` before that.
+void AppendListLevel(std::string& out, ListKind kind, int level, double edge, double hanging);
+
 // A Markdown file of a build with the bookmarks links to it may name.
 struct SourceFile : ParsedFile {
     explicit SourceFile(const ParsedFile& file) : ParsedFile(file) {}
@@ -73,7 +86,8 @@ enum class Break : uint8_t { None, Page, Text };
 // (Write), after a page break.
 class Builder {
 public:
-    Builder(const PdfOptions& options, const Colors& colors, const Layout& layout, const ExportParse& parse);
+    // `whole`: the text is read back (a stream keeps it).
+    Builder(const PdfOptions& options, const Colors& colors, const Layout& layout, const ExportParse& parse, bool whole);
     ~Builder();
     Builder(const Builder&) = delete;
     Builder& operator=(const Builder&) = delete;
@@ -81,6 +95,8 @@ public:
     void Write(size_t file);
     // A book's title page, the next block on a new page.
     void WriteTitlePage(std::string_view title);
+    // A part of a book: its title on a page of its own, the next block on a new page.
+    void WritePart(const std::string& title);
     // A book's --toc: the table of contents, the next block on a new page.
     void WriteContentsPage();
     // The text that follows a cover begins its own pages.
@@ -93,7 +109,12 @@ public:
     void WritePicture(std::string& out, uint32_t picture, double width, double height, std::string_view alt);
 
     // What the build made.
-    std::string body;                   // the content of <office:text>
+    // The content of <office:text>, or, once `stream` has it, what that has not taken yet: a long text is
+    // deflated as it is written, what stands before it (the automatic styles among it) after it.
+    std::string body;
+    std::unique_ptr<EntryStream> stream;
+    size_t streamedBytes = 0;
+    bool apart = false;                 // the text is long enough for that, stream or not
     std::string automatic;              // the automatic styles `body` names
     std::vector<std::string> formulas;  // Formula1/content.xml, ...
     size_t formulaBytes = 0;
@@ -108,6 +129,7 @@ public:
     bool tableOfContents = false;
     int contentsTop = 1;
     const bool footnotes;               // --footnotes=page: notes at the foot of the page, else endnotes
+    const bool whole;
 
 private:
     class Impl;

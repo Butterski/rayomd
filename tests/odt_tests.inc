@@ -48,6 +48,11 @@ std::string StyleOf(const std::string& content, const std::string& text) {
     return content.substr(name, content.find('"', name) - name);
 }
 
+std::string Named(const std::string& styles, const std::string& name) {
+    const size_t start = styles.find("<style:style style:name=\"" + name + "\"");
+    return start == std::string::npos ? std::string() : styles.substr(start, styles.find("</style:style>", start) - start);
+}
+
 bool CheckPackage() {
     std::vector<PackageEntry> entries;
     if (!Built("# A\n\n[x](#a)\n", entries, "a plain document")) return false;
@@ -57,8 +62,10 @@ bool CheckPackage() {
         if (entries[k].name != files[k]) return Fail("file order: " + entries[k].name);
     const std::string& content = File(entries, "content.xml");
     if (!Has(content, "office:version=\"1.3\"") ||
-        !Has(content, "<text:h text:style-name=\"Heading_20_1\" text:outline-level=\"1\"><text:bookmark text:name=\"_f0\"/>"
-                      "<text:bookmark text:name=\"_h0\"/>A</text:h>") ||
+        !Has(content, "\" text:outline-level=\"1\"><text:bookmark text:name=\"_f0\"/><text:bookmark text:name=\"_h0\"/>A</text:h>") ||
+        // No space over the document's first line.
+        !Has(Automatic(content, StyleOf(content, "<text:bookmark text:name=\"_f0\"/>")),
+             "style:parent-style-name=\"Heading_20_1\"><style:paragraph-properties fo:margin-top=\"0pt\" fo:margin-bottom=\"8pt\"/>") ||
         !Has(content, "<text:a xlink:type=\"simple\" xlink:href=\"#_h0\" text:style-name=\"Internet_20_link\""))
         return Fail("a #slug link goes to the heading's bookmark");
     // The ZIP begins with mimetype, stored and without an extra field, by which file(1) and readers
@@ -134,7 +141,7 @@ bool CheckText() {
            "<text:span text:style-name=\"Highlight\">m</text:span>", "<text:span text:style-name=\"Subscript\">2</text:span>",
            // A second blank in a row is an element: XML's readers drop it.
            "<text:span text:style-name=\"Source_20_Text\">c <text:s/>d</text:span>", "line<text:line-break/>break ",
-           "xlink:href=\"#_a0\"", "</text:a> away <text:a ", "xlink:href=\"https://example.com/a?b=1&amp;c=2\"",
+           "xlink:href=\"#_a0\"", "xlink:href=\"../other.md\" text:style-name=\"Internet_20_link\" text:visited-style-name=\"Visited_20_Internet_20_Link\">away</text:a> <text:a ", "xlink:href=\"https://example.com/a?b=1&amp;c=2\"",
            "<text:span text:style-name=\"Source_20_Link\">k</text:span>", "<text:p text:style-name=\"Horizontal_20_Line\">",
            "<text:tab/><text:span text:style-name=\"Code4\">if</text:span>", "<text:s text:c=\"8\"/>y" }) {
         if (!Has(text, markup)) return Fail(std::string("text markup: ") + markup);
@@ -145,18 +152,20 @@ bool CheckText() {
         !Has(Automatic(text, StyleOf(text, "- out")), "fo:margin-bottom=\"8pt\""))
         return Fail("alignment, a diff's tints, the space after code");
     // The code's fills: none shared between two blocks in a row.
-    if (!Has(text, "</text:p><text:p text:style-name=\"Gap\"></text:p><text:p text:style-name=\"Preformatted_20_Text\"><text:tab/>"))
+    if (!Has(text, "</text:p><text:p text:style-name=\"Gap\"></text:p><text:p text:style-name=\"" + StyleOf(text, "<text:tab/>") + "\"><text:tab/>"))
         return Fail("two code blocks in a row stay two");
 
     // Quotes of paragraphs, alerts in their colours, a quote of other blocks as a box.
     if (!Built("> quoted\n\n> [!WARNING]\n> Careful\n\n> [!TIP]\n> - one\n", entries, "quotes")) return false;
     const std::string& quotes = File(entries, "content.xml");
-    const std::string warning = Automatic(quotes, StyleOf(quotes, "Careful"));
-    if (StyleOf(quotes, "quoted") != "Quotations" || !Has(warning, "style:parent-style-name=\"Quotations\"") ||
-        !Has(warning, "fo:border-left=\"2.25pt solid #996600\"") || !Has(warning, "fo:padding-left=\"8pt\"") ||
-        !Has(quotes, "style:parent-style-name=\"Strong_20_Emphasis\"><style:text-properties fo:color=\"#946300\"/>") ||
+    const std::string named = File(entries, "styles.xml"), warning = Named(named, "Alert_20_Warning");
+    if (StyleOf(quotes, "quoted") != "Quotations" || StyleOf(quotes, "Careful") != "Alert_20_Warning" ||
+        !Has(warning, "style:parent-style-name=\"Quotations\"") || !Has(warning, "fo:border-left=\"2.25pt solid #996600\"") ||
+        !Has(warning, "fo:padding-left=\"8pt\"") || !Has(Named(named, "Alert_20_Warning_20_Title"), "fo:color=\"#946300\"/>") ||
+        !Has(Automatic(quotes, StyleOf(quotes, "<text:span text:style-name=\"Alert_20_Warning_20_Title\">Warning")),
+             "fo:keep-with-next=\"always\" fo:margin-bottom=\"0pt\"") ||
         !Has(quotes, "fo:border-left=\"2.25pt solid #1a8038\"/></style:style>") ||
-        !Has(quotes, "<text:p text:style-name=\"List_20_Text\">one</text:p></text:list-item></text:list></table:table-cell>"))
+        !Has(quotes, "<text:p text:style-name=\"Quotation_20_Text\">one</text:p></text:list-item></text:list></table:table-cell>"))
         return Fail("quotes and alerts");
 
     // Page breaks before what follows them, a table too.
@@ -237,7 +246,7 @@ bool CheckNotes() {
                    "</text:note-citation><text:note-body><text:p text:style-name=\"Endnote\"><text:bookmark text:name=\"_n1\"/>Note A with ") ||
         !Has(body, "again<text:a xlink:type=\"simple\" xlink:href=\"#_n1\" text:style-name=\"Endnote_20_anchor\"") ||
         !Has(body, "Note B<text:a xlink:type=\"simple\" xlink:href=\"#_n3\"") ||
-        !Has(body, "<text:bookmark text:name=\"_n3\"/><text:span text:style-name=\"Superscript\">3</text:span> Note C.</text:p></text:note-body>") ||
+        !Has(body, "<text:bookmark text:name=\"_n3\"/><text:span text:style-name=\"Endnote_20_Symbol\">3.</text:span> Note C.</text:p></text:note-body>") ||
         !Has(File(entries, "styles.xml"), "text:note-class=\"endnote\" text:default-style-name=\"Endnote\""))
         return Fail("endnotes");
     // --footnotes=page; a reference in a heading, a cell and a callout's title.
@@ -258,8 +267,8 @@ bool CheckNotes() {
     if (!Has(forward, "beta<text:bookmark text:name=\"_r2\"/><text:note text:id=\"note2\"") ||
         !Has(forward, "See <text:a xlink:type=\"simple\" xlink:href=\"#_n2\" text:style-name=\"Endnote_20_anchor\" "
                       "text:visited-style-name=\"Endnote_20_anchor\">2</text:a> and ") ||
-        !Has(forward, "<text:bookmark text:name=\"_n4\"/><text:span text:style-name=\"Superscript\">4</text:span> Not in the text.") ||
-        !Has(forward, "<text:bookmark text:name=\"_n5\"/><text:span text:style-name=\"Superscript\">5</text:span> Nor this."))
+        !Has(forward, "<text:bookmark text:name=\"_n4\"/><text:span text:style-name=\"Endnote_20_Symbol\">4.</text:span> Not in the text.") ||
+        !Has(forward, "<text:bookmark text:name=\"_n5\"/><text:span text:style-name=\"Endnote_20_Symbol\">5.</text:span> Nor this."))
         return Fail("the numbers of notes that notes refer to");
     TinyPdf::Book book;
     for (const char* name : { "/b/a.md", "/b/b.md" }) {
@@ -267,8 +276,8 @@ bool CheckNotes() {
     }
     if (!TinyPdf::Internal::BuildBookOdtEntries(book, TinyPdf::PdfOptions(), entries).Ok()) return Fail("a book's notes");
     const std::string problems = OdtChecks::Problems(entries), numbers = File(entries, "content.xml");
-    if (!problems.empty() || !Has(numbers, "anchor\">4</text:a>, ") || !Has(numbers, "Superscript\">5</text:span> X.") ||
-        !Has(numbers, "Superscript\">6</text:span> X."))
+    if (!problems.empty() || !Has(numbers, "anchor\">4</text:a>, ") || !Has(numbers, "Symbol\">5.</text:span> X.") ||
+        !Has(numbers, "Symbol\">6.</text:span> X."))
         return Fail("the numbers of a book's notes: " + problems);
     // What LibreOffice leaves out of a note: tables, and so the boxes of quotes. A row is a paragraph,
     // its cells at tab stops, and what a quote holds has the bar. A cover's page count ends in one shown.
@@ -284,7 +293,7 @@ bool CheckNotes() {
     if (Has(note, "<table:table ") || !Has(note, "\">h1</text:span><text:tab/><text:span text:style-name=\"Strong_20_Emphasis\">h2</text:span></text:p>") ||
         !Has(note, "c1</text:span><text:tab/>c2</text:p>") || !Has(note, "q3<text:tab/>last<text:bookmark text:name=\"_end\"/></text:p>") ||
         !Has(Automatic(note, StyleOf(note, "quoted")), "fo:border-left=\"2.25pt solid ") || !Has(item, "fo:border-left=\"2.25pt solid ") ||
-        !Has(item, "fo:margin-left=\"21.75pt\"") || !Has(row, "fo:margin-left=\"3.75pt\"") || !Has(row, "<style:tab-stops><style:tab-stop "))
+        !Has(item, "fo:margin-left=\"37.75pt\"") || !Has(row, "fo:margin-left=\"19.75pt\"") || !Has(row, "<style:tab-stops><style:tab-stop "))
         return Fail("a table and a quote with a list in a note");
     return true;
 }
@@ -358,11 +367,6 @@ bool CheckMath() {
         !Has(Automatic(frames, "fr1"), "style:vertical-pos=\"from-top\" style:vertical-rel=\"baseline\"") ||
         !Has(File(entries, "Formula4/content.xml"), "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\">"))
         return Fail("the frames of formulas");
-    // A display formula in a sentence has a line of its own.
-    if (!Built("Text $$a$$ goes on.\n", entries, "a display formula in a sentence") ||
-        !Has(File(entries, "content.xml"), "Text <text:line-break/><draw:frame") ||
-        !Has(File(entries, "content.xml"), "</draw:frame><text:line-break/>goes on."))
-        return Fail("a display formula in a sentence");
     // Past the parser's limits, and too wide for half its size on the line, a formula is its TeX.
     std::string wide = "$$";
     for (int k = 0; k < 120; k++) wide += "x + ";
@@ -394,6 +398,16 @@ bool CheckPictures() {
     local.sourcePath = (folder / "doc.md").string();
     const TinyPdf::BuildResult result = TinyPdf::Internal::BuildOdtEntries("![A \"dot\"](dot.png)\n\n![](./dot.png)\n\n[![svg](pic.svg)]"
         "(https://example.com)\n\n![gone](missing.png)\n\n```mermaid\nflowchart LR\n  A --> B\n```\n", local, entries);
+    // Among text too, linked, in a cell; one that is missing is its words.
+    std::vector<PackageEntry> among;
+    const TinyPdf::BuildResult inText = TinyPdf::Internal::BuildOdtEntries("See ![a](dot.png), x [![l](dot.png)](https://e.org) and ![gone](missing.png).\n\n"
+        "| a |\n|---|\n| ![<c>](dot.png) d |\n", local, among);
+    const std::string line = File(among, "content.xml");
+    if (!inText.Ok() || inText.failedImages != 1 || !OdtChecks::Problems(among).empty() || epub_tests::Occurrences(line, "<draw:frame ") != 3 ||
+        !Has(line, ">See <draw:frame ") || !Has(line, "x <draw:a xlink:type=\"simple\" xlink:href=\"https://e.org\"><draw:frame ") || !Has(line, "</draw:a> and gone.") ||
+        !Has(line, "<svg:title>&lt;c&gt;</svg:title></draw:frame> d</text:p>")) {
+        return Fail("pictures among text");
+    }
     std::error_code ignored;
     fs::remove_all(folder, ignored);
     const std::string problems = OdtChecks::Problems(entries);
@@ -489,6 +503,7 @@ bool CheckBook() {
     book.chapters.push_back({ "# One\n\nSee [two](b.md#second) and [three](c.md)[^1].\n\n[^1]: First file's note.\n", "/b/a.md", "", 0, false });
     book.chapters.push_back({ "# Two\n\n## Second\n\n[back](a.md)[^1]\n\n[^1]: Second file's note.\n", "/b/b.md", "", 0, false });
     book.chapters.push_back({ "| t | u |\n|---|---|\n| v | w |\n", "/b/c.md", "", 0, false });
+    book.chapters.insert(book.chapters.begin() + 1, { "", "", "Part & Two", 0, true });
     TinyPdf::PdfOptions toc;
     toc.toc = true;
     if (!TinyPdf::Internal::BuildBookOdtEntries(book, toc, entries).Ok()) return Fail("the book");
@@ -498,7 +513,11 @@ bool CheckBook() {
     // The title page, the table and each file from a new page (one table's style is another's); links
     // between the files; the notes of both numbered on.
     if (!Has(content, "<text:p text:style-name=\"Title\">The Book</text:p><text:table-of-content ") ||
-        epub_tests::Occurrences(content, "fo:break-before=\"page\"") != 3 || !Has(content, "xlink:href=\"#_h2\" text:style-name=\"Internet") ||
+        epub_tests::Occurrences(content, "fo:break-before=\"page\"") != 4 ||
+        // A part is a page with its title, a heading that the table links to.
+        !Has(content, " text:outline-level=\"1\"><text:bookmark text:name=\"_h3\"/>Part &amp; Two</text:h>") ||
+        !Has(content, "xlink:href=\"#_h3\" text:style-name=\"Index_20_Link\"") ||
+        !Has(Automatic(content, StyleOf(content, "<text:bookmark text:name=\"_h3\"/>")), "style:parent-style-name=\"Part_20_Title\"") || !Has(content, "xlink:href=\"#_h2\" text:style-name=\"Internet") ||
         !Has(content, "xlink:href=\"#_f2\"") || !Has(content, "text:id=\"note2\""))
         return Fail("a book's title, table, files and links");
     return true;
@@ -537,9 +556,38 @@ bool CheckLimits() {
     std::string full;
     for (int k = 0; k < 49999; k++) full += "$x$\n\n";
     if (!TinyPdf::Internal::BuildOdtEntries(full + "```mermaid\npie\n \"a\" : 1\n```\n", TinyPdf::PdfOptions(), entries).Ok() ||
-        entries.size() != 49999 + 6 || !Has(File(entries, "content.xml"), "Preformatted_20_Text\">pie</text:p>"))
+        entries.size() != 49999 + 6 || !Has(File(entries, "content.xml"), "\">pie</text:p>"))
         return Fail("50,000 media files with the formulas");
     if (!Built(brackets, entries, "open brackets")) return false;
+    // A long text is deflated as it is written, on a helper or here, to the same data, and what stands before it after it.
+    std::string text;
+    for (int k = 0; text.size() < 700000; k++) {
+        text += "Paragraph " + std::to_string(k * 7919) + " with *emphasis* and\n\n```\ncode " + std::to_string(k) + "\n```\n\n> quote\n\n";
+        if (k % 500 == 0) text += "|a|b|\n|:-:|-|\n|c|d|\n\n";
+    }
+    std::string zip;
+    std::vector<epub_tests::ZipEntry> files;
+    if (!Built(text, entries, "a long text")) return false;
+    if (!TinyPdf::BuildOdt(text, TinyPdf::PdfOptions(), zip).Ok() || !epub_tests::ReadZip(zip, files) || files.size() < 2 ||
+        files[1].name != "content.xml" || files[1].data != File(entries, "content.xml"))
+        return Fail("a long text's content.xml");
+    using TinyPdf::Internal::EntryStream;
+    TinyPdf::Internal::ZipPacked packed[3];
+    for (int way = 0; way < 3; way++) {
+        std::unique_ptr<EntryStream> stream = way == 0 ? EntryStream::Start(1000, nullptr, false) : EntryStream::Here(nullptr, way == 1);
+        if (stream == nullptr) stream = EntryStream::Here(nullptr, false);
+        std::string piece;
+        for (size_t at = 0, step = 50000; at < text.size(); at += step, step = step * 3 % 90001) {
+            piece.append(text, at, step);
+            stream->Offer(piece);
+            if (way == 2 && piece.size() > 260000) return Fail("a stream that keeps what it need not");
+        }
+        stream->Complete(piece, "<head/>");
+        if (way == 1 && stream->Whole() != "<head/>" + text) return Fail("a stream's whole");
+        if (stream->Size() != text.size() + 7 || !stream->Packed(packed[way])) return Fail("a stream's size");
+        if (packed[way].bytes != packed[0].bytes || packed[way].crc != packed[0].crc || packed[way].size != packed[0].size)
+            return Fail("streams on a helper and here differ");
+    }
     // A warm thread's bytes are a fresh one's.
     const std::string sample = "# A\n\n- x\n\nText[^1] ![i](none.png) $x$\n\n| a |b|\n|---|---|\n| b |c|\n\n[^1]: N.\n";
     std::string warm, fresh;
@@ -548,8 +596,235 @@ bool CheckLimits() {
     return warm == fresh || Fail("a warm thread's ODT differs from a fresh one's");
 }
 
+// The styles of the paragraphs of `content`'s text, each after a '|' with its text, a formula as "#", a blank and a
+// tab element as "_" and "^".
+std::vector<std::pair<std::string, std::string>> Paragraphs(const std::string& content) {
+    std::vector<std::pair<std::string, std::string>> paragraphs;
+    int skipped = 0;   // in a frame, whose title is no text
+    for (size_t at = content.find("<office:text>") + 13; at < content.size();) {
+        if (content[at] != '<') {
+            const size_t end = content.find('<', at);
+            if (skipped == 0 && !paragraphs.empty()) paragraphs.back().second += content.substr(at, end - at);
+            at = end;
+            continue;
+        }
+        const size_t end = content.find('>', at) + 1;
+        const std::string tag = content.substr(at, end - at);
+        if (tag.compare(0, 8, "<text:p ") == 0 || tag.compare(0, 8, "<text:h ") == 0) {
+            const size_t name = tag.find("text:style-name=\"") + 17;
+            paragraphs.push_back({ tag.substr(name, tag.find('"', name) - name), std::string() });
+        } else if (tag.compare(0, 11, "<draw:frame") == 0) {
+            skipped++;
+            paragraphs.back().second += '#';
+        } else if (tag == "</draw:frame>") {
+            skipped--;
+        } else if (tag.compare(0, 7, "<text:s") == 0 && tag.compare(0, 8, "<text:sp") != 0) {
+            paragraphs.back().second += '_';
+        } else if (tag == "<text:tab/>") {
+            paragraphs.back().second += '^';
+        } else if (tag == "<text:line-break/>") {
+            paragraphs.back().second += '/';
+        }
+        at = end;
+    }
+    return paragraphs;
+}
+std::string Texts(const std::string& content) {
+    std::string texts;
+    for (const auto& paragraph : Paragraphs(content)) texts += '|' + paragraph.second;
+    return texts;
+}
+// The value of `attribute` in `xml` as a number.
+double Number(const std::string& xml, const std::string& attribute) {
+    const size_t at = xml.find(attribute + "=\"");
+    return at == std::string::npos ? -1e9 : std::atof(xml.c_str() + at + attribute.size() + 2);
+}
+
+bool CheckLooks() {
+    std::vector<PackageEntry> entries;
+    // Columns by their content, a style a width; in a note the tab stops.
+    const std::string table = "| Name | What it does | Size |\n|---|---|---|\n| a | A sentence that goes on for so long that no line of the table "
+                              "has room for it, whatever it takes from the others, and on | 1,480 KB |\n";
+    std::string noted;
+    for (size_t at = 0; at < table.size(); at = table.find('\n', at) + 1) noted += "    " + table.substr(at, table.find('\n', at) + 1 - at);
+    if (!Built(table + "\n| a | b |\n|---|---|\n| c | d |\n\n" + table + "\nx[^1]\n\n[^1]: Note.\n\n" + noted, entries, "columns")) return false;
+    const std::string columns = File(entries, "content.xml");
+    const std::vector<std::string> names = OdtChecks::ElementValues(columns, "table:table-column", "table:style-name");
+    if (names.size() < 7 || std::set<std::string>(names.begin(), names.end()).size() > 5) return Fail("a style a width of columns");
+    double widths[3];
+    for (int k = 0; k < 3; k++) widths[k] = Number(Automatic(columns, names[static_cast<size_t>(k)]), "style:rel-column-width");
+    if (widths[1] < 3 * widths[0] || widths[1] < 3 * widths[2] || widths[2] < 980) return Fail("columns by their content");
+    const std::string row = Automatic(columns, Paragraphs(columns).back().first);
+    const size_t second = row.rfind("style:position");
+    if (Number(row.substr(second), "style:position") < 3 * Number(row, "style:position")) return Fail("a note's table by its content");
+
+    // A display formula in a sentence, as in the DOCX; its paragraphs' styles say how they are aligned.
+    if (!Built("Before $$x$$ after\nit.<br>$$y$$\n\n3. item $$z$$ and $$w$$ m\n4. $$v$$ first\n\n$$u$$ alone[^1] $$t$$\n\n[^1]: In $$s$$ it.\n",
+               entries, "sentences"))
+        return false;
+    const std::string sentences = File(entries, "content.xml");
+    const auto cut = Paragraphs(sentences);
+    if (Texts(sentences) != "|Before |#|after it.|#|item |#|and |#|m|# first|#|alone1|In |#|it. |#")
+        return Fail("the paragraphs of a sentence with display formulas: " + Texts(sentences));
+    for (size_t k = 0; k < cut.size(); k++) {
+        const std::string style = Automatic(sentences, cut[k].first);
+        const bool goesOn = k != 3 && k != 8 && k != 9 && k != 14 && k != 15;
+        if (Has(style, "fo:text-align=\"center\"") != (cut[k].second == "#") || Has(style, "fo:margin-bottom=\"0pt\"") != goesOn)
+            return Fail("a sentence with a display formula: " + cut[k].second + " in " + style);
+    }
+
+    // White space as Markdown's readers show it; a code's as it is, its blanks past the first as elements.
+    if (!Built("a\tb   c **d**  e&#32;&#32;f `g  h`<br>  i\n\n| j   k | x |\n|---|---|\n\n# l\t m\n\n```\nn\to  p\n```\n\nq [^1] r\n\n[^1]: s\n", entries, "white space") ||
+        Texts(File(entries, "content.xml")) != "|a b c d e f g _h/i|j k|x|l m|n^o _p|q 1|s_r")
+        return Fail("white space in text: " + Texts(File(entries, "content.xml")));
+
+    // A tab in code goes on to the next stop from every place in a line, however a reader rounds the letters' widths.
+    const std::string styles = File(entries, "styles.xml");
+    const std::string code = Named(styles, "Preformatted_20_Text");
+    const double edge = Number(code, "fo:padding") + Number(code, "fo:border");
+    std::vector<double> stops;
+    for (size_t at = 0; (at = code.find("style:position", at)) != std::string::npos; at++) stops.push_back(Number(code.substr(at), "style:position") - edge);
+    if (stops.size() < 20) return Fail("tab stops in code");
+    for (const double letter : { 5.688, 5.7, 5.701 }) {
+        for (size_t from = 0; from < 20; from++) {
+            for (int letters = 1; letters <= 4; letters++) {
+                const double end = (from == 0 ? 0.0 : stops[from - 1]) + letters * letter;
+                const size_t next = static_cast<size_t>(std::upper_bound(stops.begin(), stops.end(), end) - stops.begin());
+                if (next != from + (letters == 4) || stops[next] - end < 5.0) return Fail("words that run together at a tab stop");
+            }
+        }
+    }
+
+    // A quote of paragraphs and one in a box: the bar and the text at the same places.
+    if (!Built("> one\n\n> # two\n>\n> - three\n\n\\pagebreak\n\n# four\n\n## five\n", entries, "quotes")) return false;
+    const std::string quotes = File(entries, "content.xml");
+    const std::string quote = Named(styles, "Quotations"), box = quotes.substr(quotes.find("style:name=\"Quote"));
+    const double bar = Number(quote, "fo:border-left"), margin = Number(quote, "fo:margin-left");
+    const double frame = Number(quotes.substr(quotes.find("style:family=\"table\"")), "fo:margin-left");
+    if (std::abs(frame - bar / 2 - margin) > 0.011 || std::abs(frame + Number(box, "fo:padding-left") - margin - bar - Number(quote, "fo:padding-left")) > 0.011 ||
+        Number(quote, "fo:padding-top") < 4 || Number(quote, "fo:padding-bottom") < 4)
+        return Fail("a quote's bar and text in both its forms");
+    if (Number(Named(styles, "Quotation_20_Heading_20_1"), "fo:font-size") != 18 ||
+        !Has(Automatic(quotes, StyleOf(quotes, "<text:bookmark text:name=\"_h0\"/>two")), "style:parent-style-name=\"Quotation_20_Heading_20_1\""))
+        return Fail("a heading in a quote");
+    // A forced break leaves no space over a heading, as none is there at another page's top, and what is under it.
+    const std::string top = Automatic(quotes, StyleOf(quotes, "<text:bookmark text:name=\"_h1\"/>four"));
+    if (Number(top, "fo:margin-top") != 0 || Number(top, "fo:margin-bottom") != Number(Named(styles, "Heading_20_1"), "fo:margin-bottom") ||
+        StyleOf(quotes, "<text:bookmark text:name=\"_h2\"/>five") != "Heading_20_2")
+        return Fail("a heading after a page break");
+
+    // Formulas in the text's colour where that is not as good as black.
+    TinyPdf::PdfOptions theme;
+    const std::string formulas = "$a$ b\n\n# $c$\n\n> $d$ e\n\n| $f$ | g |\n|---|---|\n";
+    const auto colors = [&entries]() {
+        std::string all;
+        for (int k = 1; k <= 4; k++) {
+            const std::string& formula = File(entries, "Formula" + std::to_string(k) + "/content.xml");
+            const size_t at = formula.find(" mathcolor=\"");
+            all += at == std::string::npos ? "-" : formula.substr(at + 12, 7);
+            if ((at == std::string::npos) == Has(formula, "color rgb ")) all += "?";
+        }
+        return all;
+    };
+    if (!Built(formulas, entries, "formulas' colours") || colors() != "--#2E383F-") return Fail("only a quote's formula is not black");
+    theme.theme.palette.fg = 0x1F2A37;
+    theme.theme.headingColor = 0x0B3D91;
+    if (!Built(formulas, entries, "formulas' colours", theme) || colors() != "#1F2A37#0B3D91#2E383F#1F2A37" ||
+        !Has(File(entries, "Formula1/content.xml"), "<annotation encoding=\"StarMath 5.0\">color rgb 31 42 55 {a}</annotation>"))
+        return Fail("formulas in a theme's colours");
+
+    // Relative links lead from the package, as if it were a folder, to the files beside the ODT.
+    if (!Built("[a](notes/a%20b.md#part) [b](../b.pdf) [c](//host/share) [d](?q) [e](/root)\n", entries, "relative links") ||
+        OdtChecks::ElementValues(File(entries, "content.xml"), "text:a", "xlink:href") !=
+            std::vector<std::string>{ "../notes/a%20b.md#part", "../../b.pdf", "/root" })
+        return Fail("relative links");
+    TinyPdf::Book book;
+    book.directory = "/b";
+    book.chapters.push_back({ "# One\n\n[a](a.txt) [b](../c.txt)\n", "/b/sub/one.md", "", 0, false });
+    return (TinyPdf::Internal::BuildBookOdtEntries(book, TinyPdf::PdfOptions(), entries).Ok() && OdtChecks::Problems(entries).empty() &&
+            OdtChecks::ElementValues(File(entries, "content.xml"), "text:a", "xlink:href") == std::vector<std::string>{ "../sub/a.txt", "../c.txt" }) ||
+        Fail("a book's relative links");
+}
+
+// What keeps blocks apart and together, and what of it styles say.
+bool CheckSpaces() {
+    std::vector<PackageEntry> entries;
+    std::string styles;
+    const auto text = [&](const std::string& markdown, const char* what) {
+        if (!Built(markdown, entries, what)) return std::string();
+        styles = File(entries, "styles.xml");
+        return File(entries, "content.xml");
+    };
+    // The style of the paragraph that begins with `begin`, its own and, where that is an automatic one, what it says.
+    const auto of = [](const std::string& content, const std::string& begin) {
+        const std::string name = StyleOf(content, begin), own = Automatic(content, name);
+        return own.empty() ? name : own;
+    };
+    // Lines 1.35 times the size; code in no language; no line of code alone at a page's foot or top.
+    const std::string code = text("```\n1\n2\n3\n4\n```\n\n```\n5\n```\n", "code");
+    if (!Has(styles, "fo:line-height=\"121%\"") || !Has(Named(styles, "Gap"), "fo:line-height=\"1pt\"") ||
+        !Has(Named(styles, "Preformatted_20_Text"), "fo:language=\"zxx\"") || !Has(Named(styles, "Source_20_Text"), "fo:language=\"zxx\"") ||
+        !Has(of(code, "1<"), "fo:keep-with-next") || Has(of(code, "2<"), "fo:keep-with-next") || !Has(of(code, "3<"), "fo:keep-with-next") ||
+        Has(of(code, "4<"), "fo:keep-with-next") || Has(of(code, "5<"), "fo:keep-with-next"))
+        return Fail("lines of code");
+    // A quote's headings are none of the outline's; a box that ends another has no space under it.
+    const std::string quotes = text("> # a\n>\n> > - b\n\nc\n", "nested boxes");
+    const std::vector<std::string> tables = OdtChecks::ElementValues(quotes, "table:table", "table:style-name");
+    if (Has(quotes, "<text:h ") || !Has(quotes, "\"/>a</text:p>") || Has(Named(styles, "Quotation_20_Heading_20_1"), "outline-level") ||
+        !Has(Named(styles, "Quotation_20_Heading_20_1"), "style:parent-style-name=\"Heading\"") || tables.size() != 2 ||
+        !Has(Automatic(quotes, tables[0]), "fo:margin-bottom=\"5pt\"") || !Has(Automatic(quotes, tables[1]), "fo:margin-bottom=\"0pt\""))
+        return Fail("a quote's heading, a box in a box");
+    // A crowded table is in smaller text by its styles.
+    std::string wide = "|", rule = "|", cells = "|";
+    for (int column = 0; column < 12; column++) {
+        wide += "September|";
+        rule += "--:|";
+        cells += "11,204.50|";
+    }
+    const std::string table = text(wide + "\n" + rule + "\n" + cells + "\n", "a crowded table");
+    if (!Has(table, "table:style-name=\"HeaderCellSmallest\"") || !Has(table, "table:style-name=\"CellSmallest\"") ||
+        !Has(of(table, "11,204"), "style:parent-style-name=\"Table_20_Contents_20_Smallest\"") ||
+        Number(Named(styles, "Table_20_Contents_20_Smallest"), "fo:font-size") != 7)
+        return Fail("a crowded table");
+    // Lists of wide numbers and those in them have styles of their own; one that begins with a heading is that heading.
+    const std::string lists = text("99. a\n100. b\n\n     - c\n\n     ```\n     d\n     ```\n\ntext\n\n- # e\n- > f\n", "lists");
+    const std::vector<std::string> names = OdtChecks::ElementValues(lists, "text:list", "text:style-name");
+    const auto level = [&lists](const std::string& name) {
+        const size_t at = lists.find("<text:list-style style:name=\"" + name + "\">");
+        return at == std::string::npos ? std::string() : lists.substr(at, lists.find("</text:list-style>", at) - at);
+    };
+    if (names.size() < 3 || names.back() != "Bullets") return Fail("the styles of lists");
+    const double edge = Number(level(names[0]), "fo:margin-left");
+    if (edge < 43.5 || edge > 43.8 || std::abs(edge + Number(level(names[0]), "fo:text-indent") - 18) > 0.011 ||
+        !Has(level(names[1]), "text:level=\"2\"") || std::abs(Number(level(names[1]), "fo:margin-left") - edge - 18) > 0.011 ||
+        std::abs(Number(of(lists, "d<"), "fo:margin-left") - edge) > 0.011 || !Has(lists, "<text:list-item><text:h ") ||
+        epub_tests::Occurrences(lists, "fo:keep-with-next=\"always\"") != 1)
+        return Fail("lists of wide numbers, items that begin with other blocks");
+    // Notes: the blocks after the first paragraph are set in, their lists too.
+    const std::string note = text("x[^1]\n\n[^1]: a\n\n    b\n\n    - c\n", "a note's blocks");
+    const std::vector<std::string> inNote = OdtChecks::ElementValues(note, "text:list", "text:style-name");
+    const size_t style = inNote.empty() ? std::string::npos : note.find("<text:list-style style:name=\"" + inNote[0] + "\">");
+    if (Number(of(note, "b<"), "fo:margin-left") != 16 || style == std::string::npos || Number(note.substr(style), "fo:margin-left") != 52)
+        return Fail("the blocks of a note");
+    // East Asian text by the front matter's language, else by its letters: a font of its own, lines at least as high as the PDF's.
+    const std::tuple<const char*, const char*, const char*> cases[] = {
+        { "---\nlang: ja\n---\nx\n", "'Yu Gothic', ", " style:language-asian=\"ja\" style:country-asian=\"none\"" },
+        { "---\nlang: en\n---\n\xE6\xBC\xA2\xE5\xAD\x97\n", "'Microsoft YaHei', ", " style:language-asian=\"zh\" style:country-asian=\"CN\" fo:language=\"en\"" },
+        { "\xED\x95\x9C\xEA\xB5\xAD\n", "'Malgun Gothic', ", " style:language-asian=\"ko\" style:country-asian=\"KR\"" },
+    };
+    for (const auto& [markdown, font, language] : cases) {
+        const std::string content = text(markdown, "East Asian text");
+        const std::string face = std::string("<style:font-face style:name=\"Asian\" svg:font-family=\"") + font;
+        if (!Has(content, face) || !Has(styles, face) || !Has(styles, " style:font-name-asian=\"Asian\"") || !Has(styles, language) ||
+            Has(styles, "fo:line-height=\"121%\"") || !Has(styles, "style:line-height-at-least=\"15.53pt\"") ||
+            !Has(Named(styles, "Heading_20_1"), "style:line-height-at-least=\"35.1pt\""))
+            return Fail(std::string("the font and lines of ") + markdown);
+    }
+    return true;
+}
+
 bool CheckOdt() {
-    return CheckPackage() && CheckText() && CheckLists() && CheckNotes() && CheckContents() && CheckMath() && CheckPictures() &&
+    return CheckPackage() && CheckText() && CheckLooks() && CheckSpaces() && CheckLists() && CheckNotes() && CheckContents() && CheckMath() && CheckPictures() &&
         CheckPages() && CheckTheme() && CheckBook() && CheckLimits();
 }
 
