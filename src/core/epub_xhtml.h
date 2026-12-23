@@ -91,7 +91,7 @@ std::string PathInBook(const std::string& path, const std::string& directory);
 // then each file is written in order (Write), beginning a chapter.
 class Builder {
 public:
-    Builder(const PdfOptions& options, const Colors& colors, const ExportParse& parse, Flavour flavour = Flavour::Epub);
+    Builder(const PdfOptions& options, const ExportParse& parse, Flavour flavour = Flavour::Epub);
     ~Builder();
     Builder(const Builder&) = delete;
     Builder& operator=(const Builder&) = delete;
@@ -154,6 +154,7 @@ public:
     bool cancelled = false;
     bool tooLarge = false;                   // writing stopped past kMaxOutputBytes
     size_t writtenBytes = 0;                 // media and finished chapters
+    std::vector<uint8_t> svgChapters;        // an EPUB's: 1 for a chapter with an <svg>, perhaps shorter than `chapters`
     std::vector<MathGlyphUse> glyphs;        // an HTML page's: the glyphs the formulas of each chapter take
 
 private:

@@ -226,12 +226,11 @@ std::string PathInBook(const std::string& path, const std::string& directory) {
 
 class Builder::Impl {
 public:
-    Impl(Builder& owner, const PdfOptions& buildOptions, const Colors& buildColors, const ExportParse& buildParse)
-        : b(owner), options(buildOptions), colors(buildColors), parse(buildParse), policy(buildOptions) {}
+    Impl(Builder& owner, const PdfOptions& buildOptions, const ExportParse& buildParse)
+        : b(owner), options(buildOptions), parse(buildParse), policy(buildOptions) {}
 
     Builder& b;
     const PdfOptions& options;
-    const Colors& colors;
     const ExportParse& parse;
     LocalImagePolicy policy;
     std::string folder;   // LinkFolder of the file being written
@@ -259,7 +258,7 @@ public:
 
     // Media: images by what they were read as (the resolved path or URL; failedKeys those that
     // cannot be shown), and by source as a document names them (a failed one by an empty name), as
-    // MediaReference names them; formulas by TeX, style and colour.
+    // MediaReference names them; formulas by TeX and style.
     std::unordered_map<std::string, std::string> imageNames;
     std::unordered_set<std::string> failedKeys;
     std::unordered_map<std::string, std::string> sourceNames;
@@ -270,14 +269,12 @@ public:
     std::unordered_map<std::string, std::string> diagramNames;
     size_t diagramBytes = 0;
     struct Formula {
-        std::string name;   // empty: shown as its source; in an HTML page its <svg> element itself
-        double width = 0.0, height = 0.0, drop = 0.0, overhang = 0.0;   // em
+        std::string element;   // <svg ...>; empty: shown as its source
         uint32_t glyphs = 0;   // an HTML page's: in formulaGlyphs
     };
     std::unordered_map<std::string, Formula> formulas;
     std::vector<MathGlyphUse> formulaGlyphs;
     size_t formulaBytes = 0;
-    uint32_t formulaCount = 0;
     std::vector<uint8_t> codeClasses;
     std::string codeText;   // a code block's text with CRLF line ends made LF
 
@@ -434,11 +431,11 @@ public:
         referenced.assign(noteCount, false);
         std::unique_ptr<FootnoteLabels> labels;
         if (noteCount != 0) labels.reset(new FootnoteLabels(f.notes->numbers));
-        // A chapter's XHTML is mostly 1.1 to 1.7 times its Markdown. An EPUB's takes its room once: what is
-        // not written is not touched, while each doubling of the text would hold the old one and the new. A
+        // A chapter's XHTML is mostly 1.1 to 1.7 times its Markdown, more with formulas. An EPUB's takes its
+        // room once: what is not written is not touched, while each doubling of the text would hold the old one and the new. A
         // document's one page becomes the output where it lies (html_export.cpp's WriteInPlace), with room
         // for its head.
-        NewChapter(Html() ? 0 : b.chapterStart.size() + f.sourceBytes + f.sourceBytes / 2);
+        NewChapter(Html() ? 0 : (size_t(64) << 10) + 2 * f.sourceBytes);
         if (Html() && parse.book == nullptr) out->Reserve(f.sourceBytes + f.sourceBytes / 2 + kPageHeadBytes);
         else if (Html() && f.sourceBytes >= kReserveFromBytes) out->Reserve(f.sourceBytes + f.sourceBytes / 2);
         f.firstChapter = chapter;
@@ -563,7 +560,7 @@ public:
             out->Text(number->second);
             out->Lit("</span> ");
         }
-        if (block.hasMath) WriteMathText(block.text, colors.heading, true);
+        if (block.hasMath) WriteMathText(block.text, true);
         else out->Text(block.text);
         out->Lit("</h");
         out->Byte(level);
@@ -733,7 +730,7 @@ public:
     }
 
     void WriteMathBlock(const Block& block) {
-        if (WriteFormula("<p class=\"math\">", block.text, true, false, colors.text)) {
+        if (WriteFormula("<p class=\"math\">", block.text, true, false)) {
             out->Lit("</p>\n");
             return;
         }
@@ -769,7 +766,7 @@ public:
             if (align == 0) out->Lit(" class=\"c\"");
             else if (align == 1) out->Lit(" class=\"r\"");
             out->Byte('>');
-            if (block.hasMath) WriteMathText(cells[column], colors.text, header);
+            if (block.hasMath) WriteMathText(cells[column], header);
             else WriteInlineText(cells[column]);
             out->Lit("</t");
             out->Byte(kind);
@@ -1001,7 +998,7 @@ public:
         case InlineMath::Display: {
             const bool display = run.math == InlineMath::Display;
             if (display) out->Lit("<span class=\"md\">");
-            if (!WriteFormula({}, text, display, false, colors.text)) {
+            if (!WriteFormula({}, text, display, false)) {
                 out->Lit("<code>");
                 out->Text(display ? "$$" : "$");
                 out->Text(text);
@@ -1038,7 +1035,7 @@ public:
     }
 
     // Heading and cell text with formulas (Block::hasMath): plain text, formulas and note marks.
-    void WriteMathText(std::string_view text, uint32_t rgb, bool bold) {
+    void WriteMathText(std::string_view text, bool bold) {
         ForEachMathTextSegment(text, [&](std::string_view segment, bool isMath) {
             if (!isMath) {
                 out->Text(segment);
@@ -1048,7 +1045,7 @@ public:
                 WriteNoteReference(NoteMarkNumber(segment));
                 return;
             }
-            if (!WriteFormula({}, segment, false, bold, rgb)) {
+            if (!WriteFormula({}, segment, false, bold)) {
                 out->Lit("<code>$");
                 out->Text(segment);
                 out->Lit("$</code>");
@@ -1137,88 +1134,76 @@ public:
     }
 
     // ---- formulas -------------------------------------------------------------------------------
-    // Writes `before` and the <img> of a formula's SVG, its file shared by every formula of the same TeX, style and
-    // colour, or in an HTML page the <svg> element, in the text's colour; false, with nothing
-    // written, when it shows its source instead (a math limit, characters the formula fonts lack, the build's 64 MiB of
-    // formulas spent).
-    bool WriteFormula(std::string_view before, std::string_view tex, bool display, bool bold, uint32_t rgb) {
+    // Writes `before` and the <svg> element of a formula, made once for the same TeX and style, in the text's
+    // colour; false, with nothing written, when it shows its source instead (a math limit, characters the
+    // formula fonts lack, the build's 64 MiB of formulas spent). An EPUB's has its glyphs' outlines in
+    // itself, each time it is shown, and counts each time: readers that draw an <svg> on its own
+    // (KOReader's crengine) find no outlines defined elsewhere in the chapter. In an HTML page its glyphs
+    // are <use> elements.
+    bool WriteFormula(std::string_view before, std::string_view tex, bool display, bool bold) {
         if (Stopped()) return false;
         std::string key(tex);
         key += '\0';
         key += display ? 'd' : 't';
         key += bold ? 'b' : 'r';
-        AppendColor(key, Html() ? 0 : rgb);
         auto found = formulas.find(key);
         if (found == formulas.end()) {
             Formula entry;
-            std::string svg;
-            if (formulaBytes < kMaxFormulaBytes && b.media.size() < kMaxMediaFiles) {
+            if (formulaBytes < kMaxFormulaBytes) {
                 const MathFormula formula = MathFormula::Layout(tex, kMathSize, display, &kSourceOnlyFallback, 0.0, bold, 0.0);
+                std::string svg;
                 MathGlyphUse glyphs;
                 if (!formula.Empty() && !formula.SourceFallback() &&
-                    (Html() ? formula.EmitSvgUses(svg, glyphs) : formula.EmitSvg(svg, rgb)) &&
+                    (Html() ? formula.EmitSvgUses(svg, glyphs) : formula.EmitSvgElement(svg)) &&
                     formulaBytes + svg.size() <= kMaxFormulaBytes) {
-                    formulaBytes += svg.size();
-                    const double pad = formula.SvgPad(), overhang = formula.SvgOverhang();
-                    entry.width = (formula.Width() + 2.0 * overhang) / kBodySize;
-                    entry.height = (formula.Ascent() + formula.Descent() + 2.0 * pad) / kBodySize;
-                    entry.drop = (formula.Descent() + pad) / kBodySize;
-                    entry.overhang = overhang / kBodySize;
+                    AppendInlineFormula(entry.element, formula, tex, svg);
                     if (Html()) {
-                        AppendInlineFormula(entry, tex, svg);
+                        formulaBytes += svg.size();
                         entry.glyphs = static_cast<uint32_t>(formulaGlyphs.size());
                         formulaGlyphs.push_back(glyphs);
-                    } else {
-                        entry.name = "math/m" + std::to_string(formulaCount++) + ".svg";
-                        if (!b.AddMedia({ entry.name, std::move(svg), "image/svg+xml", false })) entry.name.clear();
                     }
                 }
             }
             found = formulas.emplace(std::move(key), std::move(entry)).first;
         }
         const Formula& formula = found->second;
-        if (formula.name.empty()) return false;
-        b.visual = true;
-        out->Bytes(before);
+        if (formula.element.empty()) return false;
         if (Html()) {
-            out->Bytes(formula.name);
             MathGlyphUse& page = b.glyphs[chapter];
             const MathGlyphUse& own = formulaGlyphs[formula.glyphs];
             for (int face = 0; face < kMathFontCount; face++) {
                 for (int word = 0; word < 4; word++) page.bits[face][word] |= own.bits[face][word];
             }
-            return true;
+        } else {
+            if (formulaBytes + formula.element.size() > kMaxFormulaBytes) return false;
+            formulaBytes += formula.element.size();
+            b.svgChapters.resize(b.chapters.size());
+            b.svgChapters[chapter] = 1;
         }
-        out->Lit("<img class=\"mi\" src=\"");
-        out->Bytes(formula.name);
-        out->Lit("\" alt=\"");
-        out->Text(tex, true);
-        AppendFormulaStyle(*out, formula);
-        out->Lit("/>");
+        b.visual = true;
+        out->Bytes(before);
+        out->Bytes(formula.element);
         return true;
     }
 
-    // Ends the attribute before it: a formula's size and place on the line, in em of the text.
-    static void AppendFormulaStyle(XmlTail& out, const Formula& formula) {
-        out.Lit("\" style=\"width:");
-        AppendDecimal3(out, formula.width);
-        out.Lit("em;height:");
-        AppendDecimal3(out, formula.height);
-        out.Lit("em;vertical-align:");
-        AppendDecimal3(out, -formula.drop);
-        out.Lit("em;margin:0 ");
-        AppendDecimal3(out, -formula.overhang);
-        out.Lit("em\"");
-    }
-
-    // `entry`'s element: `svg` ("<svg viewBox=...", EmitSvgUses) with its label and style.
-    static void AppendInlineFormula(Formula& entry, std::string_view tex, std::string_view svg) {
+    // `svg` ("<svg ...", EmitSvgElement, EmitSvgUses) of `formula` with its label, and its size and place
+    // on the line in em of the text.
+    static void AppendInlineFormula(std::string& to, const MathFormula& formula, std::string_view tex, std::string_view svg) {
         constexpr size_t kElement = 4;   // "<svg"
-        entry.name.reserve(svg.size() + 2 * tex.size() + 120);
-        XmlTail element(entry.name);
+        const double pad = formula.SvgPad(), overhang = formula.SvgOverhang();
+        to.reserve(svg.size() + 2 * tex.size() + 120);
+        XmlTail element(to);
         element.Lit("<svg class=\"mi\" role=\"img\" aria-label=\"");
         element.Text(tex, true);
-        AppendFormulaStyle(element, entry);
+        element.Lit("\" style=\"width:");
+        AppendDecimal3(element, (formula.Width() + 2.0 * overhang) / kBodySize);
+        element.Lit("em;height:");
+        AppendDecimal3(element, (formula.Ascent() + formula.Descent() + 2.0 * pad) / kBodySize);
+        element.Lit("em;vertical-align:");
+        AppendDecimal3(element, -((formula.Descent() + pad) / kBodySize));
+        element.Lit("em;margin:0 ");
+        AppendDecimal3(element, -(overhang / kBodySize));
+        element.Lit("em\"");
         element.Bytes(svg.substr(kElement));
     }
 };
@@ -1227,8 +1212,8 @@ const char* PageKey(const SourceFile& file) {
     return reinterpret_cast<const char*>(file.blocks);
 }
 
-Builder::Builder(const PdfOptions& options, const Colors& colors, const ExportParse& parse, Flavour outputFlavour)
-    : flavour(outputFlavour), impl(new Impl(*this, options, colors, parse)) {
+Builder::Builder(const PdfOptions& options, const ExportParse& parse, Flavour outputFlavour)
+    : flavour(outputFlavour), impl(new Impl(*this, options, parse)) {
     files.reserve(parse.files.size());
     for (const ParsedFile& file : parse.files) {
         files.emplace_back(file);

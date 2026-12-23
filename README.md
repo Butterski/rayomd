@@ -304,7 +304,7 @@ RayoMD 6.0.0 alone, each document as a PDF, an EPUB and a DOCX: a fresh process 
 | In a running process (`--bench`, `tester.md`) | 0.15 ms | 0.40 ms | 0.25 ms |
 
 A PDF converts the PNG, which an EPUB or a DOCX stores as it is; an EPUB writes each formula as an
-SVG file of its own, and a DOCX also draws a PNG of each diagram for Word before 2019.
+SVG into its text, and a DOCX also draws a PNG of each diagram for Word before 2019.
 
 The formats 6.1.0 adds, the same way on 2026-12-22 (a PDF, an EPUB or a DOCX is 6.0.0's byte for byte,
 but for a deck's PDF, and takes as long, within 4 %):
@@ -377,7 +377,7 @@ says otherwise. What each format makes of them:
 | Headings | bookmarks | the navigation | GitHub's anchors | Word's navigation pane | the Navigator |
 | Footnotes | after the text, or at the foot of the page | pop-up notes | after the text | endnotes, or footnotes | endnotes, or footnotes |
 | [Diagrams](#diagrams) | vector graphics | SVG images | inline SVG | SVG pictures, with a PNG | SVG pictures, with a PNG |
-| Math | typeset, fonts embedded | SVG images | inline SVG | Word equations | LibreOffice Math formulas |
+| Math | typeset, fonts embedded | inline SVG | inline SVG | Word equations | LibreOffice Math formulas |
 | [Images](#images) | PNG, JPEG, SVG | PNG, JPEG, GIF, WebP, SVG | PNG, JPEG, GIF, WebP, SVG | PNG, JPEG, GIF, SVG | PNG, JPEG, GIF, SVG |
 | [Page layout](#page-layout): size, margins, page numbers | ✓ | the reader's | the browser's | ✓ | ✓ |
 | [Tables of contents](#tables-of-contents) | dot leaders, page numbers | a list of links | a list of links | Word's own table | links, page numbers |

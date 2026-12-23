@@ -186,7 +186,9 @@ std::string PackageDocument(const Package& package, const Builder& builder, bool
         opf.append(chapter, 0, chapter.size() - 6);   // "c0001", the name without ".xhtml"
         Lit(opf, "\" href=\"");
         opf += chapter;
-        Lit(opf, "\" media-type=\"application/xhtml+xml\"/>\n");
+        Lit(opf, "\" media-type=\"application/xhtml+xml\"");
+        if (index < builder.svgChapters.size() && builder.svgChapters[index] != 0) Lit(opf, " properties=\"svg\"");
+        Lit(opf, "/>\n");
     }
     for (size_t index = 0; index < builder.media.size(); index++) {
         const MediaFile& file = builder.media[index];
@@ -225,6 +227,7 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Packa
     const bool titlePage = !cover && parse.book != nullptr && !parse.book->title.empty();
     std::string style = "@charset \"UTF-8\";\n";
     AppendStyleSheet(style, colors, EmbedFonts(options, builder));
+    Lit(style, "svg.mi { max-width: 100%; }\n");   // as `img`
     entries.clear();
     entries.reserve(8 + builder.chapters.size() + builder.media.size());
     entries.push_back({ "mimetype", "application/epub+zip", false });
@@ -299,7 +302,7 @@ BuildResult Write(const ExportParse& parse, const std::string& identifier, std::
     package.title = HasText(parse.title) ? parse.title : "Untitled";
     package.modified = PackageDate(parse.front);
     const Colors colors = MakeColors(options);
-    Builder builder(options, colors, parse);
+    Builder builder(options, parse);
     builder.ahead = ahead;
     AppendXhtmlStart(builder.chapterStart, package);
     builder.chapterEnd = kXhtmlEnd;

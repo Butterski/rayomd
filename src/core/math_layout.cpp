@@ -2095,6 +2095,10 @@ bool MathFormula::EmitSvg(std::string& svg, uint32_t rgb) const {
     return EmitSvgIn(svg, color, nullptr);
 }
 
+bool MathFormula::EmitSvgElement(std::string& svg) const {
+    return EmitSvgIn(svg, "currentColor", nullptr);
+}
+
 bool MathFormula::EmitSvgUses(std::string& svg, MathGlyphUse& use) const {
     return EmitSvgIn(svg, "currentColor", &use);
 }

@@ -3,7 +3,7 @@
 RayoMD writes **EPUB 3.3** from the same parse that its PDF renderers draw: the block tree of
 `ParseMarkdown`, its footnotes and the inline runs of `ParseInlineRuns`. EPUB text reflows, so
 no PDF layout runs: no fonts are measured, no pages are cut, and nothing of `tiny_pdf.cpp`'s
-renderers is used. Formulas are laid out by the PDF's math layout and written as SVG.
+renderers is used. Formulas are laid out by the PDF's math layout and written as inline SVG.
 
 This file is the engineering contract for the format. Keep it accurate when the writer, the
 CLI or the build change. DOCX, which shares the package code (`export_shared.cpp`), has its own:
@@ -38,7 +38,7 @@ OEBPS/toc.ncx                 EPUB 2 readers' table of contents
 OEBPS/style.css
 OEBPS/cover.xhtml             only with a theme's cover
 OEBPS/c0001.xhtml ...         chapters (four digits)
-OEBPS/img/  OEBPS/math/  OEBPS/fonts/
+OEBPS/img/  OEBPS/fonts/
 ```
 
 XHTML, CSS, OPF, NCX and SVG are deflated by RayoMD's own encoder for packages (`Flate::DeflatePart`;
@@ -115,13 +115,18 @@ embeds, `--hide-tags` and `--backlinks` work as for the PDF: they act in or befo
 
 ## Math
 
-A formula is laid out by `MathFormula::Layout` as in the PDF and written as an SVG of paths:
-glyphs from the embedded TeX Gyre Termes outlines (their Type 2 charstrings decoded to relative path
-commands), rules and the layout's shapes. It is shown by `<img class="mi" alt="TEX">` with its
-height and baseline shift in `em`, so it scales with the reader's text. The same TeX and display
-mode share one file (keyed by TeX, display mode, bold and colour). A formula past a math limit,
-one with characters the formula fonts lack (`\text{zażółć}`), and those past the build's 64 MiB
-of formula SVGs show their TeX source as code.
+A formula is laid out by `MathFormula::Layout` as in the PDF and written into the text as
+`<svg class="mi" role="img" aria-label="TEX">`, sized and set on the line in `em`: paths of the embedded
+TeX Gyre Termes outlines (their Type 2 charstrings decoded to relative path commands), rules and the
+layout's shapes, in `currentColor`, so a formula has the colour of its heading or link and stays readable
+in a reader's night theme, which an SVG file shown by `<img>` does not. A chapter with one has
+`properties="svg"` in the manifest.
+
+Each `<svg>` is complete in itself: unlike in HTML its glyphs are no `<use>` of outlines defined once a
+chapter, as KOReader draws every `<svg>` on its own (crengine's `writeSVGNode` copies the one element into
+the document its SVG library reads) and would show no glyph. A formula shown again is written again. A
+formula past a math limit, one with characters the formula fonts lack (`\text{zażółć}`), and those past
+the build's 64 MiB of formula SVGs, each counted as often as it is shown, show their TeX source as code.
 
 ## Images
 
@@ -169,9 +174,9 @@ header and footer bands and logo.
 | chapters | 10,000 | later page breaks are ignored |
 | one image | 32 MiB (`kMaxImageBytes`) | alt text |
 | all images | 256 MiB | alt text |
-| formula SVGs | 64 MiB | TeX source as code |
+| formula SVGs | 64 MiB, a formula as often as it is shown | TeX source as code |
 | diagram SVGs | 64 MiB | code |
-| media files (images, diagrams, formulas, fonts) | 50,000 (with the chapters within the ZIP's 65,000 entries) | alt text, code, TeX source; a font is not embedded |
+| media files (images, diagrams, fonts) | 50,000 (with the chapters within the ZIP's 65,000 entries) | alt text, code, TeX source; a font is not embedded |
 | embedded fonts | 32 MiB | not embedded |
 | output | 1 GiB of entries, counted as chapters and media are written | `OutputTooLarge` (`BuildError` 10, exit 20), writing stops there |
 

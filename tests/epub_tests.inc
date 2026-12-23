@@ -708,14 +708,18 @@ bool CheckEpubWriter() {
         second.find("id=\"r1\"") == std::string::npos || second.find("href=\"c0002.xhtml#r1\"") == std::string::npos ||
         Find(entries, "OEBPS/c0001.xhtml")->find("aside") != std::string::npos)
         return Fail("notes at the end of the chapter of their first reference");
-    // Formulas: an SVG each, shared by the same TeX.
-    if (!Entries("$x^2$ and $x^2$ and $\\frac{a}{b}$\n\n$$\\sum_i i$$\n", entries).Ok() || !CheckEntries(entries, "math"))
+    // Formulas: an <svg> element each in the text's colour, which its chapter's manifest item tells, and only that.
+    if (!Entries("$x^2$ and $x^2$ and $\\frac{a}{b}$\n\n$$\\sum_i i$$\n\n\\pagebreak\n\nNone\n", entries).Ok() || !CheckEntries(entries, "math"))
         return false;
     const std::string& math = *Find(entries, "OEBPS/c0001.xhtml");
-    if (Find(entries, "OEBPS/math/m0.svg") == nullptr || Occurrences(math, "src=\"math/m0.svg\"") != 2 ||
-        Find(entries, "OEBPS/math/m2.svg") == nullptr || math.find("alt=\"x^2\"") == std::string::npos ||
-        math.find("<p class=\"math\"><img class=\"mi\"") == std::string::npos)
-        return Fail("formulas as shared SVG files");
+    if (Occurrences(math, "<svg class=\"mi\" role=\"img\" aria-label=\"") != 4 || Occurrences(math, "aria-label=\"x^2\"") != 2 ||
+        Occurrences(math, "fill=\"currentColor\"") != 4 || math.find("<use") != std::string::npos ||
+        math.find("<p class=\"math\"><svg class=\"mi\"") == std::string::npos || Find(entries, "OEBPS/math/m0.svg") != nullptr)
+        return Fail("formulas as <svg> elements complete in themselves");
+    const std::string& svgItems = *Find(entries, "OEBPS/content.opf");
+    if (svgItems.find("href=\"c0001.xhtml\" media-type=\"application/xhtml+xml\" properties=\"svg\"/>") == std::string::npos ||
+        svgItems.find("href=\"c0002.xhtml\" media-type=\"application/xhtml+xml\"/>") == std::string::npos)
+        return Fail("properties=\"svg\" where a chapter has one");
     // A formula with characters the formula fonts lack shows its source.
     if (!Entries("$\\text{caf\xC3\xA9}$\n", entries).Ok() ||
         Find(entries, "OEBPS/c0001.xhtml")->find("<code>$\\text{caf\xC3\xA9}$</code>") == std::string::npos)
@@ -851,9 +855,8 @@ bool CheckEpubReview() {
     if (!Entries(diagrams, entries).Ok() || entries.size() != 8) return Fail("66,000 diagrams of one source");
     // A build holds 50,000 media files at most.
     const TinyPdf::PdfOptions defaults;
-    const TinyPdf::Internal::Colors colors = TinyPdf::Internal::MakeColors(defaults);
     const TinyPdf::Internal::ExportParse nothing(defaults);
-    TinyPdf::Internal::Epub::Builder builder(defaults, colors, nothing);
+    TinyPdf::Internal::Epub::Builder builder(defaults, nothing);
     for (size_t k = 0; k < TinyPdf::Internal::kMaxMediaFiles; k++)
         if (!builder.AddMedia({ "img/x" + std::to_string(k), "x", "image/png", true })) return Fail("media files refused early");
     if (builder.AddMedia({ "img/last", "x", "image/png", true }) || builder.media.size() != 50000 ||
@@ -1196,14 +1199,13 @@ bool CheckEpubContract() {
     std::string formulas;
     for (int k = 0; k < 40000; k++) formulas += "$x_{" + std::to_string(k) + "}$\n\n";
     result = Entries(formulas, entries);
-    size_t mathFiles = 0, mathBytes = 0;
-    for (const PackageEntry& entry : entries) {
-        if (entry.name.compare(0, 11, "OEBPS/math/") != 0) continue;
-        mathFiles++;
-        mathBytes += entry.data.size();
+    const std::string* const spent = Find(entries, "OEBPS/c0001.xhtml");
+    size_t mathBytes = 0;
+    for (size_t at = spent->find("<svg "); at != std::string::npos; at = spent->find("<svg ", at + 1)) {
+        mathBytes += spent->find("</svg>", at) + 6 - at;
     }
-    if (!result.Ok() || mathFiles >= 40000 || mathBytes > (size_t(64) << 20) ||
-        Find(entries, "OEBPS/c0001.xhtml")->find("<code>$x_{39999}$</code>") == std::string::npos)
+    if (!result.Ok() || Occurrences(*spent, "<svg ") >= 40000 || mathBytes > (size_t(64) << 20) ||
+        mathBytes < (size_t(63) << 20) || spent->find("<code>$x_{39999}$</code>") == std::string::npos)
         return Fail("64 MiB of formula SVGs, then the TeX source");
     return true;
 }
@@ -1298,14 +1300,18 @@ bool CheckEpubCodeReview() {
         }))
         return false;
 
-    // A document of many formula files has its entries packed on helper threads where the
-    // process may use more than one CPU: the EPUB is the entries zipped one by one on this thread, those of
-    // every EPUB as they were deflated ahead.
+    // Chapters are packed while the next are written, on helper threads where the process may use more than one
+    // CPU, but for those with a link to a later one: the EPUB is the entries zipped one by one on this thread,
+    // those of every EPUB as they were deflated ahead.
     std::string formulas;
-    for (int k = 0; k < 120; k++) formulas += "$x_{" + std::to_string(k) + "} + \\frac{a}{b^" + std::to_string(k) + "}$\n\n";
+    for (int k = 0; k < 120; k++) {
+        const std::string number = std::to_string(k);
+        formulas += "# H" + number + "\n\n$x_{" + number + "} + \\frac{a}{b^" + number + "}$[^" + number + "] [back](#h0)" +
+            (k % 7 == 0 ? " [on](#h119)" : "") + "\n\n[^" + number + "]: Note.\n\n\\pagebreak\n\n";
+    }
     std::string epub, zipped;
     if (!TinyPdf::BuildEpub(formulas, TinyPdf::PdfOptions(), epub).Ok() || !Entries(formulas, entries).Ok())
-        return Fail("the formulas' EPUB");
+        return Fail("the chapters' EPUB");
     ZipWriter zip(zipped);
     for (const PackageEntry& entry : entries) {
         const uint32_t crc = RayoMd::Crc32(reinterpret_cast<const uint8_t*>(entry.data.data()), entry.data.size());
@@ -1313,10 +1319,11 @@ bool CheckEpubCodeReview() {
         if (!(!ahead.empty()   ? zip.AddPacked(entry.name, ahead, 8, crc, static_cast<uint32_t>(entry.data.size()))
               : entry.deflate ? zip.AddDeflated(entry.name, entry.data)
                               : zip.AddStored(entry.name, entry.data)))
-            return Fail("the formulas' entries zipped");
+            return Fail("the chapters' entries zipped");
     }
     zip.Finish();
-    if (zipped != epub) return Fail("entries packed on helper threads");
+    if (zipped != epub || Chapters(entries) != 120 || !CheckEntries(entries, "chapters packed ahead"))
+        return Fail("entries packed on helper threads");
 
     // A host with a colon or none, which URL parsers refuse, stays text.
     if (!Entries("[p](http://localhost:PORT:8080/) [e](http://) [f](https:///p) [u](http://@/) [v](http://[]/) "

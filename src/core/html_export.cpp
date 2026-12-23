@@ -277,7 +277,7 @@ BuildResult Made(const Builder& builder, size_t pages) {
 // One page of all that `parse` read.
 BuildResult WritePage(const ExportParse& parse, std::string& html) {
     const Colors colors = MakeColors(parse.Options());
-    Builder builder(parse.Options(), colors, parse, Flavour::Html);
+    Builder builder(parse.Options(), parse, Flavour::Html);
     const BuildError error = WriteText(parse, builder);
     if (error != BuildError::None) return { error };
     const std::string title = HasText(parse.title) ? parse.title : "Untitled";
@@ -399,7 +399,7 @@ std::string PageLinks(const Builder& builder, const std::vector<std::string>& ti
 
 BuildResult WriteSite(const ExportParse& parse, std::vector<OutputFile>& files) {
     const Colors colors = MakeColors(parse.Options());
-    Builder builder(parse.Options(), colors, parse, Flavour::Site);
+    Builder builder(parse.Options(), parse, Flavour::Site);
     builder.pageNames = SitePageNames(parse.files, parse.bookPaths, parse.book->directory);
     const BuildError error = WriteText(parse, builder);
     if (error != BuildError::None) return { error };

@@ -196,6 +196,8 @@ public:
     // glyphs that overhang the box (SvgPad, SvgOverhang). `rgb` 0xRRGGBB. False for an empty
     // formula, a source fallback and one with fallback text items. Writes no non-ASCII byte.
     bool EmitSvg(std::string& svg, uint32_t rgb) const;
+    // The same as an element of an XHTML page, drawn in `currentColor`; it needs nothing outside itself.
+    bool EmitSvgElement(std::string& svg) const;
     // The same picture for an HTML page: an <svg> without a namespace, drawn in `currentColor`, whose
     // glyphs are <use> elements of the outlines the page defines once (AppendMathGlyphDefs); marks in
     // `use` those it takes. False as EmitSvg.

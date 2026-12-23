@@ -343,7 +343,8 @@ Session-only code in `tiny_pdf.cpp` stays behind `RAYOMD_BUILD_SESSION`, with th
 code unchanged (`cmp` of `rayomd` against master's build).
 EPUB 3 output (`BuildEpub`, `BuildBookEpub`; `--format=epub` or an output named `.epub`; contract and
 limits: `docs/development/native_epub.md`) writes the same parse as reflowing XHTML chapters: no PDF
-layout, its own units (`epub.cpp`, `epub_xhtml.cpp`), formulas through `MathFormula::EmitSvg`, the
+layout, its own units (`epub.cpp`, `epub_xhtml.cpp`), formulas through `MathFormula::EmitSvgElement`
+(each `<svg>` complete in itself: KOReader draws one without the rest of its chapter), the
 shared reads of `front_matter.cpp`, `anchors.cpp` and `image_source.cpp`. Links are written as
 target tokens and resolved once every element has its chapter; a new kind of link target goes into
 the index pass (`Builder::Impl::Index`). Every byte of text goes through `AppendXmlText` (plain
