@@ -22,7 +22,7 @@ namespace TinyPdf::Internal {
 
 // text[at, at + length) stands for input[from, from + size). `copied`: byte for byte (a line feed
 // in a code span as a space); else one thing that is changed or deleted whole, such as an escape,
-// a character reference, a formula, a footnote reference or an image's "image: alt".
+// a character reference, a formula, a footnote reference or an image's alt text.
 struct InlinePiece {
     uint32_t at = 0;
     uint32_t length = 0;
@@ -31,8 +31,8 @@ struct InlinePiece {
     bool copied = false;
 };
 
-// ParseInlineRuns(input, out) for text whose status symbols are kept (KeepSymbolsScope), footnote
-// references read by `notes` (FootnoteLabels) when there are any. `pieces` cover out.text in its
+// ParseInlineRuns(input, out) for text whose status symbols and images are kept (KeepSymbolsScope,
+// KeepPicturesScope), footnote references read by `notes` (FootnoteLabels) when there are any. `pieces` cover out.text in its
 // order without a gap; input between them is markup.
 void TraceInlineRuns(std::string_view input, InlineRuns& out, std::vector<InlinePiece>& pieces,
     const std::unordered_map<std::string, int>* notes = nullptr);

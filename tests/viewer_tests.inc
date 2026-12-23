@@ -26,6 +26,7 @@ bool Traced(const std::string& input, std::string& shown) {
     std::vector<InlinePiece> pieces;
     {
         const TinyPdf::Internal::KeepSymbolsScope symbols(true);
+        const TinyPdf::Internal::KeepPicturesScope pictures(true);
         TinyPdf::Internal::ParseInlineRuns(input, plain);
     }
     TinyPdf::Internal::TraceInlineRuns(input, traced, pieces);
@@ -68,8 +69,8 @@ bool CheckTrace() {
         { "`` a ` b `` and ` c `", "a ` b and c" },
         { "H<sub>2</sub>O<sup>a&lt;b</sup> <u>u</u>", "H2Oa<&lt;=<>b u" },
         { "$x$ and $$y$$ 5$", "<$x$=x> and <$$y$$=y> 5$" },
-        { "![alt](a.png) z", "<![alt](a.png)=image: alt> z" },
-        { "[![alt](a.png)](b) z", "<![alt](a.png)=image: alt> z" },
+        { "![alt](a.png) z", "<![alt](a.png)=alt> z" },
+        { "[![alt](a.png)](b) z", "<![alt](a.png)=alt> z" },
         { "one<br>two<!-- no -->three", "one<<br>= >twothree" },
         { "<q>z</q> \xE2\x9C\x85", "<<q>=\xE2\x80\x9C>z<</q>=\xE2\x80\x9D> \xE2\x9C\x85" },
         { "un**believ**able *open", "unbelievable *open" },
@@ -229,7 +230,7 @@ bool CheckSource() {
         { "    code\n", "{code} code\n", "", false },
         { "$$\nx\n$$\n\na $y$\n", "{$$\nx\n$$} <<$$\nx\n$$>>\n{a $y$} a <<$y$>>\n", "", false },
         { "---\n\n[a][r] and [r] ![p][r]\n\n[r]: https://e.com\n",
-          "{---} \n{[a][r] and [r] ![p][r]} a and r <![p][r]=image: p>\n", "", false },
+          "{---} \n{[a][r] and [r] ![p][r]} a and r <![p][r]=p>\n", "", false },
         { "a[^1] b[^1]\n\n[^1]: Note *text*\n    \n    more\n",
           "{a[^1] b[^1]} a<<[^1]>> b<<[^1]>>?1?\n", "\n\n{Note *text*} ? ?Note text\n{more} more\n", false },
         { "# H[^n]\n\n[^n]: N\n", "{H[^n]} H<<[^n]>>\n", "\n\n{N} ? ?N\n", false },

@@ -1768,7 +1768,7 @@ public:
         if (picture == kNone) {
             RunProps props = base;
             if (linked) props.style = "Hyperlink";
-            WriteTextRun(ImageFallbackText(image, name), props);
+            WriteTextRun(alt.empty() ? ImageFallbackText(image, name) : alt, props);   // the parse's text, which a viewer finds
         } else {
             RAYOMD_SOURCE(SourceMark(alt);)
             WriteDrawing(picture, image, name, PictureRoom());
