@@ -1083,7 +1083,7 @@ public:
         case InlineMath::Display: {
             const bool display = run.math == InlineMath::Display;
             if (display) out->Lit("<span class=\"md\">");
-            if (!WriteFormula({}, text, display, false)) {
+            if (!WriteFormula("", text, display, false)) {
                 out->Lit("<code>");
                 out->Text(display ? "$$" : "$");
                 out->Text(text);
@@ -1137,7 +1137,7 @@ public:
                 return;
             }
             const auto formula = [&] {
-                if (WriteFormula({}, segment, false, bold)) return;
+                if (WriteFormula("", segment, false, bold)) return;
                 out->Lit("<code>$");
                 out->Text(segment);
                 out->Lit("$</code>");
