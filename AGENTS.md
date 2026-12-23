@@ -936,7 +936,7 @@ Important image/link details:
   a JPEG stays unread, `ImageRegistry::LeaveUnread`), but not with `--pdfa` and `--embed-source`, whose /ID is made of
   the file's bytes: ten photos of 3 MB took 45 instead of 263 million cycles. The command lines call
   the builds of `export_pieces.h`; the public functions put the same bytes into one string through the same code
-  (`Pieces` without `apart`). Built at `-Os`; core check 153, `verify_pictures_written` in `verify_cli.py`.
+  (`Pieces` without `apart`). Built at `-Os`; core check 155, `verify_pictures_written` in `verify_cli.py`.
 
 - `src/common/path.h` and `src/common/path.cpp`
   The file-system layer in place of the C++17 filesystem library, which the engine and both

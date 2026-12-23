@@ -4793,7 +4793,7 @@ int main(int argc, char** argv) {
     if (!palette_tests::Check()) return 150;
     if (!packed_parts_tests::Check()) return 151;
     if (!CheckFindAny()) return 152;
-    if (!pieces_tests::Check()) return 153;
+    if (!pieces_tests::Check()) return 155;
     if (!look_tests::Check()) return 154;
 #ifdef _WIN32
     if (!CheckDirectImageLinks()) return 123;
