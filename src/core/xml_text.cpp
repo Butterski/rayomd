@@ -27,7 +27,7 @@ inline __m128i LoadTail(const unsigned char* p, size_t left) {
         uint64_t low, high;
         std::memcpy(&low, p, 8);
         std::memcpy(&high, p + left - 8, 8);
-        return _mm_set_epi64x(static_cast<long long>(high >> 8 * (16 - left)), static_cast<long long>(low));
+        return _mm_set_epi64x(static_cast<long long>(high >> 8 * (15 - left) >> 8), static_cast<long long>(low));
     }
     uint64_t bytes;
     if (left >= 4) {
