@@ -7,6 +7,7 @@
 #include "front_matter.h"
 #include "anchors.h"
 #include "image_source.h"
+#include "export_pieces.h"
 #include "rayomd_pdf_source.h"
 #include "inline_markdown.h"
 #include "../common/file_io.h"
@@ -2064,6 +2065,10 @@ protected:
 // --compress, which read the pages' streams as one run (PdfObjects::LeaveGaps).
 static thread_local const std::vector<size_t>* g_pageGaps = nullptr;
 
+// Where the PDF this thread builds may leave large image streams instead of copying them into the file (BuildPdf
+// into RayoMd::File::Pieces); null for one string, and for a PDF whose /ID is made of its bytes.
+static thread_local RayoMd::File::Pieces* g_output = nullptr;
+
 // The gap left before page `page`'s content: its start less the end of the page before.
 static size_t PageGapBefore(size_t page) {
     constexpr size_t kMaxPageGap = 64u * 1024u * 1024u;   // a guess, not a reason to hold that much
@@ -2168,6 +2173,18 @@ public:
         return (int)objects.size();
     }
 
+    // A stream object whose payload becomes a piece of `output`, the buffer BuildInto is given the bytes of. Added
+    // in the order of the objects.
+    RAYOMD_COLD int AddStreamApart(const std::string& dict, RayoMd::File::Pieces& output, RayoMd::File::Pieces::Piece&& payload) {
+        apart = &output;
+        objects.emplace_back();
+        objects.back().head = StreamHead(dict, (size_t)payload.Size());
+        objects.back().stream = true;
+        payload.at = objects.size();   // the object, until BuildInto (PlaceApart)
+        output.Add(std::move(payload));
+        return (int)objects.size();
+    }
+
     // A stream object whose payload already lies in the buffer BuildInto assembles the file
     // in, at [offset, offset + length). Page content is rendered straight into that buffer.
     // The payloads are added in the order they lie in the buffer.
@@ -2247,9 +2264,18 @@ public:
             position = payloadAt + PayloadBytes(object) + (object.stream ? kStreamCloseBytes : 0) + kObjectCloseBytes;
         }
         const size_t xref = position;
+        // The same in the file, where payloads that are pieces of the output lie between.
+        const std::vector<size_t>* listed = &offsets;
+        size_t listedXref = xref;
+        std::vector<size_t> shifted;
+        if (apart != nullptr) {
+            shifted = offsets;
+            listedXref += PlaceApart(shifted, kObjectOpenBytes);
+            listed = &shifted;
+        }
         char id[32];
         memset(id, '0', sizeof(id));
-        const size_t total = xref + WriteTail(nullptr, offsets, xref, rootId, infoId, fileId ? id : nullptr);
+        const size_t total = xref + WriteTail(nullptr, *listed, listedXref, rootId, infoId, fileId ? id : nullptr);
 
         // A buffer far larger than this file needs is given back, and payloads that do not
         // lie in rendering order cannot be moved in place: both cases assemble the file in
@@ -2276,7 +2302,7 @@ public:
             }
         }
 
-        WriteTail(base + xref, offsets, xref, rootId, infoId, fileId ? id : nullptr);
+        WriteTail(base + xref, *listed, listedXref, rootId, infoId, fileId ? id : nullptr);
         for (size_t i = count; i-- > 0;) {
             const Object& object = objects[i];
             char* const at = base + offsets[i + 1];
@@ -2329,6 +2355,24 @@ private:
         bool inPlace = false;
         bool stream = false;        // "\nendstream" follows the payload
     };
+
+    // Gives the output's pieces, which name their objects, their places in its own bytes, and `offsets`, those of the
+    // objects there, what they are in the file. Returns the bytes of the pieces.
+    RAYOMD_COLD size_t PlaceApart(std::vector<size_t>& offsets, size_t openBytes) const {
+        size_t before = 0;
+        auto piece = apart->pieces.begin();
+        for (size_t id = 1; id < offsets.size(); id++) {
+            if (piece != apart->pieces.end() && piece->at == id) {
+                piece->at = offsets[id] + DecimalDigits(id) + openBytes + objects[id - 1].head.size();
+                offsets[id] += before;
+                before += (size_t)piece->Size();
+                ++piece;
+            } else {
+                offsets[id] += before;
+            }
+        }
+        return before;
+    }
 
     Object* At(int id) {
         return id > 0 && id <= (int)objects.size() ? &objects[(size_t)id - 1] : nullptr;
@@ -2402,6 +2446,7 @@ private:
     }
 
     std::vector<Object> objects;
+    RayoMd::File::Pieces* apart = nullptr;   // where payloads lie that AddStreamApart took
     mutable std::vector<size_t> gaps;   // LeaveGaps: the last build's, then this one's
 };
 
@@ -2572,6 +2617,8 @@ struct PdfImage {
     uint32_t decodedPixels = 0;
     // An SVG drawn as a form XObject (svg.h) instead of pixels; its size above in pixels at 96 dpi.
     std::shared_ptr<const Internal::SvgForm> svg;
+    // A JPEG that is read when the PDF is written, instead of `stream` (ImageRegistry::LeaveUnread).
+    std::shared_ptr<const RayoMd::File::KeptFile> file;
 };
 
 using SharedPdfImage = std::shared_ptr<const PdfImage>;
@@ -3657,7 +3704,7 @@ private:
         if (sharedImage && !budget.Take(sharedImage->decodedPixels)) return false;
         if (!sharedImage && IsKnownFailure(FailureKey(key), stamp)) return FailSource(std::move(sourceKey));
         if (!sharedImage && !TakeConvertedSvg(key, stamp, sharedImage) &&
-            !(bytesOf == ImageBytes::Sized && SizeLocalImage(key, stamp, isUrl, localPathUtf8, sharedImage))) {
+            !(bytesOf != ImageBytes::Drawable && LeaveUnread(key, stamp, isUrl, localPathUtf8, sharedImage))) {
             std::vector<uint8_t> bytes;
             budget.refused = false;
             bool loaded = false;
@@ -3763,22 +3810,33 @@ private:
         image.decodedPixels = static_cast<uint32_t>(pixels);
         return true;
     }
-    // The size of a local image file from its header, the rest of it unread: the writer stores the file. False when
-    // that does not tell, or as Decode, which then says why.
-    RAYOMD_COLD bool SizeLocalImage(const std::string& key, const RayoMd::File::Stamp& stamp, bool isUrl,
+    // A local image file of which the header tells all that the build needs, the rest of it unread: for a layout
+    // without a PDF any, whose size alone counts, as the writer stores the file; for a PDF that is written in pieces a
+    // JPEG, which goes into it as it is. That one is not kept for later builds, which may want its bytes. False when
+    // the header does not tell, or as Decode, which then says why.
+    RAYOMD_COLD bool LeaveUnread(const std::string& key, const RayoMd::File::Stamp& stamp, bool isUrl,
         const std::string& pathUtf8, SharedPdfImage& shared) {
-        Internal::ResolvedImage file;
-        file.url = isUrl;
-        file.pathUtf8 = pathUtf8;
+        const bool sized = bytesOf == ImageBytes::Sized;
+        if (!sized && (g_output == nullptr || !g_output->files)) return false;
+        Internal::ResolvedImage source;
+        source.url = isUrl;
+        source.pathUtf8 = pathUtf8;
         uint32_t width = 0;
         uint32_t height = 0;
         PdfImage image;
-        if (Internal::KeepResolvedImage(file, options, [&](std::string_view head) {
-                return Internal::ImagePixelSize(head, width, height);
-            }) == nullptr || !KeepSize(width, height, image)) {
-            return false;
+        std::shared_ptr<const RayoMd::File::KeptFile> file = Internal::KeepResolvedImage(source, options, [&](std::string_view head) {
+            if (sized) return Internal::ImagePixelSize(head, width, height);
+            return ParseJpegImage(std::vector<uint8_t>(head.begin(), head.end()), image);
+        });
+        if (file == nullptr) return false;
+        if (sized) {
+            if (!KeepSize(width, height, image)) return false;
+            shared = StoreDecodedImageInCache(RawKey(key), stamp, std::move(image));
+            return true;
         }
-        shared = StoreDecodedImageInCache(RawKey(key), stamp, std::move(image));
+        std::string().swap(image.stream);
+        image.file = std::move(file);
+        shared = std::make_shared<const PdfImage>(std::move(image));
         return true;
     }
 
@@ -4218,12 +4276,26 @@ RAYOMD_COLD static void AddSvgForms(PdfObjects& pdf, const std::vector<SharedPdf
     }
 }
 
+// A large stream of an image of the build is a piece of the output where that takes any. 0 for another.
+RAYOMD_COLD static int AddImageApart(PdfObjects& pdf, const SharedPdfImage& image, const std::string& stream, const std::string& dict) {
+    const bool unread = image->file != nullptr && &stream == &image->stream;
+    if (!unread && stream.size() < RayoMd::File::Pieces::kLeastApart) return 0;
+    RayoMd::File::Pieces::Piece piece;
+    if (unread) piece.file = image->file;
+    else piece.held = std::shared_ptr<const std::string>(image, &stream);
+    return pdf.AddStreamApart(dict, *g_output, std::move(piece));
+}
+
 // The images' XObjects, by their index in the registry: raster images, then the forms of SVG
 // images, which draw rasters of their own (AddSvgForms).
 static std::vector<int> AddImageObjects(PdfObjects& pdf, const std::vector<SharedPdfImage>& images, int regularFont,
     int boldFont, bool compress) {
     std::vector<int> ids(images.size(), 0);
     bool forms = false;
+    const auto add = [&pdf](const SharedPdfImage& image, const std::string& stream, const std::string& dict) {
+        const int id = g_output != nullptr ? AddImageApart(pdf, image, stream, dict) : 0;
+        return id != 0 ? id : pdf.AddStreamView(dict, stream);
+    };
     for (size_t index = 0; index < images.size(); index++) {
         const PdfImage& image = *images[index];
         if (image.svg) {
@@ -4232,9 +4304,9 @@ static std::vector<int> AddImageObjects(PdfObjects& pdf, const std::vector<Share
         }
         int smaskId = 0;
         if (!image.maskStream.empty()) {
-            smaskId = pdf.AddStreamView(BuildMaskStreamDict(image), image.maskStream);
+            smaskId = add(images[index], image.maskStream, BuildMaskStreamDict(image));
         }
-        ids[index] = pdf.AddStreamView(BuildImageStreamDict(image, smaskId), image.stream);
+        ids[index] = add(images[index], image.stream, BuildImageStreamDict(image, smaskId));
     }
     if (forms) AddSvgForms(pdf, images, regularFont, boldFont, compress, ids);
     return ids;
@@ -14651,6 +14723,28 @@ BuildResult BuildPdf(const std::string& markdown, const PdfOptions& options, std
     BuildResult result = stats;
     result.missingCharacters = missingCharacters;
     return result;
+}
+
+namespace {
+
+// What `build` makes of its text, with the large images as pieces of `output` where that takes them.
+template <typename Build>
+BuildResult BuildInPieces(RayoMd::File::Pieces& output, bool plain, const Build& build) {
+    g_output = output.apart && plain ? &output : nullptr;
+    const BuildResult result = build(output.bytes);
+    g_output = nullptr;
+    if (!result) output.Clear();
+    return result;
+}
+
+} // namespace
+
+BuildResult BuildPdf(const std::string& markdown, const PdfOptions& options, RayoMd::File::Pieces& output) {
+    return BuildInPieces(output, !options.embedSource && !options.pdfa, [&](std::string& bytes) { return BuildPdf(markdown, options, bytes); });
+}
+
+BuildResult BuildBookPdf(const Book& book, const PdfOptions& options, RayoMd::File::Pieces& output) {
+    return BuildInPieces(output, !options.pdfa, [&](std::string& bytes) { return BuildBookPdf(book, options, bytes); });
 }
 
 // A book (BuildBookPdf, DrawBookPages) built as one document: its files' text as the renderer reads it, and

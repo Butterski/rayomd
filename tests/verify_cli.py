@@ -760,7 +760,7 @@ def verify_pictures_written(binary: Path, root: Path, formats: set[str]) -> None
     note = folder / "note.md"
     note.write_text("# Pictures\n\n" + "\n\n".join(f"Text.\n\n![A picture]({name})" for name in (
         "one.jpg", "small.jpg", "exif.jpg", "./exif.jpg", "cut.jpg", "profile.jpg", "missing.jpg")) + "\n\nEnd.\n", encoding="utf-8")
-    for word in sorted(formats & {"epub", "docx", "pptx", "odt", "html"}):
+    for word in sorted(formats - {"png"}):
         piped = subprocess.run([str(binary), "--export", str(note), "-", f"--format={word}"], capture_output=True, check=False, timeout=60)
         if piped.returncode != 0 or len(piped.stdout) < 500000:
             raise AssertionError(f"pictures as {word} on standard output: {piped.returncode} {len(piped.stdout)} {piped.stderr!r}")
@@ -769,6 +769,12 @@ def verify_pictures_written(binary: Path, root: Path, formats: set[str]) -> None
         run(binary, "--export", str(note), str(output))
         if output.read_bytes() != piped.stdout:
             raise AssertionError(f"pictures read as the {word} is written gave other bytes")
+        for options in (["--compress"], ["--pdfa"], ["--embed-source"], ["--toc", "--page-numbers"]) if word == "pdf" else ():
+            expected = subprocess.run([str(binary), "--export", str(note), "-", *options], capture_output=True, check=True, timeout=60)
+            run(binary, "--export", str(note), str(output), *options)
+            if output.read_bytes() != expected.stdout:
+                raise AssertionError(f"pictures read as a PDF is written with {options} gave other bytes")
+        run(binary, "--export", str(note), str(output))
         batch = folder / "batch"
         batch.mkdir(exist_ok=True)
         for copy in range(6):
@@ -788,6 +794,13 @@ def verify_pictures_written(binary: Path, root: Path, formats: set[str]) -> None
         run(binary, "--export", str(own), str(shown))
         if shown.read_bytes() != expected.stdout or len(expected.stdout) < 100000:
             raise AssertionError(f"a {word} written over its own picture")
+        if word != "pptx":
+            stdout = folder / f"stdout.{word}"
+            stdout.symlink_to("/proc/self/fd/1")
+            expected = subprocess.run([str(binary), "--book", str(note), str(own), str(stdout)], capture_output=True, check=True, timeout=60)
+            run(binary, "--book", str(note), str(own), str(folder / f"book.{word}"))
+            if (folder / f"book.{word}").read_bytes() != expected.stdout or len(expected.stdout) < 500000:
+                raise AssertionError(f"a book with pictures as {word}")
         fifo = folder / f"pipe.{word}"
         os.mkfifo(fifo)
         with open(folder / "read", "wb") as copy:

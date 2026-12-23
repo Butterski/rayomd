@@ -931,7 +931,10 @@ Important image/link details:
   then) or encodes it for the HTML page, and writes it. Ten photos of 3 MB in a DOCX: 15,330 page faults became 139
   and 36 MB of memory 3. It takes a file only while it is the one whose header was read (`KeptFile`: device, inode,
   size, times); if not, or where the output is one of the images or no regular file, `WriteAll` says `Changed` and
-  `RunExport` builds again with the images in memory, as for standard output from the start. The command lines call
+  `RunExport` builds again with the images in memory, as for standard output from the start. A PDF does
+  the same with the streams of its images (`PdfObjects::AddStreamApart`, `PlaceApart` for the cross-reference table;
+  a JPEG stays unread, `ImageRegistry::LeaveUnread`), but not with `--pdfa` and `--embed-source`, whose /ID is made of
+  the file's bytes: ten photos of 3 MB took 45 instead of 263 million cycles. The command lines call
   the builds of `export_pieces.h`; the public functions put the same bytes into one string through the same code
   (`Pieces` without `apart`). Built at `-Os`; core check 153, `verify_pictures_written` in `verify_cli.py`.
 

@@ -247,7 +247,7 @@ TinyPdf::BuildResult BuildDocument(const std::string& markdown, const TinyPdf::P
     TinyPdf::BuildResult result;
     switch (format) {
 #if RAYOMD_FORMAT_PDF
-    case OutputFormat::Pdf: result = TinyPdf::BuildPdf(markdown, options, OwnBytes(output)); break;
+    case OutputFormat::Pdf: result = TinyPdf::BuildPdf(markdown, options, output); break;
 #endif
 #if RAYOMD_FORMAT_EPUB
     case OutputFormat::Epub: result = TinyPdf::BuildEpub(markdown, options, output); break;
@@ -286,7 +286,7 @@ inline TinyPdf::BuildResult BuildBook(const TinyPdf::Book& book, const TinyPdf::
     static_cast<void>(output);
     switch (format) {
 #if RAYOMD_FORMAT_PDF
-    case OutputFormat::Pdf: return TinyPdf::BuildBookPdf(book, options, OwnBytes(output));
+    case OutputFormat::Pdf: return TinyPdf::BuildBookPdf(book, options, output);
 #endif
 #if RAYOMD_FORMAT_EPUB
     case OutputFormat::Epub: return TinyPdf::BuildBookEpub(book, options, output);

@@ -12,6 +12,8 @@
 
 namespace TinyPdf {
 
+BuildResult BuildPdf(const std::string& markdown, const PdfOptions& options, RayoMd::File::Pieces& output);
+BuildResult BuildBookPdf(const Book& book, const PdfOptions& options, RayoMd::File::Pieces& output);
 BuildResult BuildEpub(const std::string& markdown, const PdfOptions& options, RayoMd::File::Pieces& output);
 BuildResult BuildBookEpub(const Book& book, const PdfOptions& options, RayoMd::File::Pieces& output);
 BuildResult BuildDocx(const std::string& markdown, const PdfOptions& options, RayoMd::File::Pieces& output);
