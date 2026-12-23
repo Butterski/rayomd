@@ -205,6 +205,20 @@ bool CheckDocxBlocks() {
         !Has(Part(entries, "word/document.xml"), "<w:t>graph TD; A--&gt;B</w:t>"))
         return Fail("--no-highlight and --no-diagrams: one colour");
 
+    // A table of more columns than Word opens (63): tables of at most as many, a hairline paragraph between them.
+    std::string wide = "|", rule = "|", cells = "|";
+    for (int column = 1; column <= 130; column++) {
+        wide += "h" + std::to_string(column) + "|";
+        rule += column == 64 ? "---:|" : "---|";
+        cells += "c" + std::to_string(column) + "|";
+    }
+    if (!Built(wide + "\n" + rule + "\n" + cells + "\n", entries, "a wide table")) return false;
+    const std::string& tables = Part(entries, "word/document.xml");
+    if (epub_tests::Occurrences(tables, "<w:tbl>") != 3 || epub_tests::Occurrences(tables, "<w:gridCol ") != 130 ||
+        epub_tests::Occurrences(tables, "</w:tbl><w:p><w:pPr><w:spacing w:before=\"0\"") != 2 ||
+        !Has(tables, "<w:tr><w:tc><w:p><w:pPr><w:pStyle w:val=\"TableText\"/><w:jc w:val=\"right\"/></w:pPr><w:r><w:t>c64</w:t>"))
+        return Fail("a table of more than 63 columns");
+
     // Page breaks start pages where something follows them, after something.
     if (!Built("\\pagebreak\n\nOne\n\n\\pagebreak\n\nTwo\n\n\\newpage\n", entries, "page breaks") ||
         epub_tests::Occurrences(Part(entries, "word/document.xml"), "<w:pageBreakBefore/>") != 1 ||

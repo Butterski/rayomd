@@ -40,6 +40,7 @@ constexpr size_t kMaxLinkBytes = 2048;
 constexpr int kQuoteIndent = 280;   // twips a quote moves its text right (the PDF's 14 points)
 constexpr int kListStep = 360;      // twips a list level moves right (18 points)
 constexpr double kEmuPerPoint = 12700.0;
+constexpr size_t kMaxTableColumns = 63;   // of a table Word opens; wider ones are cut into several
 // What a build's formulas may take as Office Math; past it they show their TeX.
 constexpr size_t kMaxOmmlBytes = size_t(64) << 20;
 
@@ -1139,10 +1140,15 @@ public:
     // page; cell alignment by column. The layout is fixed, so w:tblGrid alone gives the widths: a cell
     // that repeated its column's (w:tcW) was a quarter of a table's markup.
     void WriteTable(const Block& block) {
-        if (block.rows.empty()) return;
         size_t columns = 0;
         for (const auto& row : block.rows) columns = std::max(columns, row.size());
-        if (columns == 0) return;
+        for (size_t first = 0; first < columns && !Stopped(); first += kMaxTableColumns) {
+            WriteTableColumns(block, first, std::min(columns - first, kMaxTableColumns));
+        }
+    }
+
+    // `columns` columns of a table from column `first` on.
+    void WriteTableColumns(const Block& block, size_t first, size_t columns) {
         BreakBeforeTable();
         const int indent = Indent();
         const int width = std::max(static_cast<int>(columns), AvailableWidth(indent));
@@ -1183,7 +1189,7 @@ public:
             if (header) Lit(*out, "<w:tr><w:trPr><w:tblHeader/></w:trPr>");
             else Lit(*out, "<w:tr>");
             const std::vector<std::string>& cells = block.rows[row];
-            for (size_t c = 0; c < columns; c++) {
+            for (size_t c = first; c < first + columns; c++) {
                 const int align = c < block.aligns.size() ? block.aligns[c] : -1;
                 RAYOMD_SOURCE(if (b.source != nullptr && c < cells.size()) b.source->Cell(row, c, cells[c], block.hasMath);)
                 if (header) {
