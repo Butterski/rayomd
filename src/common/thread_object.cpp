@@ -36,6 +36,33 @@ unsigned UsableCpus() {
     return cpus == 0 ? 1 : cpus;
 }
 
+#ifdef _MSC_VER
+bool Worker::Start(void* (*run)(void*), void* context) {
+    thread_ = std::thread(run, context);
+    return true;
+}
+
+void Worker::Join() {
+    thread_.join();
+}
+
+void Worker::Detach() {
+    thread_.detach();
+}
+#else
+bool Worker::Start(void* (*run)(void*), void* context) {
+    return pthread_create(&thread_, nullptr, run, context) == 0;
+}
+
+void Worker::Join() {
+    pthread_join(thread_, nullptr);
+}
+
+void Worker::Detach() {
+    pthread_detach(thread_);
+}
+#endif
+
 } // namespace RayoMd::Thread
 
 #ifdef __MINGW32__

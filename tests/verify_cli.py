@@ -111,6 +111,34 @@ def verify_batch(binary: Path, root: Path) -> None:
         raise AssertionError(f"unexpected stdin batch report: {records}")
 
 
+def verify_without_threads(binary: Path, root: Path) -> None:
+    """Where the system starts no thread (RLIMIT_NPROC, which root ignores) an export, a batch and a book do all the
+    work on the threads they have, and write what they write otherwise."""
+    if sys.platform != "linux":
+        return
+    import resource
+    folder = root / "no threads"
+    (folder / "in").mkdir(parents=True)
+    source = Path(__file__).resolve().parents[1]
+    for name in ("one.md", "two.md", "three.md"):
+        (folder / "in" / name).write_text("\n".join(f"## {name} {k}\n\nText *{k * k}* of $x^{{{k}}}$, `code` {k}.\n" for k in range(4000)),
+                                          encoding="utf-8")
+    exports = [["--export", str(source / "docs" / "slides_marp.md"), "OUT/deck.pptx", "--no-image-cache"],
+               ["--export", str(folder / "in" / "one.md"), "OUT/one.docx"],
+               ["--batch", str(folder / "in"), "OUT/batch", "--workers=3"],
+               ["--book", str(folder / "in"), "OUT/book.pdf"]]
+    for made, limit in (("free", None), ("bound", lambda: resource.setrlimit(resource.RLIMIT_NPROC, (1, 1)))):
+        (folder / made).mkdir()
+        for arguments in exports:
+            done = subprocess.run([str(binary), *(a.replace("OUT", str(folder / made)) if a.startswith("OUT/") else a for a in arguments)],
+                                  capture_output=True, check=False, timeout=120, preexec_fn=limit)
+            if done.returncode != 0:
+                raise AssertionError(f"{arguments} with threads {made}: {done.returncode} {done.stderr[-300:]!r}")
+    for path in (folder / "free").rglob("*"):
+        if path.is_file() and path.read_bytes() != (folder / "bound" / path.relative_to(folder / "free")).read_bytes():
+            raise AssertionError(f"{path.name} differs where no thread starts")
+
+
 def verify_batch_names(binary: Path, root: Path) -> None:
     """--batch takes .md and .markdown files in any letter case and no others; two that would
     write one PDF fail the second with exit 12; a folder without Markdown files says so, exit 0."""
@@ -2055,6 +2083,7 @@ def verify(binary: Path, keep: Path | None) -> None:
         verify_svg(binary, root)
         verify_pdfua(binary, root)
         verify_batch(binary, root)
+        verify_without_threads(binary, root)
         verify_batch_names(binary, root)
 
         if os.name == "nt":

@@ -2,9 +2,10 @@
 
 #include "helper_pool.h"
 
+#include "../common/thread_object.h"
+
 #include <algorithm>
 #include <deque>
-#include <thread>
 
 namespace TinyPdf::Internal {
 namespace {
@@ -21,8 +22,14 @@ public:
         {
             std::lock_guard<std::mutex> lock(mutex_);
             for (unsigned helper = 0; helper < helpers; helper++) queue_.push_back(&job);
-            // A thread more for what no waiting one will take.
-            for (; threads_ < kMaxHelpers && threads_ - busy_ < queue_.size(); threads_++) std::thread([this]() { Run(); }).detach();
+            // A thread more for what no waiting one will take. When the system starts none, the job's owner does
+            // the work, as when every helper is busy.
+            while (threads_ < kMaxHelpers && threads_ - busy_ < queue_.size()) {
+                RayoMd::Thread::Worker helper;
+                if (!helper.Start([](void* pool) -> void* { static_cast<HelperPool*>(pool)->Run(); return nullptr; }, this)) break;
+                helper.Detach();
+                threads_++;
+            }
         }
         if (helpers == 1) queued_.notify_one();
         else queued_.notify_all();

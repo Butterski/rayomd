@@ -16,7 +16,6 @@
 #include <cstdint>
 #include <cstring>
 #include <string_view>
-#include <thread>
 #include <unordered_map>
 #include <utility>
 
@@ -622,19 +621,23 @@ bool ForEachBookFile(size_t count, unsigned threads, const PdfOptions& options, 
     const bool hideTags = HiddenTags();
     const bool winAnsi = WinAnsiReferences::Active();
     const bool keepSymbols = KeepSymbols();
-    std::vector<std::thread> helpers;
-    helpers.reserve(threads - 1);
-    for (unsigned helper = 1; helper < threads; helper++) {
-        helpers.emplace_back([&]() {
-            const DialectScope scope(dialect, hideTags);
-            const KeepSymbolsScope symbols(keepSymbols);
-            if (!winAnsi) return work();
-            const WinAnsiReferences references;
-            work();
-        });
+    const auto help = [&]() {
+        const DialectScope scope(dialect, hideTags);
+        const KeepSymbolsScope symbols(keepSymbols);
+        if (!winAnsi) return work();
+        const WinAnsiReferences references;
+        work();
+    };
+    std::vector<RayoMd::Thread::Worker> helpers(threads - 1);
+    size_t started = 0;   // fewer where the system starts no more
+    while (started < helpers.size() && helpers[started].Start([](void* context) -> void* {
+        (*static_cast<const decltype(help)*>(context))();
+        return nullptr;
+    }, const_cast<void*>(static_cast<const void*>(&help)))) {
+        started++;
     }
     work();
-    for (std::thread& helper : helpers) helper.join();
+    for (size_t helper = 0; helper < started; helper++) helpers[helper].Join();
     return !stopped.load(std::memory_order_relaxed);
 }
 
