@@ -336,7 +336,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/dialect_rewrite.cpp src/core/print_colors.cpp src/core/png_filter.cpp src/common/crc32.cpp
         src/core/xml_check.cpp src/raster/kernels.cpp src/core/form_raster.cpp src/core/png_codec.cpp src/raster/raster.cpp
         src/raster/canvas.cpp src/raster/display_list.cpp src/raster/palette.cpp src/common/base64.cpp src/core/content_painter.cpp src/core/page_text.cpp
-        src/core/page_raster.cpp src/core/page_png.cpp src/core/indexed_png.cpp src/raster/glyph_masks.cpp src/raster/jpeg.cpp src/raster/jpeg_kernels.cpp
+        src/core/page_raster.cpp src/core/page_png.cpp src/core/indexed_png.cpp src/raster/glyph_masks.cpp src/raster/jpeg.cpp src/raster/jpeg_kernels.cpp src/core/table_columns.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-O2>")
     # The command lines' terminate handler rethrows the exception it reports.
     set_source_files_properties(src/cli/terminate.cpp PROPERTIES COMPILE_OPTIONS "-fexceptions;$<$<CONFIG:Release>:-Os>")
@@ -489,7 +489,8 @@ set(RAYOMD_OFFICE_SOURCES   # DOCX, PPTX, ODT
 set(RAYOMD_EPUB_SOURCES src/core/epub.cpp)
 set(RAYOMD_DOCX_SOURCES
     src/core/docx.cpp
-    src/core/docx_body.cpp)
+    src/core/docx_body.cpp
+    src/core/table_columns.cpp)
 set(RAYOMD_PPTX_SOURCES
     src/core/pptx.cpp
     src/core/pptx_shapes.cpp)
@@ -503,7 +504,8 @@ set(RAYOMD_PNG_SOURCES
 set(RAYOMD_ODT_SOURCES
     src/core/odt.cpp
     src/core/odt_body.cpp
-    src/core/mathml.cpp)
+    src/core/mathml.cpp
+    src/core/table_columns.cpp)
 # The engine of this build's formats.
 set(RAYOMD_ENGINE_SOURCES ${RAYOMD_CORE_SOURCES})
 if(NOT (RAYOMD_FORMAT_PDF OR RAYOMD_FORMAT_PPTX OR RAYOMD_FORMAT_PNG))

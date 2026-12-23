@@ -53,7 +53,7 @@ bool CheckTableColumns() {
     using TinyPdf::Internal::TableColumns;
     using Rows = std::vector<std::vector<std::string>>;
     const auto widths = [](const Rows& rows, size_t columns, int total) {
-        std::vector<int> ends = TableColumns(rows, columns).Ends(total, 10.0, 5.0);
+        std::vector<int> ends = TableColumns(rows, 0, columns).Ends(total, 10.0, 5.0);
         for (size_t k = ends.size(); k-- > 1;) ends[k] -= ends[k - 1];
         return ends;
     };
@@ -64,6 +64,19 @@ bool CheckTableColumns() {
     made = widths({ { "Name", "What it does", "Size" }, { "`incomprehensibilities`", prose, "1,480 KB" } }, 3, 400);
     if (made[0] < 21 * 6 + 10 || made[1] <= made[0] || made[2] < 36 || made[2] > 90 || made[0] + made[1] + made[2] != 400)
         return Fail("a column of sentences beside a word and a number");
+    // Where that needs it, words are cut at their hyphens before a number is parted from its unit; bold ones are wider.
+    const Rows files = { { "File", "1", "2", "3", "4", "5" }, { "`a-file-of-many-parts-and-more.tar.gz`", "1,039 KB", "1,039 KB", "1,039 KB", "1,039 KB", "**1,039 KB**" } };
+    made = widths(files, 6, 400);
+    for (size_t c = 1; c < 6; c++) if (made[c] < 52 || made[c] > made[0]) return Fail("a file's name beside sizes");
+    // A few columns of a wide table, as a DOCX cuts it, are as wide as they are alone.
+    std::vector<int> some = TableColumns(files, 1, 2).Ends(400, 10.0, 5.0);
+    if (some.size() != 2 || some[0] != 200 || some[1] != 400) return Fail("some columns of a table");
+    // However many rows there are, the one long cell and the one long word among them count.
+    Rows many(500, { "ab cd ef", "x" });
+    many[300] = { "ab incomprehensibilities", "x" };
+    many[400] = { "a sentence of words that goes on and on for a while, but no longer than that", "a cell" };
+    made = widths(many, 2, 260);
+    if (made[0] < 103 || made[1] < 34 || made[0] < 2 * made[1]) return Fail("a long cell among many short ones");
     // Syntax does not count: a link's target, a tag, marks.
     if (widths({ { "[a](https://example.org/a/very/long/address/of/a/page.html)", "**b**<br>" } }, 2, 400) != widths({ { "a", "b" } }, 2, 400))
         return Fail("Markdown's syntax in a column's width");

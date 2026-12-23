@@ -160,7 +160,7 @@ bool CheckDocxBlocks() {
            "<w:numPr><w:ilvl w:val=\"0\"/><w:numId w:val=\"2\"/></w:numPr></w:pPr><w:r><w:t>three</w:t>",
            "<w:numId w:val=\"3\"/></w:numPr></w:pPr><w:r><w:t>nine</w:t>",
            "<w:t xml:space=\"preserve\">\xE2\x98\x90 </w:t></w:r><w:r><w:t>open</w:t>", "\xE2\x98\x91 ",
-           "<w:pStyle w:val=\"Quote\"/></w:pPr><w:r><w:t>quoted</w:t>", "<w:tr><w:trPr><w:tblHeader/></w:trPr>",
+           "<w:pStyle w:val=\"Quote\"/></w:pPr><w:r><w:t>quoted</w:t>", "<w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>",
            "<w:pStyle w:val=\"TableHeading\"/><w:jc w:val=\"center\"/></w:pPr><w:r><w:t>C</w:t>",
            "<w:vertAlign w:val=\"superscript\"/></w:rPr><w:t>2</w:t>", "<w:vertAlign w:val=\"subscript\"/></w:rPr><w:t>2</w:t>",
            "<w:pStyle w:val=\"HorizontalRule\"/>", "<w:bookmarkStart w:id=\"1\" w:name=\"_a0\"/>",
@@ -216,7 +216,7 @@ bool CheckDocxBlocks() {
     const std::string& tables = Part(entries, "word/document.xml");
     if (epub_tests::Occurrences(tables, "<w:tbl>") != 3 || epub_tests::Occurrences(tables, "<w:gridCol ") != 130 ||
         epub_tests::Occurrences(tables, "</w:tbl><w:p><w:pPr><w:spacing w:before=\"0\"") != 2 ||
-        !Has(tables, "<w:tr><w:tc><w:p><w:pPr><w:pStyle w:val=\"TableText\"/><w:jc w:val=\"right\"/></w:pPr><w:r>"
+        !Has(tables, "<w:tr><w:trPr><w:cantSplit/></w:trPr><w:tc><w:p><w:pPr><w:pStyle w:val=\"TableText\"/><w:jc w:val=\"right\"/></w:pPr><w:r>"
                      "<w:t>c64</w:t>"))
         return Fail("a table of more than 63 columns");
 
@@ -1129,6 +1129,17 @@ std::vector<int> Numbers(const std::string& xml, std::string_view element, std::
 
 bool CheckDocxLooks() {
     std::vector<PackageEntry> entries;
+    // Columns by their content, no row cut by a page; a quote's box may be.
+    if (!Built("| Name | What it does | Size |\n|---|---|---|\n| a | A sentence that goes on for so long that no line of the table has room "
+               "for it, whatever it takes from the others, and on | 1,480 KB |\n\n> - item\n",
+               entries, "columns"))
+        return false;
+    const std::string table = Part(entries, "word/document.xml");
+    const std::vector<int> columns = Numbers(table, "w:gridCol", "w:w");
+    if (columns.size() != 4 || columns[1] < 3 * columns[0] || columns[1] < 3 * columns[2] || columns[2] < 980 ||
+        epub_tests::Occurrences(table, "<w:cantSplit/>") != 2 || epub_tests::Occurrences(table, "<w:tr>") != 3)
+        return Fail("columns by their content, rows on one page");
+
     // A display formula in a sentence has a paragraph of its own, without space around it; what follows it in
     // an item has no number, and nothing follows one at the end.
     if (!Built("Before $$x$$ after\nit.<br>$$y$$\n\n3. item $$z$$ and $$w$$ m\n4. $$v$$ first\n", entries, "sentences"))

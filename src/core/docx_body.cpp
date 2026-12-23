@@ -8,6 +8,7 @@
 #include "inline_markdown.h"
 #include "math_parser.h"
 #include "omml.h"
+#include "table_columns.h"
 #include "../common/exact_math.h"
 #include "../common/path.h"
 #include "../common/text_utils.h"
@@ -1298,9 +1299,9 @@ public:
     }
 
     // ---- tables ---------------------------------------------------------------------------------
-    // Columns of equal width across the text, as the PDF draws them; the header row repeats on each
-    // page; cell alignment by column. The layout is fixed, so w:tblGrid alone gives the widths: a cell
-    // that repeated its column's (w:tcW) was a quarter of a table's markup.
+    // Columns as wide as their content wants them (TableColumns); the header row repeats on each page, no
+    // row is cut by one; cell alignment by column. The layout is fixed, so w:tblGrid alone gives the
+    // widths: a cell that repeated its column's (w:tcW) was a quarter of a table's markup.
     void WriteTable(const Block& block) {
         size_t columns = 0;
         for (const auto& row : block.rows) columns = std::max(columns, row.size());
@@ -1314,9 +1315,9 @@ public:
         BreakBeforeTable();
         const int indent = Indent();
         const int width = std::max(static_cast<int>(columns), AvailableWidth(indent));
-        const int column = width / static_cast<int>(columns);
+        const std::vector<int> ends = TableColumns(block.rows, first, columns).Ends(width, 190, 100);
         Lit(*out, "<w:tbl><w:tblPr><w:tblStyle w:val=\"Table\"/><w:tblW w:w=\"");
-        AppendInt(*out, column * static_cast<int>(columns));
+        AppendInt(*out, width);
         Lit(*out, "\" w:type=\"dxa\"/>");
         if (indent != 0) {
             Lit(*out, "<w:tblInd w:w=\"");
@@ -1337,7 +1338,7 @@ public:
                   "w:lastColumn=\"0\" w:noHBand=\"1\" w:noVBand=\"1\"/></w:tblPr><w:tblGrid>");
         for (size_t k = 0; k < columns; k++) {
             Lit(*out, "<w:gridCol w:w=\"");
-            AppendInt(*out, column);
+            AppendInt(*out, ends[k] - (k == 0 ? 0 : ends[k - 1]));
             Lit(*out, "\"/>");
         }
         Lit(*out, "</w:tblGrid>");
@@ -1349,8 +1350,9 @@ public:
         ctx.cell = true;
         for (size_t row = 0; row < block.rows.size() && !Stopped(); row++) {
             const bool header = row == 0;
-            if (header) Lit(*out, "<w:tr><w:trPr><w:tblHeader/></w:trPr>");
-            else Lit(*out, "<w:tr>");
+            // LibreOffice takes w:cantSplit from the rows alone, not from their table's style.
+            if (header) Lit(*out, "<w:tr><w:trPr><w:cantSplit/><w:tblHeader/></w:trPr>");
+            else Lit(*out, "<w:tr><w:trPr><w:cantSplit/></w:trPr>");
             const std::vector<std::string>& cells = block.rows[row];
             for (size_t c = first; c < first + columns; c++) {
                 const int align = c < block.aligns.size() ? block.aligns[c] : -1;

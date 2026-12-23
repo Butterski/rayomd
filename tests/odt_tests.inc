@@ -622,6 +622,22 @@ std::string Named(const std::string& styles, const std::string& name) {
 
 bool CheckLooks() {
     std::vector<PackageEntry> entries;
+    // Columns by their content, a style a width; in a note the tab stops.
+    const std::string table = "| Name | What it does | Size |\n|---|---|---|\n| a | A sentence that goes on for so long that no line of the table "
+                              "has room for it, whatever it takes from the others, and on | 1,480 KB |\n";
+    std::string noted;
+    for (size_t at = 0; at < table.size(); at = table.find('\n', at) + 1) noted += "    " + table.substr(at, table.find('\n', at) + 1 - at);
+    if (!Built(table + "\n| a | b |\n|---|---|\n| c | d |\n\n" + table + "\nx[^1]\n\n[^1]: Note.\n\n" + noted, entries, "columns")) return false;
+    const std::string columns = File(entries, "content.xml");
+    const std::vector<std::string> names = OdtChecks::ElementValues(columns, "table:table-column", "table:style-name");
+    if (names.size() < 7 || std::set<std::string>(names.begin(), names.end()).size() > 5) return Fail("a style a width of columns");
+    double widths[3];
+    for (int k = 0; k < 3; k++) widths[k] = Number(Automatic(columns, names[static_cast<size_t>(k)]), "style:rel-column-width");
+    if (widths[1] < 3 * widths[0] || widths[1] < 3 * widths[2] || widths[2] < 980) return Fail("columns by their content");
+    const std::string row = Automatic(columns, Paragraphs(columns).back().first);
+    const size_t second = row.rfind("style:position");
+    if (Number(row.substr(second), "style:position") < 3 * Number(row, "style:position")) return Fail("a note's table by its content");
+
     // A display formula in a sentence, as in the DOCX; its paragraphs' styles say how they are aligned.
     if (!Built("Before $$x$$ after\nit.<br>$$y$$\n\n3. item $$z$$ and $$w$$ m\n4. $$v$$ first\n\n$$u$$ alone[^1] $$t$$\n\n[^1]: In $$s$$ it.\n",
                entries, "sentences"))

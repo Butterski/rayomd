@@ -8,6 +8,7 @@
 #include "inline_markdown.h"
 #include "math_parser.h"
 #include "mathml.h"
+#include "table_columns.h"
 #include "../common/compiler.h"
 #include "../common/exact_math.h"
 #include "../common/path.h"
@@ -889,9 +890,9 @@ public:
     }
 
     // ---- tables ---------------------------------------------------------------------------------
-    // "<table:table ...>" with its columns, `margin` points from the container's edge. A list holds no
-    // table: the lists around it end here.
-    void StartTable(size_t columns, double margin, bool quote) {
+    // "<table:table ...>" with its columns, which end at `ends`, `margin` points from the container's edge. A
+    // list holds no table: the lists around it end here.
+    void StartTable(const std::vector<int>& ends, double margin, bool quote) {
         CloseLists(0);
         for (OpenList& list : lists) list.resumed = true;
         const Break start = TakeBreak();
@@ -911,29 +912,41 @@ public:
             BreakAttributes(s, start);
             Lit(s, "/></style:style>");
         }
-        if (Automatic(AutoStyle::Column, 0).second) {
-            Lit(s, "<style:style style:name=\"Column\" style:family=\"table-column\"><style:table-column-properties "
-                   "style:rel-column-width=\"1*\"/></style:style>");
-        }
         anyContent = true;
         Lit(*out, "<table:table table:name=\"Table");
         AppendUnsigned(*out, ++tables);
         Lit(*out, "\" table:style-name=\"Table");
         AppendUnsigned(*out, style.first);
-        Lit(*out, "\"><table:table-column table:style-name=\"Column\"");
-        if (columns > 1) {
-            Lit(*out, " table:number-columns-repeated=\"");
-            AppendUnsigned(*out, columns);
-            *out += '"';
+        Lit(*out, "\">");
+        // A style a width; columns in a row of the same one as one element.
+        for (size_t c = 0; c < ends.size();) {
+            const int width = ends[c] - (c == 0 ? 0 : ends[c - 1]);
+            size_t next = c + 1;
+            while (next < ends.size() && ends[next] - ends[next - 1] == width) next++;
+            const auto column = Automatic(AutoStyle::Column, static_cast<uint64_t>(width));
+            if (column.second) {
+                Lit(s, "<style:style style:name=\"Column");
+                AppendUnsigned(s, column.first);
+                Lit(s, "\" style:family=\"table-column\"><style:table-column-properties style:rel-column-width=\"");
+                AppendUnsigned(s, static_cast<uint64_t>(width));
+                Lit(s, "*\"/></style:style>");
+            }
+            Lit(*out, "<table:table-column table:style-name=\"Column");
+            AppendUnsigned(*out, column.first);
+            if (next - c > 1) {
+                Lit(*out, "\" table:number-columns-repeated=\"");
+                AppendUnsigned(*out, next - c);
+            }
+            Lit(*out, "\"/>");
+            c = next;
         }
-        Lit(*out, "/>");
     }
 
     // A one-cell table on the quote's fill, its left border the bar: its blocks inside as they are
     // anywhere, their paragraphs in the quote's text colour. Not in a note (WriteQuote).
     void WriteQuoteBox(const Block& block, uint8_t alert) {
         const double inset = ctx.inset + Indent() + kQuoteInset + kQuoteRight;
-        StartTable(1, Indent() + kQuoteMargin + kQuoteBar / 2, true);
+        StartTable({ 1 }, Indent() + kQuoteMargin + kQuoteBar / 2, true);
         const auto style = Automatic(AutoStyle::BoxCell, alert);
         if (style.second) {
             std::string& s = b.automatic;
@@ -967,8 +980,8 @@ public:
         Lit(*out, "</table:table-cell></table:table-row></table:table>");
     }
 
-    // Columns of equal width across the text, as the PDF draws them; the header row repeats on each
-    // page; cell alignment by column.
+    // Columns as wide as their content wants them (TableColumns); the header row repeats on each page;
+    // cell alignment by column.
     void WriteTable(const Block& block) {
         if (block.rows.empty()) return;
         size_t columns = 0;
@@ -978,8 +991,12 @@ public:
             WriteNoteTable(block, columns);
             return;
         }
-        const double inset = layout.textWidth - AvailableWidth() / static_cast<double>(columns) + 10.0;   // and the padding
-        StartTable(columns, Indent(), false);
+        const double width = AvailableWidth();
+        const std::vector<int> ends = TableColumns(block.rows, 0, columns).Ends(
+            std::max(static_cast<int>(width * 20.0), static_cast<int>(columns)), kCellSize * 20.0, 105.0);
+        // What a formula in a cell of column `c` may not take of the text's width: the other columns, the padding.
+        const auto insetOf = [&](size_t c) { return layout.textWidth - (ends[c] - (c == 0 ? 0 : ends[c - 1])) / 20.0 + 11.0; };
+        StartTable(ends, Indent(), false);
         if (Automatic(AutoStyle::Cell, 0).second) {
             std::string& s = b.automatic;
             for (const char* name : { "Cell", "HeaderCell" }) {
@@ -996,7 +1013,6 @@ public:
             }
         }
         const Container cells(*this);
-        ctx.inset = inset;
         const auto paragraph = [&](size_t column, Style style) {
             const int align = column < block.aligns.size() ? block.aligns[column] : -1;
             Para p;
@@ -1009,6 +1025,7 @@ public:
         for (size_t c = 0; c < columns; c++) {
             Lit(*out, "<table:table-cell table:style-name=\"HeaderCell\">");
             StartParagraph(paragraph(c, Style::HeaderCell));
+            ctx.inset = insetOf(c);
             if (c < titles.size()) WriteCellText(block, titles[c], RunProps());
             EndParagraph();
             Lit(*out, "</table:table-cell>");
@@ -1027,6 +1044,7 @@ public:
             for (size_t c = 0; c < columns; c++) {
                 XmlTail(*out).Bytes(starts[c]);
                 BeginText(Style::Cell);
+                if (block.hasMath) ctx.inset = insetOf(c);
                 if (c < texts.size()) WriteCellText(block, texts[c], RunProps());
                 Lit(*out, "</text:p></table:table-cell>");
             }
@@ -1041,12 +1059,11 @@ public:
         else WriteInlineText(text, base);
     }
 
-    // A table in a note, where LibreOffice shows none: a paragraph a row, its cells at tab stops as far
-    // apart as the columns, the header bold.
+    // A table in a note, where LibreOffice shows none: a paragraph a row, its cells at tab stops where the
+    // columns would begin, the header bold.
     void WriteNoteTable(const Block& block, size_t columns) {
-        std::vector<int> ends(columns);
-        for (size_t c = 0; c < columns; c++) ends[c] = static_cast<int>(AvailableWidth() * 20.0 * static_cast<double>(c + 1) / static_cast<double>(columns));
-        noteStops.push_back(std::move(ends));
+        noteStops.push_back(TableColumns(block.rows, 0, columns).Ends(
+            std::max(static_cast<int>(AvailableWidth() * 20.0), static_cast<int>(columns)), SizeOf(NoteStyle()) * 20.0, 60.0));
         for (size_t row = 0; row < block.rows.size() && !Stopped(); row++) {
             Para p;
             p.style = NoteStyle();
