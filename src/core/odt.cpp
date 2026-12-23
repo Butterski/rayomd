@@ -962,8 +962,10 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Layou
         entries.push_back({ std::move(name), std::move(pictures[index].data), false });
         entries.back().held = std::move(pictures[index].held);
     }
+    // Without formulas, fonts and pictures every manifest is the same.
+    const bool plain = builder.formulas.empty() && theme.faces.empty() && pictures.empty();
     std::string manifest = ManifestFile(entries, builder, theme);
-    entries.push_back({ "META-INF/manifest.xml", std::move(manifest), true });
+    entries.push_back({ "META-INF/manifest.xml", std::move(manifest), true, plain });
     BuildResult result;
     result.failedImages = builder.pictures.failed;
     return result;

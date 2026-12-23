@@ -22,7 +22,7 @@ import zlib
 # differ with the document (word/settings.xml, below) or the version (docProps/app.xml).
 PARTS = {
     "docx": ["word/styles.xml", "_rels/.rels"],
-    "odt": ["styles.xml", "settings.xml"],
+    "odt": ["styles.xml", "settings.xml", "META-INF/manifest.xml"],
     "epub": ["OEBPS/style.css", "META-INF/container.xml"],
     "pptx": ["ppt/slideMasters/slideMaster1.xml", "ppt/slideMasters/_rels/slideMaster1.xml.rels", "ppt/slideLayouts/slideLayout1.xml",
              "ppt/slideLayouts/_rels/slideLayout1.xml.rels", "ppt/slideLayouts/slideLayout2.xml", "ppt/theme/theme1.xml", "ppt/presProps.xml",
