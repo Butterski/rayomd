@@ -642,7 +642,13 @@ int BuildNativeFile(const Path& inputPath, const Path& outputPath, const CliExpo
     } else if (RayoMd::Cli::IsPdf(markdown)) {
         ReportExportError(deferredError, RayoMd::Cli::PdfGivenAsMarkdown(PathToUtf8(inputPath)));
     } else {
-        if (markdown.size() > kShortDocumentBytes) KeepFreedMemory();
+        if (markdown.size() > kShortDocumentBytes) {
+            KeepFreedMemory();
+            // A PDF grows where it is drawn, and each growth would copy it to fresh pages; every other writer takes the room
+            // its output needs at once.
+            constexpr size_t kPdfRoom = size_t(1) << 20;
+            if (options.format == RayoMd::Cli::OutputFormat::Pdf && outputBuffer.capacity() < kPdfRoom) outputBuffer.reserve(kPdfRoom);
+        }
         result = BuildNativeMarkdown(markdown, PathToUtf8(inputPath), outputPath, options,
             outputBuffer, PathToUtf8(inputPath), deferredError, exported, takenPage);
     }
