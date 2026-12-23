@@ -38,20 +38,22 @@ int DotSegment(std::string_view segment) {
 // The writing of the first 64 KiB of `text` from its first letter of East Asia on: hiragana and katakana, hangul, else
 // ideographs, which stand in the others too. The first two bytes of three tell them apart.
 AsianText WritingOf(std::string_view text) {
-    size_t at = 0;
-#if RAYOMD_TEXT_SSE2
-    // Such letters begin with E3 to ED; E2 is the last lead of dashes, quotes and signs.
-    const __m128i below = _mm_set1_epi8(static_cast<char>(0xE2));
-    for (; at + 32 <= text.size(); at += 32) {
-        const __m128i* const from = reinterpret_cast<const __m128i*>(text.data() + at);
-        const __m128i most = _mm_max_epu8(_mm_loadu_si128(from), _mm_loadu_si128(from + 1));
-        if (_mm_movemask_epi8(_mm_cmpeq_epi8(_mm_subs_epu8(most, below), _mm_setzero_si128())) != 0xFFFF) break;
-    }
-#endif
     size_t kana = 0, hangul = 0, ideographs = 0, end = text.size();
-    for (; at + 1 < end; at++) {
+    for (size_t at = 0; at + 1 < end; at++) {
+#if RAYOMD_TEXT_SSE2
+        // Such letters begin with E3 to ED; E2 is the last lead of dashes, quotes and signs.
+        for (; at + 32 <= end; at += 32) {
+            const __m128i* const from = reinterpret_cast<const __m128i*>(text.data() + at);
+            const __m128i most = _mm_max_epu8(_mm_loadu_si128(from), _mm_loadu_si128(from + 1));
+            const __m128i above = _mm_subs_epu8(most, _mm_set1_epi8(static_cast<char>(0xE2)));
+            if (_mm_movemask_epi8(_mm_cmpeq_epi8(above, _mm_setzero_si128())) != 0xFFFF) break;
+        }
+        if (at + 1 >= end) break;
+#endif
+        while (at + 1 < end && static_cast<unsigned char>(text[at]) < 0xE3) at++;
+        if (at + 1 >= end) break;
         const unsigned char lead = static_cast<unsigned char>(text[at]), next = static_cast<unsigned char>(text[at + 1]);
-        if (lead < 0xE3 || lead > 0xED) continue;
+        if (lead > 0xED) continue;
         if (kana + hangul + ideographs == 0) end = std::min(end, at + (size_t(64) << 10));
         if (lead == 0xE3 && (next == 0x81 || next == 0x82 || next == 0x83)) kana++;   // U+3040 to U+30FF
         else if (lead >= 0xEB || (lead == 0xEA && next >= 0xB0)) hangul++;            // U+AC00 to U+D7A3
