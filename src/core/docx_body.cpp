@@ -583,7 +583,9 @@ public:
         ctx = Context();
         ctx.note = true;
         for (size_t number = 1; number <= notesInFile && !Stopped(); number++) {
-            if (written[number - 1] == 0) WriteNoteParagraphs(number);
+            if (written[number - 1] != 0) continue;
+            WriteNoteParagraphs(number);
+            WriteAppended();
         }
         RAYOMD_SOURCE(LeaveSource();)
     }
@@ -1686,8 +1688,7 @@ public:
         rels = &b.bodyRelationships;
     }
 
-    // Note `number` as paragraphs where it stands: its number, raised, its text and blocks; then
-    // the notes only it refers to.
+    // Note `number` as paragraphs where it stands: its number, raised, its text and blocks.
     void WriteNoteParagraphs(size_t number) {
         const SourceFile& f = b.files[file];
         const size_t index = number - 1;
@@ -1708,15 +1709,13 @@ public:
         WriteInlineText(NoteBody(f.notes->notes[index], number), RunProps());
         EndParagraph();
         WriteBlocks(f.notes->notes[index].children);
-        WriteAppended();
     }
 
+    // The notes that only the note written refers to, and those that only they do, in the order of
+    // their references: a loop, as a document may have a chain of 100,000.
     void WriteAppended() {
-        while (!appended.empty() && !Stopped()) {
-            const size_t number = appended.front();
-            appended.erase(appended.begin());
-            WriteNoteParagraphs(number);
-        }
+        for (size_t at = 0; at < appended.size() && !Stopped(); at++) WriteNoteParagraphs(appended[at]);
+        appended.clear();
     }
 
     // ---- links ----------------------------------------------------------------------------------

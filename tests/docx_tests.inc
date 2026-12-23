@@ -254,6 +254,15 @@ bool CheckDocxNotes() {
         !Has(Part(entries, "word/_rels/endnotes.xml.rels"), "Target=\"https://note.example\"") ||
         Has(Part(entries, "word/_rels/document.xml.rels"), "note.example"))
         return Fail("a link in a note");
+    // Notes each of which only the one before refers to: 60,000 ended the process, a call deep each.
+    std::string chain = "Text[^0].\n\n";
+    const int links = 60000;
+    for (int note = 0; note < links; note++) {
+        chain += "[^" + std::to_string(note) + "]: n" + std::to_string(note) + "[^" + std::to_string(note + 1) + "]\n\n";
+    }
+    if (!Built(chain, entries, "a chain of notes") ||
+        epub_tests::Occurrences(Part(entries, "word/endnotes.xml"), "<w:pStyle w:val=\"EndnoteText\"/>") != links)
+        return Fail("a chain of notes");
     return true;
 }
 
