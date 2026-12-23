@@ -5910,6 +5910,34 @@ RAYOMD_COLD static std::string ImageRowText(const Block& block) {
     return text;
 }
 
+// The text of a code block as it is drawn: without the line feed that ends its last line, after which
+// nothing follows, so that the tile has as much room below the code as above it.
+static std::string_view CodeLines(std::string_view text) {
+    if (!text.empty() && text.back() == '\n') text.remove_suffix(1);
+    return text;
+}
+
+// Code with tabs as it is drawn: each tab goes to the next stop of four characters, as in DOCX and
+// ODT. Every byte is a character with `bytes` (WinAnsi text), else those that begin one in UTF-8.
+RAYOMD_COLD static std::string ExpandCodeTabs(std::string_view text, bool bytes) {
+    constexpr size_t kTabStop = 4;
+    std::string out;
+    out.reserve(text.size() + text.size() / 4);
+    size_t column = 0;
+    for (const char ch : text) {
+        if (ch == '\t') {
+            const size_t blanks = kTabStop - column % kTabStop;
+            out.append(blanks, ' ');
+            column += blanks;
+            continue;
+        }
+        out.push_back(ch);
+        if (ch == '\n') column = 0;
+        else if (bytes || ((unsigned char)ch & 0xC0) != 0x80) column++;
+    }
+    return out;
+}
+
 // A run of a line of highlighted code: where it ends, and the colour index of its characters
 // (Internal::kCodeColorOfClass).
 using CodeRun = Internal::ColorRun;
@@ -5922,6 +5950,67 @@ template <typename Char>
 static size_t SplitCodeRuns(const Char* text, size_t length, const uint8_t* classes, std::vector<CodeRun>& runs) {
     if (runs.size() < length + 1) runs.resize(length + 1);
     return Internal::SplitColorRuns(text, length, classes, Internal::kCodeColorOfClass, runs.data());
+}
+
+// Where a row of code too long for its block ends, which has room for text[from, to) and more text up
+// to `size` after it: at a blank of its last third, else behind a '/' or a '-' in a word there, else
+// where the room does.
+template <typename Char>
+static size_t CodeRowEnd(const Char* text, size_t from, size_t to, size_t size) {
+    const auto letter = [](Char ch) {
+        return (ch >= '0' && ch <= '9') || ((ch | 0x20) >= 'a' && (ch | 0x20) <= 'z') || ch >= 0x80 || ch < 0;
+    };
+    const size_t least = from + (to - from) * 2 / 3;
+    for (size_t end = to; end > least; end--) {
+        if (text[end] == ' ') return end;
+    }
+    for (size_t end = to; end > least; end--) {
+        const Char before = text[end - 1];
+        const Char after = end < size ? text[end] : Char(' ');
+        if ((before == '/' && after != '/') || (before == '-' && after != '-' && end - 1 > from && letter(text[end - 2]))) return end;
+    }
+    return to;
+}
+
+// A line of code wider than its block, in rows (CodeRowEnd): those after the first begin where the
+// line's text does, unless that is past half of the block. `classes` is null for code in one colour.
+template <typename RendererType, typename Char>
+RAYOMD_COLD static void RenderLongCodeLine(RendererType& renderer, std::basic_string_view<Char> line, const uint8_t* classes,
+    std::string_view tile, bool& first, const CodeBlockText& block, double size, double lh, double width) {
+    const double blank = renderer.CodeAdvance(Char(' '), size);
+    size_t indent = 0;
+    while (indent < line.size() && line[indent] == ' ') indent++;
+    if (static_cast<double>(indent) * blank > width * 0.5) indent = 0;
+    std::basic_string<Char> row;
+    std::vector<uint8_t> rowClasses;
+    std::vector<CodeRun> runs(1);
+    for (size_t from = 0; from < line.size() && !BuildCancelled();) {
+        const size_t before = from == 0 ? 0 : indent;
+        double used = static_cast<double>(before) * blank;
+        size_t to = from;
+        for (; to < line.size(); to++) {
+            const double advance = renderer.CodeAdvance(line[to], size);
+            if (to > from && used + advance > width) break;
+            used += advance;
+        }
+        if constexpr (sizeof(Char) > 1) {
+            if (to < line.size() && (line[to] & 0xFC00) == 0xDC00 && to > from + 1) to--;   // not inside a surrogate pair
+        }
+        const size_t end = to < line.size() ? CodeRowEnd(line.data(), from, to, line.size()) : to;
+        row.assign(before, Char(' '));
+        row.append(line.data() + from, end - from);
+        size_t count = 1;
+        runs[0] = { static_cast<uint32_t>(row.size()), 0 };
+        if (classes != nullptr) {
+            rowClasses.assign(before, classes[from]);
+            rowClasses.insert(rowClasses.end(), classes + from, classes + end);
+            count = SplitCodeRuns(row.data(), row.size(), rowClasses.data(), runs);
+        }
+        renderer.CodeTile(lh, first, tile, block);
+        renderer.PaintCodeLine(block, renderer.y - size, size, row, runs.data(), count);
+        renderer.y -= lh;
+        for (from = end; from < line.size() && line[from] == ' ';) from++;
+    }
 }
 
 // Where a block's layout started: the page it began on, y there, and the content length.
@@ -6744,6 +6833,9 @@ private:
     friend struct SessionAccess;
     template <typename RendererType>
     friend void RenderMathTable(RendererType&, const Block&);
+    template <typename RendererType, typename Char>
+    friend void RenderLongCodeLine(RendererType&, std::basic_string_view<Char>, const uint8_t*, std::string_view, bool&,
+        const CodeBlockText&, double, double, double);
     template <typename RendererType>
     friend void RenderFootnoteSection(RendererType&, const Internal::Footnotes&, const Internal::PageNotes*);
     template <typename RendererType>
@@ -8993,14 +9085,23 @@ private:
         if (block.codeLanguage == Internal::kMermaidCode && RenderDiagram(block)) return;
         const int tagged = TagBegin(Internal::StructType::Code);
         if (tagged >= 0) tags->SetBlockPlacement(tagged);
-        if (Highlighted(block.codeLanguage) && highlightCode) {
-            RenderHighlightedCode(block.text, block.codeLanguage);
-            TagEnd(tagged);
+        const std::string_view text = CodeLines(block.text);
+        if (memchr(text.data(), '\t', text.size()) != nullptr) RenderTabbedCode(text, block.codeLanguage);
+        else RenderCodeText(text, block.codeLanguage);
+        TagEnd(tagged);
+    }
+    RAYOMD_COLD void RenderTabbedCode(std::string_view text, uint8_t language) {
+        RenderCodeText(ExpandCodeTabs(text, false), language);
+    }
+    double CodeAdvance(wchar_t ch, double size) const { return CodepointWidth(font, (uint16_t)ch, size * 0.001); }
+    // Code without tabs (ExpandCodeTabs) or the last line's end (CodeLines).
+    void RenderCodeText(std::string_view text, uint8_t language) {
+        if (Highlighted(language) && highlightCode) {
+            RenderHighlightedCode(text, language);
             return;
         }
-        // WrapCodeLine's pieces of SplitLines' lines, read where they are, as in
-        // RenderHighlightedCode: the block decoded once, and the same sums, so the same breaks.
-        std::string_view body(block.text);
+        // SplitLines' lines, read where they are, as in RenderHighlightedCode: the block decoded once.
+        std::string_view body(text);
         if (body.size() >= 3 && memcmp(body.data(), "\xEF\xBB\xBF", 3) == 0) body.remove_prefix(3);
         std::wstring wide = Utf8ToWide(body);
         double size = 9.5;
@@ -9023,24 +9124,22 @@ private:
                 PaintCodeLine(blockText, y - size, size, std::wstring_view(wide.data() + from, to - from), &plain, 1);
                 y -= lh;
             };
-            size_t piece = start;
-            double pieceWidth = 0.0;
-            for (size_t at = start; at < lineEnd; at++) {
-                if (wide[at] == L'\t') wide[at] = L' ';
-                const double charWidth = CodepointWidth(font, (uint16_t)wide[at], scale);
-                if (at > piece && pieceWidth + charWidth > width) {
-                    draw(piece, at);
-                    piece = at;
-                    pieceWidth = 0.0;
-                }
-                pieceWidth += charWidth;
+            double lineWidth = 0.0;
+            size_t at = start;
+            for (; at < lineEnd; at++) {
+                lineWidth += CodepointWidth(font, (uint16_t)wide[at], scale);
+                if (lineWidth > width && at > start) break;
             }
-            draw(piece, lineEnd);
+            if (at == lineEnd) {
+                draw(start, lineEnd);
+            } else {
+                RenderLongCodeLine(*this, std::wstring_view(wide).substr(start, lineEnd - start), nullptr, documentColors.codeTile,
+                    first, blockText, size, lh, width);
+            }
             if (last || BuildCancelled()) break;
             start = end + 1;
         }
         y -= 8.0;
-        TagEnd(tagged);
     }
 
     // Makes room for a line of code `lh` high and draws its tile. The first line of a block on a
@@ -9077,7 +9176,7 @@ private:
     // once, with each UTF-16 unit above ASCII as one byte from 0x80, which it takes for a letter,
     // so that the classes are those of the units drawn. Out of line, but not cold: it runs for
     // every character of the code, and a cold function is optimized for size.
-    RAYOMD_SHARED void RenderHighlightedCode(const std::string& text, uint8_t language) {
+    RAYOMD_SHARED void RenderHighlightedCode(std::string_view text, uint8_t language) {
         std::string_view body(text);
         if (body.size() >= 3 && memcmp(body.data(), "\xEF\xBB\xBF", 3) == 0) body.remove_prefix(3);   // as SplitLines
         std::wstring& wide = codeWide;
@@ -9088,9 +9187,9 @@ private:
         // over it is drawn whole without summing its units (0 for other blocks: always summed).
         uint64_t widest = 0;
         if (IsAllAscii(body)) {
-            // The lexer reads the block as it is; the units drawn are its bytes, a tab as a space.
+            // The lexer reads the block as it is; the units drawn are its bytes.
             wide.resize(body.size());
-            for (size_t at = 0; at < body.size(); at++) wide[at] = body[at] == '\t' ? L' ' : (wchar_t)(unsigned char)body[at];
+            for (size_t at = 0; at < body.size(); at++) wide[at] = (wchar_t)(unsigned char)body[at];
             codeClasses.resize(body.size());
             Internal::ClassifyCode(language, body, codeClasses.data());
             if (codeWidest == 0) {
@@ -9103,7 +9202,6 @@ private:
             codeText.resize(wide.size());
             for (size_t at = 0; at < wide.size(); at++) {
                 codeText[at] = wide[at] < 0x80 ? (char)wide[at] : '\x80';
-                if (wide[at] == L'\t') wide[at] = L' ';   // as WrapCodeLine draws a tab
             }
             codeClasses.resize(wide.size());
             Internal::ClassifyCode(language, codeText, codeClasses.data());
@@ -9116,10 +9214,9 @@ private:
         const double scale = size * 0.001;
         const CodeBlockText blockText(margin, pageW - margin * 2.0, lh, x);
         bool first = true;
-        // A line whose exact width in 1/1000 em, times the scale and a margin for rounding, is
-        // narrower than `width` is drawn whole, as the loop below would draw it: each of that loop's
-        // sums is at most the exact one times (1 + 2^-53)^(n + 1), below 1 + 1e-9 for n under a
-        // million characters. Summing stops past limitUnits, where no such line can end.
+        // A line narrower than `width` is drawn whole, any other in rows (RenderLongCodeLine, whose sums
+        // are at most a line's exact width times 1 + 1e-9). Summing stops past limitUnits, where no
+        // line that fits can end.
         const uint64_t limitUnits = width > 0.0 ? (uint64_t)(width / scale) + 1 : 0;
         for (size_t start = 0;;) {
             size_t end = narrow.find('\n', start);
@@ -9150,20 +9247,8 @@ private:
             if (whole) {
                 draw(start, lineEnd);
             } else {
-                // WrapCodeLine's pieces, read where they are: one ends before the character that would
-                // make it wider than the line, and holds at least one. The same sums, so the same breaks.
-                size_t piece = start;
-                double pieceWidth = 0.0;
-                for (size_t at = start; at < lineEnd; at++) {
-                    const double charWidth = CodepointWidth(font, (uint16_t)wide[at], scale);
-                    if (at > piece && pieceWidth + charWidth > width) {
-                        draw(piece, at);
-                        piece = at;
-                        pieceWidth = 0.0;
-                    }
-                    pieceWidth += charWidth;
-                }
-                draw(piece, lineEnd);
+                RenderLongCodeLine(*this, std::wstring_view(wide).substr(start, count), codeClasses.data() + start,
+                    !tile.empty() ? tile : documentColors.codeTile, first, blockText, size, lh, width);
             }
             if (last || BuildCancelled()) break;
             start = end + 1;
@@ -10554,6 +10639,9 @@ private:
     friend struct SessionAccess;
     template <typename RendererType>
     friend void RenderMathTable(RendererType&, const Block&);
+    template <typename RendererType, typename Char>
+    friend void RenderLongCodeLine(RendererType&, std::basic_string_view<Char>, const uint8_t*, std::string_view, bool&,
+        const CodeBlockText&, double, double, double);
     template <typename RendererType>
     friend void RenderFootnoteSection(RendererType&, const Internal::Footnotes&, const Internal::PageNotes*);
     template <typename RendererType>
@@ -12321,13 +12409,26 @@ private:
 
     void RenderCode(const Block& block) {
         if (block.codeLanguage == Internal::kMermaidCode && RenderDiagram(block)) return;
-        if (Highlighted(block.codeLanguage) && highlightCode) {
-            RenderHighlightedCode(block.text, block.codeLanguage);
+        const std::string_view text = CodeLines(block.text);
+        if (memchr(text.data(), '\t', text.size()) != nullptr) RenderTabbedCode(text, block.codeLanguage);
+        else RenderCodeText(text, block.codeLanguage);
+    }
+    RAYOMD_COLD void RenderTabbedCode(std::string_view text, uint8_t language) {
+        RenderCodeText(ExpandCodeTabs(text, true), language);
+    }
+    static double CodeAdvance(char, double size) { return UnitsToPoints(WordAdvances(StandardTextFont::Mono).space, size); }
+    // The bytes of code Courier shows: printable ASCII, and the letters of a transcoded Latin document.
+    bool ShowsInCode(char ch) const {
+        return (unsigned char)ch - 32u < 95u || (winAnsiText && (unsigned char)ch >= 0x80);
+    }
+    // Code without tabs (ExpandCodeTabs) or the last line's end (CodeLines).
+    void RenderCodeText(std::string_view text, uint8_t language) {
+        if (Highlighted(language) && highlightCode) {
+            RenderHighlightedCode(text, language);
             return;
         }
-        // WrapAsciiLiteral's lines of SplitLines' lines, read where they are, as in
-        // RenderHighlightedCode: a byte-order mark and CRs are not printable, so they go either way.
-        const std::string& text = block.text;
+        // SplitLines' lines, read where they are, as in RenderHighlightedCode: a byte-order mark and CRs
+        // are not printable, so they go either way.
         double size = 9.5;
         double lh = size * 1.35;
         double x = margin + 8.0;
@@ -12346,24 +12447,21 @@ private:
                 codeLine.resize(line.size());
                 size_t kept = 0;
                 for (const char ch : line) {
-                    if (ch != '\t' && ((unsigned char)ch < 32 || (unsigned char)ch >= 127)) continue;
-                    codeLine[kept++] = ch == '\t' ? ' ' : ch;
+                    if (ShowsInCode(ch)) codeLine[kept++] = ch;
                 }
                 line = std::string_view(codeLine.data(), kept);
             }
-            size_t piece = 0;
-            do {
-                const size_t count = std::min(perLine, line.size() - piece);
+            if (line.size() > perLine) {
+                RenderLongCodeLine(*this, line, nullptr, documentColors.codeTile, first, blockText, size, lh, width);
+            } else {
                 CodeTile(lh, first, documentColors.codeTile, blockText);
                 // DrawTextLine's line in the colour of plain code, one run; an empty one draws nothing.
-                Ensure(lh);
-                if (count != 0) {
-                    const CodeRun plain{ static_cast<uint32_t>(count), 0 };
-                    PaintCodeLine(blockText, y - size, size, line.substr(piece, count), &plain, 1);
+                if (!line.empty()) {
+                    const CodeRun plain{ static_cast<uint32_t>(line.size()), 0 };
+                    PaintCodeLine(blockText, y - size, size, line, &plain, 1);
                 }
                 y -= lh;
-                piece += count;
-            } while (piece < line.size());
+            }
             if (last || BuildCancelled()) break;
             start = end + 1;
         }
@@ -12401,7 +12499,7 @@ private:
     // tiles, each run of characters in the colour of its token class; a diff's added and removed
     // lines on tinted tiles. Out of line, but not cold: it runs for every character of the code,
     // and a cold function is optimized for size.
-    RAYOMD_SHARED void RenderHighlightedCode(const std::string& text, uint8_t language) {
+    RAYOMD_SHARED void RenderHighlightedCode(std::string_view text, uint8_t language) {
         codeClasses.resize(text.size());
         Internal::ClassifyCode(language, text, codeClasses.data());
         const double size = 9.5;
@@ -12409,14 +12507,14 @@ private:
         const double x = margin + 8.0;
         const double width = pageW - margin * 2.0 - 16.0;
         const CodeBlockText blockText(margin, pageW - margin * 2.0, lh, x);
-        // WrapAsciiLiteral's lines: as many Courier characters as fit, and at least one.
+        // As many Courier characters as fit a line, and at least one.
         const size_t perLine = (size_t)std::max<uint64_t>(1, MaxUnits(width, size) / WordAdvances(StandardTextFont::Mono).space);
         bool first = true;
         for (size_t start = 0;;) {
             size_t end = text.find('\n', start);
             const bool last = end == std::string::npos;
             if (last) end = text.size();
-            // The bytes WrapAsciiLiteral keeps: tabs as spaces, and no control or non-ASCII bytes.
+            // The bytes Courier shows (ShowsInCode).
             // A line of printable ASCII, the usual one, is read where it is.
             std::string_view line(text.data() + start, end - start);
             const uint8_t* lineClasses = codeClasses.data() + start;
@@ -12427,26 +12525,25 @@ private:
                 codeLineClasses.resize(line.size());
                 size_t kept = 0;
                 for (size_t at = 0; at < line.size(); at++) {
-                    const unsigned char ch = (unsigned char)line[at];
-                    if (ch != '\t' && (ch < 32 || ch >= 127)) continue;
-                    codeLine[kept] = ch == '\t' ? ' ' : (char)ch;
+                    if (!ShowsInCode(line[at])) continue;
+                    codeLine[kept] = line[at];
                     codeLineClasses[kept++] = lineClasses[at];
                 }
                 line = std::string_view(codeLine.data(), kept);
                 lineClasses = codeLineClasses.data();
             }
             const std::string_view tile = Internal::CodeLineTile(end > start ? codeClasses[start] : (uint8_t)Internal::kCodePlain);
-            size_t piece = 0;
-            do {
-                const size_t count = std::min(perLine, line.size() - piece);
-                CodeTile(lh, first, !tile.empty() ? tile : documentColors.codeTile, blockText);
-                if (count != 0) {
-                    const size_t runCount = SplitCodeRuns(line.data() + piece, count, lineClasses + piece, codeRuns);
-                    PaintCodeLine(blockText, y - size, size, line.substr(piece, count), codeRuns.data(), runCount);
+            const std::string_view shownTile = !tile.empty() ? tile : documentColors.codeTile;
+            if (line.size() > perLine) {
+                RenderLongCodeLine(*this, line, lineClasses, shownTile, first, blockText, size, lh, width);
+            } else {
+                CodeTile(lh, first, shownTile, blockText);
+                if (!line.empty()) {
+                    const size_t runCount = SplitCodeRuns(line.data(), line.size(), lineClasses, codeRuns);
+                    PaintCodeLine(blockText, y - size, size, line, codeRuns.data(), runCount);
                 }
                 y -= lh;
-                piece += count;
-            } while (piece < line.size());
+            }
             if (last || BuildCancelled()) break;
             start = end + 1;
         }

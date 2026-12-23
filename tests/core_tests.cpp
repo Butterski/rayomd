@@ -1343,8 +1343,8 @@ bool CheckMathPdf() {
 bool CheckNoMathGolden() {
     struct Golden { TinyPdf::PdfStyle style; size_t size; const char* sha256; };
     const Golden goldens[] = {
-        {TinyPdf::PdfStyle::Modern, 7889, "ca942b8cacb67658811796f74839f60643e9f1150978b387828d9261ff074e75"},
-        {TinyPdf::PdfStyle::Tech, 7917, "c1e6d39288241f01dd3f44e25c3832b9874f2455c2f6aefe3d66a4b5ac1ff3c1"},
+        {TinyPdf::PdfStyle::Modern, 7842, "3b355534541d2f1558f778dc645fc9bdc9a7d7a9accd695360b35b92ec9cbdce"},
+        {TinyPdf::PdfStyle::Tech, 7870, "b9145cfb6620186c5518ad318dc48ad9ce2af630b526d594d40e3034265b286e"},
     };
     bool ok = true;
     for (const Golden& golden : goldens) {
@@ -3097,8 +3097,7 @@ bool CheckCodeTiles() {
                 at = line + 4;
             }
         }
-        // Three lines and the empty one after them.
-        if (tiles != 4 || covers || gap) {
+        if (tiles != 3 || covers || gap) {
             std::cerr << "code tiles mismatch: " << tiles << " tiles" << (covers ? ", one covers the line above" : "")
                 << (gap ? ", a gap between two" : "") << std::endl;
             return false;
@@ -4798,6 +4797,7 @@ bool CheckSourceMap() {
 #include "packed_parts_tests.inc"
 #include "pieces_tests.inc"
 #include "look_tests.inc"
+#include "page_look_tests.inc"
 
 } // namespace
 
@@ -4900,6 +4900,7 @@ int main(int argc, char** argv) {
     if (!CheckFindAny()) return 152;
     if (!pieces_tests::Check()) return 155;
     if (!look_tests::Check()) return 154;
+    if (!page_look_tests::Check()) return 160;
 #ifdef _WIN32
     if (!CheckDirectImageLinks()) return 123;
 #endif
