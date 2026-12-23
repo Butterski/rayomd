@@ -47,6 +47,7 @@ class ExportParse {
 public:
     // `navigation`: `nav` is asked for (an EPUB's).
     explicit ExportParse(const PdfOptions& options, bool navigation = false);
+    ~ExportParse();
     ExportParse(const ExportParse&) = delete;
     ExportParse& operator=(const ExportParse&) = delete;
 

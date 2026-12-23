@@ -4,6 +4,7 @@
 
 #include "export_shared.h"
 #include "../common/path.h"
+#include "../common/process_end.h"
 
 #include <algorithm>
 #include <utility>
@@ -12,6 +13,15 @@ namespace TinyPdf::Internal {
 
 ExportParse::ExportParse(const PdfOptions& options, bool navigation)
     : options_(options), navigation_(navigation), dialect_(options.dialect, options.hideTags), symbols_(true) {}
+
+// A parse is a string an item and cell: to free those of 160 KB of tables took 8 % of an HTML export's
+// instructions, for a process about to end.
+ExportParse::~ExportParse() {
+    if (!RayoMd::Process::endsAfterBuild) return;
+    // Static, so that a leak checker finds them reachable.
+    [[maybe_unused]] static const auto* const blocks = new std::vector<Block>(std::move(blocks_));
+    [[maybe_unused]] static const auto* const notes = new std::vector<Block>(std::move(notes_.notes));
+}
 
 bool ExportParse::Cancelled() const {
     return CancelSet(options_.cancel);

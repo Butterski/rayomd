@@ -1178,6 +1178,9 @@ Important image/link details:
   replaced in one pass (`PageText`, `Join`). Built at `-Os`; checked by `tests/html_export_tests.inc`
   (core check 148) through `tests/html_checks.h`.
 
+- `src/common/process_end.h`
+  Whether the process ends after the build it makes (`--export`, `--stdin`): `ExportParse` then leaves
+  its blocks to the kernel instead of freeing a string an item and cell.
 - `src/common/base64.h` and `src/common/base64.cpp`
   Base64 for the images and fonts in an HTML page: 24 bytes a step with AVX2 where the CPU has it
   (asked once), else three by a table (`EncodeBase64Portable`, which the tests hold the vector code

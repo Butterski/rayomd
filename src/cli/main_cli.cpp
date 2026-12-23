@@ -4,6 +4,7 @@
 #include "../common/file_io.h"
 #include "../common/text_utils.h"
 #include "../common/batch_report.h"
+#include "../common/process_end.h"
 #include "../common/profiling.h"
 #include "../core/book.h"
 #include "../core/export_options.h"
@@ -1258,6 +1259,7 @@ int main(int argc, char** argv) {
         } else if (!NamesFormat(outputPath, options.format)) {
             outputPath += RayoMd::Cli::FormatExtension(options.format);
         }
+        RayoMd::Process::endsAfterBuild = true;
         ExitOneShot(RunStdinExport(outputPath, options));
     }
 
@@ -1333,6 +1335,7 @@ int main(int argc, char** argv) {
         }
         std::string outputBuffer;
         outputBuffer.reserve(1024 * 1024);
+        RayoMd::Process::endsAfterBuild = true;
         ExitOneShot(BuildNativeFile(argv[2], outputPath, options, outputBuffer));
     }
 
