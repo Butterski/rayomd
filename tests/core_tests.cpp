@@ -4779,7 +4779,7 @@ int main() {
     if (!palette_tests::Check()) return 150;
     if (!packed_parts_tests::Check()) return 151;
     if (!CheckFindAny()) return 152;
-    if (!look_tests::Check()) return 153;
+    if (!look_tests::Check()) return 154;
 #ifdef _WIN32
     if (!CheckDirectImageLinks()) return 123;
 #endif

@@ -364,9 +364,9 @@ bool CheckDocxPages() {
     // characters: 600 of three bytes each are 5,400.
     TinyPdf::PdfOptions poster;
     poster.pageSize = { 7200.0, 9000.0 };
-    std::string far, near;
-    for (int k = 0; k < 600; k++) (k < 200 ? near : far) += "\xE6\x97\xA5";
-    if (!Built("[a](https://e.org/" + far + ") [b](https://e.org/" + near + ")\n", entries, "a poster", poster) ||
+    std::string distant, close;
+    for (int k = 0; k < 600; k++) (k < 200 ? close : distant) += "\xE6\x97\xA5";
+    if (!Built("[a](https://e.org/" + distant + ") [b](https://e.org/" + close + ")\n", entries, "a poster", poster) ||
         !Has(Part(entries, "word/document.xml"), "<w:pgSz w:w=\"31680\" w:h=\"31680\"/>") ||
         epub_tests::Occurrences(Part(entries, "word/_rels/document.xml.rels"), "TargetMode=\"External\"") != 1)
         return Fail("a page and a link past what Word opens");
