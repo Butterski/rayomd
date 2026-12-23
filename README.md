@@ -392,7 +392,8 @@ a PDF, a PPTX or PNG images.
 
 GitHub-flavoured Markdown as people write it. Headings become bookmarks and `#anchor` targets,
 bullets are drawn as a browser draws them (a disc, a circle one level in, then squares), and a
-table's header row repeats on every page it reaches:
+table's header row repeats on every page it reaches. A DOCX or an ODT sets a table whose words do not
+fit side by side in smaller text before it breaks one:
 
 ```markdown
 # Report

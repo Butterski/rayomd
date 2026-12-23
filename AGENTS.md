@@ -1225,7 +1225,8 @@ Important image/link details:
   `src/core/opc.cpp`, `src/core/font_names.h`, `src/core/font_names.cpp`, `src/core/math_text.h` and
   `src/core/math_text.cpp`
   What outputs share besides `export_shared.cpp`: the parse of a document or a book with its contents, numbers and
-  metadata (`ExportParse`: EPUB, DOCX, ODT, HTML; `BandPieces`, a theme's header fields); the style's or theme's
+  metadata (`ExportParse`: EPUB, DOCX, ODT, HTML; its `parts`, a book's, and `Asian`, which East Asian writing a text has, are
+  DOCX's and ODT's; `BandPieces`, a theme's header fields); the style's or theme's
   colours as RGB, greyed by `--black-text` (`Colors`, `MakeColors`: all of them and the slides); a package's pictures,
   an SVG or diagram with its PNG, within the build's limits (`PictureStore`, `FitPicture`: DOCX, PPTX, ODT); Office
   packages' relationships and properties (`Relationships`: DOCX, PPTX); a font file's family name and a theme's
@@ -1286,7 +1287,9 @@ Important image/link details:
 - `src/core/table_columns.h`, `src/core/table_columns.cpp`
   The widths of a table's columns by their content, for DOCX and ODT, whose readers do not all lay columns out.
   It reads every table's text: a cell shorter than what its column has is only asked, at a few bytes, for
-  a longer word (`FindLonger`), and a sentence counts by its bytes. A table of 4,500 cells: 3 % of its DOCX.
+  a longer word (`FindLonger`), and a sentence counts by its bytes. A table of 4,500 cells: 3 % of its DOCX. A table
+  whose words do not fit side by side takes a smaller look (`kTableLooks`) before a word is cut, and numbers are looked
+  for (`Numbers`, a second reading of the columns it asks about) only when one must be.
   Core check 154.
 
 - `src/core/docx.h`, `src/core/docx.cpp`, `src/core/docx_body.h`, `src/core/docx_body.cpp`,
@@ -1298,7 +1301,9 @@ Important image/link details:
   formulas as Office Math from the parser's node tree (only what LibreOffice reads too, no empty
   argument, arguments of operators in a row eight deep); `image_info.cpp` the pixel size of a PNG,
   JPEG or GIF from its header. `docx.h` gives the entries (`BuildDocxEntries`) for the tests and
-  the fuzz target. Built at `-Os` (`omml.cpp` with the math units' `small_step_options`); checked
+  the fuzz target. What every table, box, alert or hairline has alike is in a style of `styles.xml`, which
+  LibreOffice reads as Word does (borders, cell margins, `w:tblStylePr`); run `scripts/generate_packed_parts.py` after a
+  change to one. Built at `-Os` (`omml.cpp` with the math units' `small_step_options`); checked
   by `tests/docx_tests.inc` (core checks 141 and 142) through `tests/docx_checks.h`.
 
 - `src/core/pptx.h`, `src/core/pptx.cpp`, `src/core/pptx_shapes.h` and `src/core/pptx_shapes.cpp`
