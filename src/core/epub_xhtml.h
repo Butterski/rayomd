@@ -41,9 +41,10 @@ void AppendChapterName(std::string& out, size_t index);
 
 // ---- targets --------------------------------------------------------------------------------
 // The place a link goes to: an element id in the chapter that holds it, or with no id the top of
-// the first chapter of a file. Links are written as kTargetToken and the target's index (4 bytes,
-// little-endian) while the chapters are made, and replaced by "cNNNN.xhtml#id" once every element
-// has its chapter (AppendResolved; AppendPageHref in HTML). The images of one HTML page are
+// the first chapter of a file. An EPUB's link is written as "cNNNN.xhtml#id" where that chapter is
+// known: in a file without page breaks from the start, else once the element is written. Any other
+// link, and every one of HTML, is kTargetToken and the target's index (4 bytes, little-endian) until
+// all chapters are written (Resolve; AppendPageHref in HTML). The images of one HTML page are
 // kMediaToken and the index of their media file, replaced by their data: URI.
 constexpr char kTargetToken = '\x01';
 constexpr char kMediaToken = '\x02';
@@ -59,7 +60,7 @@ inline uint32_t TokenIndex(std::string_view text, size_t token) {
 
 struct Target {
     std::string id;
-    uint32_t chapter = kNone;   // where the element was written; kNone: not (yet)
+    uint32_t chapter = kNone;   // where the element is or will be written; kNone: not known (yet)
     uint32_t file = 0;          // the source file it belongs to
 };
 
@@ -69,6 +70,7 @@ struct MediaFile {
     std::string data;
     const char* type = "";       // its media type
     bool stored = false;         // already compressed: stored in the ZIP
+    const AheadPart* ahead = nullptr;   // its bytes instead of `data` (Builder::ahead)
 };
 
 // A Markdown file of a build with the targets links to it may name.
@@ -95,27 +97,26 @@ public:
     Builder& operator=(const Builder&) = delete;
 
     void Write(size_t file);
-    // Appends `text` with each target token replaced by the chapter and id it names.
-    void AppendResolved(std::string& out, std::string_view text) const;
-    // `text` made `start`, itself with each target token replaced, then `end`, in place: a chapter
-    // becomes its XHTML file without a second buffer of its size.
-    void Resolve(std::string& text, std::string_view start, std::string_view end) const;
+    // After the last Write of an EPUB: chapter `index` as an entry named `name`, its last links resolved.
+    PackageEntry TakeChapter(size_t index, std::string name);
+    // Replaces each target token of `text` by the chapter and id it names, in place.
+    void Resolve(std::string& text) const;
 #ifdef RAYOMD_VIEWER
     // Where the build notes its blocks, null when nobody asks: `entry` a chapter's index and the
     // places in its body, until PlaceSource.
     std::vector<EpubBlock>* sourceBlocks = nullptr;
     // From source block `first` on: those of chapter `index` get their places in what Resolve makes
-    // of `body`, its body, with `start` bytes in front, and `entry`, the entry that becomes. Returns
-    // the first block of the next chapter.
-    size_t PlaceSource(size_t first, size_t index, std::string_view body, size_t start, size_t entry) const;
+    // of `text`, and `entry`, the entry that becomes. Returns the first block of the next chapter.
+    size_t PlaceSource(size_t first, size_t index, std::string_view text, size_t entry) const;
 #endif
     // "cNNNN.xhtml#id" of `target` once the chapters are written; without `fragment` its chapter.
+    void AppendTargetHref(XmlTail& out, uint32_t target, bool fragment = true) const;
     void AppendTargetHref(std::string& out, uint32_t target, bool fragment = true) const;
     // The href of `target` on page `page` of a site (kNone: its index), or in the one page of the
     // others: "#id", "#" for the page's top, "name.html#id" for another page (pageNames).
     void AppendPageHref(std::string& out, uint32_t target, uint32_t page) const;
-    // Writes `target` as a token (kTargetToken and its index), replaced by its href once the chapters
-    // are written.
+    // Writes the href of `target` where an EPUB knows it, else a token (kTargetToken and its index).
+    void AppendTarget(XmlTail& out, uint32_t target) const;
     void AppendTarget(std::string& out, uint32_t target) const;
     // The entries of a table of contents as lists nest them: each at most one level below the
     // one before; a part (no heading target) in the navigation document (`nav`) only when entries
@@ -139,9 +140,13 @@ public:
 
     const Flavour flavour;
     std::vector<std::string> pageNames;      // a site's: the file name of each file's page, set by the caller
+    // An EPUB's, set by the caller: what each chapter's file begins and ends with, and what deflates the
+    // chapters and media that are whole while the next are written, or null.
+    std::string chapterStart, chapterEnd;
+    PackAhead* ahead = nullptr;
 
     // What the build made.
-    std::vector<std::string> chapters;       // their bodies
+    std::vector<std::string> chapters;       // their bodies; an EPUB's from chapterStart on
     std::vector<MediaFile> media;
     std::vector<SourceFile> files;
     uint32_t failedImages = 0;
@@ -152,10 +157,17 @@ public:
     std::vector<MathGlyphUse> glyphs;        // an HTML page's: the glyphs the formulas of each chapter take
 
 private:
+    // Chapter `index`, whole: its end, and its bytes to `ahead` where that packs it.
+    void PackChapter(size_t index);
     // The target of a heading by the address of its text, kNone for none.
     uint32_t HeadingTarget(const char* text) const;
 
     std::vector<Target> targets;   // every id an element may get, by the index tokens carry
+    struct Ended {
+        bool whole = false;               // its last link and chapterEnd are in the text
+        const AheadPart* ahead = nullptr;   // where its bytes went
+    };
+    std::vector<Ended> ended;      // by chapter, as far as PackChapter saw them
     class Impl;
     std::unique_ptr<Impl> impl;
 };

@@ -66,10 +66,9 @@ std::string NavDocument(const Package& package, const Builder& builder) {
     std::string nav;
     AppendXhtmlStart(nav, package);
     Lit(nav, "<nav epub:type=\"toc\" id=\"toc\" role=\"doc-toc\"><h1>Contents</h1>\n");
-    std::string list;
-    if (builder.AppendContentsList(list, package.nav, true) != 0) {
-        builder.AppendResolved(nav, list);
-    } else {
+    const size_t list = nav.size();
+    if (builder.AppendContentsList(nav, package.nav, true) == 0) {
+        nav.resize(list);
         Lit(nav, "<ol>\n<li><a href=\"");
         AppendChapterName(nav, 0);
         Lit(nav, "\">");
@@ -238,40 +237,48 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Packa
     entries.push_back({ "OEBPS/nav.xhtml", NavDocument(package, builder), true });
     entries.push_back({ "OEBPS/toc.ncx", NcxDocument(package, builder), true });
     entries.push_back({ "OEBPS/style.css", std::move(style), true, true });
-    std::string start;
-    AppendXhtmlStart(start, package);
-    const auto page = [&](std::string name, std::string body) {
-        builder.Resolve(body, start, kXhtmlEnd);
-        entries.push_back({ std::move(name), std::move(body), true });
+    const auto page = [&](std::string name, std::string text) {
+        text += builder.chapterEnd;
+        entries.push_back({ std::move(name), std::move(text), true });
     };
-    if (cover) page("OEBPS/cover.xhtml", std::move(coverBody));
+    if (cover) page("OEBPS/cover.xhtml", builder.chapterStart + coverBody);
     if (titlePage) {
-        std::string body = "<h1 class=\"title\">";
-        AppendXmlText(body, parse.book->title);
-        Lit(body, "</h1>\n");
-        page("OEBPS/title.xhtml", std::move(body));
+        std::string text = builder.chapterStart;
+        Lit(text, "<h1 class=\"title\">");
+        AppendXmlText(text, parse.book->title);
+        Lit(text, "</h1>\n");
+        page("OEBPS/title.xhtml", std::move(text));
     }
     if (parse.contentsPage) {
         // A book's --toc: its table of contents after the title page, as the PDF has it.
-        std::string body = "<section class=\"toc\" role=\"doc-toc\"><h2>Contents</h2>\n";
-        builder.AppendContentsList(body, parse.contents, false);
-        Lit(body, "</section>\n");
-        page("OEBPS/contents.xhtml", std::move(body));
+        std::string text = builder.chapterStart;
+        Lit(text, "<section class=\"toc\" role=\"doc-toc\"><h2>Contents</h2>\n");
+        builder.AppendContentsList(text, parse.contents, false);
+        Lit(text, "</section>\n");
+        page("OEBPS/contents.xhtml", std::move(text));
     }
 #ifdef RAYOMD_VIEWER
     size_t placed = 0;   // source blocks
 #endif
+    const bool packed = builder.ahead != nullptr && builder.ahead->HasHelpers() && (builder.chapters.size() > 1 ||
+        std::any_of(builder.media.begin(), builder.media.end(), [](const MediaFile& file) { return file.ahead != nullptr; }));
     for (size_t index = 0; index < builder.chapters.size(); index++) {
         std::string name = "OEBPS/";
         AppendChapterName(name, index);
 #ifdef RAYOMD_VIEWER
         if (builder.sourceBlocks != nullptr) {
-            placed = builder.PlaceSource(placed, index, builder.chapters[index], start.size(), entries.size());
+            placed = builder.PlaceSource(placed, index, builder.chapters[index], entries.size());
         }
 #endif
-        page(std::move(name), std::move(builder.chapters[index]));
+        entries.push_back(builder.TakeChapter(index, std::move(name)));
+        // The last chapter too where others went ahead: it is packed while a helper packs those. Alone it
+        // is ZipPackage's, which wakes no helper for one entry.
+        if (packed && entries.back().ahead == nullptr) builder.ahead->Take(entries.back());
     }
-    for (MediaFile& file : builder.media) entries.push_back({ "OEBPS/" + file.name, std::move(file.data), !file.stored });
+    for (MediaFile& file : builder.media) {
+        entries.push_back({ "OEBPS/" + file.name, std::move(file.data), !file.stored });
+        entries.back().ahead = file.ahead;
+    }
     BuildResult result;
     result.pages = static_cast<uint32_t>(builder.chapters.size());
     result.failedImages = builder.failedImages;
@@ -285,31 +292,36 @@ thread_local std::vector<EpubBlock>* tEpubBlocks = nullptr;
 
 // The EPUB of what `parse` read of a source whose bytes, `identifierSource`, identify it. A cancel
 // set while their digest is made leaves the identifier empty: Assemble returns first.
-BuildResult Write(const ExportParse& parse, const std::string& identifierSource, std::vector<PackageEntry>& entries) {
+BuildResult Write(const ExportParse& parse, const std::string& identifierSource, std::vector<PackageEntry>& entries,
+    PackAhead* ahead) {
     const PdfOptions& options = parse.Options();
-    const Colors colors = MakeColors(options);
-    Builder builder(options, colors, parse);
-#ifdef RAYOMD_VIEWER
-    builder.sourceBlocks = tEpubBlocks;
-#endif
-    for (size_t index = 0; index < builder.files.size() && !builder.cancelled && !builder.tooLarge; index++) builder.Write(index);
-    // A book of parts alone: one chapter that says so.
-    if (builder.files.empty()) builder.chapters.emplace_back(kEmptyDocument);
     Package package{ {}, {}, {}, {}, parse.front, parse.nav };
     package.identifier = "urn:uuid:" + NameBasedUuid(identifierSource, options.cancel);
     package.language = parse.front.lang.empty() ? "und" : parse.front.lang;   // well-formed (IsLanguageTag)
     package.title = HasText(parse.title) ? parse.title : "Untitled";
     package.modified = PackageDate(parse.front);
+    const Colors colors = MakeColors(options);
+    Builder builder(options, colors, parse);
+    builder.ahead = ahead;
+    AppendXhtmlStart(builder.chapterStart, package);
+    builder.chapterEnd = kXhtmlEnd;
+#ifdef RAYOMD_VIEWER
+    builder.sourceBlocks = tEpubBlocks;
+#endif
+    for (size_t index = 0; index < builder.files.size() && !builder.cancelled && !builder.tooLarge; index++) builder.Write(index);
+    // A book of parts alone: one chapter that says so.
+    if (builder.files.empty()) builder.chapters.push_back(builder.chapterStart + std::string(kEmptyDocument));
     return Assemble(parse, colors, package, builder, entries);
 }
 
 } // namespace
 
-BuildResult BuildEpubEntries(const std::string& markdown, const PdfOptions& options, std::vector<PackageEntry>& entries) {
+BuildResult BuildEpubEntries(const std::string& markdown, const PdfOptions& options, std::vector<PackageEntry>& entries,
+    PackAhead* ahead) {
     entries.clear();
     ExportParse parse(options, true);
     const BuildError error = parse.Read(markdown);
-    return error == BuildError::None ? Write(parse, markdown, entries) : BuildResult{ error };
+    return error == BuildError::None ? Write(parse, markdown, entries, ahead) : BuildResult{ error };
 }
 
 #ifdef RAYOMD_VIEWER
@@ -324,7 +336,8 @@ BuildResult BuildEpubEntriesWithSource(const std::string& markdown, const PdfOpt
 }
 #endif
 
-BuildResult BuildBookEpubEntries(const Book& book, const PdfOptions& options, std::vector<PackageEntry>& entries) {
+BuildResult BuildBookEpubEntries(const Book& book, const PdfOptions& options, std::vector<PackageEntry>& entries,
+    PackAhead* ahead) {
     entries.clear();
     ExportParse parse(options, true);
     const BuildError error = parse.Read(book);
@@ -334,7 +347,7 @@ BuildResult BuildBookEpubEntries(const Book& book, const PdfOptions& options, st
         identifierSource += chapter.markdown;
         identifierSource += '\0';
     }
-    return Write(parse, identifierSource, entries);
+    return Write(parse, identifierSource, entries, ahead);
 }
 
 } // namespace TinyPdf::Internal
@@ -342,17 +355,19 @@ BuildResult BuildBookEpubEntries(const Book& book, const PdfOptions& options, st
 namespace TinyPdf {
 
 BuildResult BuildEpub(const std::string& markdown, const PdfOptions& options, std::string& epubBytes) {
-    std::vector<Internal::PackageEntry> entries;
     if (&markdown == &epubBytes) {
         const std::string source = markdown;
-        return Internal::ZipPackage(Internal::BuildEpubEntries(source, options, entries), entries, epubBytes, options.cancel);
+        return BuildEpub(source, options, epubBytes);
     }
-    return Internal::ZipPackage(Internal::BuildEpubEntries(markdown, options, entries), entries, epubBytes, options.cancel);
+    std::vector<Internal::PackageEntry> entries;
+    Internal::PackAhead ahead(options.cancel);
+    return Internal::ZipPackage(Internal::BuildEpubEntries(markdown, options, entries, &ahead), entries, epubBytes, options.cancel, &ahead);
 }
 
 BuildResult BuildBookEpub(const Book& book, const PdfOptions& options, std::string& epubBytes) {
     std::vector<Internal::PackageEntry> entries;
-    return Internal::ZipPackage(Internal::BuildBookEpubEntries(book, options, entries), entries, epubBytes, options.cancel);
+    Internal::PackAhead ahead(options.cancel);
+    return Internal::ZipPackage(Internal::BuildBookEpubEntries(book, options, entries, &ahead), entries, epubBytes, options.cancel, &ahead);
 }
 
 } // namespace TinyPdf

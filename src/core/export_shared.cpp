@@ -852,6 +852,8 @@ public:
         building_--;
     }
 
+    bool HasHelpers() const { return helpers_ != 0; }
+
     std::string Buffer() {
         std::lock_guard<std::mutex> lock(state_);
         if (free_.empty()) return std::string();
@@ -937,6 +939,10 @@ std::atomic<unsigned> PackAhead::Job::building_{ 0 };
 
 PackAhead::PackAhead(const std::atomic<bool>* cancel) : job_(new Job(cancel)) {}
 PackAhead::~PackAhead() = default;
+
+bool PackAhead::HasHelpers() const {
+    return job_->HasHelpers();
+}
 
 std::string PackAhead::Buffer() {
     return job_->Buffer();

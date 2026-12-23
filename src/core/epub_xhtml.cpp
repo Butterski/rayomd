@@ -46,8 +46,8 @@ constexpr size_t kMaxChapters = 10000;
 constexpr size_t kMaxAllImageBytes = size_t(256) << 20;
 constexpr size_t kMaxFormulaBytes = size_t(64) << 20;
 constexpr size_t kMaxDiagramBytes = size_t(64) << 20;
-constexpr size_t kReserveFromBytes = size_t(256) << 10;   // Write: a chapter's room taken once
-constexpr size_t kPageHeadBytes = size_t(12) << 10;       // and an HTML page's head and style sheet
+constexpr size_t kReserveFromBytes = size_t(256) << 10;   // Write: the room of a page of a site or book taken once
+constexpr size_t kPageHeadBytes = size_t(12) << 10;       // an HTML page's head and style sheet
 
 // Characters the formula fonts lack: measured roughly, never painted, so that such a formula shows
 // its TeX source (EmitSvg declines formulas with fallback text) instead of question marks.
@@ -80,10 +80,15 @@ private:
 
 } // namespace
 
+static void AppendChapterName(XmlTail& out, size_t index) {
+    out.Byte('c');
+    out.Unsigned(static_cast<uint64_t>(index + 1), 4);
+    out.Lit(".xhtml");
+}
+
 void AppendChapterName(std::string& out, size_t index) {
-    out += 'c';
-    AppendUnsigned(out, static_cast<uint64_t>(index + 1), 4);
-    Lit(out, ".xhtml");
+    XmlTail tail(out);
+    AppendChapterName(tail, index);
 }
 
 namespace {
@@ -239,6 +244,7 @@ public:
     uint32_t anchors = 0;
     uint32_t notes = 0;
     uint32_t madeIds = 0;   // IndexPage's "id.N"
+    uint32_t nextChapter = 0;   // Index: the chapter the next file begins, kNone after a file with page breaks
 
     // The file and chapter being written, and the notes the chapter refers to first, which it ends
     // with.
@@ -284,8 +290,8 @@ public:
         return b.cancelled || b.tooLarge;
     }
 
-    uint32_t NewTarget(std::string id, size_t owner) {
-        b.targets.push_back({ std::move(id), kNone, static_cast<uint32_t>(owner) });
+    uint32_t NewTarget(std::string id, size_t owner, uint32_t inChapter = kNone) {
+        b.targets.push_back({ std::move(id), inChapter, static_cast<uint32_t>(owner) });
         return static_cast<uint32_t>(b.targets.size() - 1);
     }
 
@@ -294,6 +300,7 @@ public:
     // Writes `target`'s id attribute, the element being written in the current chapter.
     void Place(uint32_t target) {
         Target& placed = b.targets[target];
+        assert(Html() || placed.chapter == kNone || placed.chapter == chapter);   // links to it name that one
         placed.chapter = chapter;
         out->Lit(" id=\"");
         if (Html()) out->Text(placed.id, true);   // an HTML id is the document's text
@@ -309,15 +316,22 @@ public:
             IndexPage(index);
             return;
         }
-        f.top = NewTarget({}, index);
+        // The chapter of the file and, without a page break in it, of all its headings and anchors, each
+        // of which is written (a callout without a body holds none). Notes go where they are referred to.
+        const uint32_t first = nextChapter;
+        const bool whole = std::none_of(f.blocks->begin(), f.blocks->end(),
+            [](const Block& block) { return block.type == BlockType::PageBreak; });
+        const uint32_t only = whole ? first : kNone;
+        nextChapter = whole && first != kNone ? std::min<uint32_t>(first + 1, kMaxChapters - 1) : kNone;
+        f.top = NewTarget({}, index, first);
         IndexAnchors(f, [&](char kind, const Block& block, const std::string&) {
             if (kind == 'h') {
-                const uint32_t target = NewTarget("h" + std::to_string(headings++), index);
+                const uint32_t target = NewTarget("h" + std::to_string(headings++), index, only);
                 headingTargets.emplace(block.text.data(), target);
                 return target;
             }
             if (kind == 'a') {
-                const uint32_t target = NewTarget("a" + std::to_string(anchors++), index);
+                const uint32_t target = NewTarget("a" + std::to_string(anchors++), index, only);
                 anchorTargets.emplace(&block, target);
                 return target;
             }
@@ -357,12 +371,21 @@ public:
     }
 
     // ---- chapters -------------------------------------------------------------------------------
-    void NewChapter() {
-        if (!Html() && b.chapters.size() >= kMaxChapters) return;
+    // Begins a chapter with `room` for its text. Past kMaxChapters a file of a book goes on in the last one.
+    void NewChapter(size_t room = 0) {
+        const bool full = !Html() && b.chapters.size() >= kMaxChapters;
+        if (full && out != nullptr) return;
         EndChapter();
-        b.chapters.emplace_back();
-        if (Html()) b.glyphs.emplace_back();
-        chapter = static_cast<uint32_t>(b.chapters.size() - 1);
+        if (full) {
+            b.writtenBytes -= b.chapters.back().size();
+        } else {
+            if (b.ahead != nullptr && !b.chapters.empty()) b.PackChapter(b.chapters.size() - 1);
+            b.chapters.push_back(b.ahead != nullptr ? b.ahead->Buffer() : std::string());
+            if (Html()) b.glyphs.emplace_back();
+            chapter = static_cast<uint32_t>(b.chapters.size() - 1);
+            b.chapters.back().reserve(room);
+            b.chapters.back() += b.chapterStart;
+        }
         out = &tail.emplace(b.chapters.back());
     }
 
@@ -398,6 +421,7 @@ public:
         if (queued[number - 1]) return;
         queued[number - 1] = true;
         queue.push_back(number);
+        b.targets[b.files[file].noteTargets[number - 1]].chapter = chapter;   // which FinishChapter ends with it
     }
 
     void Write(size_t index) {
@@ -410,14 +434,13 @@ public:
         referenced.assign(noteCount, false);
         std::unique_ptr<FootnoteLabels> labels;
         if (noteCount != 0) labels.reset(new FootnoteLabels(f.notes->numbers));
-        NewChapter();
-        // A chapter's XHTML is mostly 1.1 to 1.7 times its Markdown. An EPUB's takes the room once
-        // from 256 KiB of Markdown (mapped, so what is not written is not touched) instead of doubling
-        // the text again and again, each doubling holding the old text and the new at once; below, the
-        // doublings cost less than the room taken. A document's one page becomes the output where it
-        // lies (html_export.cpp's WriteInPlace), with room for its head.
+        // A chapter's XHTML is mostly 1.1 to 1.7 times its Markdown. An EPUB's takes its room once: what is
+        // not written is not touched, while each doubling of the text would hold the old one and the new. A
+        // document's one page becomes the output where it lies (html_export.cpp's WriteInPlace), with room
+        // for its head.
+        NewChapter(Html() ? 0 : b.chapterStart.size() + f.sourceBytes + f.sourceBytes / 2);
         if (Html() && parse.book == nullptr) out->Reserve(f.sourceBytes + f.sourceBytes / 2 + kPageHeadBytes);
-        else if (f.sourceBytes >= kReserveFromBytes) out->Reserve(f.sourceBytes + f.sourceBytes / 2);
+        else if (Html() && f.sourceBytes >= kReserveFromBytes) out->Reserve(f.sourceBytes + f.sourceBytes / 2);
         f.firstChapter = chapter;
         b.targets[f.top].chapter = chapter;
         const std::vector<Block>& blocks = *f.blocks;
@@ -1035,9 +1058,10 @@ public:
     void WriteNoteReference(size_t number) {
         const SourceFile& f = b.files[file];
         if (number == 0 || number > f.noteTargets.size()) return;
+        Enqueue(number);
         if (Html()) out->Lit("<sup><a role=\"doc-noteref\" href=\"");
         else out->Lit("<sup><a epub:type=\"noteref\" role=\"doc-noteref\" class=\"fn\" href=\"");
-        AppendToken(*out, kTargetToken, f.noteTargets[number - 1]);
+        b.AppendTarget(*out, f.noteTargets[number - 1]);
         out->Byte('"');
         if (!referenced[number - 1]) {
             referenced[number - 1] = true;
@@ -1046,7 +1070,6 @@ public:
         out->Byte('>');
         out->Unsigned(number);
         out->Lit("</a></sup>");
-        Enqueue(number);
     }
 
     // ---- links ----------------------------------------------------------------------------------
@@ -1104,11 +1127,11 @@ public:
         const uint32_t target =
             FragmentTarget(b.files[index], &parse.contents, written, [this](const char* text) { return b.HeadingTarget(text); }, kNone);
         if (target != kNone) {
-            AppendToken(*out, kTargetToken, target);
+            b.AppendTarget(*out, target);
             return true;
         }
         if (!fileTop) return false;
-        AppendToken(*out, kTargetToken, b.files[index].top);
+        b.AppendTarget(*out, b.files[index].top);
         return true;
     }
 
@@ -1223,12 +1246,22 @@ uint32_t Builder::HeadingTarget(const char* text) const {
     return found == impl->headingTargets.end() ? kNone : found->second;
 }
 
+void Builder::AppendTarget(XmlTail& out, uint32_t target) const {
+    if (flavour == Flavour::Epub && targets[target].chapter != kNone) AppendTargetHref(out, target);
+    else AppendToken(out, kTargetToken, target);
+}
+
 void Builder::AppendTarget(std::string& out, uint32_t target) const {
     XmlTail tail(out);
-    AppendToken(tail, kTargetToken, target);
+    AppendTarget(tail, target);
 }
 
 void Builder::AppendTargetHref(std::string& out, uint32_t index, bool fragment) const {
+    XmlTail tail(out);
+    AppendTargetHref(tail, index, fragment);
+}
+
+void Builder::AppendTargetHref(XmlTail& out, uint32_t index, bool fragment) const {
     // Every writer of document text drops the token's byte, so only AppendTarget makes one; were
     // that ever broken, a stray token still names a chapter.
     assert(index < targets.size());
@@ -1245,8 +1278,8 @@ void Builder::AppendTargetHref(std::string& out, uint32_t index, bool fragment) 
     }
     AppendChapterName(out, chapter == kNone ? 0 : chapter);
     if (fragment && !target.id.empty()) {
-        out += '#';
-        out += target.id;
+        out.Byte('#');
+        out.Bytes(target.id);
     }
 }
 
@@ -1265,40 +1298,26 @@ void Builder::AppendPageHref(std::string& out, uint32_t index, uint32_t page) co
     AppendUrlPart(out, target->id);
 }
 
-void Builder::AppendResolved(std::string& out, std::string_view text) const {
-    size_t at = 0;
-    for (;;) {
-        const size_t token = text.find(kTargetToken, at);
-        if (token == std::string_view::npos || token + 5 > text.size()) break;
-        out.append(text.data() + at, token - at);
-        AppendTargetHref(out, TokenIndex(text, token));
-        at = token + 5;
-    }
-    out.append(text.data() + at, text.size() - at);
-}
-
-void Builder::Resolve(std::string& text, std::string_view start, std::string_view end) const {
+void Builder::Resolve(std::string& text) const {
     // Each token's place and its href, all hrefs in one string.
     std::vector<size_t> tokens, hrefEnds;
     std::string hrefs;
-    for (size_t at = text.find(kTargetToken); at != std::string::npos && at + 5 <= text.size();
-         at = text.find(kTargetToken, at + 5)) {
+    for (size_t at = text.find(kTargetToken); at != std::string::npos && at + kTokenBytes <= text.size();
+         at = text.find(kTargetToken, at + kTokenBytes)) {
         AppendTargetHref(hrefs, TokenIndex(text, at));
-        assert(hrefs.size() - (hrefEnds.empty() ? 0 : hrefEnds.back()) >= 5);
+        assert(hrefs.size() - (hrefEnds.empty() ? 0 : hrefEnds.back()) >= kTokenBytes);
         tokens.push_back(at);
         hrefEnds.push_back(hrefs.size());
     }
+    if (tokens.empty()) return;
     // Every href is longer than its token ("c0001.xhtml" at least), so the text only moves right:
     // from its end back, each piece lands at or after where it was, never on text not yet moved.
-    const size_t size = text.size();
-    const size_t total = start.size() + size - 5 * tokens.size() + hrefs.size() + end.size();
-    text.resize(total);
+    size_t from = text.size();   // text before here is not moved yet
+    size_t to = from - kTokenBytes * tokens.size() + hrefs.size();
+    text.resize(to);
     char* const p = &text[0];
-    size_t to = total - end.size();
-    std::memcpy(p + to, end.data(), end.size());
-    size_t from = size;   // text before here is not moved yet
     for (size_t k = tokens.size(); k-- > 0;) {
-        const size_t after = tokens[k] + 5;
+        const size_t after = tokens[k] + kTokenBytes;
         to -= from - after;
         std::memmove(p + to, p + after, from - after);
         const size_t href = k == 0 ? 0 : hrefEnds[k - 1];
@@ -1306,21 +1325,41 @@ void Builder::Resolve(std::string& text, std::string_view start, std::string_vie
         std::memcpy(p + to, hrefs.data() + href, hrefEnds[k] - href);
         from = tokens[k];
     }
-    assert(to == start.size() + from);
-    std::memmove(p + start.size(), p, from);
-    std::memcpy(p, start.data(), start.size());
+    assert(to == from);
+}
+
+void Builder::PackChapter(size_t index) {
+    std::string& text = chapters[index];
+    if (text.find(kTargetToken) != std::string::npos) return;   // a link to what is not written yet
+    text += chapterEnd;
+    PackageEntry entry({}, std::move(text));
+    ahead->Take(entry);
+    ended.resize(index + 1);
+    ended[index] = { true, entry.ahead };
+    text = std::move(entry.data);   // a short one stays
+}
+
+PackageEntry Builder::TakeChapter(size_t index, std::string name) {
+    PackageEntry entry(std::move(name), std::move(chapters[index]));
+    if (index < ended.size() && ended[index].whole) {
+        entry.ahead = ended[index].ahead;
+        return entry;
+    }
+    Resolve(entry.data);
+    entry.data += chapterEnd;
+    return entry;
 }
 
 #ifdef RAYOMD_VIEWER
-size_t Builder::PlaceSource(size_t first, size_t index, std::string_view body, size_t start, size_t entry) const {
-    size_t token = body.find(kTargetToken);
-    size_t grown = start;   // what Resolve adds before the place looked at
+size_t Builder::PlaceSource(size_t first, size_t index, std::string_view text, size_t entry) const {
+    size_t token = text.find(kTargetToken);
+    size_t grown = 0;   // what Resolve adds before the place looked at
     std::string href;
     const auto place = [&](size_t& at) {
-        for (; token < at; token = body.find(kTargetToken, token + 5)) {
+        for (; token < at; token = text.find(kTargetToken, token + kTokenBytes)) {
             href.clear();
-            AppendTargetHref(href, TokenIndex(body, token));
-            grown += href.size() - 5;
+            AppendTargetHref(href, TokenIndex(text, token));
+            grown += href.size() - kTokenBytes;
         }
         at += grown;
     };
@@ -1405,6 +1444,14 @@ bool Builder::AddImage(const std::string& key, std::string&& bytes, std::string&
 bool Builder::AddMedia(MediaFile file) {
     if (media.size() >= kMaxMediaFiles) return false;
     writtenBytes += file.data.size();
+    // Without helpers an SVG packed between two paragraphs only pushes the writer's code and data out of
+    // the caches: +3.5 % user cycles on tester.md.
+    if (ahead != nullptr && ahead->HasHelpers() && !file.stored) {
+        PackageEntry entry({}, std::move(file.data));
+        ahead->Take(entry);
+        file.data = std::move(entry.data);
+        file.ahead = entry.ahead;
+    }
     media.push_back(std::move(file));
     return true;
 }

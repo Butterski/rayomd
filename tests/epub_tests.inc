@@ -677,6 +677,16 @@ bool CheckEpubWriter() {
     result = Entries(many, entries);
     if (!result.Ok() || result.pages != 10000 || Chapters(entries) != 10000 || Find(entries, "OEBPS/c10000.xhtml") == nullptr)
         return Fail("10,000 chapters at most");
+    // The files of a book past them go on in the last one, and links to them lead there.
+    TinyPdf::Book files;
+    for (int k = 0; k < 10002; k++) {
+        files.chapters.push_back({ k == 0 ? "[end](f10001.md#last)\n" : k == 10001 ? "# Last\n" : "x\n", "f" + std::to_string(k) + ".md", "", 0, false });
+    }
+    result = TinyPdf::Internal::BuildBookEpubEntries(files, TinyPdf::PdfOptions(), entries);
+    if (!result.Ok() || result.pages != 10000 || Chapters(entries) != 10000 ||
+        Find(entries, "OEBPS/c10000.xhtml")->find("<p>x</p>\n<p>x</p>\n<h1 id=\"h0\">Last</h1>\n</body>") == std::string::npos ||
+        Find(entries, "OEBPS/c0001.xhtml")->find("href=\"c10000.xhtml#h0\"") == std::string::npos)
+        return Fail("a book of more files than chapters");
     // A note goes at the end of the chapter of its first reference; a note's own reference with it.
     result = Entries("Intro.\n\n\\pagebreak\n\nText[^a].\n\n[^a]: Note A[^b].\n[^b]: Note B.\n", entries);
     if (!result.Ok() || !CheckEntries(entries, "notes")) return false;

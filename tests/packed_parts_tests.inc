@@ -24,11 +24,14 @@ bool Check() {
     const Build pptx = [](const std::string& markdown, const TinyPdf::PdfOptions& options, std::vector<PackageEntry>& entries) {
         return TinyPdf::Internal::BuildPptxEntries(markdown, options, entries);
     };
+    const Build epub = [](const std::string& markdown, const TinyPdf::PdfOptions& options, std::vector<PackageEntry>& entries) {
+        return TinyPdf::Internal::BuildEpubEntries(markdown, options, entries);
+    };
     const struct {
         const char* format;
         Build build;
         size_t parts;   // at least so many ahead
-    } formats[] = { { "EPUB", TinyPdf::Internal::BuildEpubEntries, 2 }, { "DOCX", TinyPdf::Internal::BuildDocxEntries, 2 },
+    } formats[] = { { "EPUB", epub, 2 }, { "DOCX", TinyPdf::Internal::BuildDocxEntries, 2 },
                     { "ODT", TinyPdf::Internal::BuildOdtEntries, 3 }, { "PPTX", pptx, 12 } };
     for (const auto& format : formats) {
         std::vector<PackageEntry> entries;

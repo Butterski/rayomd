@@ -279,6 +279,8 @@ public:
     PackAhead(const PackAhead&) = delete;
     PackAhead& operator=(const PackAhead&) = delete;
 
+    // Whether helpers pack what it takes; else Take does, before it returns.
+    bool HasHelpers() const;
     // An empty buffer for a part's bytes, one that a part before had when one is free.
     std::string Buffer();
     // Takes the bytes of `entry`, which are final; those of small entries stay (ZipPackage knows equal ones).
