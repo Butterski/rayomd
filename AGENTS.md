@@ -1824,7 +1824,8 @@ GitHub CI entry points:
   wrapping, painting, or page splitting.
 - A word is the text between two white spaces of the source, also across emphasis,
   code, and link boundaries. Never insert a space or break a line inside it; only a
-  word wider than the line is cut by character.
+  word wider than the line is cut, behind a '/' or '-' in the last third of the line, else by character
+  (`WordPartEnd`; long lines of code at blanks first, `CodeRowEnd`).
 - Standard-font text is measured with the exact AFM advances of the font that shows
   it (`kStandardWordAdvances`); keep wrapping, painting, and link rectangles on them.
 - A performance change must not change PDF bytes unless that is its stated

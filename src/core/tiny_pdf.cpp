@@ -1339,6 +1339,32 @@ static RAYOMD_NOINLINE size_t MeasureWideText(const TtfFont& font, std::wstring_
         FontCodepointWidth, &font, view.prefix, view.bounds);
 }
 
+// Where a part of a word wider than a line ends, which has room for text[from, to) and has text[to] after it:
+// behind a '/' or a '-' in the word in its last third, else where the room does.
+template <typename Char>
+static size_t WordPartEnd(const Char* text, size_t from, size_t to) {
+    const auto letter = [](Char ch) {
+        return (ch >= '0' && ch <= '9') || ((ch | 0x20) >= 'a' && (ch | 0x20) <= 'z') || ch >= 0x80 || ch < 0;
+    };
+    const size_t least = from + (to - from) * 2 / 3;
+    for (size_t end = to; end > least; end--) {
+        const Char before = text[end - 1];
+        if (before != '/' && before != '-') continue;
+        if (before == '/' ? text[end] != '/' : text[end] != '-' && end - 1 > from && letter(text[end - 2])) return end;
+    }
+    return to;
+}
+
+// The same for a row of code too long for its block: at a blank there, if there is one.
+template <typename Char>
+static size_t CodeRowEnd(const Char* text, size_t from, size_t to) {
+    const size_t least = from + (to - from) * 2 / 3;
+    for (size_t end = to; end > least; end--) {
+        if (text[end] == ' ') return end;
+    }
+    return WordPartEnd(text, from, to);
+}
+
 // The lines WrapWideWords shows, into breaks: a line is the piece of `raw` from its first to its
 // last word, and singleSpaced when they are exactly one space apart; a word wider than the line
 // is cut into pieces by character, the last staying open. Always at least one line, an empty one
@@ -1439,9 +1465,12 @@ static bool BreakWideWordsIn(const TtfFont& font, std::wstring_view raw, double 
                 const int full = above(partWidth + chWidth, maxWidth);
                 if (full < 0) return false;
                 if (full != 0) {
+                    // The next part begins with raw[at], or behind a '/' or '-' before it.
+                    at = WordPartEnd(raw.data(), partStart, at);
                     breaks.push_back({ static_cast<uint32_t>(partStart), static_cast<uint32_t>(at), 0, true });
-                    partStart = at;
+                    partStart = at--;
                     partWidth = 0;
+                    continue;
                 }
             }
             partWidth += chWidth;
@@ -6082,26 +6111,6 @@ static size_t SplitCodeRuns(const Char* text, size_t length, const uint8_t* clas
     return Internal::SplitColorRuns(text, length, classes, Internal::kCodeColorOfClass, runs.data());
 }
 
-// Where a row of code too long for its block ends, which has room for text[from, to) and more text up
-// to `size` after it: at a blank of its last third, else behind a '/' or a '-' in a word there, else
-// where the room does.
-template <typename Char>
-static size_t CodeRowEnd(const Char* text, size_t from, size_t to, size_t size) {
-    const auto letter = [](Char ch) {
-        return (ch >= '0' && ch <= '9') || ((ch | 0x20) >= 'a' && (ch | 0x20) <= 'z') || ch >= 0x80 || ch < 0;
-    };
-    const size_t least = from + (to - from) * 2 / 3;
-    for (size_t end = to; end > least; end--) {
-        if (text[end] == ' ') return end;
-    }
-    for (size_t end = to; end > least; end--) {
-        const Char before = text[end - 1];
-        const Char after = end < size ? text[end] : Char(' ');
-        if ((before == '/' && after != '/') || (before == '-' && after != '-' && end - 1 > from && letter(text[end - 2]))) return end;
-    }
-    return to;
-}
-
 // A line of code wider than its block, in rows (CodeRowEnd): those after the first begin where the
 // line's text does, unless that is past half of the block. `classes` is null for code in one colour.
 template <typename RendererType, typename Char>
@@ -6127,7 +6136,7 @@ RAYOMD_SHARED static void RenderLongCodeLine(RendererType& renderer, std::basic_
         if constexpr (sizeof(Char) > 1) {
             if (to < line.size() && (line[to] & 0xFC00) == 0xDC00 && to > from + 1) to--;   // not inside a surrogate pair
         }
-        const size_t end = to < line.size() ? CodeRowEnd(line.data(), from, to, line.size()) : to;
+        const size_t end = to < line.size() ? CodeRowEnd(line.data(), from, to) : to;
         row.assign(before, Char(' '));
         row.append(line.data() + from, end - from);
         size_t count = 1;
@@ -8048,12 +8057,16 @@ private:
             const TtfFont& pieceFont = multiFace ? SpanFont(out.parsed.runs[piece].bold || wrapBold, out.parsed.runs[piece].italic) : font;
             const double chWidth = CodepointWidth(pieceFont, (uint16_t)source[ch], scale);
             if (lineWidth + partWidth + chWidth > width && (ch > partStart || out.runs.size() != lineStart)) {
-                if (ch > partStart) AppendStyledPiece(out, lineStart, piece, partStart, ch, false);
+                // The next line begins with source[ch], or behind a '/' or '-' of this piece before it.
+                const size_t end = ch > partStart ? WordPartEnd(source.data(), partStart, ch) : ch;
+                if (end > partStart) AppendStyledPiece(out, lineStart, piece, partStart, end, false);
                 out.lineEnds.push_back(static_cast<uint32_t>(out.runs.size()));
                 lineStart = out.runs.size();
                 lineWidth = 0.0;
-                partStart = ch;
+                partStart = end;
                 partWidth = 0.0;
+                ch = end - 1;
+                continue;
             }
             partWidth += chWidth;
         }
@@ -10726,9 +10739,14 @@ static RAYOMD_NOINLINE void BreakAsciiWords(std::string_view text, uint64_t maxU
         for (size_t at = start; at < i; at++) {
             const unsigned charUnits = advances.byte[static_cast<unsigned char>(bytes[at])];
             if (at > partStart && partUnits + charUnits > maxUnits) {
-                breaks.push_back({ static_cast<uint32_t>(partStart), static_cast<uint32_t>(at), partUnits, true });
-                partStart = at;
+                // The next part begins with bytes[at], or behind a '/' or '-' before it.
+                const size_t end = WordPartEnd(bytes, partStart, at);
+                partUnits -= LongWordUnits(bytes, end, at, advances.byte);
+                breaks.push_back({ static_cast<uint32_t>(partStart), static_cast<uint32_t>(end), partUnits, true });
+                partStart = end;
                 partUnits = 0;
+                at = end - 1;
+                continue;
             }
             partUnits += charUnits;
         }
@@ -11807,15 +11825,20 @@ private:
             for (size_t ch = begin; ch < end; ch++) {
                 const unsigned charUnits = advances[static_cast<unsigned char>(source[ch])];
                 if (lineUnits + partUnits + charUnits > maxUnits && (ch > partStart || out.runs.size() != lineStart)) {
-                    if (ch > partStart) {
+                    // The next line begins with source[ch], or behind a '/' or '-' of this piece before it.
+                    const size_t cut = ch > partStart ? WordPartEnd(source, partStart, ch) : ch;
+                    if (cut > partStart) {
+                        partUnits -= static_cast<uint32_t>(LongWordUnits(source, cut, ch, advances));
                         AppendAsciiRunText(out, textBegin, cursor, pending, pendingLength, lineStart, current.style,
-                            current.url, source + partStart, ch - partStart, partUnits, 0);
+                            current.url, source + partStart, cut - partStart, partUnits, 0);
                     }
                     out.lineEnds.push_back(static_cast<uint32_t>(out.runs.size()));
                     lineStart = out.runs.size();
                     lineUnits = 0;
-                    partStart = ch;
+                    partStart = cut;
                     partUnits = 0;
+                    ch = cut - 1;
+                    continue;
                 }
                 partUnits += charUnits;
             }

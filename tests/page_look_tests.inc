@@ -490,9 +490,36 @@ bool CheckTableColumns() {
     return true;
 }
 
+// A word wider than its line is cut behind a slash or a hyphen near the line's end, plain, styled and in a
+// table; one without them where the line is full.
+bool CheckWideWords() {
+    const std::string url = "https://example.com/a-rather-long-path/with/many/parts/that/go/on/and/on/until/the/line/is/full/and/then/some/more";
+    for (const std::string& text : { url, "**b** " + url, "| a | b |\n|---|---|\n| " + url + " | " + url + " |" }) {
+        for (const std::string& before : { std::string("Text\n\n"), kUnicode }) {
+            std::string pdf;
+            if (!Build(before + text + "\n", pdf)) return false;
+            std::string shown;
+            size_t rows = 0;
+            for (const Mark& mark : Marks(pdf)) {
+                std::string row;
+                for (const char ch : mark.shown) row += ch != 0 ? std::string(1, ch) : std::string();
+                if (!mark.text || row.size() < 8 || row.find('/') == std::string::npos) continue;
+                shown += row;
+                rows++;
+                if (row.back() != '/' && row.back() != '-' && row.compare(row.size() - 4, 4, "more") != 0) return Fail("where a wide word is cut");
+            }
+            if (rows < 2 || shown.find(url) != 0) return Fail("a wide word's parts");
+        }
+    }
+    std::string pdf;
+    if (!Build(std::string(200, 'n'), pdf)) return false;
+    const std::vector<Mark> marks = Marks(pdf);
+    return (marks.size() == 3 && marks[0].shown.size() == marks[1].shown.size()) || Fail("a word without a place to cut it");
+}
+
 bool Check() {
     return CheckCodeTabs() && CheckCodeEnd() && CheckLongCode() && CheckQuotePanel() && CheckQuotePages() && CheckListEdges() &&
-        CheckNestedPages() && CheckHeadingKeep() && CheckContentsFormulas() && CheckTableColumns();
+        CheckNestedPages() && CheckHeadingKeep() && CheckContentsFormulas() && CheckTableColumns() && CheckWideWords();
 }
 
 } // namespace page_look_tests
