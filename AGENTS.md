@@ -994,8 +994,10 @@ Important image/link details:
 
 - `src/core/packed_parts.h`, `src/core/packed_parts.cpp`, `src/core/packed_parts.inc` and
   `scripts/generate_packed_parts.py`
-  The seventeen parts that packages of the default options have as they are (style sheets, masters, themes,
-  relationships: 64 KB), deflated by zopfli to 11 KB and found by size, CRC-32 and Adler-32 (`FindPackedPart`). A
+  The 21 parts that packages of the default options have as they are (style sheets, masters, themes,
+  relationships, `word/settings.xml` with and without notes and formulas) and the start of five of a DOCX's
+  that differ only after it (`PackageEntry::head`, `ZipWriter::AddContinued`), 71 KB deflated by zopfli to
+  13.6 KB and found by size, CRC-32 and Adler-32 (`FindPackedPart`). A
   part that changes is deflated as any other, and core check 151 fails until the script has run again (it needs the
   zopfli module and a built `rayomd`).
 

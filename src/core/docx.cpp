@@ -424,8 +424,8 @@ std::string Settings(const Builder& builder, const Theme& theme) {
 
 // numbering.xml: bullets (•, ◦, ▪ by level, in the text's font) and numbers ("1.", each level its
 // own), 18 points a level as the PDF's lists; an instance for all lists of bullets and one for each
-// of numbers, which starts at its first.
-std::string Numbering(const Builder& builder) {
+// of numbers, which starts at its first. `head`: how much of it is alike in every document, all but the latter.
+std::string Numbering(const Builder& builder, size_t& head) {
     std::string s = kXmlHead;
     Lit(s, "<w:numbering");
     s += kWordNamespace;
@@ -454,6 +454,7 @@ std::string Numbering(const Builder& builder) {
         Lit(s, "</w:abstractNum>");
     }
     Lit(s, "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>");
+    head = s.size();
     uint32_t id = kBulletList;
     for (const ListInstance& list : builder.lists) {
         // Instances of one definition count on from each other unless they start over.
@@ -691,11 +692,13 @@ void WriteCover(Builder& builder, const Theme& theme, const ExportParse& parse, 
     Lit(s, "</w:sectPr></w:pPr></w:p>");
 }
 
-std::string DocumentRelationships(const Builder& builder, bool numbering, const Theme& theme) {
+// `head`: how much of it every document has, as for ContentTypes.
+std::string DocumentRelationships(const Builder& builder, bool numbering, const Theme& theme, size_t& head) {
     std::string s = kRelationshipsStart;
     s.reserve(s.size() + builder.bodyRelationships.xml.size() + 800);
     AppendRelationship(s, "rIdStyles", "styles", "styles.xml");
     AppendRelationship(s, "rIdSettings", "settings", "settings.xml");
+    head = s.size();
     if (numbering) AppendRelationship(s, "rIdNumbering", "numbering", "numbering.xml");
     if (builder.noteCount != 0) {
         if (builder.footnotes) AppendRelationship(s, "rIdNotes", "footnotes", "footnotes.xml");
@@ -746,12 +749,25 @@ std::string FontRelationships(const Theme& theme) {
 }
 
 // [Content_Types].xml: XML and relationship parts by extension, each picture type used, and each
-// part of WordprocessingML by name.
-std::string ContentTypes(const Builder& builder, bool numbering, const Theme& theme) {
+// part of WordprocessingML by name: first, `head` bytes, those every document has.
+std::string ContentTypes(const Builder& builder, bool numbering, const Theme& theme, size_t& head) {
     std::string s = kXmlHead;
     Lit(s, "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
            "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
            "<Default Extension=\"xml\" ContentType=\"application/xml\"/>");
+    const auto part = [&s](const char* name, const char* type) {
+        Lit(s, "<Override PartName=\"");
+        s += name;
+        Lit(s, "\" ContentType=\"");
+        s += type;
+        Lit(s, "\"/>");
+    };
+    part("/word/document.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml");
+    part("/word/styles.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml");
+    part("/word/settings.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml");
+    part("/docProps/core.xml", "application/vnd.openxmlformats-package.core-properties+xml");
+    part("/docProps/app.xml", "application/vnd.openxmlformats-officedocument.extended-properties+xml");
+    head = s.size();
     for (const char* extension : { "png", "jpg", "gif", "svg" }) {
         for (const Picture& file : builder.pictures.all) {
             if (std::string_view(file.extension) != extension) continue;
@@ -766,16 +782,6 @@ std::string ContentTypes(const Builder& builder, bool numbering, const Theme& th
     if (!theme.fonts.empty()) {
         Lit(s, "<Default Extension=\"odttf\" ContentType=\"application/vnd.openxmlformats-officedocument.obfuscatedFont\"/>");
     }
-    const auto part = [&s](const char* name, const char* type) {
-        Lit(s, "<Override PartName=\"");
-        s += name;
-        Lit(s, "\" ContentType=\"");
-        s += type;
-        Lit(s, "\"/>");
-    };
-    part("/word/document.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml");
-    part("/word/styles.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml");
-    part("/word/settings.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml");
     if (numbering) part("/word/numbering.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml");
     if (builder.noteCount != 0) {
         if (builder.footnotes) {
@@ -789,8 +795,6 @@ std::string ContentTypes(const Builder& builder, bool numbering, const Theme& th
     if (!theme.fonts.empty()) {
         part("/word/fontTable.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml");
     }
-    part("/docProps/core.xml", "application/vnd.openxmlformats-package.core-properties+xml");
-    part("/docProps/app.xml", "application/vnd.openxmlformats-officedocument.extended-properties+xml");
     Lit(s, "</Types>");
     return s;
 }
@@ -837,7 +841,9 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Layou
     std::vector<Picture>& pictures = builder.pictures.all;
     entries.clear();
     entries.reserve(16 + pictures.size() + theme.fonts.size());
-    entries.push_back({ "[Content_Types].xml", ContentTypes(builder, numbering, theme), true });
+    size_t head = 0;
+    std::string part = ContentTypes(builder, numbering, theme, head);
+    entries.push_back({ "[Content_Types].xml", std::move(part), true, false, head });
     entries.push_back({ "_rels/.rels", PackageRelationships("word/document.xml"), true, true });
     if (builder.stream) {
         entries.push_back({ "word/document.xml", std::string(), true });   // the stream holds its bytes
@@ -845,10 +851,14 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Layou
     } else {
         entries.push_back({ "word/document.xml", std::move(builder.body), true });
     }
-    entries.push_back({ "word/_rels/document.xml.rels", DocumentRelationships(builder, numbering, theme), true });
+    part = DocumentRelationships(builder, numbering, theme, head);
+    entries.push_back({ "word/_rels/document.xml.rels", std::move(part), true, false, head });
     entries.push_back({ "word/styles.xml", Styles(colors, layout, parse.front.lang, builder, theme), true, true });
     entries.push_back({ "word/settings.xml", Settings(builder, theme), true, true });
-    if (numbering) entries.push_back({ "word/numbering.xml", Numbering(builder), true });
+    if (numbering) {
+        part = Numbering(builder, head);
+        entries.push_back({ "word/numbering.xml", std::move(part), true, false, head });
+    }
     if (builder.noteCount != 0) {
         const std::string name = builder.footnotes ? "footnotes.xml" : "endnotes.xml";
         entries.push_back({ "word/" + name, Notes(builder), true });
@@ -875,8 +885,9 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Layou
             entries.push_back({ "word/fonts/font" + std::to_string(index + 1) + ".odttf", std::move(theme.fonts[index].data), true });
         }
     }
-    entries.push_back({ "docProps/core.xml", CoreProperties(parse.front, parse.title, PackageDate(parse.front)), true });
-    entries.push_back({ "docProps/app.xml", AppProperties(), true, true });
+    entries.push_back({ "docProps/core.xml", CoreProperties(parse.front, parse.title, PackageDate(parse.front)), true, false,
+        sizeof(kCoreStart) - 1 });
+    entries.push_back({ "docProps/app.xml", AppProperties(), true, true, sizeof(kAppStart) - 1 });
     for (size_t index = 0; index < pictures.size(); index++) {
         std::string name = "word/media/";
         AppendMediaName(name, static_cast<uint32_t>(index), pictures[index].extension);

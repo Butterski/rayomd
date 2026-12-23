@@ -42,6 +42,9 @@ public:
     }
     // An entry of `size` bytes with this CRC, `bytes` by `method` (0 stored, 8 deflated).
     bool AddPacked(std::string_view name, std::string_view bytes, uint16_t method, uint32_t crc, uint32_t size);
+    // An entry of `data` whose first `head` bytes, of CRC `headCrc`, `packed` holds deflated: blocks none of
+    // which is the last, whole bytes. The rest is deflated after them.
+    bool AddContinued(std::string_view name, std::string_view packed, uint32_t headCrc, std::string_view data, size_t head);
     // The central directory and the end record.
     void Finish();
     size_t Entries() const { return entries; }

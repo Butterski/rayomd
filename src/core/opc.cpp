@@ -105,10 +105,7 @@ std::string PackageRelationships(const char* mainPart) {
 }
 
 std::string CoreProperties(const DocumentMetadata& front, const std::string& title, const std::string& date) {
-    std::string s = kXmlHead;
-    Lit(s, "<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" "
-           "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:dcterms=\"http://purl.org/dc/terms/\" "
-           "xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">");
+    std::string s = kCoreStart;
     const auto element = [&s](const char* open, const std::string& text, const char* close) {
         if (!HasText(text)) return;
         s += open;
@@ -129,9 +126,8 @@ std::string CoreProperties(const DocumentMetadata& front, const std::string& tit
 }
 
 std::string AppProperties() {
-    std::string app = kXmlHead;
-    Lit(app, "<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\">"
-             "<Application>RayoMD " RAYOMD_VERSION "</Application></Properties>");
+    std::string app = kAppStart;
+    Lit(app, RAYOMD_VERSION "</Application></Properties>");
     return app;
 }
 

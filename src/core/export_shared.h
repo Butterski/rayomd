@@ -236,13 +236,14 @@ struct AheadPart {
 // form (Bytes() waits for them there), or, for the package alone, with a PackAhead in `ahead`.
 struct PackageEntry {
     PackageEntry() = default;
-    PackageEntry(std::string entryName, std::string entryData, bool deflated = true, bool sharedAlike = false)
-        : name(std::move(entryName)), data(std::move(entryData)), deflate(deflated), shared(sharedAlike) {}
+    PackageEntry(std::string entryName, std::string entryData, bool deflated = true, bool sharedAlike = false, size_t headBytes = 0)
+        : name(std::move(entryName)), data(std::move(entryData)), deflate(deflated), shared(sharedAlike), head(headBytes) {}
 
     std::string name;
     std::string data;
     bool deflate = true;   // false: stored (EPUB's mimetype, and images and fonts, which are compressed)
     bool shared = false;   // the same in every package of these options: deflated once a thread
+    size_t head = 0;       // so many bytes at its start are the same in every package: deflated ahead (packed_parts.h)
     std::shared_ptr<const std::string> held;
     std::unique_ptr<EntryStream> stream;
     const AheadPart* ahead = nullptr;

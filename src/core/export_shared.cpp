@@ -647,6 +647,16 @@ bool AddShared(ZipWriter& zip, const PackageEntry& entry) {
     return zip.AddPacked(entry.name, slot->packed);
 }
 
+// An entry whose head is packed ahead: only the rest is deflated. False, and it is an entry as any other, when
+// its head is not in the table.
+bool AddHeaded(ZipWriter& zip, const PackageEntry& entry) {
+    const std::string_view data = entry.Bytes();
+    const std::string_view head = data.substr(0, entry.head);
+    const uint32_t crc = RayoMd::Crc32(reinterpret_cast<const uint8_t*>(head.data()), head.size());
+    const std::string_view packed = FindPackedPart(head, crc);
+    return !packed.empty() && zip.AddContinued(entry.name, packed, crc, data, head.size());
+}
+
 // Entries of up to a kilobyte of which a package has several alike, as the relationships of slides that show no
 // picture: one is deflated, the others take its data.
 constexpr size_t kSmallEntryBytes = 1024;
@@ -854,7 +864,7 @@ BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, s
         room += entry.ahead ? ZipWriter::Bound(entry.name.size(), entry.ahead->packed.bytes.size(), false)
                             : ZipWriter::Bound(entry.name.size(), size, entry.deflate);
         anyStream = anyStream || entry.stream;
-        if (entry.deflate && !entry.shared && !entry.stream && !entry.ahead && size > kSmallEntryBytes) {
+        if (entry.deflate && !entry.shared && entry.head == 0 && !entry.stream && !entry.ahead && size > kSmallEntryBytes) {
             order.push_back(index);
             packBytes += size;
             largest = std::max(largest, size);
@@ -899,6 +909,7 @@ BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, s
             packed = &streamed;
         }
         const bool added = packed         ? zip.AddPacked(entry.name, *packed)
+                           : entry.head != 0 && AddHeaded(zip, entry) ? true
                            : entry.shared  ? AddShared(zip, entry)
                            : entry.deflate && entry.Size() <= kSmallEntryBytes ? small.Add(zip, entry.name, entry.Bytes())
                            : entry.deflate ? zip.AddDeflated(entry.name, entry.Bytes())

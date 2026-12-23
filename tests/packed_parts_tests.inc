@@ -3,6 +3,7 @@
 // Needs <iostream>, <string>, <vector>, libdeflate.h, ../src/core/docx.h, epub.h, odt.h, pptx.h, packed_parts.h, ../src/common/crc32.h.
 // The parts of the default options deflated ahead (src/core/packed_parts.inc): each shared part of a small document
 // is there and inflates to what its writer makes, so a changed one asks for the table again.
+// The heads (PackageEntry::head) of a DOCX with a list and a note too: in blocks none of which is the last.
 // Included inside the anonymous namespace of tests/core_tests.cpp.
 
 namespace packed_parts_tests {
@@ -48,6 +49,24 @@ bool Check() {
             std::cerr << format.format << ": " << ahead << " parts deflated ahead" << std::endl;
             return false;
         }
+    }
+    std::vector<PackageEntry> listed;
+    if (!TinyPdf::Internal::BuildDocxEntries("- item[^1]\n\n[^1]: Note.\n", TinyPdf::PdfOptions(), listed).Ok()) return false;
+    size_t heads = 0;
+    for (const PackageEntry& entry : listed) {
+        if (entry.head == 0) continue;
+        const std::string head = entry.Bytes().substr(0, entry.head);
+        const std::string_view packed = TinyPdf::Internal::FindPackedPart(head, RayoMd::Crc32(reinterpret_cast<const uint8_t*>(head.data()), head.size()));
+        const std::string closed = std::string(packed) + std::string("\x03\x00", 2);   // an empty last block
+        if (packed.empty() || !Inflates(closed, head)) {
+            std::cerr << entry.name << ": its head changed; run scripts/generate_packed_parts.py" << std::endl;
+            return false;
+        }
+        heads++;
+    }
+    if (heads != 5) {
+        std::cerr << heads << " heads deflated ahead" << std::endl;
+        return false;
     }
     const std::string other(10820, 'x');
     return TinyPdf::Internal::FindPackedPart(other, RayoMd::Crc32(reinterpret_cast<const uint8_t*>(other.data()), other.size())).empty();

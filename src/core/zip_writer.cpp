@@ -57,13 +57,19 @@ void PutCommon(char* at, uint16_t method, uint32_t crc, uint32_t packed, uint32_
     Put16(at + 22, (uint32_t)nameBytes);
 }
 
+// The encoder's working memory of this thread.
+RayoMd::Flate::PartScratch& Scratch() {
+    RAYOMD_THREAD_OBJECT(RayoMd::Flate::PartScratch, scratch);
+    return scratch;
+}
+
 // The entry's bytes of `data` at `body` in `target`, which ends after them: deflated where that is
 // smaller, else stored. Sets `method` and `packed`, their length; false once `cancel` is set.
 bool PackBody(std::string& target, size_t body, std::string_view data, bool deflate, const std::atomic<bool>* cancel,
     uint16_t& method, size_t& packed) {
     method = 0;
     packed = data.size();
-    RAYOMD_THREAD_OBJECT(RayoMd::Flate::PartScratch, scratch);
+    RayoMd::Flate::PartScratch& scratch = Scratch();
     if (deflate && cancel != nullptr && data.size() >= kPolledBytes) {
         // The blocks DeflatePart makes, one by one.
         const auto* const in = reinterpret_cast<const uint8_t*>(data.data());
@@ -118,6 +124,22 @@ bool ZipWriter::AddPacked(std::string_view name, std::string_view bytes, uint16_
     out.resize(at + kLocalHeaderBytes + name.size());
     out += bytes;
     Record(name, at, method, crc, bytes.size(), size);
+    return true;
+}
+
+bool ZipWriter::AddContinued(std::string_view name, std::string_view packed, uint32_t headCrc, std::string_view data, size_t head) {
+    const size_t at = out.size();
+    const std::string_view rest = data.substr(head);
+    if (entries >= kMaxEntries || name.size() > 0xFFFF || rest.size() > RayoMd::Flate::kMaxPart ||
+        (uint64_t)at + kLocalHeaderBytes + name.size() + packed.size() + RayoMd::Flate::PartBound(rest.size()) > kMaxOffset)
+        return false;
+    const size_t body = at + kLocalHeaderBytes + name.size();
+    ResizeForOverwrite(out, body + packed.size() + RayoMd::Flate::PartBound(rest.size()));
+    std::memcpy(&out[body], packed.data(), packed.size());
+    const size_t written = packed.size() +
+        RayoMd::Flate::DeflatePart(rest, reinterpret_cast<uint8_t*>(&out[body + packed.size()]), Scratch());
+    ResizeForOverwrite(out, body + written);
+    Record(name, at, 8, RayoMd::Crc32(reinterpret_cast<const uint8_t*>(rest.data()), rest.size(), headCrc), written, data.size());
     return true;
 }
 

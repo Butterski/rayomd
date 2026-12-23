@@ -58,7 +58,9 @@ Only the parts a document uses are written; relationship ids of the fixed parts 
 XML and relationship parts are deflated by `Flate::DeflatePart` (stored when that is not
 smaller), on the helper threads as the EPUB's entries (`ZipPackage`); pictures are stored. The parts
 that the default options always give are in the binary deflated already, by zopfli
-(`packed_parts.inc`). From 128 KiB of body, where the process has a CPU to spare, `document.xml` is
+(`packed_parts.inc`), and so is the start of `[Content_Types].xml`, `document.xml.rels`, `numbering.xml`
+(all of it but the numbered lists' instances), `core.xml` and `app.xml`, which every document has alike
+(`PackageEntry::head`): only what follows is deflated. From 128 KiB of body, where the process has a CPU to spare, `document.xml` is
 deflated on a helper while it is written (`EntryStream`): the writer hands its buffer over at paragraph
 ends, and each DEFLATE block is compressed once its bytes and a few after them have come
 (`Flate::PartStream`), the blocks `DeflatePart` makes of the whole part. The bytes are the same either way. On four CPUs (Ryzen 5 PRO 4650GE,
