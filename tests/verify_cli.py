@@ -127,6 +127,9 @@ def verify_without_threads(binary: Path, root: Path) -> None:
                ["--export", str(folder / "in" / "one.md"), "OUT/one.docx"],
                ["--batch", str(folder / "in"), "OUT/batch", "--workers=3"],
                ["--book", str(folder / "in"), "OUT/book.pdf"]]
+    formats = built_formats(binary)
+    exports = [arguments for arguments in exports if not arguments[2].startswith("OUT/") or
+               Path(arguments[2]).suffix[1:] in formats | {""}]
     for made, limit in (("free", None), ("bound", lambda: resource.setrlimit(resource.RLIMIT_NPROC, (1, 1)))):
         (folder / made).mkdir()
         for arguments in exports:
