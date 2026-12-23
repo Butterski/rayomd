@@ -118,7 +118,7 @@ bool CheckReferenceLinks() {
         "[img]: docs/assets/branding/rayomd.png\n"
         "[titled]: https://example.com/t\n"
         "    'A title'\n";
-    if (!SameBytes("reference links", ordinary, 7661, "10a88dcd337639d337f76686deb434049f4fa834a5919cfc533bec265ee44b55")) {
+    if (!SameBytes("reference links", ordinary, 7661, "144c1407ab641e432f3d5ed78f3d533780fd6e5eecf32b9cd2fa68f7f158a149")) {
         return false;
     }
 

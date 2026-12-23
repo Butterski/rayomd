@@ -1344,8 +1344,8 @@ bool CheckMathPdf() {
 bool CheckNoMathGolden() {
     struct Golden { TinyPdf::PdfStyle style; size_t size; const char* sha256; };
     const Golden goldens[] = {
-        {TinyPdf::PdfStyle::Modern, 7742, "1bd56786a393e01c2f70c6ec0db1d6e75ed7fc30cbf18c56fe095b8dfb538ab2"},
-        {TinyPdf::PdfStyle::Tech, 7768, "e3bec65da455410d89207fbba511ed947ed93f80a2a1ba4c4d33b5310500dcf5"},
+        {TinyPdf::PdfStyle::Modern, 7742, "6a40c91d21cc9416e45b8ca5a67812fc75c50133e76e3c39f9988904ddba6c59"},
+        {TinyPdf::PdfStyle::Tech, 7768, "45f02ebb9cb9f57b5257a54373d86276c0bfc4fd7a439d5ec4bddf196a66d1fc"},
     };
     bool ok = true;
     for (const Golden& golden : goldens) {

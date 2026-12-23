@@ -226,8 +226,8 @@ bool FindLonger(std::string_view cell, const uint16_t* widths, uint32_t& word, u
 } // namespace
 
 TableColumns::TableColumns(const TableRows& rows, size_t first, size_t count, bool winAnsi)
-    : rows_(rows), first_(first), units_(winAnsi ? kWinAnsiUnits.data() : kUtf8Units.data()), columns_(count) {
-    const uint16_t* const widths = units_;
+    : rows_(rows), first_(first), columns_(count) {
+    const uint16_t* const widths = winAnsi ? kWinAnsiUnits.data() : kUtf8Units.data();
     for (size_t row = 0; row < rows.size(); row++) {
         const TableRows::Row cells = rows[row];
         for (size_t c = 0; c < count && first + c < cells.size(); c++) {

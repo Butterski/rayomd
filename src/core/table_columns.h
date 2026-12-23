@@ -64,7 +64,6 @@ private:
 
     const TableRows& rows_;
     const size_t first_;
-    const uint16_t* const units_;   // what a byte adds to a word
     std::vector<Column> columns_;
 };
 
