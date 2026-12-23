@@ -32,7 +32,10 @@ build change.
    Helvetica's widths, which Arial has; so are letters the standard fonts lack but have without their marks
    (Polish, Czech), and a picture whose path has such letters goes by a name in the copy (`NameImages`). Other
    scripts are measured in the system's font.
-   Nothing is drawn that no place depends on, and a block's operators are let go once it is laid out.
+   Nothing is drawn that no place depends on: most blocks are measured (`SlideCall::Measure`, `SlideMeasure` in
+   `tiny_pdf.cpp`), which moves `y` by the renderer's own steps. Pictures inside of blocks and references to notes
+   are found in what the renderer draws; they are drawn, and let go. A slide laid out again, in wider
+   columns, wraps no text again that took one line, and the others from their words' widths.
 2. `SlideWriter` writes each slide's shapes from the parse; `pptx.cpp` the other parts, then the ZIP
    (`ZipPackage`). A slide's part goes to `PackAhead` as soon as it is whole: a helper deflates it while the
    next is written, or this thread at once where the process has one CPU, and its buffer takes a later slide.

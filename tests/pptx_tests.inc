@@ -184,6 +184,60 @@ bool CheckReviewed() {
     return true;
 }
 
+// A layout for the places alone measures most blocks (SlideCall::Measure): they stand where the PDF, which draws them, has
+// them, also on slides laid out several times and beside blocks that have to be drawn.
+bool CheckMeasured() {
+    const std::string blocks[] = {
+        "A paragraph of some length with **bold**, `code` and [a link](https://example.com), which takes more than one line of its slide.\n\n",
+        "Plain words only, enough of them that they take more than one line of the slide they are on, whatever its size may be.\n\n",
+        "Formulas $x^2$ and\n\n$$\\sum_{i=1}^n i$$\n\nand $$\\frac{a}{b}$$ in text\n\n",
+        "- item\n  - below it, with *emphasis*\n    1. deeper\n\n    a paragraph\n- [x] done\n- $\\binom{n}{k}$\n\n",
+        "- refers[^a]\n  - to a note\n\n",
+        "7. seven\n8. eight, a longer item that has to be broken where its line ends, as every item of such a length has to be\n\n",
+        "| a | b |\n|---|:-:|\n| cell | *more* text in a cell than fits on one line of a column, so that it takes two of them or three |\n| | c |\n\n",
+        "| $x$ | b |\n|---|---|\n| $\\frac{\\frac{a}{b}}{c}$ | plain text beside a formula that is higher than a line of the table |\n\n",
+        "| a[^a] | b |\n|---|---|\n| c | d |\n\n",
+        "```cpp\nint main() { return 0; }   // a comment that makes this line longer than the others of the block, and then some more words\n\n\tx();\n```\n\n",
+        "> quoted\n>\n> - item\n>   - inner\n>\n> > deeper\n>\n> ```\n> code\n> ```\n\n", "> [!NOTE]\n> careful\n\n", "> [!TIP] A title\n> text\n\n", "> ### Heading\n> text\n\n",
+        "line  \nbreak<br>and\nmore\n\n", "<p align=\"center\">centred text</p>\n\n", "H<sup>2</sup>O \xE2\x9C\x85 \xE2\x80\x94 dash\n\n",
+    };
+    std::vector<std::string> decks;
+    for (const char* theme : { "default", "uncover" }) {
+        for (const size_t times : { 1, 3 }) {
+            std::string deck = "---\nmarp: true\ntheme: " + std::string(theme) + "\n---\n";
+            std::string all;
+            for (size_t block = 0; block < std::size(blocks); block++) {
+                deck += "# T\n\n" + math_markdown_tests::Repeat(blocks[block], times * 4) + blocks[(block + 5) % std::size(blocks)] + "\n---\n\n";
+                all += math_markdown_tests::Repeat(blocks[block], times);
+            }
+            decks.push_back(deck + all + "\n[^a]: note\n");
+        }
+    }
+    for (const std::string& markdown : decks) {
+        TinyPdf::PdfOptions options = slides_tests::SlideOptions();
+        TinyPdf::Internal::Deck deck;
+        TinyPdf::Internal::DeckGeometry geometry;
+        std::vector<TinyPdf::SourceBlock> drawn;
+        std::string pdf;
+        if (!TinyPdf::LayOutDeck(markdown, options, deck, geometry).Ok()) return Fail("a layout for the places");
+        options.sourceMap = &drawn;
+        if (!TinyPdf::BuildPdf(markdown, options, pdf).Ok()) return Fail("a PDF of the same deck");
+        size_t at = 0, compared = 0;
+        for (size_t slide = 0; slide < geometry.slides.size(); slide++) {
+            for (const TinyPdf::Internal::PlacedBlock& place : geometry.slides[slide]) {
+                if (place.nested || place.block >= geometry.blocks.size()) continue;
+                if (at == drawn.size() || drawn[at].page != slide) return Fail("the blocks of slide " + std::to_string(slide + 1));
+                const TinyPdf::SourceBlock& block = drawn[at++];
+                if (geometry.blocks[place.block].type == TinyPdf::Internal::BlockType::Heading) continue;   // its place is its text's
+                compared++;
+                if (std::abs(block.top - place.top) > 0.01f) return Fail("block " + std::to_string(place.block) + " of slide " + std::to_string(slide + 1) + " at " + std::to_string(place.top) + ", drawn at " + std::to_string(block.top));
+            }
+        }
+        if (compared < 80) return Fail("places compared: " + std::to_string(compared));
+    }
+    return true;
+}
+
 // The slides deflated while others are written (PackAhead) make the package that is deflated once all are there: with
 // the helpers free, with all of them at another job, and with parts nobody packed when the build ends.
 bool CheckPackAhead() {
@@ -248,7 +302,7 @@ bool CheckPackAhead() {
 }
 
 bool CheckPptx() {
-    return CheckBlocks() && CheckPackages() && CheckOneParse() && CheckReviewed() && CheckPackAhead();
+    return CheckBlocks() && CheckPackages() && CheckOneParse() && CheckReviewed() && CheckMeasured() && CheckPackAhead();
 }
 
 } // namespace pptx_tests

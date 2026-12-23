@@ -154,6 +154,13 @@ private:
     };
 
     bool Call(SlideCall what, size_t index = 0, void* data = nullptr) { return h.call(h.renderer, what, index, data); }
+    // For the geometry alone a block is measured where it can be: what it would draw is thrown away.
+    bool Measured(const Block& block, uint8_t align) {
+        return geometry_ != nullptr && Call(SlideCall::Measure, align, const_cast<Block*>(&block));
+    }
+    void DrawBlock(const Block& block) {
+        if (!Measured(block, 0)) Call(SlideCall::Block, 0, const_cast<Block*>(&block));
+    }
     std::vector<LinkRect>& Links() { return h.pageLinks.back(); }
     size_t Page() const { return h.pageStarts.size() - 1; }
     double ColumnWidth() const { return h.pageW - h.margin * 2.0; }
@@ -235,6 +242,18 @@ private:
     size_t named_ = 0;                   // NameImages' names so far
     uint8_t part_ = 0;                   // the column being laid out
 };
+
+bool IsAscii(std::string_view text) {
+    uint64_t bits = 0;
+    size_t at = 0;
+    for (; at + 8 <= text.size(); at += 8) {
+        uint64_t word;
+        std::memcpy(&word, text.data() + at, 8);
+        bits |= word;
+    }
+    for (; at < text.size(); at++) bits |= static_cast<unsigned char>(text[at]);
+    return (bits & 0x8080808080808080u) == 0;
+}
 
 // How far in the innermost blocks of `block` stand on each side, at most (the renderers' Indent).
 double InsetOf(const Block& block) {
@@ -596,10 +615,10 @@ void DeckRenderer::LayBlock(Part& part, uint32_t index, uint32_t last) {
     } else if (block.type != BlockType::Code || block.codeLanguage != kMermaidCode || !LayDiagram(part, block, index)) {
         if (block.type == BlockType::Paragraph && align >= 2) {
             SlideParagraph paragraph{ block.text, align };
-            Call(SlideCall::AlignedParagraph, 0, &paragraph);
+            if (!Measured(block, align)) Call(SlideCall::AlignedParagraph, 0, &paragraph);
         } else {
             fit = block.type == BlockType::Code ? LayCode(block) : 1.0;
-            if (fit == 1.0) Call(SlideCall::Block, 0, const_cast<Block*>(&block));
+            if (fit == 1.0) DrawBlock(block);
         }
         if (h.y != top) after_ = SpaceAfter(block) * fit;
         NotePlace(index, h.margin, ColumnWidth(), top, h.y + (h.y != top ? after_ : 0.0));
@@ -635,7 +654,7 @@ double DeckRenderer::LayCode(const Block& block) {
     }
     h.content += "cm\n";
     h.pageW = h.margin * 2.0 + width / fit;
-    Call(SlideCall::Block, 0, const_cast<Block*>(&block));
+    DrawBlock(block);
     h.pageW = pageW;
     h.y = top + (h.y - top) * fit;
     h.content += "Q\n";
@@ -738,6 +757,10 @@ void DeckRenderer::LayHeading(const Block& block, uint32_t index, uint8_t align)
         }
         h.headings.push_back({ level, block.text, Page(), h.y });
         for (const std::string_view line : lines) {
+            if (geometry_ != nullptr) {
+                h.y -= size * 1.35;
+                continue;
+            }
             double x = h.margin;
             if (align >= 2) x += (width - h.font.Width(line, size, frame_.bold)) * (align == 2 ? 0.5 : 1.0);
             h.content += "q ";
@@ -1157,7 +1180,17 @@ double DeckRenderer::WidestLine(const Block& block, double inset) const {
     }
     case BlockType::Code: {
         if (block.codeLanguage == kMermaidCode) return PictureWidth(block);
-        const std::string code = Utf8(block.text);
+        // Courier's lines by their characters, one a byte in WinAnsi but for its few codes without one.
+        const std::string code = !h.trueType && IsAscii(block.text) ? std::string() : Utf8(block.text);
+        if (code.empty()) {
+            size_t longest = 0;
+            for (size_t at = 0; at < block.text.size();) {
+                const size_t end = std::min(block.text.find('\n', at), block.text.size());
+                longest = std::max(longest, end - at);
+                at = end + 1;
+            }
+            return inset * 2.0 + static_cast<double>(longest) * kCode * 0.6 + 16.0;
+        }
         double widest = 0.0;
         for (size_t at = 0; at < code.size();) {
             const size_t end = std::min(code.find('\n', at), code.size());

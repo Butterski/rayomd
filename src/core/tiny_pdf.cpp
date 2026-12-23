@@ -5959,6 +5959,44 @@ struct BuildExtras {
     Internal::PageSink* pages = nullptr;             // what gets the pages, instead of a PDF
 };
 
+// Blocks of a slide for a deck laid out for its geometry alone (SlideCall::Measure), in the standard fonts: `y`
+// moves as the renderer moves it, by the same steps, and of what it would draw only that is drawn in which the
+// geometry is found: pictures and references to notes; and formulas and headings inside of blocks, which are few.
+class StandardRenderer;
+struct SlideMeasure {
+    // What the slide's first layout found of each text and table row, in the order they came: kOneLine, where its
+    // words begin in `words` (from kWords on), or nothing. A slide is laid out again only in wider columns, where
+    // one line stays one.
+    static constexpr size_t kOneLine = 1, kWords = 2;
+    std::vector<size_t> found;
+    size_t next = 0;
+    // The words of a text: their units, and those of a space before each; one of kNoWord ends them.
+    struct Word {
+        uint32_t units;
+        uint32_t space;
+    };
+    static constexpr uint32_t kNoWord = 0xFFFFFFFFu;
+    std::vector<Word> words;
+
+    // A block, `align` as a paragraph of it stands (RenderAlignedParagraph).
+    RAYOMD_COLD void Add(StandardRenderer& r, const Block& block, uint8_t align);
+
+private:
+    size_t Known() {
+        if (next == found.size()) found.push_back(0);
+        return found[next++];
+    }
+    size_t Lines(size_t first, uint64_t maxUnits) const;
+    size_t KeepWords(const StandardRenderer& r, size_t size, bool runs);
+    void Item(StandardRenderer& r, const Block& block);
+    void Quote(StandardRenderer& r, const Block& block);
+    void Text(StandardRenderer& r, const std::string& text, double width, bool runs, double after);
+    void Code(StandardRenderer& r, const Block& block);
+    void Table(StandardRenderer& r, const Block& block);
+    template <typename Line>
+    static void Notes(StandardRenderer& r, const Line& line);
+};
+
 // Slides: what RenderDeck, one copy for both renderers (slides.h), asks of each renderer.
 template <typename RendererType>
 struct DeckLayout {
@@ -5966,6 +6004,7 @@ struct DeckLayout {
         RendererType& renderer;
         ImageRegistry::Snapshot images{};
         NoteMeasure counts{};
+        SlideMeasure measure{};
     };
 
     RAYOMD_COLD static bool Call(void* data, SlideCall what, size_t index, void* argument) {
@@ -5985,6 +6024,10 @@ struct DeckLayout {
             RenderBlockRange(r, block, block + 1, block + 1, pageBreakPending);
             return true;
         }
+        case SlideCall::Measure:
+            if constexpr (RendererType::kTagged) return false;
+            else state.measure.Add(r, *static_cast<const Block*>(argument), static_cast<uint8_t>(index));
+            return true;
         case SlideCall::AlignedParagraph: {
             const SlideParagraph& paragraph = *static_cast<const SlideParagraph*>(argument);
             r.RenderAlignedParagraph(paragraph.text, paragraph.align);
@@ -6032,10 +6075,14 @@ struct DeckLayout {
         }
         case SlideCall::Save:
             state.images = r.images->Save();
+            state.measure.found.clear();
+            state.measure.words.clear();
+            state.measure.next = 0;
             if constexpr (RendererType::kTagged) r.BeginMeasure(state.counts);
             return true;
         case SlideCall::Restore:
             r.images->Restore(state.images);
+            state.measure.next = 0;
             if constexpr (RendererType::kTagged) r.EndMeasure(state.counts);
             return true;
         }
@@ -10323,6 +10370,7 @@ private:
     friend struct PageNoteLayout;
     template <typename RendererType>
     friend struct DeckLayout;
+    friend struct SlideMeasure;
 
     ImageRegistry* images = nullptr;
     PdfStyle style = PdfStyle::Elegant;
@@ -12579,6 +12627,281 @@ private:
     double textBottom = 0.0;
 };
 
+// ---- A slide's blocks measured (SlideMeasure) -------------------------------------------------
+
+RAYOMD_COLD void SlideMeasure::Add(StandardRenderer& r, const Block& block, uint8_t align) {
+    switch (block.type) {
+    case BlockType::Paragraph:
+        // RenderAlignedParagraph takes the runs for any text.
+        Text(r, block.text, r.pageW - r.margin * 2.0, align >= 2, 5.0);
+        return;
+    case BlockType::Bullet:
+    case BlockType::Numbered: Item(r, block); return;
+    case BlockType::Quote:
+        if (block.alert != 0 && !block.text.empty()) {
+            r.RenderAlert(block);   // a callout, with a title of its own
+            return;
+        }
+        if (block.alert != 0) r.y -= r.lineHeight;
+        Quote(r, block);
+        return;
+    case BlockType::Code:
+        if (block.codeLanguage == Internal::kMermaidCode) r.RenderCode(block);
+        else Code(r, block);
+        return;
+    case BlockType::Table: Table(r, block); return;
+    default: {
+        bool pageBreakPending = false;
+        RenderBlockRange(r, &block, &block + 1, &block + 1, pageBreakPending);
+    }
+    }
+}
+
+void SlideMeasure::Item(StandardRenderer& r, const Block& block) {
+    double inset = block.level * 18.0;
+    const double width = r.pageW - r.margin * 2.0 - 16.0 - inset;
+    if (block.task != 0) {
+        Text(r, block.text, width - r.bodySize * 0.7 - 5.0, false, 5.0);
+    } else if (block.type == BlockType::Bullet) {
+        Text(r, block.text, width - r.bodySize * 0.75, false, 5.0);
+    } else {
+        std::string item;
+        AppendInt(item, block.number);
+        item += ". ";
+        item += block.text;
+        Text(r, item, width, false, 5.0);
+    }
+    r.y -= 2.0;
+    inset += 16.0;
+    const double margin = r.margin;
+    r.Indent(inset);
+    for (const Block& child : block.children) Add(r, child, child.align);
+    r.RestoreMargin(margin);
+}
+
+// A quote's own text or blocks (RenderQuoteChildren).
+void SlideMeasure::Quote(StandardRenderer& r, const Block& block) {
+    const auto text = [&](const std::string& shown) { Text(r, shown, r.pageW - r.margin * 2.0 - 22.0, true, 7.0); };
+    if (block.children.empty() && block.type == BlockType::Quote) {
+        text(block.text);
+        return;
+    }
+    const double margin = r.margin;
+    for (const Block& child : block.children) {
+        switch (child.type) {
+        case BlockType::Paragraph: text(child.text); break;
+        case BlockType::Heading: r.RenderQuoteHeading(child); break;
+        case BlockType::MathBlock: r.RenderDisplayMath(child.text, true); break;
+        case BlockType::Bullet:
+        case BlockType::Numbered: {
+            std::string item;
+            if (child.type == BlockType::Numbered) {
+                AppendInt(item, child.number);
+                item += child.task == 0 ? ". " : child.task == 2 ? ". [x] " : ". [ ] ";
+            } else {
+                item = child.task == 0 ? "- " : child.task == 2 ? "- [x] " : "- [ ] ";
+            }
+            item += child.text;
+            text(item);
+            r.Indent(14.0);
+            Quote(r, child);
+            break;
+        }
+        case BlockType::Quote:
+            r.Indent(10.0);
+            Add(r, child, 0);
+            break;
+        case BlockType::Code:
+        case BlockType::Table:
+        case BlockType::Rule:
+        case BlockType::Image:
+            r.Indent(14.0);
+            Add(r, child, 0);
+            break;
+        default: break;
+        }
+        r.RestoreMargin(margin);
+    }
+}
+
+// The references to notes in a line: the slide's notes are found by their links (DeckRenderer::FindNotes).
+template <typename Line>
+void SlideMeasure::Notes(StandardRenderer& r, const Line& line) {
+    if (r.footnotes == nullptr) return;
+    for (const auto& span : line) {
+        if (span.math >= 0 && r.math.Note(span.math) != 0) r.PaintNote(span.math, r.margin, r.y);
+    }
+}
+
+// The words of the text just wrapped, for the next wrap: `size` bytes in Helvetica, or with `runs` those of
+// r.paragraphRuns, each in the font of its run (WrapAsciiInline). Their place in `found`'s terms; 0 for a text
+// with a line break of its own or a word that takes more than the sums.
+size_t SlideMeasure::KeepWords(const StandardRenderer& r, size_t size, bool runs) {
+    const std::vector<StandardRenderer::AsciiSegment>& segments = r.paragraphRuns.segments;
+    const size_t first = words.size();
+    if (runs) {
+        if (std::any_of(segments.begin(), segments.end(), [](const auto& run) { return (run.style & StandardRenderer::kStyleBreak) != 0; })) return 0;
+        size = segments.back().end;
+    }
+    WrapMeasure& scratch = WrapScratch();
+    const WrapMeasure::View measured = scratch.Size(size);
+    const uint32_t last = runs ? static_cast<uint32_t>(size) : scratch.breaks.back().end;   // where the last word ends, or after it
+    uint32_t space = WordAdvances(StandardTextFont::Regular).space;
+    size_t segment = 0;
+    for (const uint32_t* bound = measured.bounds; bound[0] < last; bound += 2) {
+        if (bound[1] - bound[0] >= Internal::kPrefixWordBytes) {
+            words.resize(first);
+            return 0;
+        }
+        if (runs) {
+            while (segments[segment].end <= bound[0]) segment++;
+            space = StandardRenderer::StyleAdvances(segments[segment].style).space;
+        }
+        words.push_back({ measured.prefix[bound[1]] - measured.prefix[bound[0]], space });
+        if (bound[1] >= last) break;
+    }
+    words.push_back({ kNoWord, 0 });
+    return first + kWords;
+}
+
+// The lines of the words from words[first] on, broken as the renderer breaks them; 0 where one is wider than a line.
+size_t SlideMeasure::Lines(size_t first, uint64_t maxUnits) const {
+    size_t lines = 1;
+    uint64_t used = 0;
+    for (const Word* word = words.data() + first; word->units != kNoWord; word++) {
+        if (word->units > maxUnits) return 0;
+        const uint64_t after = used + (used != 0 ? word->space : 0) + word->units;
+        lines += after > maxUnits;
+        used = after > maxUnits ? word->units : after;
+    }
+    return lines;
+}
+
+// Lines of text and the space `after` them; `runs`: wrapped as runs also without inline Markdown (a quote's).
+void SlideMeasure::Text(StandardRenderer& r, const std::string& text, double width, bool runs, double after) {
+    const double lineHeight = r.bodySize * 1.35;
+    const size_t at = next;
+    const size_t known = Known();
+    size_t lines = known >= kWords ? Lines(known - kWords, MaxUnits(width, r.bodySize)) : known;
+    if (lines == 0) {
+        unsigned char seen = 0;
+        if (r.math.Active()) r.math.Clear();
+        if (runs || Internal::NeedsInlineParse(text, RayoMd::Text::kByteLineFeed, &seen)) {
+            if (r.WrapAsciiRuns(text, width, r.bodySize, r.paragraphRuns)) {
+                lines = r.paragraphRuns.lineEnds.size();
+                if (lines > 1 && known == 0) found[at] = KeepWords(r, 0, true);
+            } else {
+                const auto wrapped = r.WrapAsciiLinks(text, width, r.bodySize);
+                if (r.math.Active()) {
+                    for (const auto& line : wrapped) {
+                        const MathLineExtent extent = MeasureMathLine(r.math, line, r.bodySize, r.lineHeight);
+                        r.y -= extent.above;
+                        Notes(r, line);
+                        r.y -= r.lineHeight + extent.below;
+                    }
+                    r.y -= after;
+                    return;
+                }
+                lines = wrapped.size();
+            }
+        } else {
+            std::string stripped;
+            std::string_view shown = text;
+            if (seen & RayoMd::Text::kByteSymbolLead) shown = stripped = StripInlineMarkdown(text, false);
+            BreakAsciiWords(shown, MaxUnits(width, r.bodySize), WordAdvances(StandardTextFont::Regular));
+            lines = WrapScratch().breaks.size();
+            if (lines > 1 && known == 0 && shown.size() >= kShortAsciiText) found[at] = KeepWords(r, shown.size(), false);
+        }
+        if (lines == 1) found[at] = kOneLine;
+    }
+    for (; lines != 0; lines--) r.y -= lineHeight;
+    r.y -= after;
+}
+
+// Lines of code: as many Courier characters as fit on each, at least one (RenderCode).
+void SlideMeasure::Code(StandardRenderer& r, const Block& block) {
+    const double size = 9.5;
+    const double lineHeight = size * 1.35;
+    const size_t perLine = static_cast<size_t>(std::max<uint64_t>(1,
+        MaxUnits(r.pageW - r.margin * 2.0 - 16.0, size) / WordAdvances(StandardTextFont::Mono).space));
+    const std::string_view text = block.text;
+    for (size_t start = 0;;) {
+        const size_t end = std::min(text.find('\n', start), text.size());
+        size_t shown = end - start;
+        if (shown > perLine) {
+            shown = static_cast<size_t>(std::count_if(text.begin() + static_cast<std::ptrdiff_t>(start), text.begin() + static_cast<std::ptrdiff_t>(end),
+                [](char ch) { return static_cast<unsigned char>(ch) - 32u < 95u || ch == '\t'; }));
+        }
+        do {
+            r.y -= lineHeight;
+            shown -= std::min(shown, perLine);
+        } while (shown != 0);
+        if (end == text.size() || BuildCancelled()) break;
+        start = end + 1;
+    }
+    r.y -= 8.0;
+}
+
+// The rows of a table, with formulas or without (RenderMathTable, RenderTable).
+void SlideMeasure::Table(StandardRenderer& r, const Block& block) {
+    size_t columns = 0;
+    for (const auto& row : block.rows) columns = std::max(columns, row.size());
+    if (columns == 0) return;
+    const double size = 9.6;
+    const double lineHeight = size * 1.32;
+    const double pad = 5.0;
+    const double width = std::max(16.0, (r.pageW - r.margin * 2.0) / static_cast<double>(columns) - pad * 2.0);
+    const uint64_t maxUnits = MaxUnits(width, size);
+    r.y -= 3.0;
+    bool header = true;
+    for (const auto& row : block.rows) {
+        if (BuildCancelled()) break;
+        const size_t at = next;
+        double height = lineHeight;
+        if (Known() != kOneLine) {
+            if (block.hasMath) r.math.Clear();
+            size_t lines = 1;
+            bool formulas = false;
+            const StandardTextFont font = header ? StandardTextFont::Bold : StandardTextFont::Regular;
+            for (const std::string& cell : row) {
+                if (block.hasMath && cell.find(Internal::kMathTextOpen) != std::string::npos) {
+                    formulas = true;
+                    double tall = 0.0;
+                    for (const auto& line : r.WrapMathText(cell, width, size, header)) {
+                        const MathLineExtent extent = MeasureMathLine(r.math, line, size, lineHeight);
+                        tall += lineHeight + extent.above + extent.below;
+                        Notes(r, line);
+                    }
+                    height = std::max(height, tall);
+                    continue;
+                }
+                if (!block.hasMath && Internal::NeedsInlineParse(cell) &&
+                    r.WrapAsciiInline(cell, width, size, header ? StandardRenderer::kStyleBold : 0, r.paragraphRuns)) {
+                    lines = std::max(lines, r.paragraphRuns.lineEnds.size());
+                    continue;
+                }
+                if (RayoMd::Text::ContainsByteClass(cell, RayoMd::Text::kByteInlineSyntax | RayoMd::Text::kByteSymbolLead)) {
+                    BreakAsciiWords(Internal::StripInlineMarkdownView(cell, r.paragraphRuns.parsed, false), maxUnits, WordAdvances(font));
+                } else {
+                    BreakAsciiWords(cell, maxUnits, WordAdvances(font));
+                }
+                lines = std::max(lines, WrapScratch().breaks.size());
+            }
+            found[at] = lines == 1 && !formulas ? kOneLine : 0;
+            if (block.hasMath) {
+                double tall = 0.0;   // summed as RenderMathTable does
+                for (; lines != 0; lines--) tall += lineHeight;
+                height = std::max(height, tall);
+            } else {
+                height = static_cast<double>(lines) * lineHeight;
+            }
+        }
+        r.y -= height + pad * 2.0;
+        header = false;
+    }
+    r.y -= 9.0;
+}
+
 // ---- A theme's header, footer and cover (laid out in theme.cpp) ------------------------------
 
 // A theme's text in the standard fonts: Helvetica, /F1, or Helvetica-Bold, /F2, in
@@ -14464,7 +14787,12 @@ RAYOMD_COLD static bool BuildDeck(const std::string& markdown, const PdfOptions&
         // A layout for text that Arial will show: letters the standard fonts have without their marks
         // are as wide in Arial as those (Polish, Czech), so Helvetica's widths are the right ones.
         RayoMd::Text::TranscodeToWinAnsiLossy(deck.text, winAnsi);
-        if (std::count(winAnsi.begin(), winAnsi.end(), '?') == std::count(deck.text.begin(), deck.text.end(), '?')) fonts = TextFonts::WinAnsi;
+        const auto unknown = [](std::string_view text) {
+            size_t count = 0;
+            for (size_t at = text.find('?'); at != std::string_view::npos; at = text.find('?', at + 1)) count++;
+            return count;
+        };
+        if (unknown(winAnsi) == unknown(deck.text)) fonts = TextFonts::WinAnsi;
     }
     if (extras.geometry != nullptr) {
         // One parse for the layout and the PPTX, whose fonts have the status symbols.

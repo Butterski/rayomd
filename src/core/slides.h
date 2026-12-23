@@ -57,9 +57,10 @@ struct SlideImage {
 };
 
 // What RenderDeck asks a renderer to do (SlideHost::call), each with its `data`; false where it could
-// not: Block and ImageText (`index` its alignment) take a block, Note the index of a footnote. Save and
-// Restore take back the images, failures and glyph counts of a layout thrown away.
-enum class SlideCall : uint8_t { NewPage, Block, AlignedParagraph, MathHeading, ImageText, Note, Picture, Diagram, Vector, Save, Restore };
+// not: Block and ImageText (`index` its alignment) take a block, Note the index of a footnote. Measure moves
+// `y` as Block does (AlignedParagraph with an alignment in `index`) and draws nothing. Save and Restore take
+// back the images, failures and glyph counts of a layout thrown away; between them the columns only get wider.
+enum class SlideCall : uint8_t { NewPage, Block, Measure, AlignedParagraph, MathHeading, ImageText, Note, Picture, Diagram, Vector, Save, Restore };
 
 struct SlideParagraph {
     const std::string& text;
