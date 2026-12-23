@@ -1470,7 +1470,13 @@ public:
         if (b.source != nullptr) b.source->Parse(text, runs);
         else
 #endif
-        ParseInlineRuns(text, runs);
+        {
+            if (PlainInline(text)) {   // most cells and list items
+                if (!Stopped()) WriteTextRun(text, base);
+                return;
+            }
+            ParseInlineRuns(text, runs);
+        }
         std::string_view open;
         size_t openBegin = 0, openEnd = 0;
         bool asked = false, linked = false, refused = false;

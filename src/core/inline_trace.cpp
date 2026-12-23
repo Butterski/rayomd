@@ -14,6 +14,7 @@
 #define KeepSymbolsScope TracedKeepSymbolsScope
 #define KeepSymbols TracedKeepSymbols
 #define ParseInlineSpans TracedParseInlineSpans
+#define PlainInline TracedPlainInline
 #define ParseInlineRuns TracedParseInlineRuns
 #define StripInlineMarkdownView TracedStripInlineMarkdownView
 #define FindClassedByte TracedFindClassedByte

@@ -1925,6 +1925,10 @@ bool KeepSymbols() {
     return t_keepSymbols;
 }
 
+bool PlainInline(std::string_view input) {
+    return FindStops(input, 0) == input.size();
+}
+
 void ParseInlineRuns(std::string_view input, InlineRuns& out, bool recognizeMath, size_t lookaheadBudget, bool maySymbols) {
     // Only text with a status symbol needs a normalised copy; all other text is read in place.
     std::string normalized;

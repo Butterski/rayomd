@@ -167,6 +167,9 @@ bool KeepSymbols();
 constexpr size_t kDefaultLookaheadBudget = static_cast<size_t>(-1);
 std::vector<InlineSpan> ParseInlineSpans(std::string_view input, bool recognizeMath = true,
     size_t lookaheadBudget = kDefaultLookaheadBudget);
+// Whether ParseInlineRuns, with KeepSymbols(), makes of `input` itself in one run without a format: no byte of
+// it can start inline syntax. A pass over it, where the parse searches it four times and copies it.
+bool PlainInline(std::string_view input);
 // The same parse into `out`, which is cleared first and must not hold `input`. The runs,
 // read in order, cover out.text without a gap. `maySymbols` false: the caller knows `input` has no
 // 0xE2 (ParagraphRunsTest), so no status symbol is looked for (as with KeepSymbols()).
