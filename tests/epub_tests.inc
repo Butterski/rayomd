@@ -310,7 +310,7 @@ std::string ReferenceXmlText(std::string_view text, bool attribute) {
 
 // Every lead byte from 0x80 with up to three bytes after it, each from the edges of the
 // continuation range and outside it, alone and among CJK and ASCII text, through both sinks
-// (AppendXmlText's string and DOCX's XmlTail); then random bytes biased to UTF-8.
+// (a string, and an XmlTail); then random bytes biased to UTF-8.
 bool CheckXmlTextUtf8() {
     const unsigned char after[] = { 'a', 0x7F, 0x80, 0x8F, 0x90, 0x9F, 0xA0, 0xBE, 0xBF, 0xC0, 0xE2 };
     constexpr size_t kAfter = sizeof(after);
@@ -361,6 +361,63 @@ bool CheckXmlTextUtf8() {
     return true;
 }
 
+// XmlTail::PlainText and the parse of what it leaves against the parse of the whole text, a style and
+// target in front of each run and runs of the same ones taken together; pieces of Markdown between words,
+// so that it stops at each kind of syntax and everywhere in a step.
+bool CheckXmlPlainText() {
+    using namespace TinyPdf::Internal;
+    static constexpr const char* kPieces[] = { "*", "**", "_", "~~", "`", "$", "\\", "\\(", "[", "](u v)", ")", "![", "<", ">",
+        "<b>", "</b>", "<br>", "<!--", "-->", "&", "&amp;", "&#160;", ":", "://", "http://x.y/z", "a@b.cd", "@", "!", ";", "=",
+        "]", "^", "{", "}", "\t", "\x01", "\x7F", "\xC2\x85", "\xC3\xA9", "\xE2\x9C\x85", "\xFF", " ", "  ", "x_y", "word", "a",
+        "averylongwordofmorethansixteenbytes" };
+    const KeepSymbolsScope symbols(true);
+    InlineRuns runs;
+    const auto append = [&](std::string& out, std::string& style, std::string_view text) {
+        ParseInlineRuns(text, runs);
+        for (const InlineRun& run : runs.runs) {
+            std::string own{ static_cast<char>('0' + run.bold), static_cast<char>('0' + run.italic), static_cast<char>('0' + run.strike),
+                static_cast<char>('0' + run.code), static_cast<char>('0' + run.lineBreak), static_cast<char>('0' + run.decor),
+                static_cast<char>('0' + static_cast<int>(run.math)) };
+            own += runs.Url(run);
+            std::string escaped;
+            AppendXmlText(escaped, runs.Text(run));
+            if (escaped.empty()) continue;
+            if (own != style) out += '|' + own + '|';
+            style = own;
+            out += escaped;
+        }
+    };
+    uint32_t state = 11;
+    size_t whole = 0;
+    for (int round = 0; round < 20000; round++) {
+        std::string text;
+        state = state * 1103515245u + 12345u;
+        const unsigned count = 1 + (state >> 16) % 14, words = 1 + (state >> 24) % 16;
+        for (unsigned k = 0; k < count; k++) {
+            state = state * 1103515245u + 12345u;
+            constexpr unsigned kCount = sizeof(kPieces) / sizeof(kPieces[0]);
+            text += kPieces[(state >> 28) < words ? kCount - 1 - (state >> 16) % 6 : (state >> 16) % kCount];
+        }
+        std::string expected, expectedStyle, style;
+        append(expected, expectedStyle, text);
+        std::string plain;
+        size_t taken = 0;
+        {
+            XmlTail tail(plain);
+            taken = tail.PlainText(text);
+        }
+        std::string got;
+        if (!plain.empty()) {
+            style = "0000000";
+            got = "|0000000|" + plain;
+        }
+        if (taken < text.size()) append(got, style, std::string_view(text).substr(taken));
+        else whole++;
+        if (got != expected) return Fail("XML text: a plain beginning and the parse of the rest");
+    }
+    return whole > 1000 || Fail("XML text: plain texts taken whole");
+}
+
 // Text as XML character data: random strings of pieces whose escaping does not depend on their
 // neighbours (no piece starts with a continuation byte), long plain runs among them so the
 // 16-byte scan meets every kind of byte at every place of a step.
@@ -405,7 +462,7 @@ bool CheckXmlText() {
         TinyPdf::Internal::AppendXmlText(out, text, true);
         if (out != attribute) return Fail("XML attribute");
     }
-    return CheckXmlTextUtf8();
+    return CheckXmlTextUtf8() && CheckXmlPlainText();
 }
 
 // The URL helpers a byte at a time, as they were before their tables: what AppendExternalUrl and

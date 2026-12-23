@@ -85,6 +85,7 @@ bool UsableAuthority(std::string_view url);
 // An external URL as an attribute value: what a URL may not hold percent-encoded (white space,
 // controls, bytes from 0x80, "<>\^`{|}", brackets after the authority, a '%' that starts no
 // escape, a second '#').
+void AppendExternalUrl(XmlTail& out, std::string_view url);
 void AppendExternalUrl(std::string& out, std::string_view url);
 // What "#fragment" names in a file, by the PDF's rules (HeadingTargets::ReserveFragment): "^N" its
 // note N and "^rN" that note's first reference, "\x01N" entry N of the table of contents

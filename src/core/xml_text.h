@@ -65,12 +65,25 @@ public:
     void Hex(uint32_t rgb);
     // AppendXmlText's text, which must not lie in the string written.
     void Text(std::string_view text, bool attribute = false);
+    // The beginning of inline Markdown that is plain text (its symbols kept: KeepSymbolsScope), as
+    // Text writes it; returns its bytes. All of `text`, or up to the space before the word with the
+    // first byte that may be syntax: what follows parses alone as it does after them, as the parser
+    // looks back no further than to white space.
+    size_t PlainText(std::string_view text);
+
+    // How long the string is with what is written, and what was written past `size` given up.
+    size_t Size() const { return static_cast<size_t>(cursor_ - out_.data()); }
+    void Cut(size_t size) { cursor_ = out_.data() + size; }
+    // Room for `size` bytes more at once.
+    void Reserve(size_t size) { Room(size); }
 
 private:
     RAYOMD_HOT_INLINE void Room(size_t size) {
         if (static_cast<size_t>(end_ - cursor_) < size) Grow(size);
     }
     void Grow(size_t size);
+    template <int kMode>
+    size_t Put(std::string_view text);
 
     std::string& out_;
     char* cursor_;

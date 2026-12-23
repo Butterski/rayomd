@@ -248,9 +248,13 @@ bool UsableAuthority(std::string_view url) {
 }
 
 void AppendExternalUrl(std::string& out, std::string_view url) {
+    XmlTail w(out);
+    AppendExternalUrl(w, url);
+}
+
+void AppendExternalUrl(XmlTail& w, std::string_view url) {
     static constexpr char kHex[] = "0123456789ABCDEF";
     const size_t authorityEnd = AuthorityEnd(url);
-    XmlTail w(out);
     bool fragment = false;
     size_t kept = 0;   // where the bytes written as they are begin
     for (size_t at = 0; at < url.size(); at++) {

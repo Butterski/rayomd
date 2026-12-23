@@ -14,30 +14,78 @@
 namespace TinyPdf::Internal {
 namespace {
 
+// What a step of XmlTail::Put stops at: with `Markdown` what may start inline Markdown too.
+enum class Stops : uint8_t { Text, Attribute, Markdown };
+
 #if RAYOMD_XML_TEXT_SSE2
-// How many bytes from `p` AppendXmlText may copy as they are, 16 a step: printable ASCII but
-// & < > (and " in an attribute). It stops at the step holding another byte, at that byte, or
-// before the last bytes that make no full step.
-size_t PlainAsciiRun(const unsigned char* p, size_t size, bool attribute) {
-    const __m128i space = _mm_set1_epi8(0x20);
-    const __m128i del = _mm_set1_epi8(0x7F);
-    const __m128i amp = _mm_set1_epi8('&');
-    const __m128i lt = _mm_set1_epi8('<');
-    const __m128i gt = _mm_set1_epi8('>');
-    const __m128i quote = _mm_set1_epi8(attribute ? '"' : '&');
-    size_t at = 0;
-    for (; at + 16 <= size; at += 16) {
-        const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + at));
-        // Signed: bytes from 0x80 are below the space too.
-        const __m128i other = _mm_or_si128(_mm_cmplt_epi8(v, space), _mm_cmpeq_epi8(v, del));
-        const __m128i markup = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(v, amp), _mm_cmpeq_epi8(v, quote)),
-                                            _mm_or_si128(_mm_cmpeq_epi8(v, lt), _mm_cmpeq_epi8(v, gt)));
-        const unsigned mask = static_cast<unsigned>(_mm_movemask_epi8(_mm_or_si128(other, markup)));
-        if (mask != 0) return at + static_cast<size_t>(__builtin_ctz(mask));
+constexpr size_t kStep = sizeof(__m128i);
+
+// `left` bytes, 1 to 15, then zeros: read as two words that overlap, never past the text.
+inline __m128i LoadTail(const unsigned char* p, size_t left) {
+    if (left >= 8) {
+        uint64_t low, high;
+        std::memcpy(&low, p, 8);
+        std::memcpy(&high, p + left - 8, 8);
+        return _mm_set_epi64x(static_cast<long long>(high >> 8 * (16 - left)), static_cast<long long>(low));
     }
-    return at;
+    uint64_t bytes;
+    if (left >= 4) {
+        uint32_t low, high;
+        std::memcpy(&low, p, 4);
+        std::memcpy(&high, p + left - 4, 4);
+        bytes = low | static_cast<uint64_t>(high) << 8 * (left - 4);
+    } else {
+        bytes = p[0] | static_cast<uint64_t>(p[left / 2]) << 8 * (left / 2) | static_cast<uint64_t>(p[left - 1]) << 8 * (left - 1);
+    }
+    return _mm_set_epi64x(0, static_cast<long long>(bytes));
+}
+
+// Copies the first kStep of `left` bytes at `p` to `to`, which has room for a whole step, and
+// returns a bit for each that Put must look at: controls, DEL and bytes from 0x80, & < > and " in an
+// attribute; for Markdown the ranges : to @, [ to ` and { to DEL, with ! $ & and *.
+template <Stops kStops>
+inline unsigned Step(const unsigned char* p, size_t left, char* to) {
+    const __m128i v = left >= kStep ? _mm_loadu_si128(reinterpret_cast<const __m128i*>(p)) : LoadTail(p, left);
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(to), v);
+    const auto is = [&v](char c) { return _mm_cmpeq_epi8(v, _mm_set1_epi8(c)); };
+    // The `count` characters from `first`: moved to the lowest a signed byte has.
+    const auto range = [&v](int first, int count) {
+        return _mm_cmplt_epi8(_mm_add_epi8(v, _mm_set1_epi8(static_cast<char>(0x80 - first))),
+                              _mm_set1_epi8(static_cast<char>(-0x80 + count)));
+    };
+    __m128i stops = _mm_or_si128(_mm_cmplt_epi8(v, _mm_set1_epi8(0x20)), is('&'));   // signed: from 0x80 too
+    if (kStops == Stops::Markdown) {
+        stops = _mm_or_si128(_mm_or_si128(stops, _mm_cmpgt_epi8(v, _mm_set1_epi8('z'))),
+                             _mm_or_si128(range(':', 7), range('[', 6)));
+        stops = _mm_or_si128(_mm_or_si128(stops, is('!')), _mm_or_si128(is('$'), is('*')));
+    } else {
+        stops = _mm_or_si128(_mm_or_si128(stops, is(0x7F)), _mm_or_si128(is('<'), is('>')));
+        if (kStops == Stops::Attribute) stops = _mm_or_si128(stops, is('"'));
+    }
+    const unsigned mask = static_cast<unsigned>(_mm_movemask_epi8(stops));
+    return left >= kStep ? mask : mask & ((1u << left) - 1);
+}
+#else
+constexpr size_t kStep = 16;
+
+template <Stops kStops>
+inline unsigned Step(const unsigned char* p, size_t left, char* to) {
+    unsigned mask = 0;
+    for (size_t at = 0; at < std::min(left, kStep); at++) {
+        const unsigned char c = p[at];
+        to[at] = static_cast<char>(c);
+        bool stop = c < 0x20 || c > 0x7E || c == '&' || c == '<' || c == '>';
+        if (kStops == Stops::Attribute) stop = stop || c == '"';
+        if (kStops == Stops::Markdown) stop = stop || std::strchr("!*_~`$[\\:@", c) != nullptr;
+        mask |= static_cast<unsigned>(stop) << at;
+    }
+    return mask;
 }
 #endif
+
+inline size_t LowestBit(unsigned mask) {
+    return RayoMd::Text::Detail::LowestBit(mask);
+}
 
 // The end of the run from `at`, a byte from 0x80, of complete UTF-8 sequences that XML keeps as
 // they are: those DecodeUtf8 accepts (no overlong form, surrogate or code point past U+10FFFF) of
@@ -74,73 +122,6 @@ size_t KeptUtf8Run(const unsigned char* p, size_t at, size_t size) {
     }
     return at;
 }
-
-// `text` escaped (AppendXmlText) into `sink`, a string (StringSink) or an XmlTail: runs of bytes
-// kept as they are copied whole, an entity or U+FFFD between them.
-template <class Sink>
-void EscapeXmlText(Sink& sink, std::string_view text, bool attribute) {
-    const auto* p = reinterpret_cast<const unsigned char*>(text.data());
-    const size_t size = text.size();
-    size_t copied = 0;
-    size_t at = 0;
-    while (at < size) {
-#if RAYOMD_XML_TEXT_SSE2
-        if (size - at >= 16) {
-            at += PlainAsciiRun(p + at, size - at, attribute);
-            if (at == size) break;
-        }
-#endif
-        const unsigned char c = p[at];
-        if (c >= 0x20 && c < 0x7F) {
-            if (c == '&' || c == '<' || c == '>' || (attribute && c == '"')) {
-                static constexpr char kEntities[][7] = { "&amp;", "&lt;", "&gt;", "&quot;" };
-                static constexpr uint8_t kEntityBytes[] = { 5, 4, 4, 6 };
-                const int entity = c == '&' ? 0 : c == '<' ? 1 : c == '>' ? 2 : 3;
-                sink.Bytes(text.data() + copied, at - copied);
-                sink.Bytes(kEntities[entity], kEntityBytes[entity]);
-                copied = ++at;
-            } else {
-                at++;
-            }
-            continue;
-        }
-        if (c == '\t' || c == '\n' || c == '\r') {
-            at++;
-            continue;
-        }
-        if (c < 0x80) {   // other controls, DEL
-            sink.Bytes(text.data() + copied, at - copied);
-            copied = ++at;
-            continue;
-        }
-        const size_t kept = KeptUtf8Run(p, at, size);
-        if (kept != at) {
-            at = kept;
-            continue;
-        }
-        // Not kept: a C1 control or U+FFFE/U+FFFF goes, a byte that starts no UTF-8 sequence becomes
-        // U+FFFD.
-        uint32_t codePoint = 0;
-        size_t length = 0;
-        if (!RayoMd::Text::DecodeUtf8(text, at, codePoint, length)) length = 0;
-        sink.Bytes(text.data() + copied, at - copied);
-        if (length == 0) {
-            sink.Bytes("\xEF\xBF\xBD", 3);
-            at++;
-        } else {
-            at += length;
-        }
-        copied = at;
-    }
-    sink.Bytes(text.data() + copied, size - copied);
-}
-
-// AppendXmlText's sink: std::string's append, as the EPUB's writing of a chapter wants (an XmlTail
-// there cost its builds up to 0.9 % more instructions).
-struct StringSink {
-    std::string& out;
-    void Bytes(const char* bytes, size_t size) { out.append(bytes, size); }
-};
 
 } // namespace
 
@@ -193,13 +174,96 @@ void XmlTail::Hex(uint32_t rgb) {
     for (int shift = 20; shift >= 0; shift -= 4) *cursor_++ = kHex[(rgb >> shift) & 15];
 }
 
+// `text` escaped, a step at a time: each is stored whole where the text goes on, and kept up to the
+// first byte that is not written as it is. The bytes of `text` written: all, but for Markdown those
+// before one that may start inline Markdown.
+template <int kMode>
+size_t XmlTail::Put(std::string_view text) {
+    constexpr Stops kStops = static_cast<Stops>(kMode);
+    const auto* p = reinterpret_cast<const unsigned char*>(text.data());
+    const auto* const end = p + text.size();
+    Room(text.size() + kStep);   // and again after what is longer than its source
+    while (p != end) {
+        const size_t left = static_cast<size_t>(end - p);
+        unsigned mask = Step<kStops>(p, left, cursor_);
+        for (;;) {
+            if (mask == 0) {
+                const size_t kept = std::min(left, kStep);
+                cursor_ += kept;
+                p += kept;
+                break;
+            }
+            const size_t at = LowestBit(mask);
+            const unsigned char c = p[at];
+            size_t kept = at;   // what of the step is written as it is, up to here
+            if (c >= 0x80) {
+                kept = KeptUtf8Run(p, at, left);
+            } else if (c == '\n' || c == '\t' || c == '\r') {
+                kept = at + 1;
+            } else if (kStops == Stops::Markdown && c >= 0x20 && c != '>' && c != 0x7F) {
+                const unsigned char next = left > at + 1 ? p[at + 1] : 0;
+                const bool plain = c == '!' ? next != '[' : c == ':' ? next != '/'
+                    : c == ';' || c == '=' || c == '?' || c == ']' || c == '^' || (c >= '{' && c <= '}');
+                if (!plain) {
+                    cursor_ += at;
+                    return text.size() - left + at;
+                }
+                kept = at + 1;
+            }
+            if (kept != at) {
+                if (kept < std::min(left, kStep)) {
+                    mask &= ~0u << kept;
+                    continue;
+                }
+                if (kept > kStep) std::memcpy(cursor_ + kStep, p + kStep, kept - kStep);
+                cursor_ += kept;
+                p += kept;
+                break;
+            }
+            // Written otherwise or left out: an entity; a byte that starts no UTF-8 sequence as
+            // U+FFFD; nothing for controls, DEL, U+FFFE and U+FFFF.
+            cursor_ += at;
+            p += at + 1;
+            if (c == '&') Lit("&amp;");
+            else if (c == '<') Lit("&lt;");
+            else if (c == '>') Lit("&gt;");
+            else if (c == '"') Lit("&quot;");
+            else if (c >= 0x80) {
+                uint32_t codePoint = 0;
+                size_t length = 0;
+                const std::string_view rest(reinterpret_cast<const char*>(p - 1), left - at);
+                if (RayoMd::Text::DecodeUtf8(rest, 0, codePoint, length)) p += length - 1;
+                else Lit("\xEF\xBF\xBD");
+            }
+            Room(static_cast<size_t>(end - p) + kStep);
+            break;
+        }
+    }
+    return text.size();
+}
+
 void XmlTail::Text(std::string_view text, bool attribute) {
-    EscapeXmlText(*this, text, attribute);
+    if (attribute) Put<static_cast<int>(Stops::Attribute)>(text);
+    else Put<static_cast<int>(Stops::Text)>(text);
+}
+
+size_t XmlTail::PlainText(std::string_view text) {
+    const size_t start = Size();
+    size_t taken = Put<static_cast<int>(Stops::Markdown)>(text);
+    if (taken == text.size()) return taken;
+    // Back to the last space, in the text and in what it became: nothing else is written as one.
+    while (taken > 0 && text[taken - 1] != ' ') taken--;
+    if (taken == 0) {
+        Cut(start);
+        return 0;
+    }
+    while (cursor_[-1] != ' ') cursor_--;
+    cursor_--;
+    return taken - 1;
 }
 
 void AppendXmlText(std::string& out, std::string_view text, bool attribute) {
-    StringSink sink{ out };
-    EscapeXmlText(sink, text, attribute);
+    XmlTail(out).Text(text, attribute);
 }
 
 void AppendUnsigned(std::string& out, uint64_t value, int width) {
