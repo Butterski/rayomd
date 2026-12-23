@@ -382,6 +382,7 @@ void EmitBlock(BitWriter& writer, const uint8_t* data, size_t size, const uint32
     }
     if (fixedBits <= dynamicBits) {
         writer.Put((last ? 1 : 0) | 1 << 1, 3);
+        writer.Flush();   // EmitTokens takes 7 pending bits
         EmitFixed(writer, tokens, count);
         return;
     }

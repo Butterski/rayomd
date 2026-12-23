@@ -8,6 +8,7 @@
 #include "../src/core/flate.h"
 #include "../src/core/image_encoder.h"
 #include "../src/core/inflate.h"
+#include "../src/core/flate_block.h"
 #include "../src/core/part_deflate.h"
 #include "../src/core/packed_parts.h"
 #include "../src/common/text_utils.h"
@@ -2249,6 +2250,37 @@ bool CheckCompression() {
                 std::cerr << "PartStream differs from DeflatePart for " << input.size() << " bytes" << std::endl;
                 return false;
             }
+        }
+    }
+    // A last block of a few far matches, in the fixed code: whatever bits the block before left over, all of
+    // them are written.
+    for (int trial = 0; trial < 64; trial++) {
+        std::string input(33000, '\0');
+        std::vector<uint32_t> tokens;
+        for (size_t i = 0; i < input.size(); i += 2) {
+            input[i] = (char)('0' + next() % 64);
+            input[i + 1] = (char)('0' + next() % 64);
+            tokens.push_back((uint8_t)input[i] | (uint32_t)(uint8_t)input[i + 1] << 9);
+        }
+        std::string raw(60000, '\0');
+        RayoMd::Flate::BitWriter writer{ reinterpret_cast<uint8_t*>(&raw[0]) };
+        RayoMd::Flate::EmitBlock(writer, nullptr, input.size(), tokens.data(), tokens.size(), false);
+        tokens.clear();
+        for (int copy = 0; copy < 4; copy++) {
+            const uint32_t length = 19 + (uint32_t)(next() % 24), distance = 16385 + (uint32_t)(next() % 16384);
+            input += input.substr(input.size() - distance, length);
+            tokens.push_back(RayoMd::Flate::MatchToken(length, RayoMd::Flate::DistanceToken(distance)));
+        }
+        RayoMd::Flate::EmitBlock(writer, nullptr, 0, tokens.data(), tokens.size(), true);
+        writer.Put(0, 7);   // the last byte's bits
+        writer.Flush();
+        raw.resize((size_t)(writer.out - reinterpret_cast<uint8_t*>(&raw[0])));
+        std::string framed = "\x78\x01" + raw;
+        const uint32_t sum = RayoMd::Flate::Adler32(reinterpret_cast<const uint8_t*>(input.data()), input.size());
+        for (int shift = 24; shift >= 0; shift -= 8) framed.push_back((char)(sum >> shift));
+        if (!Inflates(framed, input)) {
+            std::cerr << "a last block of far matches does not inflate" << std::endl;
+            return false;
         }
     }
     // What cannot be compressed, a few bytes past its last whole block: nothing is written past the room promised.
