@@ -100,11 +100,25 @@ that an earlier site left in the folder stay.
 ## Style
 
 The EPUB's style sheet (`AppendStyleSheet`: the style preset, a theme's colours and Rayo palette,
-`--black-text`'s greys) and after it the page's own rules (`kPageRules`): a column of at most 46 em,
-white behind it; code, tables and display formulas wider than the column scroll on their own; images
-and diagrams narrow to it. Printed (`@media print`), a page takes the paper's width, code and tables
-wrap, page breaks and a book's files begin new pages, quotes, figures and table rows stay whole, and a
-site's links between pages are left out; colours print as they are.
+`--black-text`'s greys) and after it the page's own rules (`kPageRules`): a column of at most 42 em,
+which holds 80 characters of code, white behind it. Code, tables and display formulas wider than the
+column scroll on their own, with a shadow at the edge they go on past (gradients of the element's
+background, no script). Images narrow to the column and to 80 % of the window's height, a diagram to 0.7
+of its size (`KeepReadable`, a `min-width`), where its labels are 11 pixels high; from there on it scrolls.
+
+- **Space**: half a line (0.75 em) between blocks of text and lists, two thirds (1 em) around code, tables,
+  quotes, images and diagrams; nothing above a page's first block; the same above and below the text of a
+  quote. On a window narrower than 40 em headings are smaller.
+- **Tables**: heads stand over their columns' left edge as in the PDF, unless the column is aligned.
+  Words stay whole, as the table scrolls. A cell with a word of 28 bytes or more, a path or a digest, takes at
+  most 24 em (class `w`) and is broken inside; one of 60 bytes or more takes at least 10 (class `p`).
+- **Formulas** stay on their line with what touches them (`<span class="k">`), short code with a `-` or `/`
+  is not broken (`<code class="k">`).
+
+Printed (`@media print`), a page takes the paper's width less margins of 19 mm, code and tables wrap, page
+breaks and a book's files begin new pages, quotes, figures and table rows stay whole, and a site's links
+between pages are left out; colours print as they are. There is no dark variant: the page says so
+(`color-scheme: light`).
 
 A theme's header and footer fields need pages and do not apply. `--embed-fonts` embeds its font files
 whole (`@font-face`, at most 32 MiB in all, none when the regular face cannot be), as in the EPUB.

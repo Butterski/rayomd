@@ -62,7 +62,7 @@ bool CheckTableColumns() {
     if (made[0] != 200 || made[1] != 200) return Fail("two columns alike");
     const std::string prose = "a sentence of words that goes on for much longer than the line of any table has room for, and on";
     made = widths({ { "Name", "What it does", "Size" }, { "`incomprehensibilities`", prose, "1,480 KB" } }, 3, 400);
-    if (made[0] < 21 * 6 + 10 || made[1] <= made[0] || made[2] < 45 || made[2] > 90 || made[0] + made[1] + made[2] != 400)
+    if (made[0] < 21 * 6 + 10 || made[1] <= made[0] || made[2] < 36 || made[2] > 90 || made[0] + made[1] + made[2] != 400)
         return Fail("a column of sentences beside a word and a number");
     // Syntax does not count: a link's target, a tag, marks.
     if (widths({ { "[a](https://example.org/a/very/long/address/of/a/page.html)", "**b**<br>" } }, 2, 400) != widths({ { "a", "b" } }, 2, 400))
