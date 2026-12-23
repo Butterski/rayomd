@@ -142,12 +142,6 @@ TableColumns::TableColumns(const std::vector<std::vector<std::string>>& rows, si
     }
 }
 
-double TableColumns::WordsWidth(double most) const {
-    double width = 0.0;
-    for (const Column& column : columns_) width += std::min(column.word / 1000.0, most);
-    return width;
-}
-
 std::vector<int> TableColumns::Ends(int total, double size, double padding) const {
     const size_t count = columns_.size();
     std::vector<double> least(count), wish(count);

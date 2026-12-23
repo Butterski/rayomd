@@ -11,7 +11,6 @@
 #include "math_layout.h"
 #include "mermaid.h"
 #include "svg.h"
-#include "table_columns.h"
 #include "xml_check.h"
 #include "../common/exact_math.h"
 #include "../common/file_io.h"
@@ -52,14 +51,14 @@ constexpr size_t kPageHeadBytes = size_t(12) << 10;       // an HTML page's head
 constexpr size_t kKeptCode = 24;            // bytes of code in a line that is not broken at its '-' and '/'
 constexpr size_t kJoinedBytes = 12;         // the longest text on each side of a formula that a line keeps with it
 constexpr double kSmallPage = 340.0;        // pixels between the margins of a phone's page
-// Cells of a table: a word that may be broken anywhere, and what makes one of sentences.
+// Cells of a table: the letters of a word that may be broken anywhere, and the bytes of one of sentences.
 constexpr size_t kLongWord = 28;
 constexpr size_t kProseCell = 60;
-// A table of more columns than kWholeWordColumns whose longest words, each of at most kWholeWordEm, take more than
-// kNarrowPageEm side by side does not fit a phone: 350 pixels at 0.9 of 16, less the cells' padding.
+// A table of more columns than kWholeWordColumns whose longest words, each counted as at most kWholeWord letters,
+// have more than kNarrowPage together does not fit a phone: 350 pixels at 0.9 of 16, less the cells' padding.
 constexpr size_t kWholeWordColumns = 3;
-constexpr double kWholeWordEm = 8.0;
-constexpr double kNarrowPageEm = 20.0;
+constexpr size_t kWholeWord = 14;
+constexpr size_t kNarrowPage = 35;
 
 // Characters the formula fonts lack: measured roughly; a formula's <svg> has them as text of that width in the
 // font of the text around it.
@@ -772,12 +771,8 @@ public:
         if (block.rows.empty()) return;
         // Words stay whole while they fit a small screen side by side, of three columns always; in a table with too
         // many, which a reading system would cut at the page's edge, they may break. A browser scrolls it instead.
-        if (!Html() && block.rows[0].size() > kWholeWordColumns &&
-            TableColumns(block.rows, block.rows[0].size()).WordsWidth(kWholeWordEm) > kNarrowPageEm) {
-            out->Lit("<table class=\"wide\">\n<thead><tr>");
-        } else {
-            out->Lit("<table>\n<thead><tr>");
-        }
+        if (!Html() && WideWords(block.rows)) out->Lit("<table class=\"wide\">\n<thead><tr>");
+        else out->Lit("<table>\n<thead><tr>");
         WriteRow(block, 0, true);
         out->Lit("</tr></thead>\n");
         if (block.rows.size() > 1) {
@@ -800,7 +795,9 @@ public:
             out->Lit("<t");
             out->Byte(kind);
             // w: one with a word its column must not be as wide as; p: one of more text than a narrow column should hold.
-            const bool longWord = HasLongWord(cells[column]), prose = Html() && cells[column].size() >= kProseCell;
+            const std::string& cell = cells[column];
+            const bool longWord = cell.size() >= kLongWord && LongestWord(cell, kLongWord - 1, kLongWord) == kLongWord;
+            const bool prose = Html() && cell.size() >= kProseCell;
             if (longWord || prose || align == 0 || align == 1) {
                 out->Lit(" class=\"");
                 if (longWord) out->Lit("w ");
@@ -811,25 +808,55 @@ public:
                 out->Byte('"');
             }
             out->Byte('>');
-            if (block.hasMath) WriteMathText(cells[column], header);
-            else WriteInlineText(cells[column]);
+            if (block.hasMath) WriteMathText(cell, header);
+            else WriteInlineText(cell);
             out->Lit("</t");
             out->Byte(kind);
             out->Byte('>');
         }
     }
 
-    // Whether a cell holds a path, an address or a digest, which its column must not be as wide as: a word of
-    // kLongWord bytes, a link's target aside.
-    static bool HasLongWord(const std::string& cell) {
-        if (cell.size() < kLongWord) return false;
-        for (size_t at = 0, word = 0; at <= cell.size(); at++) {
-            if (at < cell.size() && cell[at] != ' ' && cell.compare(at, 2, "](") != 0) continue;
-            if (at - word >= kLongWord) return true;
-            if (at < cell.size() && cell[at] == ']') at = std::min(cell.find(')', at), cell.size() - 1);
-            word = at + 1;
+    // The letters of the cell's longest word, `enough` at most, if they are more than `most`, else `most`. Looks at one
+    // byte in so many and from there back to the blank before it, so at a few in a cell of short words.
+    static size_t LongestWord(std::string_view cell, size_t most, size_t enough) {
+        for (size_t start = 0; most < enough && start + most < cell.size();) {
+            size_t at = start + most;
+            while (at > start && cell[at] != ' ') at--;
+            if (cell[at] == ' ') {
+                start = at + 1;
+                continue;
+            }
+            const size_t end = std::min(cell.find(' ', start + most), cell.size());
+            most = std::max(most, LettersOf(cell.substr(start, end - start), enough));
+            start = end + 1;
         }
-        return false;
+        return most;
+    }
+    // The letters of a word, `enough` at most: the most of them in a row that no line may end between. A link's target
+    // does not show, and ideographs part at any place.
+    static size_t LettersOf(std::string_view word, size_t enough) {
+        size_t most = 0, letters = 0;
+        for (size_t at = 0; at < word.size() && most < enough; at++) {
+            const unsigned char c = static_cast<unsigned char>(word[at]);
+            const bool target = c == ']' && at + 1 < word.size() && word[at + 1] == '(';
+            if (target) at = std::min(word.find(')', at), word.size());
+            if (target || (c >= 0xE3 && c < 0xEE)) letters = 0;
+            else if ((c & 0xC0) != 0x80) most = std::max(most, ++letters);
+        }
+        return most;
+    }
+    static bool WideWords(const std::vector<std::vector<std::string>>& rows) {
+        const size_t columns = rows[0].size();
+        if (columns <= kWholeWordColumns) return false;
+        size_t together = 0;
+        for (size_t column = 0; column < columns && together <= kNarrowPage; column++) {
+            size_t most = 1;
+            for (size_t row = 0; row < rows.size() && most < kWholeWord; row++) {
+                if (column < rows[row].size()) most = LongestWord(rows[row][column], most, kWholeWord);
+            }
+            together += most;
+        }
+        return together > kNarrowPage;
     }
 
     void WriteContents() {
