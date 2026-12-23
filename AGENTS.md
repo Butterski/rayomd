@@ -408,7 +408,7 @@ while a helper draws its own: on four CPUs a fresh export of a document of 16 di
 A small picture file, and any for a string or standard output, is read straight into the string its entry keeps
 (`ReadResolvedImage`: no zero-filled vector, no copy; tester.md's 260 KB PNG made 17 % of a warm build); a larger one
 is read as the package is written (`Picture::file`, `PackageEntry::file`; `file_pieces.h`).
-From `EntryStream::kStreamFromBytes` (128 KiB) of body, or `kHereStep` (256 KiB) where the process has no CPU to
+From `EntryStream::kStreamFromBytes` (128 KiB) of body, or 1 MB (`kHereFrom`) where the process has no CPU to
 spare, the body is deflated while it is written: at a paragraph's end (`EndParagraph`, `OfferBody`) the writer
 hands its buffer to an `EntryStream` (`export_shared.cpp`) a step at a time, keeping the last 16
 bytes it reads back (`AfterTable`, `EndWithParagraph`, `Assemble`'s end test); a helper puts the

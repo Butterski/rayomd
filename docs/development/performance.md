@@ -129,6 +129,32 @@ igzip looks at one place a position; with one our parts are 4 % larger too. What
   mispredictions, down from 57 to 38 a KB, are no longer what costs most.
 - `target` functions do not inline through a template without a target: `flatten` on the outer one does it (GCC 13).
 
+## From the finished parts to the file (2026-12-23)
+
+An image was read into fresh pages, copied into the package (a JPEG in a PDF twice) and written. A page fault with the page
+it clears costs 6,500 cycles, 4 KB copied 400: a document of photos was page faults. Now an output is written in pieces
+(`file_pieces.h`), and an image file of 32 KB or more is read when it is written, 64 KB at a time through one buffer.
+
+Fresh processes on one CPU, medians of 9, user and kernel cycles in millions, faults and peak memory:
+
+| Document | | PDF | DOCX | ODT | EPUB | PPTX | HTML |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Ten photos of 300 KB | cycles | 38 → 15 | 32 → 14 | 32 → 13 | 30 → 12 | 53 → 17 | 34 → 13 |
+| | faults | 2390 → 312 | 1639 → 145 | 1639 → 137 | 1625 → 123 | 3184 → 160 | 1874 → 126 |
+| Ten photos of 3 MB | cycles | 326 → 58 | 249 → 67 | 244 → 60 | 244 → 60 | 436 → 63 | 277 → 79 |
+| | MiB | | 35.9 → 3.1 | 36.1 → 3.2 | 35.7 → 3.1 | 92.3 → 3.6 | 71.9 → 2.9 |
+| `tester.md` with its PNG | cycles | -2 % | -17 % | -16 % | -11 % | -15 % | -21 % |
+
+Text without images runs the code it ran: +0.0 to +0.4 % instructions (1,700 on a note, two system calls' symbols among
+them), none to three faults. A copy of ten files of 3 MB through one buffer of 64 KB, without a line of RayoMD's, took 57
+of those 60 to 67.
+
+- **A file read later may have changed.** Its device, inode, size and times are compared when it is opened again, and the
+  output is made again with the images in memory if they differ. A mapping would be as fast (a window of 64 KB costs what
+  a fault does), but a file cut short under it ends the process with SIGBUS, and one written to between the checksum
+  and the write makes a ZIP that says it is broken.
+- **A helper for every worker's document** cost a batch 4 to 6 % of its CPU time where each CPU had a worker already.
+
 ## Slides, PPTX, PNG, HTML and ODT (2026-12-22)
 
 6.1.0's four outputs and slide decks, measured against 6.0.0: g++ 13.3, Docker, Ryzen 5 PRO 4650GE, both
@@ -2084,6 +2110,16 @@ Packages and PNG pages (2026-12-22):
   of code; their struct copies as vector loops: 1 % for DOCX, nothing for the others.
 - Prefaulting the heap or the text (`MADV_POPULATE_WRITE`, `MADV_POPULATE_READ`): the heap even, the text 15 % more
   cycles. A larger heap step (`M_TOP_PAD`): even.
+
+Outputs in pieces (2026-12-23):
+- `copy_file_range` and `sendfile` for pieces that are neither summed nor encoded (a JPEG in a PDF, a site's images): 2
+  to 7 % of a document of photos, for a second path. Chunks of 32, 128 and 256 KB: even, even, up to 20 % slower.
+- An EPUB's one large chapter deflated while it is written, as a DOCX's body: 1.5 to 2.5 % more cycles for 100 to 330 KB of
+  Markdown on one CPU, on four busy ones up to 5 % more and 4 to 12 % more time; 3 MB of Markdown even. XHTML is made
+  faster than the helper takes it over.
+- A DOCX's body streamed on its own thread from 256 KB on: 1 to 2 % more cycles below 1 MB, for 10 to 30 faults less.
+- Batches otherwise: a document costs two opens, a read, a write, two closes and four calls that ask; half of the
+  kernel's time is the opens, a warm worker faults 2 to 5 pages a document. Nothing left above 1 %.
 
 Text and layout:
 - Round 3 (2026-10-19): `WrapUnits` shared by the cells of a table (the last one of a size and
