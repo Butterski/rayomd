@@ -80,8 +80,8 @@ What it took, the largest first:
 - **Letters known to repeat.** A list of what is drawn knows where the same letter stood before. The encoder compares
   there, finds the whole letter, and needs no table: smaller files in less time.
 - **An encoder for packages.** The PDF's DEFLATE has two tables, 320 KB, for streams of megabytes; a package's parts are
-  a few KB of XML each. One table of 16-bit places, two a hash, lazy below 16 bytes; blocks written two tokens a store
-  with no branch on their kind.
+  a few KB of XML each. One table of 16-bit places, two a hash; blocks written two tokens a store with no branch on
+  their kind. The next section has its figures.
 - **Parts that never change** are in the binary, deflated by zopfli: two thirds of a short note's ODT.
 - **Slides packed while the next are written** (`PackAhead`): on four CPUs the helpers' work overlaps the writing; on one
   the buffers of a slide serve the next, and a deck touches half the memory.
@@ -104,6 +104,29 @@ Learned on the way:
   such a file, and only a buffer that happens to look right hides it.
 - Compare the cycles of all threads, not the time: `perf stat` on one and on four CPUs showed the 20 % that the
   bands took away.
+
+## The package parts' DEFLATE, second round (2026-12-23)
+
+Cycles a byte and size in % of the input, warm, the best of 60 rounds a part, on the parts of 13 documents in four formats:
+
+| Parts | Before | Now | libdeflate 1 | igzip 1 (AVX2) |
+|---|---:|---:|---:|---:|
+| Tables: `document.xml`, `content.xml`, chapter | 7.3 (15.00) | 6.2 (15.17) | 9.2 (15.56) | 4.0 (16.24) |
+| Code | 6.7 (12.83) | 5.7 (13.08) | 9.2 (13.13) | 3.8 (13.96) |
+| Prose | 7.4 (14.58) | 6.1 (14.68) | 9.5 (15.45) | 4.1 (16.15) |
+| README.md, `tester.md` | 9.9 (19.78) | 7.7 (19.96) | 11.7 (20.08) | 5.5 (21.24) |
+| Slides of decks | 11.9 (21.19) | 9.3 (21.52) | 13.4 (21.35) | 7.7 (22.70) |
+| 70 parts of 4 to 20 KB | 10.5 (19.10) | 8.1 (19.28) | 12.0 (19.48) | 6.5 (20.28) |
+| 70 parts of 1 to 4 KB | 18.5 (28.69) | 14.8 (29.05) | 20.7 (28.62) | 12.7 (29.51) |
+
+igzip looks at one place a position; with one our parts are 4 % larger too. What was learned about them:
+
+- A match comes every 25 bytes, and seven of ten start where the last one ended. So where a step starts hangs on the
+  one before, through a load, a hash, the table, the compare and the choice: some 40 cycles which nothing overlaps. What
+  need not be in that chain (the byte before a match, its literals, its tokens) must be computed beside it.
+- With its branches known (a part of 60 KB packed again and again) the encoder takes 5.4 cycles a byte instead of 6.3:
+  mispredictions, down from 57 to 38 a KB, are no longer what costs most.
+- `target` functions do not inline through a template without a target: `flatten` on the outer one does it (GCC 13).
 
 ## Slides, PPTX, PNG, HTML and ODT (2026-12-22)
 
@@ -2043,6 +2066,15 @@ Packages and PNG pages (2026-12-22):
 - The parts' matcher: 32-byte SSE2 steps (its gain over the PDF's encoder fell from 13.8 to 4.7 %), stopping at a match
   "good enough" (24 to 64 bytes: no time, up to 0.6 % larger), two candidates without a branch, blocks smaller for XML
   (larger and slower), a BMI2 clone (0.5 %), `-O3` (slower).
+- The parts' matcher, second round (2026-12-23; cycles and sizes of the encoder alone):
+  the last distance tried first: only 1 to 3 % of the matches repeat it (11 % in parts of 1 to 4 KB), and 82 to 98 % have
+  none of the last 16. Matches only at tags and where one ended: 30 % larger; only at tags 63 %. A code made ahead for
+  small parts: 7.7 % larger at best for 1 to 4 KB, 3.1 % for 4 to 20 KB, within 1 % of a part's own for 4 of 237. A block
+  in two halves side by side, each with a table: 7 % larger on long parts. One place a position, three or four
+  positions: 4.4 % larger. A step without any branch that writes its tokens: 5 to 8 % slower. A hash of four bytes: 2 %
+  slower, of six: 3.6 % larger. A table of 8 KB: 3 % faster, 2 % larger. Places out of the window cleared every 32 KB: 1 % on
+  long parts. A long match followed 32 bytes at a time: a tenth fewer mispredictions, 2.5 % slower. The step left
+  early where its first place matches 16 bytes: even. For small parts: counts of 16 bits and a sort by six bits: even.
 - PNG rows: Sub, Up or Paeth on palette pages (larger), no matches with the row above (2.7 % larger for 1 % of the
   time), the encoder built for AVX2 and BMI2 (1.2 %), a table of letters that fits the first-level cache (no faster,
   0.8 % larger), two rows side by side, a step without branches (above).
