@@ -841,6 +841,14 @@ def verify_output_paths(binary: Path, root: Path) -> None:
     replaced = run(binary, "--export", str(same), expect=2)
     if b"would replace the input" not in replaced.stdout or same.read_text(encoding="utf-8") != "# Markdown named .pdf\n":
         raise AssertionError("an output that is the input was not refused")
+    if os.name == "posix":
+        source = folder / "linked.md"
+        source.write_text("# Linked\n", encoding="utf-8")
+        for link, make in (("symbolic.pdf", os.symlink), ("hard.pdf", os.link)):
+            make(source, folder / link)
+            linked = run(binary, "--export", str(source), str(folder / link), expect=2)
+            if b"would replace the input" not in linked.stdout or source.read_text(encoding="utf-8") != "# Linked\n":
+                raise AssertionError(f"an output that is the input through a {link} was not refused")
     for args in (["--stdin", "--toc"], ["--stdin", str(pdfs) + os.sep]):
         run(binary, *args, stdin="# x\n", expect=2)
     if any(pdfs.iterdir()):

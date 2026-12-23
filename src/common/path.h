@@ -97,6 +97,9 @@ struct FileStatus {
 bool StatusOf(const Path& path, FileStatus& status, int* error = nullptr);
 bool IsDirectory(const Path& path);
 bool IsRegularFile(const Path& path);
+// Whether two paths name one file that exists, through links and other names of it too (POSIX: device and inode;
+// Windows: volume and file index).
+bool SameFile(const Path& left, const Path& right);
 uint64_t FileTimeNow();
 
 // the standard library's filesystem::create_directories: each missing folder of `path`, made in turn. True when

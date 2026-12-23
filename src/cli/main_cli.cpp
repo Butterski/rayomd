@@ -517,16 +517,10 @@ Path ExportOutputPath(const Path& input, const char* named, OutputFormat format,
     } else if (!NamesFormat(output, format)) {
         output += extension;
     }
-    Path absoluteOutput;
-    Path absoluteInput;
-    if (RayoMd::File::Absolute(output, absoluteOutput) && RayoMd::File::Absolute(input, absoluteInput)) {
-        RayoMd::File::Normalize(absoluteOutput);
-        RayoMd::File::Normalize(absoluteInput);
-        if (absoluteOutput == absoluteInput) {
-            error = std::string("the ") + RayoMd::Cli::FormatName(format) + " would replace the input " + PathToUtf8(input) +
-                ": name the output.";
-            return Path();
-        }
+    if (RayoMd::File::SameFile(output, input)) {
+        error = std::string("the ") + RayoMd::Cli::FormatName(format) + " would replace the input " + PathToUtf8(input) +
+            ": name the output.";
+        return Path();
     }
     return output;
 }

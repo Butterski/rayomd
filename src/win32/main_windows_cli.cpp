@@ -847,7 +847,7 @@ std::wstring ExportOutputPath(const std::wstring& input, const wchar_t* named, O
     } else if (!NamesFormat(output, format)) {
         output += extension;
     }
-    if (OutputPathKey(output) == OutputPathKey(input)) {
+    if (OutputPathKey(output) == OutputPathKey(input) || RayoMd::File::SameFile(output, input)) {
         error = std::string("the ") + RayoMd::Cli::FormatName(format) + " would replace the input " + WideToUtf8(input) +
             ": name the output.";
         return std::wstring();
