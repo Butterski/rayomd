@@ -663,29 +663,37 @@ public:
 
     void StartParagraph(const Para& p) {
         if (!lists.empty()) OpenItem(lists.size());
-        const uint32_t own = ParagraphStyle(p, TakeBreak());
-        {
-            XmlTail w(*out);
-            if (p.level != 0) w.Lit("<text:h text:style-name=\"");
-            else w.Lit("<text:p text:style-name=\"");
-            if (own != 0) {
-                w.Byte('P');
-                w.Unsigned(own);
-            } else {
-                const char* const name = kStyleNames[static_cast<size_t>(p.style)];
-                w.Bytes(name, std::strlen(name));
-            }
-            if (p.level != 0) {
-                w.Lit("\" text:outline-level=\"");
-                w.Unsigned(static_cast<uint64_t>(p.level));
-            }
-            w.Lit("\">");
-        }
+        ParagraphTag(*out, p, TakeBreak());
         // Bookmarks of the place: HTML ids and a file's top before it.
         for (const uint32_t target : pending) Bookmark(target);
         pending.clear();
         anyContent = true;
-        textSize = SizeOf(p.style);
+        BeginText(p.style);
+    }
+
+    // "<text:p ...>" or "<text:h ...>".
+    void ParagraphTag(std::string& to, const Para& p, Break start) {
+        const uint32_t own = ParagraphStyle(p, start);
+        XmlTail w(to);
+        if (p.level != 0) w.Lit("<text:h text:style-name=\"");
+        else w.Lit("<text:p text:style-name=\"");
+        if (own != 0) {
+            w.Byte('P');
+            w.Unsigned(own);
+        } else {
+            const char* const name = kStyleNames[static_cast<size_t>(p.style)];
+            w.Bytes(name, std::strlen(name));
+        }
+        if (p.level != 0) {
+            w.Lit("\" text:outline-level=\"");
+            w.Unsigned(static_cast<uint64_t>(p.level));
+        }
+        w.Lit("\">");
+    }
+
+    // The text of a paragraph of `style` begins.
+    void BeginText(Style style) {
+        textSize = SizeOf(style);
         blank = true;
         shown = lineAfter = false;
     }
@@ -868,7 +876,7 @@ public:
         }
         Lit(*out, "<table:table-row><table:table-cell table:style-name=\"Quote");
         AppendUnsigned(*out, style.first);
-        Lit(*out, "\" office:value-type=\"string\">");
+        Lit(*out, "\">");
         {
             const Container cell(*this);
             ctx = Context();
@@ -909,25 +917,41 @@ public:
         }
         const Container cells(*this);
         ctx.inset = inset;
-        for (size_t row = 0; row < block.rows.size() && !Stopped(); row++) {
-            const bool header = row == 0;
-            if (header) Lit(*out, "<table:table-header-rows><table:table-row>");
-            else Lit(*out, "<table:table-row>");
+        const auto paragraph = [&](size_t column, Style style) {
+            const int align = column < block.aligns.size() ? block.aligns[column] : -1;
+            Para p;
+            p.style = style;
+            p.align = align == 0 ? 2 : align == 1 ? 3 : 0;
+            return p;
+        };
+        const std::vector<std::string>& titles = block.rows[0];
+        Lit(*out, "<table:table-header-rows><table:table-row>");
+        for (size_t c = 0; c < columns; c++) {
+            Lit(*out, "<table:table-cell table:style-name=\"HeaderCell\">");
+            StartParagraph(paragraph(c, Style::HeaderCell));
+            if (c < titles.size()) WriteCellText(block, titles[c], RunProps());
+            EndParagraph();
+            Lit(*out, "</table:table-cell>");
+        }
+        Lit(*out, "</table:table-row></table:table-header-rows>");
+        // What each column's cells begin with, their paragraph too: no bookmark, break or list is left for one after the
+        // header.
+        std::vector<std::string> starts(block.rows.size() > 1 ? columns : 0);
+        for (size_t c = 0; c < starts.size(); c++) {
+            Lit(starts[c], "<table:table-cell table:style-name=\"Cell\">");
+            ParagraphTag(starts[c], paragraph(c, Style::Cell), Break::None);
+        }
+        for (size_t row = 1; row < block.rows.size() && !Stopped(); row++) {
             const std::vector<std::string>& texts = block.rows[row];
+            Lit(*out, "<table:table-row>");
             for (size_t c = 0; c < columns; c++) {
-                if (header) Lit(*out, "<table:table-cell table:style-name=\"HeaderCell\" office:value-type=\"string\">");
-                else Lit(*out, "<table:table-cell table:style-name=\"Cell\" office:value-type=\"string\">");
-                const int align = c < block.aligns.size() ? block.aligns[c] : -1;
-                Para p;
-                p.style = header ? Style::HeaderCell : Style::Cell;
-                p.align = align == 0 ? 2 : align == 1 ? 3 : 0;
-                StartParagraph(p);
+                XmlTail(*out).Bytes(starts[c]);
+                BeginText(Style::Cell);
                 if (c < texts.size()) WriteCellText(block, texts[c], RunProps());
-                EndParagraph();
-                Lit(*out, "</table:table-cell>");
+                Lit(*out, "</text:p></table:table-cell>");
             }
-            if (header) Lit(*out, "</table:table-row></table:table-header-rows>");
-            else Lit(*out, "</table:table-row>");
+            Lit(*out, "</table:table-row>");
+            if (out->size() >= nextOffer) OfferBody();
         }
         Lit(*out, "</table:table>");
     }

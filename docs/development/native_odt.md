@@ -102,7 +102,7 @@ tab stops of what a note holds, and the frames. Each is noted once, by its facts
 | a table or a quote's box in a list item | no list may hold one: the lists around it end, the table stands at the item's text edge, and what follows opens them again, the outermost with `text:continue-list` naming the one before (each has an `xml:id`), the levels down to the item as `text:list-header`, which has no label; an item after it on an inner level says its number |
 | quotes, alerts, callouts | as in the DOCX: paragraphs in `Quotations` with the bar as left border, or a one-cell table when the quote holds other blocks (in a note: see Notes) |
 | code | a paragraph a line in `Preformatted_20_Text`, whose fills join into one box; highlighted code as spans in `Code1`..`Code9`; two filled blocks in a row are kept apart by a hairline paragraph (`Gap`), as LibreOffice joins paragraphs with the same borders, their space too |
-| tables | `table:table` as wide as the text (`table:align="margins"`), columns of one relative width, collapsing borders, the header row in `table:table-header-rows`, cell alignment on the paragraphs |
+| tables | `table:table` as wide as the text (`table:align="margins"`), columns of one relative width, collapsing borders, the header row in `table:table-header-rows`, cell alignment on the paragraphs; a cell says no value type, which is text's |
 | rules, HTML anchors, page breaks | a paragraph with a bottom border; a bookmark `_aN`; `fo:break-before` on what follows, a paragraph or a table |
 | links | `text:a` to `#bookmark`, or to an external URL by the EPUB's rules (`HasScheme`, `UsableAuthority`, `AppendExternalUrl`); others keep their text |
 
