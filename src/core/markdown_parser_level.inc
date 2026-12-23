@@ -117,13 +117,15 @@
     const bool stampLines = depth == 0;
     size_t stamped = 0;
     size_t passStart = i;
+    // Line i is a '-' alone that ended the list item before it: an empty item, no text or heading.
+    bool emptyItem = false;
     while (i < lines.size()) {
         if (stampLines) {
             if (blocks.size() > stamped) StampSourceLines(blocks, stamped, passStart, i);
             passStart = i;
         }
 #if RAYOMD_SESSION_LEVEL
-        if (DocumentPass(*tSessionDocument, i, blocks.size(), htmlState.depth == 0)) break;
+        if (DocumentPass(*tSessionDocument, i, blocks.size(), htmlState.depth == 0 && !emptyItem)) break;
 #endif
         if (isSuppressed(i)) {
             i++;
@@ -138,7 +140,7 @@
         }
 
         int setextLevel = 0;
-        if (info.kind == LineKind::Plain && i + 1 < lines.size() && !isSuppressed(i + 1) &&
+        if (info.kind == LineKind::Plain && !emptyItem && i + 1 < lines.size() && !isSuppressed(i + 1) &&
             ParseSetextUnderline(lines[i + 1], setextLevel)) {
             if (notesPossible && trimmed.find("[^") != std::string_view::npos) {
                 AppendPendingHeading(blocks, setextLevel, trimmed, definitions, *notes);
@@ -362,13 +364,14 @@
             continue;
         }
 
-        if (info.kind == LineKind::Bullet || info.kind == LineKind::Numbered) {
+        if (emptyItem || info.kind == LineKind::Bullet || info.kind == LineKind::Numbered) {
             // Built in place: nothing else is appended to `blocks` while `item` is in use.
-            Block& item = AppendBlock(blocks, info.kind == LineKind::Bullet ? BlockType::Bullet : BlockType::Numbered);
-            item.level = info.level;
+            Block& item = AppendBlock(blocks, info.kind == LineKind::Numbered ? BlockType::Numbered : BlockType::Bullet);
+            item.level = emptyItem ? std::min(4, CountIndent(line) / 4) : info.level;
+            emptyItem = false;
             item.number = info.number;
             int baseIndent = LeadingColumns(line);
-            const int contentColumn = ListItemContentColumn(line, info.kind == LineKind::Bullet);
+            const int contentColumn = ListItemContentColumn(line, info.kind != LineKind::Numbered);
             // "[ ]", "[x]" or "[X]" and white space before the text make a task list item.
             std::string_view first = info.text;
             if (first.size() >= 4 && first[0] == '[' && first[2] == ']' && (first[3] == ' ' || first[3] == '\t') &&
@@ -395,6 +398,8 @@
                 // belongs to an outer list; one that does is nested in this item.
                 if ((infos[i].kind == LineKind::Bullet || infos[i].kind == LineKind::Numbered) &&
                     continuationIndent < contentColumn) break;
+                emptyItem = infos[i].trimmed == "-" && continuationIndent < std::min(contentColumn, 4);
+                if (emptyItem) break;
                 bool indented = continuationIndent > baseIndent;
                 if (!indented && (sawBlank || IsBlockStart(infos[i]))) break;
                 std::string_view continuation = indented ?

@@ -220,7 +220,7 @@ bool CheckSource() {
         { "- a\n  - b\n    1. c\n\n    more\n- [x] d\n- \n", "{a} a\n{b} b\n{c} c\n{more} more\n{d} ?\xE2\x98\x91 ?d\n{} \n", "", false },
         { "> [!NOTE]\n> text\n", "?Note?\n{text} text\n", "", false },
         { "| a | b\\|c |\n|---|---|\n| | *d* |\n| e |\n", "{a} a\n{b\\|c} b<\\|=|>c\n{} \n{*d*} d\n{e} e\n\n", "", false },
-        { "| a |\n|--|\n", "{| a |\n|--|} | a |<\n= >|--|\n", "", false },
+        { "| a |\n|--|--|\n", "{| a |\n|--|--|} | a |<\n= >|--|--|\n", "", false },
         { "```c\nint  a;\n\n  b\n```\n", "{int  a;} int  a;\n{} \n{  b}   b\n", "", false },
         { "1. x\n   ```\n   y\n   ```\n", "{x} x\n{y} y\n", "", false },
         { "```\na\n\n>\n> b\n```\n", "{a} a\n{} \n{>} >\n{> b} > b\n", "", false },

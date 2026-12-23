@@ -4163,6 +4163,35 @@ bool CheckTableRows() {
         std::cerr << "GFM table rows mismatch" << std::endl;
         return false;
     }
+    // As GitHub reads them: separator cells of one or two bytes, and one column where both lines begin with a '|'.
+    const auto shape = [](const std::string& markdown) {
+        std::string drawn;
+        for (const auto& block : TinyPdf::Internal::ParseMarkdown(markdown)) {
+            if (block.type == BlockType::Table) {
+                drawn += "T" + std::to_string(block.rows.Columns()) + "x" + std::to_string(block.rows.size());
+                for (size_t column = 0; column < block.rows.Columns(); column++) drawn += "<|>"[block.rows.Align(column) == 0 ? 1 : block.rows.Align(column) == 1 ? 2 : 0];
+            } else {
+                drawn += block.type == BlockType::Heading ? "H" : block.type == BlockType::Bullet ? "B" : block.type == BlockType::Numbered ? "N" : "P";
+                drawn += "(" + block.text + ")";
+            }
+        }
+        return drawn;
+    };
+    const std::pair<const char*, const char*> cases[] = {
+        { "|a|b|\n|-|-|\n|1|2|\n", "T2x2<<" }, { "|a|b|\n|:-:|--|\n|1|2|\n", "T2x2|<" }, { "a | b\n-|-:\n", "T2x1<>" },
+        { "| a |\n|---|\n| 1 |\n", "T1x2<" }, { "|a|\n|-|\n|1|\n|2|\n", "T1x3<" },
+        { "a |\n---|\n", "P(a | ---|)" }, { "| a |\n|---|---|\n", "P(| a | |---|---|)" }, { "a | b | c\n-|-\n", "P(a | b | c -|-)" },
+        { "a | b\n- | -\n", "P(a | b)B(| -)" }, { "|a|b|\n||-|\n", "P(|a|b| ||-|)" },
+        // A '-' alone below an item is the next item, empty, not the underline of a heading in the item.
+        { "- **B**\n-\n", "B(**B**)B()" }, { "- a\n-\n-\n- b\n", "B(a)B()B()B(b)" }, { "1. a\n-\n", "N(a)B()" },
+        { "- a\n-\n---\n", "B(a)B()P()" }, { "- a\n-\n  b\n", "B(a)B(b)" }, { "- a\n\n-\n", "B(a)B()" }, { "- a\n  -\n", "B()" }, { "a\n-\n", "H(a)" },
+    };
+    for (const auto& [markdown, expected] : cases) {
+        if (shape(markdown) != expected) {
+            std::cerr << "table or item mismatch: " << markdown << "gives " << shape(markdown) << std::endl;
+            return false;
+        }
+    }
     return CheckRowSplit();
 }
 

@@ -302,7 +302,7 @@ static size_t CountTableCells(std::string_view line) {
 
 static bool IsTableSeparatorCell(std::string_view cell, int& align) {
     std::string_view s = TrimView(cell);
-    if (s.size() < 3) return false;
+    if (s.empty()) return false;
 
     bool left = s.front() == ':';
     bool right = s.back() == ':';
@@ -318,12 +318,14 @@ static bool IsTableSeparatorCell(std::string_view cell, int& align) {
     return true;
 }
 
-static bool ParseTableSeparator(std::string_view line, std::vector<int>& aligns) {
+// `brief`: a cell has less than three bytes ("-", ":-").
+static bool ParseTableSeparator(std::string_view line, std::vector<int>& aligns, bool& brief) {
     std::vector<int> parsed;
     bool valid = true;
     auto check = [&](std::string_view cell) {
         int align = -1;
         valid = valid && IsTableSeparatorCell(cell, align);
+        brief = brief || cell.size() < 3;
         if (valid) parsed.push_back(align);
     };
     if (line.find('\\') == std::string_view::npos) ForEachPlainTableCell(TableRowBody(line), check);
@@ -352,9 +354,14 @@ static bool IsTableStart(const std::vector<std::string_view>& lines, size_t i, s
     }
     if (lines[i].size() > TableRows::kMaxTextBytes) return false;
     const size_t cells = CountTableCells(lines[i]);
-    if (cells < 2 || cells > kMaxTableColumns) return false;
+    // A table of one column begins both lines with a '|'.
+    if (cells > kMaxTableColumns || (cells < 2 && (separator[0] != '|' || LTrimView(lines[i])[0] != '|'))) return false;
     std::vector<int> parsed;
-    if (!ParseTableSeparator(lines[i + 1], parsed)) return false;
+    bool brief = false;
+    if (!ParseTableSeparator(lines[i + 1], parsed, brief)) return false;
+    // One column or a cell of one or two bytes must be meant, as GitHub reads them: as many cells as the
+    // header, and no list item ("- |").
+    if ((brief || cells < 2) && (parsed.size() != cells || (separator[0] == '-' && IsSpace(separator[1])))) return false;
     if (aligns) *aligns = std::move(parsed);
     return true;
 }

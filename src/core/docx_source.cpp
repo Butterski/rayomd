@@ -497,7 +497,7 @@ void SourceText::Heading(const Block& block) {
 namespace {
 
 // The cells of a table row, `line` from `start` on, as the parser splits it (TableRowBody,
-// SplitTableCells): the bytes between the pipes, their white space included.
+// TableRows::AddLine): the bytes between the pipes, their white space included.
 void SplitRow(std::string_view line, size_t start, std::vector<std::pair<size_t, size_t>>& cells) {
     cells.clear();
     size_t end = line.size();
