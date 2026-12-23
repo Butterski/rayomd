@@ -384,8 +384,10 @@ void NamedStyles(std::string& s, const Colors& c, const Layout& layout, const st
     StyleEnd(s);
     StyleStart(s, "List_20_Text", "List Text", "paragraph", "Text_20_body");
     StyleEnd(s);
-    // Code: Courier New at the PDF's 9.5 points on the code's tile, a tab stop every four columns. The
-    // lines of a block join into one box, as their borders are the same.
+    // Code: Courier New at the PDF's 9.5 points on the code's tile, a tab stop every four columns, counted from
+    // the text's edge, which the padding and the border move. The stops are a twentieth of a point nearer to
+    // each other than four characters are wide: text that ends at one goes on to the next, however a reader
+    // rounds. The lines of a block join into one box, as their borders are the same.
     StyleStart(s, "Preformatted_20_Text", "Preformatted Text", "paragraph", "Standard");
     Paragraph(s);
     Margins(s, 0, 0);
@@ -395,7 +397,7 @@ void NamedStyles(std::string& s, const Colors& c, const Layout& layout, const st
     Lit(s, "><style:tab-stops>");
     for (int stop = 1; stop <= 24; stop++) {
         Lit(s, "<style:tab-stop");
-        Attribute(s, "style:position", stop * 22.8);
+        Attribute(s, "style:position", 4.5 + stop * 22.75);
         Lit(s, "/>");
     }
     Lit(s, "</style:tab-stops></style:paragraph-properties>");
@@ -540,7 +542,10 @@ void NamedStyles(std::string& s, const Colors& c, const Layout& layout, const st
     symbol += "_20_Symbol";
     symbolShown += " Symbol";
     CharacterStyle(s, anchor.c_str(), anchorShown.c_str(), " style:text-position=\"super 65%\"");
-    CharacterStyle(s, symbol.c_str(), symbolShown.c_str(), " style:text-position=\"super 65%\"");
+    // The number in front of a note: "1." in the link's colour, as the PDF's.
+    properties.clear();
+    Attribute(properties, "fo:color", c.link);
+    CharacterStyle(s, symbol.c_str(), symbolShown.c_str(), properties.c_str());
 
     // Frames: formulas, pictures and the cover's foot, without space around them.
     for (const char* name : { "Formula", "Graphics", "Frame" }) {
@@ -553,7 +558,7 @@ void NamedStyles(std::string& s, const Colors& c, const Layout& layout, const st
     ListStyle(s, "Bullets", 'b');
     ListStyle(s, "Numbers", 'n');
     ListStyle(s, "Tasks", 't');
-    // Both kinds of notes numbered 1, 2, 3; a blank after a note's number.
+    // Both kinds of notes numbered 1, 2, 3.
     for (const char* kind : { "Footnote", "Endnote" }) {
         const bool foot = kind[0] == 'F';
         Lit(s, "<text:notes-configuration text:note-class=\"");
@@ -566,7 +571,7 @@ void NamedStyles(std::string& s, const Colors& c, const Layout& layout, const st
             Lit(s, "\" text:citation-body-style-name=\"");
             s += anchor;
         }
-        Lit(s, "\" text:master-page-name=\"Standard\" style:num-suffix=\" \" style:num-format=\"1\" text:start-value=\"0\"");
+        Lit(s, "\" text:master-page-name=\"Standard\" style:num-suffix=\". \" style:num-format=\"1\" text:start-value=\"0\"");
         if (foot) Lit(s, " text:footnotes-position=\"page\" text:start-numbering-at=\"document\"");
         Lit(s, "/>");
     }
@@ -857,7 +862,8 @@ std::string MetaFile(const ExportParse& parse) {
 
 // settings.xml: what LibreOffice would else take for a document of its early versions: the space
 // between paragraphs is that after the one and before the next, tabs are measured from the indent,
-// endnotes follow the text, embedded fonts stay embedded.
+// endnotes follow the text, letters are as far apart as their font has them (not rounded to a printer's
+// 600 dots to the inch), embedded fonts stay embedded.
 std::string SettingsFile(const Theme& theme) {
     std::string s = kXmlStart;
     Lit(s, "<office:document-settings xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" "
@@ -875,6 +881,7 @@ std::string SettingsFile(const Theme& theme) {
                               "ContinuousEndnotes", "MathBaselineAlignment" }) {
         item(name, true);
     }
+    Lit(s, "<config:config-item config:name=\"PrinterIndependentLayout\" config:type=\"string\">high-resolution</config:config-item>");
     if (!theme.faces.empty()) item("EmbedFonts", true);
     Lit(s, "</config:config-item-set></office:settings></office:document-settings>");
     return s;

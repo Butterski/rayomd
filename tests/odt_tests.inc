@@ -237,7 +237,7 @@ bool CheckNotes() {
                    "</text:note-citation><text:note-body><text:p text:style-name=\"Endnote\"><text:bookmark text:name=\"_n1\"/>Note A with ") ||
         !Has(body, "again<text:a xlink:type=\"simple\" xlink:href=\"#_n1\" text:style-name=\"Endnote_20_anchor\"") ||
         !Has(body, "Note B<text:a xlink:type=\"simple\" xlink:href=\"#_n3\"") ||
-        !Has(body, "<text:bookmark text:name=\"_n3\"/><text:span text:style-name=\"Superscript\">3</text:span> Note C.</text:p></text:note-body>") ||
+        !Has(body, "<text:bookmark text:name=\"_n3\"/><text:span text:style-name=\"Endnote_20_Symbol\">3.</text:span> Note C.</text:p></text:note-body>") ||
         !Has(File(entries, "styles.xml"), "text:note-class=\"endnote\" text:default-style-name=\"Endnote\""))
         return Fail("endnotes");
     // --footnotes=page; a reference in a heading, a cell and a callout's title.
@@ -258,8 +258,8 @@ bool CheckNotes() {
     if (!Has(forward, "beta<text:bookmark text:name=\"_r2\"/><text:note text:id=\"note2\"") ||
         !Has(forward, "See <text:a xlink:type=\"simple\" xlink:href=\"#_n2\" text:style-name=\"Endnote_20_anchor\" "
                       "text:visited-style-name=\"Endnote_20_anchor\">2</text:a> and ") ||
-        !Has(forward, "<text:bookmark text:name=\"_n4\"/><text:span text:style-name=\"Superscript\">4</text:span> Not in the text.") ||
-        !Has(forward, "<text:bookmark text:name=\"_n5\"/><text:span text:style-name=\"Superscript\">5</text:span> Nor this."))
+        !Has(forward, "<text:bookmark text:name=\"_n4\"/><text:span text:style-name=\"Endnote_20_Symbol\">4.</text:span> Not in the text.") ||
+        !Has(forward, "<text:bookmark text:name=\"_n5\"/><text:span text:style-name=\"Endnote_20_Symbol\">5.</text:span> Nor this."))
         return Fail("the numbers of notes that notes refer to");
     TinyPdf::Book book;
     for (const char* name : { "/b/a.md", "/b/b.md" }) {
@@ -267,8 +267,8 @@ bool CheckNotes() {
     }
     if (!TinyPdf::Internal::BuildBookOdtEntries(book, TinyPdf::PdfOptions(), entries).Ok()) return Fail("a book's notes");
     const std::string problems = OdtChecks::Problems(entries), numbers = File(entries, "content.xml");
-    if (!problems.empty() || !Has(numbers, "anchor\">4</text:a>, ") || !Has(numbers, "Superscript\">5</text:span> X.") ||
-        !Has(numbers, "Superscript\">6</text:span> X."))
+    if (!problems.empty() || !Has(numbers, "anchor\">4</text:a>, ") || !Has(numbers, "Symbol\">5.</text:span> X.") ||
+        !Has(numbers, "Symbol\">6.</text:span> X."))
         return Fail("the numbers of a book's notes: " + problems);
     // What LibreOffice leaves out of a note: tables, and so the boxes of quotes. A row is a paragraph,
     // its cells at tab stops, and what a quote holds has the bar. A cover's page count ends in one shown.
@@ -658,7 +658,23 @@ bool CheckLooks() {
         Texts(File(entries, "content.xml")) != "|a b c d e f g _h/i|j k|x|l m|n^o _p|q 1|s_r")
         return Fail("white space in text: " + Texts(File(entries, "content.xml")));
 
+    // A tab in code goes on to the next stop from every place in a line, however a reader rounds the letters' widths.
     const std::string styles = File(entries, "styles.xml");
+    const std::string code = Named(styles, "Preformatted_20_Text");
+    const double edge = Number(code, "fo:padding") + Number(code, "fo:border");
+    std::vector<double> stops;
+    for (size_t at = 0; (at = code.find("style:position", at)) != std::string::npos; at++) stops.push_back(Number(code.substr(at), "style:position") - edge);
+    if (stops.size() < 20) return Fail("tab stops in code");
+    for (const double letter : { 5.688, 5.7, 5.701 }) {
+        for (size_t from = 0; from < 20; from++) {
+            for (int letters = 1; letters <= 4; letters++) {
+                const double end = (from == 0 ? 0.0 : stops[from - 1]) + letters * letter;
+                const size_t next = static_cast<size_t>(std::upper_bound(stops.begin(), stops.end(), end) - stops.begin());
+                if (next != from + (letters == 4) || stops[next] - end < 5.0) return Fail("words that run together at a tab stop");
+            }
+        }
+    }
+
     // A quote of paragraphs and one in a box: the bar and the text at the same places.
     if (!Built("> one\n\n> # two\n>\n> - three\n\n\\pagebreak\n\n# four\n\n## five\n", entries, "quotes")) return false;
     const std::string quotes = File(entries, "content.xml");

@@ -1690,7 +1690,7 @@ public:
     }
 
     // The paragraphs and blocks of note `number`, with its number before them where ODF does not
-    // set it.
+    // set it, as it looks where it does (notes-configuration in styles.xml).
     void WriteNote(size_t number, bool numbered) {
         const SourceFile& f = b.files[file];
         const Block& note = f.notes->notes[number - 1];
@@ -1699,12 +1699,12 @@ public:
         StartParagraph(p);
         Bookmark(f.noteTargets[number - 1]);
         if (numbered) {
-            std::string label;
-            AppendUnsigned(label, NoteLabel(number));
-            RunProps props;
-            props.script = 1;
-            WriteTextRun(label, props);
-            WriteTextRun(" ", RunProps());
+            if (b.footnotes) Lit(*out, "<text:span text:style-name=\"Footnote_20_Symbol\">");
+            else Lit(*out, "<text:span text:style-name=\"Endnote_20_Symbol\">");
+            AppendUnsigned(*out, NoteLabel(number));
+            Lit(*out, ".</text:span> ");
+            blank = gap = true;
+            shown = true;
         }
         WriteInlineText(NoteBody(note, number), RunProps());
         EndParagraph();
