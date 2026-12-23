@@ -36,15 +36,20 @@ constexpr char kPageRules[] =
     "a:hover, nav a:hover, section.toc a:hover { text-decoration: underline; text-decoration-thickness: 0.12em; }\n"
     "pre.code, pre.math-source { white-space: pre; overflow-wrap: normal; overflow-x: auto; }\n"
     "pre > code { display: inline-block; min-width: 100%; }\n"
-    "table { display: block; width: max-content; max-width: 100%; overflow-x: auto; }\n"
-    "th, td { overflow-wrap: break-word; }\n"
+    "table { display: block; width: max-content; max-width: 100%; overflow-x: auto; } .p { min-width: 10em; }\n"
     "img, svg.mi { max-width: 100%; } img { height: auto; } img:not([style]) { max-height: 80vh; }\n"
     "p.math, span.md { overflow-x: auto; overflow-y: hidden; } p.math svg.mi, span.md svg.mi { max-width: none; }\n"
-    "figure.diagram svg { max-width: 100%; height: auto; }\n"
+    "figure.diagram { overflow-x: auto; } figure.diagram svg { max-width: 100%; height: auto; }\n"
     "sup a { padding: 0.4em 0.3em; margin: -0.4em -0.3em; } aside:target { background: #fff8c5; }\n"
     "header.cover { margin: 18vh 0; } header.cover img { max-height: 10em; }\n"
     "h1.title { margin-bottom: 1.5em; }\n"
     "nav.toc { margin: 1em 0 2em; } nav.toc li, section.toc li { margin: 0.2em 0; }\n"
+    // Where code or a table goes on past the edge, a shadow says so: it stays, and what covers it scrolls away.
+    "pre.code, pre.math-source, table { background: linear-gradient(to right, var(--tile) 40%, transparent) 0 0 / 2em 100% local, "
+    "linear-gradient(to left, var(--tile) 40%, transparent) 100% 0 / 2em 100% local, "
+    "radial-gradient(farthest-side at 0 50%, #0004, transparent) 0 0 / 1em 100%, "
+    "radial-gradient(farthest-side at 100% 50%, #0004, transparent) 100% 0 / 1em 100%, "
+    "var(--tile); background-repeat: no-repeat; } table { --tile: #fff; }\n"
     "nav.pages { display: flex; justify-content: space-between; gap: 1em; margin: 0 0 2em; font-size: 0.9em; }\n"
     "main + nav.pages { margin: 3em 0 0; } nav.pages span { flex: 1; } nav.pages span + span { text-align: center; }\n"
     "nav.pages span + span + span { text-align: right; }\n"
@@ -57,11 +62,11 @@ constexpr char kPageRules[] =
     "nav.toc + main > section.file:first-child, header.cover + main { page-break-before: always; break-before: page; }\n"
     "header.cover + nav.toc { page-break-before: always; break-before: page; }\n"
     "pre.code, pre.math-source { white-space: pre-wrap; overflow-wrap: anywhere; overflow: visible; }\n"
-    "pre > code { display: inline; }\n"
-    "table { display: table; width: auto; } th, td { overflow-wrap: anywhere; }\n"
+    "pre > code { display: inline; } pre.code, pre.math-source, table { background-image: none; }\n"
+    "table { display: table; width: auto; } .p { min-width: 0; } table:has(td:nth-child(6)) :is(th, td) { overflow-wrap: anywhere; }\n"
     "p.math svg.mi, span.md svg.mi { max-width: 100%; }\n"
     "tr, img, figure, p.math, blockquote, .alert { page-break-inside: avoid; break-inside: avoid; }\n"
-    "img:not([style]), figure.diagram svg { max-height: 95vh; }\n"
+    "img:not([style]), figure.diagram svg { max-height: 95vh; } figure.diagram svg { min-width: 0 !important; }\n"
     "}\n";
 
 constexpr char kDocumentEnd[] = "</body>\n</html>\n";
@@ -259,8 +264,13 @@ void AppendCoverOrTitle(std::string& out, const ExportParse& parse, const std::s
 
 std::string PageStyle(const ExportParse& parse, const Colors& colors, Builder& builder) {
     std::string style;
-    AppendStyleSheet(style, colors, EmbedFonts(parse.Options(), builder));
+    AppendStyleSheet(style, colors, EmbedFonts(parse.Options(), builder), false);
     style += kPageRules;
+    Lit(style, "pre.code { --tile: ");
+    AppendColor(style, colors.codeTile);
+    Lit(style, "; } pre.math-source { --tile: ");
+    AppendColor(style, colors.mathTile);
+    Lit(style, "; }\n");
     return style;
 }
 

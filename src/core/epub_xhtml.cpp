@@ -11,6 +11,7 @@
 #include "math_layout.h"
 #include "mermaid.h"
 #include "svg.h"
+#include "table_columns.h"
 #include "xml_check.h"
 #include "../common/exact_math.h"
 #include "../common/file_io.h"
@@ -48,6 +49,17 @@ constexpr size_t kMaxFormulaBytes = size_t(64) << 20;
 constexpr size_t kMaxDiagramBytes = size_t(64) << 20;
 constexpr size_t kReserveFromBytes = size_t(256) << 10;   // Write: the room of a page of a site or book taken once
 constexpr size_t kPageHeadBytes = size_t(12) << 10;       // an HTML page's head and style sheet
+constexpr size_t kKeptCode = 24;            // bytes of code in a line that is not broken at its '-' and '/'
+constexpr size_t kJoinedBytes = 12;         // the longest text on each side of a formula that a line keeps with it
+constexpr double kSmallPage = 340.0;        // pixels between the margins of a phone's page
+// Cells of a table: a word that may be broken anywhere, and what makes one of sentences.
+constexpr size_t kLongWord = 28;
+constexpr size_t kProseCell = 60;
+// A table of more columns than kWholeWordColumns whose longest words, each of at most kWholeWordEm, take more than
+// kNarrowPageEm side by side does not fit a phone: 350 pixels at 0.9 of 16, less the cells' padding.
+constexpr size_t kWholeWordColumns = 3;
+constexpr double kWholeWordEm = 8.0;
+constexpr double kNarrowPageEm = 20.0;
 
 // Characters the formula fonts lack: measured roughly, never painted, so that such a formula shows
 // its TeX source (EmitSvg declines formulas with fallback text) instead of question marks.
@@ -597,16 +609,14 @@ public:
         out->Lit("</div>\n");
     }
 
-    // Consecutive items of one kind as one list; nested lists are an item's children.
+    // Consecutive items of one kind as one list, tasks among bullets; nested lists are an item's children.
     size_t WriteList(const std::vector<Block>& blocks, size_t begin) {
         const Block& first = blocks[begin];
-        const bool task = first.task != 0;
-        const bool ordered = first.type == BlockType::Numbered && !task;
+        const auto numbered = [](const Block& item) { return item.type == BlockType::Numbered && item.task == 0; };
+        const bool ordered = numbered(first);
         size_t end = begin + 1;
-        while (end < blocks.size() && blocks[end].type == first.type && (blocks[end].task != 0) == task) end++;
-        if (task) {
-            out->Lit("<ul class=\"task\">\n");
-        } else if (!ordered) {
+        while (end < blocks.size() && blocks[end].type == first.type && numbered(blocks[end]) == ordered) end++;
+        if (!ordered) {
             out->Lit("<ul>\n");
         } else {
             out->Lit("<ol");
@@ -621,7 +631,8 @@ public:
         for (size_t at = begin; at < end && !Stopped(); at++) {
             const Block& item = blocks[at];
             RAYOMD_SOURCE(const SourceNote note(*this, &item);)
-            out->Lit("<li");
+            if (item.task != 0) out->Lit("<li class=\"task\"");
+            else out->Lit("<li");
             if (ordered && item.number != expected) {
                 out->Lit(" value=\"");
                 out->Int(item.number);
@@ -629,7 +640,9 @@ public:
             }
             out->Byte('>');
             expected = static_cast<long long>(item.number) + 1;
-            if (task) out->Bytes(item.task == 2 ? "\xE2\x98\x91 " : "\xE2\x98\x90 ");
+            // The box hangs where a bullet stands.
+            if (item.task == 2) out->Lit("<span class=\"box\">\xE2\x98\x91</span> ");
+            else if (item.task != 0) out->Lit("<span class=\"box\">\xE2\x98\x90</span> ");
             WriteInlineText(item.text);
             if (!item.children.empty()) {
                 out->Byte('\n');
@@ -637,7 +650,7 @@ public:
             }
             out->Lit("</li>\n");
         }
-        out->Bytes(task || !ordered ? "</ul>\n" : "</ol>\n");
+        out->Bytes(ordered ? "</ol>\n" : "</ul>\n");
         return end;
     }
 
@@ -702,6 +715,7 @@ public:
                 if (diagramBytes + svg.size() <= kMaxDiagramBytes) {
                     diagramBytes += svg.size();
                     if (Html()) {
+                        KeepReadable(svg);
                         name = std::move(svg);
                     } else {
                         name = "img/d" + std::to_string(diagramCount++) + ".svg";
@@ -729,6 +743,21 @@ public:
         return true;
     }
 
+    // A page narrows a diagram to itself, but not below 0.7 of its size, where its labels are 11 pixels high: from
+    // there on it scrolls.
+    static void KeepReadable(std::string& svg) {
+        const size_t at = svg.find(" width=\"");
+        double width = 0.0;
+        for (size_t digit = at == std::string::npos ? svg.size() : at + 8; digit < svg.size() && svg[digit] >= '0' && svg[digit] <= '9'; digit++) {
+            width = width * 10.0 + (svg[digit] - '0');
+        }
+        if (width * 0.7 <= kSmallPage) return;
+        std::string style = " style=\"min-width:";
+        style += std::to_string(static_cast<int>(width * 0.7));
+        style += "px\"";
+        svg.insert(4, style);
+    }
+
     void WriteMathBlock(const Block& block) {
         if (WriteFormula("<p class=\"math\">", block.text, true, false)) {
             out->Lit("</p>\n");
@@ -741,7 +770,14 @@ public:
 
     void WriteTable(const Block& block) {
         if (block.rows.empty()) return;
-        out->Lit("<table>\n<thead><tr>");
+        // Words stay whole while they fit a small screen side by side, of three columns always; in a table with too
+        // many, which a reading system would cut at the page's edge, they may break. A browser scrolls it instead.
+        if (!Html() && block.rows[0].size() > kWholeWordColumns &&
+            TableColumns(block.rows, block.rows[0].size()).WordsWidth(kWholeWordEm) > kNarrowPageEm) {
+            out->Lit("<table class=\"wide\">\n<thead><tr>");
+        } else {
+            out->Lit("<table>\n<thead><tr>");
+        }
         WriteRow(block, 0, true);
         out->Lit("</tr></thead>\n");
         if (block.rows.size() > 1) {
@@ -763,8 +799,17 @@ public:
             const char kind = header ? 'h' : 'd';
             out->Lit("<t");
             out->Byte(kind);
-            if (align == 0) out->Lit(" class=\"c\"");
-            else if (align == 1) out->Lit(" class=\"r\"");
+            // w: one with a word its column must not be as wide as; p: one of more text than a narrow column should hold.
+            const bool longWord = HasLongWord(cells[column]), prose = Html() && cells[column].size() >= kProseCell;
+            if (longWord || prose || align == 0 || align == 1) {
+                out->Lit(" class=\"");
+                if (longWord) out->Lit("w ");
+                if (prose) out->Lit("p ");
+                if (align == 0) out->Byte('c');
+                else if (align == 1) out->Byte('r');
+                else out->Cut(out->Size() - 1);
+                out->Byte('"');
+            }
             out->Byte('>');
             if (block.hasMath) WriteMathText(cells[column], header);
             else WriteInlineText(cells[column]);
@@ -772,6 +817,19 @@ public:
             out->Byte(kind);
             out->Byte('>');
         }
+    }
+
+    // Whether a cell holds a path, an address or a digest, which its column must not be as wide as: a word of
+    // kLongWord bytes, a link's target aside.
+    static bool HasLongWord(const std::string& cell) {
+        if (cell.size() < kLongWord) return false;
+        for (size_t at = 0, word = 0; at <= cell.size(); at++) {
+            if (at < cell.size() && cell[at] != ' ' && cell.compare(at, 2, "](") != 0) continue;
+            if (at - word >= kLongWord) return true;
+            if (at < cell.size() && cell[at] == ']') at = std::min(cell.find(')', at), cell.size() - 1);
+            word = at + 1;
+        }
+        return false;
     }
 
     void WriteContents() {
@@ -950,7 +1008,9 @@ public:
         std::string_view open;
         size_t openBegin = 0, openEnd = 0;
         bool asked = false, linked = false, refused = false;
-        for (const InlineRun& run : runs.runs) {
+        size_t written = 0;   // of the run's text, with the formula before it
+        for (size_t index = 0; index < runs.runs.size(); index++) {
+            const InlineRun& run = runs.runs[index];
             if (Stopped()) break;   // a line of formulas grows thirty times its source
             const std::string_view url = runs.Url(run);
             const bool note = run.math == InlineMath::Note;
@@ -973,13 +1033,46 @@ public:
             } else if (!note && same && !linked && !refused) {
                 linked = OpenLink(url);   // the link a footnote reference closed
             }
-            WriteRun(run);
+            if (run.math == InlineMath::Inline) {
+                const InlineRun* const next = index + 1 < runs.runs.size() ? &runs.runs[index + 1] : nullptr;
+                const bool plain = next != nullptr && next->math == InlineMath::None && !next->lineBreak && !next->bold && !next->italic &&
+                    !next->strike && !next->code && next->decor == 0 && next->urlBegin == run.urlBegin && next->urlEnd == run.urlEnd;
+                written = WriteJoined(plain ? runs.Text(*next) : std::string_view(), [&] { WriteRun(run, 0); });
+                continue;
+            }
+            WriteRun(run, written);
+            written = 0;
         }
         if (linked) out->Lit("</a>");
     }
 
-    void WriteRun(const InlineRun& run) {
-        const std::string_view text = runs.Text(run);
+    // A line may end on either side of a formula's <svg>. What touches it, "(x", "n-th" or the comma after it,
+    // stays with it in one element: writes that from the text before, the formula and the start of `after`, whose bytes
+    // it returns.
+    template <typename Write>
+    size_t WriteJoined(std::string_view after, const Write& formula) {
+        const auto letter = [](char c) { return c > ' ' && c < 0x7F && c != '>'; };
+        const std::string_view before = out->Written();
+        size_t behind = 0, ahead = 0;
+        while (behind < before.size() && behind <= kJoinedBytes && letter(before[before.size() - 1 - behind])) behind++;
+        if (behind > kJoinedBytes) {
+            for (behind = 0; std::strchr("([{", before[before.size() - 1 - behind]) != nullptr;) behind++;
+        }
+        while (ahead < after.size() && ahead <= kJoinedBytes && letter(after[ahead])) ahead++;
+        if (ahead > kJoinedBytes || (ahead < after.size() && after[ahead] != ' ')) {
+            for (ahead = 0; ahead < after.size() && ahead < kJoinedBytes && std::strchr(")]},.;:!?%", after[ahead]) != nullptr;) ahead++;
+        }
+        if (behind + ahead != 0) out->Insert(behind, "<span class=\"k\">");
+        formula();
+        if (behind + ahead == 0) return 0;
+        out->Text(after.substr(0, ahead));
+        out->Lit("</span>");
+        return ahead;
+    }
+
+    // The run's text from `from` on.
+    void WriteRun(const InlineRun& run, size_t from) {
+        const std::string_view text = runs.Text(run).substr(from);
         switch (run.math) {
         case InlineMath::Note: {
             if (const Footnotes* footnotes = b.files[file].notes) {
@@ -1023,7 +1116,11 @@ public:
         if (run.decor & kDecorUnderline) out->Lit("<u>");
         if (run.decor & kDecorMark) out->Lit("<mark>");
         if (script) out->Bytes(run.math == InlineMath::Sup ? "<sup>" : "<sub>");
-        if (run.code) out->Lit("<code>");
+        if (run.code) {
+            const bool kept = text.size() <= kKeptCode && text.find_first_of("-/") != std::string_view::npos;
+            if (kept) out->Lit("<code class=\"k\">");
+            else out->Lit("<code>");
+        }
         out->Text(text);
         if (run.code) out->Lit("</code>");
         if (script) out->Bytes(run.math == InlineMath::Sup ? "</sup>" : "</sub>");
@@ -1036,20 +1133,25 @@ public:
 
     // Heading and cell text with formulas (Block::hasMath): plain text, formulas and note marks.
     void WriteMathText(std::string_view text, bool bold) {
+        size_t written = 0;   // of the segment, with the formula before it
         ForEachMathTextSegment(text, [&](std::string_view segment, bool isMath) {
             if (!isMath) {
-                out->Text(segment);
+                out->Text(segment.substr(written));
+                written = 0;
                 return;
             }
             if (segment[0] == kNoteMark) {
                 WriteNoteReference(NoteMarkNumber(segment));
                 return;
             }
-            if (!WriteFormula({}, segment, false, bold)) {
+            const auto formula = [&] {
+                if (WriteFormula({}, segment, false, bold)) return;
                 out->Lit("<code>$");
                 out->Text(segment);
                 out->Lit("$</code>");
-            }
+            };
+            const std::string_view rest = text.substr(static_cast<size_t>(segment.data() + segment.size() - text.data()) + 1);
+            written = WriteJoined(rest.substr(0, rest.find(kMathTextOpen)), formula);
         });
     }
 
@@ -1452,21 +1554,25 @@ std::string Builder::MediaReference(size_t index) const {
     return token;
 }
 
-void AppendStyleSheet(std::string& css, const Colors& c, const std::string& fontFaces) {
+void AppendStyleSheet(std::string& css, const Colors& c, const std::string& fontFaces, bool reader) {
     css += fontFaces;
     const auto color = [&css](const char* before, uint32_t rgb, const char* after) {
         css += before;
         AppendColor(css, rgb);
         css += after;
     };
-    // A word wider than the line is cut, as the PDF cuts it; in table cells anywhere, so a table
-    // of many columns fits the screen instead of running off it.
+    // A word wider than the line is cut, as the PDF cuts it.
     // Between blocks of text is half a line of it, around the others two thirds.
     Lit(css, "body { font-family: ");
     if (!fontFaces.empty()) Lit(css, "\"RayoTheme\", ");
-    color("sans-serif; color: ", c.text, "; line-height: 1.35; overflow-wrap: break-word; }\n");
-    color("h1, h2, h3, h4, h5, h6 { color: ", c.heading,
-          "; font-weight: bold; line-height: 1.2; margin: 1.1em 0 0.45em; page-break-after: avoid; break-after: avoid; }\n");
+    // A reading system's night theme recolours what has no colour of its own: text and headings that
+    // are a black say nothing of it to an EPUB's reader.
+    const auto black = [reader](uint32_t rgb) { return reader && rgb >> 16 == (rgb & 0xFF) && (rgb >> 8 & 0xFF) == (rgb & 0xFF); };
+    Lit(css, "sans-serif; ");
+    if (!black(c.text)) color("color: ", c.text, "; ");
+    Lit(css, "line-height: 1.35; overflow-wrap: break-word; }\nh1, h2, h3, h4, h5, h6 { ");
+    if (!black(c.heading)) color("color: ", c.heading, "; ");
+    css += "font-weight: bold; line-height: 1.2; margin: 1.1em 0 0.45em; page-break-after: avoid; break-after: avoid; }\n";
     css += "h1 { font-size: 2.26em; } h2 { font-size: 1.91em; } h3 { font-size: 1.57em; } h4 { font-size: 1.3em; } "
            "h5 { font-size: 1.13em; } h6 { font-size: 1.04em; }\n"
            "@media (max-width: 40em) { h1 { font-size: 1.8em; } h2 { font-size: 1.55em; } h3 { font-size: 1.35em; } "
@@ -1481,7 +1587,7 @@ void AppendStyleSheet(std::string& css, const Colors& c, const std::string& font
     // "monospace, monospace": a lone "monospace" makes web engines size code from 13 px, not the
     // text's 16 (code a fifth smaller than the PDF draws it).
     color("code { font-family: monospace, monospace; color: ", c.codeText, "; ");
-    color("background: ", c.codeFill, "; padding: 0 0.15em; font-size: 0.9em; line-height: 1; }\n");
+    color("background: ", c.codeFill, "; padding: 0 0.15em; font-size: 0.9em; line-height: 1; } .k { white-space: nowrap; }\n");
     color("pre.code, pre.math-source { font-family: monospace, monospace; background: ", c.codeTile,
           "; margin: 1.2em 0; padding: 0.6em 0.8em; white-space: pre-wrap; overflow-wrap: break-word; tab-size: 4; "
           "font-size: 0.83em; line-height: 1.35; }\n");
@@ -1492,7 +1598,7 @@ void AppendStyleSheet(std::string& css, const Colors& c, const std::string& font
         css += static_cast<char>('0' + index);
         color(" { color: ", c.tokens[index], "; }\n");
     }
-    Lit(css, ".li, .ld { display: block; }");
+    Lit(css, ".li, .ld { display: block; margin: 0 -0.8em; padding: 0 0.8em; }");
     color(" .li { background: ", c.inserted, "; }");
     color(" .ld { background: ", c.deleted, "; }\n");
     color("blockquote, .alert { margin: 1em 0; padding: 0.6em 0.9em; border-left: 0.26em solid ", c.quoteBar, "; ");
@@ -1512,10 +1618,11 @@ void AppendStyleSheet(std::string& css, const Colors& c, const std::string& font
     }
     Lit(css, "table { border-collapse: collapse; margin: 1.1em 0; font-size: 0.9em; }\n");
     color("th, td { border: 0.04em solid ", c.border,
-          "; padding: 0.3em 0.55em; vertical-align: top; overflow-wrap: anywhere; }\n");
+          "; padding: 0.3em 0.55em; vertical-align: top; overflow-wrap: break-word; }\n"
+          ".w { max-width: 24em; overflow-wrap: anywhere; } .wide th, .wide td { overflow-wrap: anywhere; }\n");
     color("th { background: ", c.tableFill, "; font-weight: bold; }\n");
     color("hr { border: none; border-top: 0.07em solid ", c.rule, "; margin: 1.5em 0; }\n");
-    Lit(css, "ul.task { list-style: none; padding-left: 1.2em; }\n");
+    Lit(css, "li.task { list-style: none; } .box { display: inline-block; width: 1.3em; margin-left: -1.3em; }\n");
     color("mark { background: ", c.mark, "; color: inherit; }\n");
     css += "img { max-width: 100%; } img:not([style]) { max-height: 95vh; }\n"
            ".img { text-align: center; margin: 1em 0; } .img.l { text-align: left; } .img.r { text-align: right; }\n"

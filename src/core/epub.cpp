@@ -226,7 +226,7 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Packa
     if (cover) coverBody = CoverBody(options, package, builder);
     const bool titlePage = !cover && parse.book != nullptr && !parse.book->title.empty();
     std::string style = "@charset \"UTF-8\";\n";
-    AppendStyleSheet(style, colors, EmbedFonts(options, builder));
+    AppendStyleSheet(style, colors, EmbedFonts(options, builder), true);
     Lit(style, "svg.mi { max-width: 100%; }\n");   // as `img`
     entries.clear();
     entries.reserve(8 + builder.chapters.size() + builder.media.size());

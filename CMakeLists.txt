@@ -446,7 +446,8 @@ set(RAYOMD_PACKAGE_SOURCES
     src/core/export_shared.cpp
     src/core/export_parse.cpp
     src/core/math_text.cpp
-    src/core/math_plain.cpp)
+    src/core/math_plain.cpp
+    src/core/table_columns.cpp)
 # Drawing: SVG pictures beside their SVG (DOCX, PPTX, ODT) and pages (PNG).
 set(RAYOMD_RASTER_SOURCES
     src/core/content_painter.cpp

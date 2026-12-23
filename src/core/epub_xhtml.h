@@ -174,7 +174,8 @@ private:
 };
 
 // The style sheet of a build in `colors`, appended to `css`: `fontFaces` (EmbedFonts) first.
-void AppendStyleSheet(std::string& css, const Colors& colors, const std::string& fontFaces);
+// `reader`: for a reading system, whose themes give text its colours.
+void AppendStyleSheet(std::string& css, const Colors& colors, const std::string& fontFaces, bool reader);
 // --embed-fonts: the theme's font files whole, at most 32 MiB in all, as @font-face rules; none
 // when the regular face cannot be embedded, as the family would then set all text in another.
 std::string EmbedFonts(const PdfOptions& options, Builder& builder);

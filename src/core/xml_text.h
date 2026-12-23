@@ -73,6 +73,15 @@ public:
 
     // How long the string is with what is written, and what was written past `size` given up.
     size_t Size() const { return static_cast<size_t>(cursor_ - out_.data()); }
+    // The bytes written so far, and `literal` put before the last `size` of them.
+    std::string_view Written() const { return std::string_view(out_.data(), Size()); }
+    template <size_t N>
+    void Insert(size_t size, const char (&literal)[N]) {
+        Room(N - 1);
+        std::memmove(cursor_ - size + N - 1, cursor_ - size, size);
+        std::memcpy(cursor_ - size, literal, N - 1);
+        cursor_ += N - 1;
+    }
     void Cut(size_t size) { cursor_ = out_.data() + size; }
     // Room for `size` bytes more at once.
     void Reserve(size_t size) { Room(size); }
