@@ -378,7 +378,10 @@ struct FormRasterizer::Impl {
         std::string drawn;
         if (!ConvertSvg(svg, self.Host(), form) || !self.Draw(form, scale, drawn)) return nullptr;
         std::shared_ptr<KeptPicture> picture = std::make_shared<KeptPicture>();
-        picture->png = std::make_shared<const std::string>(std::move(drawn));
+        // The encoder's room is several times a small picture: with it, the pictures kept for later builds took five
+        // times what KeepPicture counts. (shrink_to_fit does nothing without exceptions.)
+        picture->png = drawn.capacity() / 2 > drawn.size() ? std::make_shared<const std::string>(drawn.data(), drawn.size())
+                                                           : std::make_shared<const std::string>(std::move(drawn));
         picture->width = form.width;
         picture->height = form.height;
         picture->pixels = pixelsLeft - pixels;
