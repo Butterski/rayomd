@@ -462,7 +462,8 @@ double DeckRenderer::LayOutIn(int columns, bool more) {
         capped = false;
         before = shrink;
         usedBefore = used;
-        shrink = std::clamp(next, std::max(shrink * 0.25, kLeastScale), shrink * 0.98);
+        // The least scale wins where 0.98 of this one would be below it.
+        shrink = std::max(std::min(next, shrink * 0.98), std::max(shrink * 0.25, kLeastScale));
     }
     if (geometry_ == nullptr && !flow_.Drawing()) {
         Lay(shrink, columns, true);
