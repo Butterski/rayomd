@@ -950,12 +950,13 @@ Important image/link details:
 
 - `src/hot.ld` and `scripts/hot_sections.py`
   The order in which GNU ld places the code fresh exports run (Release, Linux, dynamic and
-  static), of every format (`--format`): a function goes with the first format that runs it,
-  PDF's first, and of a format what two short notes run before the rest, so a short PDF's path
-  stands together at the front: what every format shares, as diagrams, must not part it. Generated,
+  static), of every format (`--format`): functions the same formats run form a group, and the
+  groups stand so that the exports of each format touch the fewest 64 KB windows, two short notes
+  and the PDF weighing most. The few large arrays of `.bss` go behind the small variables. Generated,
   never edited by hand; regenerate with the script (its docstring has the commands) after larger
-  changes to the code every export runs, and compare fresh exports with the binaries on one file
-  system (`freshstat.py --recache`; a tmpfs maps pages differently). Stale names are harmless.
+  changes to the code every export runs, and compare fresh exports with both binaries copied anew
+  (`cp`) on one file system: a file as the linker wrote it, or read back after its pages were
+  dropped, has smaller folios in the page cache and starts 5 to 15 % slower. Stale names are harmless.
 
 - `src/core/inflate.h` and `src/core/inflate.cpp`
   RayoMD's zlib/DEFLATE decoder (`ZlibReader`): resumable output a piece at a time
