@@ -1253,7 +1253,8 @@ Important image/link details:
   The PNGs of SVG pictures (DOCX, PPTX, ODT): `FormRasterizer` draws a `ConvertSvg` form at two pixels a point
   (text stretched to Helvetica's AFM widths, in the fonts it finds: the theme's TrueType face, `RAYOMD_FONT`, the
   system's Arial or Liberation Sans ..., `face_files.cpp`), its `SvgHost` (Helvetica's metrics, `data:` PNGs decoded
-  within 2^30 pixels a build), the thread's kept buffers (`Kept`: what passes 8 MiB let go), the kept
+  within 2^30 pixels a build), drawn a band of 128 KB of rows at a time from a `DisplayList` where a palette holds
+  its colours, the thread's kept buffers (`Kept`: what passes 8 MiB let go), the kept
   pictures of the process and of the image cache directory (`DrawSvg`, `FindKeptPicture`,
   `KeepDrawnPicture`) and the pictures drawn ahead (`FormRasterizer::Ahead`, a `HelperJob`). Its limits fail
   closed: a picture is drawn whole or not at all. Built at `-O2`, its once-a-picture functions `RAYOMD_COLD`.

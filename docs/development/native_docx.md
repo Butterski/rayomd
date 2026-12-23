@@ -215,7 +215,8 @@ Word's drawing of the SVG and the PNG show one layout. `data:` JPEG images and O
 with PostScript outlines are left out of the PNG.
 
 The PNG is a byte a pixel in a palette of at most 256 colours, with their opacity (`Raster::Palette`,
-`IndexedPngEncoder`): a diagram has a few, and its edges mix them in 32 steps of coverage. A form with
+`IndexedPngEncoder`): a diagram has a few, and its edges mix them in 32 steps of coverage. The form's drawing
+calls are kept (`Raster::DisplayList`) and drawn and encoded 128 KB of rows at a time, as a page of PNG output. A form with
 an image, a gradient or more colours is drawn in pixels instead and its PNG is RGBA, or RGB when all
 are opaque: they are unpremultiplied (four a step with SSE2 where they are clear or opaque, an
 edge pixel by a reciprocal, not a division), each row under the image encoder's filter heuristic

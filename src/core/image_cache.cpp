@@ -36,7 +36,7 @@ constexpr char kMagic[8] = { 'R', 'M', 'D', 'I', 'M', 'G', '0', '2' };
 // Streams of --fast-images' mode (PdfOptions::fastImages), with a generation of their own.
 constexpr char kFastMagic[8] = { 'R', 'M', 'D', 'I', 'M', 'F', '0', '1' };
 // DOCX's pictures: raise it with any change to what FormRasterizer draws or the PNG it writes of it.
-constexpr char kPictureMagic[8] = { 'R', 'M', 'D', 'P', 'I', 'C', '0', '2' };
+constexpr char kPictureMagic[8] = { 'R', 'M', 'D', 'P', 'I', 'C', '0', '3' };
 constexpr uintmax_t kDirectoryBytes = uintmax_t(256) * 1024 * 1024;
 
 const char* MagicOf(Kind kind) {
