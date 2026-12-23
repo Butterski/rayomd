@@ -187,7 +187,7 @@ private:
     void WriteRuns(std::string_view text, const RunProps& base);
     void WriteRun(const InlineRun& run, const RunProps& base);
     void WriteTextRun(std::string_view text, const RunProps& props);
-    void WriteProperties(const char* element, const RunProps& props);
+    void WriteProperties(XmlTail& o, const RunProps& props);
     void WriteBreak(const RunProps& props);
     void WriteFormula(std::string_view tex, bool alone, const RunProps& base);
     void WritePlainFormula(std::string_view tex, const RunProps& base);
@@ -206,12 +206,14 @@ private:
     double ItemPitch() const { return linePitch > 0.0 ? linePitch : Style().itemLine * scale; }
 
     // Text of the theme's size at the scale of the block.
-    RunProps Base() const {
-        RunProps props;
-        props.size = TextSize(Style().text * scale);
-        props.letters = Hundredths(Style().letters * scale);
-        props.color = textColor;
-        return props;
+    const RunProps& Base() {
+        if (baseScale != scale) {
+            baseScale = scale;
+            textBase.size = TextSize(Style().text * scale);
+            textBase.letters = Hundredths(Style().letters * scale);
+        }
+        textBase.color = textColor;
+        return textBase;
     }
     RunProps CodeBase() const {
         RunProps props;
@@ -220,8 +222,8 @@ private:
         return props;
     }
     // The list style of a box of text of the theme's size.
-    BoxStyle ListStyle(int levels, bool items = false) const {
-        const RunProps base = Base();
+    BoxStyle ListStyle(int levels, bool items = false) {
+        const RunProps& base = Base();
         BoxStyle list;
         list.size = base.size;
         list.letters = base.letters;
@@ -269,6 +271,8 @@ private:
 
     // The text being written.
     double scale = 1.0;          // the points of a pixel of the theme's (DeckStyle)
+    RunProps textBase;           // Base's
+    double baseScale = -1.0;     // the scale it was made at, below 0 for none
     uint8_t quoteAlign = 0;      // how a quote's text is aligned, 0 as its box
     double outdent = 0.0;        // how much further left its box begins than its column, for numbers of many digits
     double linePitch = 0.0;      // the height of a quote's lines in points, 0 for the style's
@@ -666,6 +670,7 @@ void SlideWriter::Impl::Write(size_t index, SlidePart& slidePart) {
     ownColor = look.roles.text;
     textColor = Named(colors.roles.text);
     frame = FrameOf(deck, current, colors);
+    baseScale = -1.0;
     palette = options.theme.palette;
     DiagramPalette(colors, palette);
     part->start = BeginSlide(part->xml, colors, part->masterBackground);
@@ -777,10 +782,11 @@ void SlideWriter::Impl::WriteEdge(const SlideText& text, bool number) {
     Begin(p);
     if (field) {
         Lit(*out, "<a:fld id=\"{B6F15528-21DE-4FAA-801E-634DDDAF4B2B}\" type=\"slidenum\">");
-        WriteProperties("a:rPr", props);
-        Lit(*out, "<a:t>");
-        AppendXmlText(*out, text.text);
-        Lit(*out, "</a:t></a:fld>");
+        XmlTail tail(*out);
+        WriteProperties(tail, props);
+        tail.Lit("<a:t>");
+        tail.Text(text.text);
+        tail.Lit("</a:t></a:fld>");
     } else {
         WriteTextRun(text.text, props);
     }
@@ -1237,7 +1243,7 @@ void SlideWriter::Impl::WriteTable(const Block& block, const PlacedBlock& place)
             AppendEmu(o, table.rows[row]);
             Lit(o, "\">");
             for (size_t column = 0; column < columns; column++) {
-                Lit(o, "<a:tc><a:txBody><a:bodyPr/>");
+                XmlTail(o).Lit("<a:tc><a:txBody><a:bodyPr/>");
                 Para p;
                 const int align = block.rows.Align(column);
                 const bool middle = align == 0 || (align != 1 && (head ? style.middleHead : style.middleCells));
@@ -1252,7 +1258,7 @@ void SlideWriter::Impl::WriteTable(const Block& block, const PlacedBlock& place)
                     WriteInline(block.rows[row][column], props);
                 }
                 End();
-                o += margins[middle ? 1 : align == 1 ? 2 : 0];
+                XmlTail(o).Bytes(margins[middle ? 1 : align == 1 ? 2 : 0]);
             }
             Lit(o, "</a:tr>");
         }
@@ -1666,14 +1672,13 @@ void SlideWriter::Impl::End() {
 // ---------------------------------------------------------------------------------------------
 // Text
 
-void SlideWriter::Impl::WriteProperties(const char* element, const RunProps& props) {
+// A run's properties, where it has some its box does not.
+void SlideWriter::Impl::WriteProperties(XmlTail& o, const RunProps& props) {
     const bool mono = props.mono && !own.mono;
     const bool colored = props.color != kNone && props.color != ownColor;
     const bool plain = !colored && props.highlight == kNone && !mono && props.link == 0;
     if (plain && props.size == own.size && props.letters == own.letters && props.bold == own.bold && !props.italic && !props.underline && !props.strike && props.script == 0) return;
-    XmlTail o(*out);
-    o.Byte('<');
-    o.Bytes(element, std::char_traits<char>::length(element));
+    o.Lit("<a:rPr");
     if (props.size != own.size) {
         o.Lit(" sz=\"");
         o.Int(props.size);
@@ -1716,15 +1721,14 @@ void SlideWriter::Impl::WriteProperties(const char* element, const RunProps& pro
         if (props.jump) o.Lit("\" action=\"ppaction://hlinksldjump");
         o.Lit("\"/>");
     }
-    o.Lit("</");
-    o.Bytes(element, std::char_traits<char>::length(element));
-    o.Byte('>');
+    o.Lit("</a:rPr>");
 }
 
 void SlideWriter::Impl::WriteBreak(const RunProps& props) {
-    Lit(*out, "<a:br>");
-    WriteProperties("a:rPr", props);
-    Lit(*out, "</a:br>");
+    XmlTail o(*out);
+    o.Lit("<a:br>");
+    WriteProperties(o, props);
+    o.Lit("</a:br>");
 }
 
 // A run of `text`; a tab as a space, as the PDF draws one, a line feed as a line break.
@@ -1732,19 +1736,21 @@ void SlideWriter::Impl::WriteTextRun(std::string_view text, const RunProps& prop
     for (size_t from = 0; from < text.size();) {
         const size_t stop = std::min(RayoMd::Text::FindAny(text, from, '\t', '\n', '\r'), text.size());
         if (stop > from) {
-            Lit(*out, "<a:r>");
-            WriteProperties("a:rPr", props);
-            Lit(*out, "<a:t>");
-            AppendXmlText(*out, text.substr(from, stop - from));
-            Lit(*out, "</a:t></a:r>");
+            XmlTail o(*out);
+            o.Lit("<a:r>");
+            WriteProperties(o, props);
+            o.Lit("<a:t>");
+            o.Text(text.substr(from, stop - from));
+            o.Lit("</a:t></a:r>");
         }
         if (stop < text.size()) {
             if (text[stop] == '\n') {
                 WriteBreak(props);
             } else if (text[stop] == '\t') {
-                Lit(*out, "<a:r>");
-                WriteProperties("a:rPr", props);
-                Lit(*out, "<a:t> </a:t></a:r>");
+                XmlTail o(*out);
+                o.Lit("<a:r>");
+                WriteProperties(o, props);
+                o.Lit("<a:t> </a:t></a:r>");
             }
         }
         from = stop + 1;
@@ -1768,6 +1774,10 @@ void SlideWriter::Impl::WriteInline(std::string_view text, const RunProps& base)
 
 void SlideWriter::Impl::WriteRuns(std::string_view text, const RunProps& base) {
     if (text.empty()) return;
+    if (!NeedsInlineParse(text, RayoMd::Text::kByteSymbolLead)) {
+        WriteTextRun(text, base);
+        return;
+    }
     ParseInlineRuns(text, runs);
     // A link's target is asked for once for all of its runs.
     size_t begin = std::string::npos;
