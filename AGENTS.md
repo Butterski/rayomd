@@ -351,11 +351,11 @@ target tokens resolved once every element has its chapter; a new kind of link ta
 pass (`Builder::Impl::Index`), which gives it a chapter only if it is written there in every case. A chapter
 without a token is packed while the next is written (`PackAhead`). Every byte of text goes through `AppendXmlText` (plain
 ASCII 16 bytes a step), and every EPUB passes `XmlWellFormed` in the tests and the `buildepub` fuzz
-target, and epubcheck in CI. Deflating is most of a build: `container.xml` and `style.css`
-(`PackageEntry::shared`, which only an entry that depends on the options alone may set) are deflated
-once a thread and added again while their bytes stay the same (`ZipWriter::Pack`, `AddPacked`,
-through `ZipPackage` in `export_shared.cpp`, which the package formats share); those the default options
-always give are in the binary deflated already (`packed_parts.inc`, below).
+target, and epubcheck in CI. Deflating is most of a build: what every package has alike, whole parts or the
+pieces others are put together of, is in the binary deflated already (`packed_parts.inc`, below) and never written;
+a style sheet of other options (`PackageEntry::shared`, which only an entry that depends on the options alone may
+set) is deflated once a thread and added again while its bytes stay the same (`ZipWriter::Pack`, `AddPacked`,
+through `ZipPackage` in `export_shared.cpp`, which the package formats share).
 Every output but PDF and PNG keeps the status symbols U+2705, U+26A0 and U+274C (`KeepSymbolsScope`, read by
 `ParseInlineRuns` only for text with a 0xE2), which the PDF turns into `[OK]`, `[!]` and `[X]`.
 A book's PDF and EPUB key a file's image sources by its folder (`ImageRegistry::SetChapter`).
@@ -1003,12 +1003,20 @@ Important image/link details:
 
 - `src/core/packed_parts.h`, `src/core/packed_parts.cpp`, `src/core/packed_parts.inc` and
   `scripts/generate_packed_parts.py`
-  The 21 parts that packages of the default options have as they are (style sheets, masters, themes,
-  relationships, `word/settings.xml` with and without notes and formulas) and the start of five of a DOCX's
-  that differ only after it (`PackageEntry::head`, `ZipWriter::AddContinued`), 71 KB deflated by zopfli to
-  13.6 KB and found by size, CRC-32 and Adler-32 (`FindPackedPart`). A
-  part that changes is deflated as any other, and core check 151 fails until the script has run again (it needs the
-  zopfli module and a built `rayomd`).
+  The 63 pieces of text (`KnownPart`) that packages have alike, 92 KB deflated by zopfli to 19.8 KB: whole parts of the
+  default options (style sheets, masters, layouts, themes, relationships, settings), and the starts, ends and middles of
+  parts that a title, a date, links or slides stand in (content types, `content.opf`, `core.xml`, a chapter's, a
+  slide's and a document's first bytes). A part's writer names them (`PartWriter::Known`, `KnownEnd`, `export_shared.h`)
+  with the function that writes their text; a package takes the data, their length and CRC (`Crc32Append`) and calls
+  none of those functions. `BuildDocxEntries` and its like still give the text. The rules: what decides that a piece is
+  named must be all that its text depends on. So a style sheet's writer gets one value (`StyleInputs`, `Look`) and
+  nothing else, and that value is compared whole with the default options' (`SameInputs`). Core check 151 writes 19 documents
+  under 37 sets of options in four formats both ways and holds the pieces, the table and the packages to each other;
+  a new option that reaches a part belongs in `Options` of `tests/packed_parts_tests.inc`, a new kind of part in
+  `Documents`. After a change of a piece's text the packages have the old one until the script has run again and the binary
+  is built again (check 151 fails until then); a piece new in `KnownPart` is written as text meanwhile. The script
+  takes the texts from `rayomd-core-tests --packed-parts` and needs the zopfli module. The data of some pieces copy from the piece
+  before them (`PackedPart::after`), 21 to 53 bytes for a part's end; one that does not stand there is written as text.
 
 - `src/core/indexed_png.h` and `src/core/indexed_png.cpp`
   PNG files a byte a pixel (`IndexedPngEncoder`, a band of rows at a time; `EncodeIndexedPng` for a drawing at once):
@@ -1232,6 +1240,9 @@ Important image/link details:
   sized without waiting (`PackageEntry::Size`), and the building thread packs the others before
   it waits for the stream's helper. `PackAhead` takes parts that are whole while the builder writes others
   (a PPTX's slides): the helpers deflate them, or the builder at once, and their buffers serve later parts.
+  `PackKnown` puts known pieces and the text between them together as one DEFLATE stream: up to 160 bytes of text in a
+  stored block, more deflated between them; a text below 32 KB that starts with a known piece
+  (`PackageEntry::StartsWith`) is deflated after it, copying from it (`DeflateAfter`).
   Parts of up to a kilobyte that are alike are deflated once a package (`SmallEntries`). Built at `-Os`.
 
 - `src/core/table_columns.h`, `src/core/table_columns.cpp`

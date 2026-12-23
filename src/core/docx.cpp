@@ -208,18 +208,31 @@ int Twips(double points) {
     return static_cast<int>(RayoMd::ExactMath::LlRound(points * 20.0));
 }
 
+// All that styles.xml is made of: Styles sees nothing else.
+struct StyleInputs {
+    Colors colors = kStyleColors;
+    int bodySize = Layout().bodySize;
+    int bandWidth = 0;                       // the text's width under a theme's header or footer, 0 without them
+    int contentsTop = 0;                     // Builder::contentsTop, 0 without a table of contents
+    int footnotes = 0;                       // 1: notes at the foot of the page
+    const std::string* lang = nullptr;       // null: none
+    const std::string* family = nullptr;     // of a theme's font; null: Arial
+};
+static_assert(std::has_unique_object_representations_v<StyleInputs>);   // no padding (SameInputs)
+
 // styles.xml: every style the body names, after the document's defaults (Arial at the style's
 // body size, the PDF's 1.35 line height), with the PDF's sizes, colours and spacing.
-std::string Styles(const Colors& c, const Layout& layout, const std::string& lang, const Builder& builder, const Theme& theme) {
-    std::string s = kXmlHead;
+void Styles(std::string& s, const StyleInputs& in) {
+    const Colors& c = in.colors;
     s.reserve(14000);
+    s += kXmlHead;
     Lit(s, "<w:styles");
     s += kWordNamespace;
     Lit(s, "><w:docDefaults><w:rPrDefault><w:rPr>");
-    if (theme.family.empty()) Fonts(s, kTextFont);
-    else FamilyFonts(s, theme.family);
-    Size(s, layout.bodySize);
-    Language(s, lang);
+    if (in.family == nullptr) Fonts(s, kTextFont);
+    else FamilyFonts(s, *in.family);
+    Size(s, in.bodySize);
+    if (in.lang != nullptr) Language(s, *in.lang);
     // 1.35 times the size, as the PDF's lines: Arial's single line is 1.15 of it.
     Lit(s, "</w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after=\"0\" w:line=\"282\" w:lineRule=\"auto\"/>"
            "</w:pPr></w:pPrDefault></w:docDefaults>");
@@ -324,15 +337,15 @@ std::string Styles(const Colors& c, const Layout& layout, const std::string& lan
     StyleStart(s, "paragraph", "TableHeading", "Table Heading", "TableText", nullptr, false);
     Lit(s, "<w:rPr><w:b/><w:bCs/></w:rPr></w:style>");
     // Notes at 0.85 of the body size, their numbers raised.
-    if (builder.footnotes) {
+    if (in.footnotes) {
         StyleStart(s, "paragraph", "FootnoteText", "footnote text", "Normal", nullptr, false);
     } else {
         StyleStart(s, "paragraph", "EndnoteText", "endnote text", "Normal", nullptr, false);
     }
     Lit(s, "<w:pPr><w:spacing w:after=\"60\"/></w:pPr><w:rPr>");
-    Size(s, static_cast<int>((layout.bodySize * 17 + 10) / 20));
+    Size(s, static_cast<int>((in.bodySize * 17 + 10) / 20));
     Lit(s, "</w:rPr></w:style>");
-    if (builder.footnotes) {
+    if (in.footnotes) {
         StyleStart(s, "character", "FootnoteReference", "footnote reference", "DefaultParagraphFont", nullptr, false);
     } else {
         StyleStart(s, "character", "EndnoteReference", "endnote reference", "DefaultParagraphFont", nullptr, false);
@@ -369,7 +382,7 @@ std::string Styles(const Colors& c, const Layout& layout, const std::string& lan
     }
     Lit(s, "</w:tblBorders><w:tblCellMar><w:top w:w=\"60\" w:type=\"dxa\"/><w:left w:w=\"100\" w:type=\"dxa\"/>"
            "<w:bottom w:w=\"60\" w:type=\"dxa\"/><w:right w:w=\"100\" w:type=\"dxa\"/></w:tblCellMar></w:tblPr></w:style>");
-    if (builder.tableOfContents) {
+    if (in.contentsTop != 0) {
         // The table's own heading, not listed in it (outline level 9, body text); its entries "toc
         // N", indented from its top level.
         StyleStart(s, "paragraph", "TOCHeading", "TOC Heading", "Heading1", "Normal", true);
@@ -380,9 +393,9 @@ std::string Styles(const Colors& c, const Layout& layout, const std::string& lan
             const std::string name = std::string("toc ") + digit;
             StyleStart(s, "paragraph", id.c_str(), name.c_str(), "Normal", "Normal", false);
             Lit(s, "<w:pPr><w:spacing w:after=\"60\"/>");
-            if (level > builder.contentsTop) {
+            if (level > in.contentsTop) {
                 Lit(s, "<w:ind w:left=\"");
-                AppendInt(s, 220 * (level - builder.contentsTop));
+                AppendInt(s, 220 * (level - in.contentsTop));
                 Lit(s, "\"/>");
             }
             Lit(s, "</w:pPr></w:style>");
@@ -390,13 +403,13 @@ std::string Styles(const Colors& c, const Layout& layout, const std::string& lan
     }
     // A theme's header and footer: its fields left, centred and right at tab stops, in the muted
     // colour; else --page-numbers' footer, centred.
-    if (theme.bands) {
+    if (in.bandWidth != 0) {
         for (int band = 0; band < 2; band++) {
             StyleStart(s, "paragraph", band == 0 ? "Header" : "Footer", band == 0 ? "header" : "footer", "Normal", nullptr, false);
             Lit(s, "<w:pPr><w:tabs><w:tab w:val=\"center\" w:pos=\"");
-            AppendInt(s, layout.textWidth / 2);
+            AppendInt(s, in.bandWidth / 2);
             Lit(s, "\"/><w:tab w:val=\"right\" w:pos=\"");
-            AppendInt(s, layout.textWidth);
+            AppendInt(s, in.bandWidth);
             Lit(s, "\"/></w:tabs></w:pPr><w:rPr>");
             Color(s, c.muted);
             Size(s, 18);
@@ -409,20 +422,36 @@ std::string Styles(const Colors& c, const Layout& layout, const std::string& lan
         Lit(s, "</w:rPr></w:style>");
     }
     Lit(s, "</w:styles>");
-    return s;
+}
+
+PackageEntry StylesPart(const Colors& colors, const Layout& layout, const std::string& lang, const Builder& builder, const Theme& theme,
+    bool whole) {
+    StyleInputs in;
+    in.colors = colors;
+    in.bodySize = layout.bodySize;
+    if (theme.bands) in.bandWidth = layout.textWidth;
+    if (builder.tableOfContents) in.contentsTop = builder.contentsTop;
+    in.footnotes = builder.footnotes;
+    if (!lang.empty()) in.lang = &lang;
+    if (!theme.family.empty()) in.family = &theme.family;
+    PartWriter part("word/styles.xml", whole, true);
+    if (SameInputs(in, StyleInputs())) part.KnownEnd(KnownPart::DocxStyles, [&] { Styles(part.Text(), in); });
+    else Styles(part.Text(), in);
+    return part.Take();
 }
 
 // settings.xml: Word 2013's compatibility mode (ISO/IEC 29500:2016's features), the separators of
-// the notes, endnotes numbered 1, 2, 3 (Word's default is i, ii, iii); embedded fonts.
-std::string Settings(const Builder& builder, const Theme& theme) {
-    std::string s = kXmlHead;
+// the notes (`notes`, by their element, null for none), endnotes numbered 1, 2, 3 (Word's default is i, ii, iii); embedded
+// `fonts`; formulas (`math`).
+void Settings(std::string& s, const char* notes, bool fonts, bool math) {
+    s += kXmlHead;
     Lit(s, "<w:settings");
     s += kWordNamespace;
     Lit(s, " xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\">");
-    if (!theme.fonts.empty()) Lit(s, "<w:embedTrueTypeFonts/>");
+    if (fonts) Lit(s, "<w:embedTrueTypeFonts/>");
     Lit(s, "<w:defaultTabStop w:val=\"720\"/><w:characterSpacingControl w:val=\"doNotCompress\"/>");
-    if (builder.noteCount != 0) {
-        if (builder.footnotes) {
+    if (notes != nullptr) {
+        if (notes[0] == 'f') {
             Lit(s, "<w:footnotePr><w:footnote w:id=\"-1\"/><w:footnote w:id=\"0\"/></w:footnotePr>");
         } else {
             Lit(s, "<w:endnotePr><w:numFmt w:val=\"decimal\"/><w:endnote w:id=\"-1\"/><w:endnote w:id=\"0\"/></w:endnotePr>");
@@ -430,16 +459,36 @@ std::string Settings(const Builder& builder, const Theme& theme) {
     }
     Lit(s, "<w:compat><w:compatSetting w:name=\"compatibilityMode\" w:uri=\"http://schemas.microsoft.com/office/word\" "
            "w:val=\"15\"/></w:compat>");
-    if (builder.math) Lit(s, "<m:mathPr><m:mathFont m:val=\"Cambria Math\"/></m:mathPr>");
+    if (math) Lit(s, "<m:mathPr><m:mathFont m:val=\"Cambria Math\"/></m:mathPr>");
     Lit(s, "</w:settings>");
-    return s;
+}
+
+// The element of the document's notes, null without any.
+const char* NotesOf(const Builder& builder) {
+    return builder.noteCount == 0 ? nullptr : builder.footnotes ? "footnote" : "endnote";
+}
+
+// `first`, or the piece `index` after it.
+KnownPart Nth(KnownPart first, int index) {
+    return static_cast<KnownPart>(static_cast<int>(first) + index);
+}
+
+PackageEntry SettingsPart(const Builder& builder, const Theme& theme, bool whole) {
+    const char* const notes = NotesOf(builder);
+    const bool fonts = !theme.fonts.empty();
+    const bool math = builder.math;
+    PartWriter part("word/settings.xml", whole, true);
+    const auto write = [&part, notes, fonts, math] { Settings(part.Text(), notes, fonts, math); };
+    if (fonts || (notes != nullptr && notes[0] == 'f')) write();
+    else part.KnownEnd(Nth(KnownPart::DocxSettings, (notes != nullptr) + 2 * math), write);
+    return part.Take();
 }
 
 // numbering.xml: bullets (•, ◦, ▪ by level, in the text's font) and numbers ("1.", each level its
 // own), 18 points a level as the PDF's lists; an instance for all lists of bullets and one for each
-// of numbers, which starts at its first. `head`: how much of it is alike in every document, all but the latter.
-std::string Numbering(const Builder& builder, size_t& head) {
-    std::string s = kXmlHead;
+// of numbers, which starts at its first: the latter alone differ in documents.
+void NumberingStart(std::string& s) {
+    s += kXmlHead;
     Lit(s, "<w:numbering");
     s += kWordNamespace;
     s += '>';
@@ -467,7 +516,12 @@ std::string Numbering(const Builder& builder, size_t& head) {
         Lit(s, "</w:abstractNum>");
     }
     Lit(s, "<w:num w:numId=\"1\"><w:abstractNumId w:val=\"0\"/></w:num>");
-    head = s.size();
+}
+
+PackageEntry Numbering(const Builder& builder, bool whole) {
+    PartWriter part("word/numbering.xml", whole);
+    std::string& s = part.Text();
+    part.Known(KnownPart::DocxNumbering, [&s] { NumberingStart(s); });
     uint32_t id = kBulletList;
     for (const ListInstance& list : builder.lists) {
         // Instances of one definition count on from each other unless they start over.
@@ -481,15 +535,13 @@ std::string Numbering(const Builder& builder, size_t& head) {
         w.Lit("\"/></w:lvlOverride></w:num>");
     }
     Lit(s, "</w:numbering>");
-    return s;
+    return part.Take();
 }
 
 // The notes part: the separators Word draws above the notes (-1 and 0, as Word writes them and
 // settings.xml lists them), then the notes.
-std::string Notes(const Builder& builder) {
-    const char* element = builder.footnotes ? "footnote" : "endnote";
-    std::string s = kXmlHead;
-    s.reserve(s.size() + builder.notes.size() + 1200);
+void NotesStart(std::string& s, const char* element) {
+    s += kXmlHead;
     Lit(s, "<w:");
     s += element;
     s += 's';
@@ -507,11 +559,20 @@ std::string Notes(const Builder& builder) {
         s += element;
         s += '>';
     }
+}
+
+PackageEntry Notes(const Builder& builder, bool whole) {
+    const char* const element = NotesOf(builder);
+    PartWriter part(builder.footnotes ? "word/footnotes.xml" : "word/endnotes.xml", whole);
+    std::string& s = part.Text();
+    s.reserve(builder.notes.size() + 1200);
+    if (builder.footnotes) NotesStart(s, element);
+    else part.Known(KnownPart::DocxEndnotes, [&s] { NotesStart(s, "endnote"); });
     s += builder.notes;
     Lit(s, "</w:");
     s += element;
     Lit(s, "s>");
-    return s;
+    return part.Take();
 }
 
 // --page-numbers: "N" centred at the foot of every page, Word's PAGE field.
@@ -711,24 +772,36 @@ void WriteCover(Builder& builder, const Theme& theme, const ExportParse& parse, 
     Lit(s, "</w:sectPr></w:pPr></w:p>");
 }
 
-// `head`: how much of it every document has, as for ContentTypes.
-std::string DocumentRelationships(const Builder& builder, bool numbering, const Theme& theme, size_t& head) {
-    std::string s = kRelationshipsStart;
-    s.reserve(s.size() + builder.bodyRelationships.xml.size() + 800);
-    AppendRelationship(s, "rIdStyles", "styles", "styles.xml");
-    AppendRelationship(s, "rIdSettings", "settings", "settings.xml");
-    head = s.size();
-    if (numbering) AppendRelationship(s, "rIdNumbering", "numbering", "numbering.xml");
-    if (builder.noteCount != 0) {
-        if (builder.footnotes) AppendRelationship(s, "rIdNotes", "footnotes", "footnotes.xml");
-        else AppendRelationship(s, "rIdNotes", "endnotes", "endnotes.xml");
-    }
-    if (theme.header) AppendRelationship(s, "rIdHeader", "header", "header1.xml");
-    if (theme.footer) AppendRelationship(s, "rIdFooter", "footer", "footer1.xml");
-    if (!theme.fonts.empty()) AppendRelationship(s, "rIdFontTable", "fontTable", "fontTable.xml");
-    s += builder.bodyRelationships.xml;
-    Lit(s, "</Relationships>");
-    return s;
+// Which parts besides those every document has: 1 numbering.xml, 2 endnotes.xml, 3 both; 0 none, or others.
+int UsualParts(const Builder& builder, bool numbering, const Theme& theme) {
+    const bool others = theme.header || theme.footer || !theme.fonts.empty() || (builder.noteCount != 0 && builder.footnotes);
+    return others ? 0 : numbering + 2 * (builder.noteCount != 0);
+}
+
+PackageEntry DocumentRelationships(const Builder& builder, bool numbering, const Theme& theme, bool whole) {
+    PartWriter part("word/_rels/document.xml.rels", whole);
+    std::string& s = part.Text();
+    part.Known(KnownPart::DocxLinks, [&s] {
+        s += kRelationshipsStart;
+        AppendRelationship(s, "rIdStyles", "styles", "styles.xml");
+        AppendRelationship(s, "rIdSettings", "settings", "settings.xml");
+    });
+    const auto rest = [&] {
+        if (numbering) AppendRelationship(s, "rIdNumbering", "numbering", "numbering.xml");
+        if (builder.noteCount != 0) {
+            if (builder.footnotes) AppendRelationship(s, "rIdNotes", "footnotes", "footnotes.xml");
+            else AppendRelationship(s, "rIdNotes", "endnotes", "endnotes.xml");
+        }
+        if (theme.header) AppendRelationship(s, "rIdHeader", "header", "header1.xml");
+        if (theme.footer) AppendRelationship(s, "rIdFooter", "footer", "footer1.xml");
+        if (!theme.fonts.empty()) AppendRelationship(s, "rIdFontTable", "fontTable", "fontTable.xml");
+        s += builder.bodyRelationships.xml;
+        Lit(s, "</Relationships>");
+    };
+    const int usual = builder.bodyRelationships.count == 0 ? UsualParts(builder, numbering, theme) : 0;
+    if (usual != 0) part.KnownEnd(Nth(KnownPart::DocxLinks, usual), rest);
+    else rest();
+    return part.Take();
 }
 
 // fontTable.xml with --embed-fonts: the theme's family and its faces, each with its key.
@@ -768,12 +841,10 @@ std::string FontRelationships(const Theme& theme) {
 }
 
 // [Content_Types].xml: XML and relationship parts by extension, each picture type used, and each
-// part of WordprocessingML by name: first, `head` bytes, those every document has.
-std::string ContentTypes(const Builder& builder, bool numbering, const Theme& theme, size_t& head) {
-    std::string s = kXmlHead;
-    Lit(s, "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
-           "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
-           "<Default Extension=\"xml\" ContentType=\"application/xml\"/>");
+// part of WordprocessingML by name: first those every document has.
+PackageEntry ContentTypes(const Builder& builder, bool numbering, const Theme& theme, bool whole) {
+    PartWriter types("[Content_Types].xml", whole);
+    std::string& s = types.Text();
     const auto part = [&s](const char* name, const char* type) {
         Lit(s, "<Override PartName=\"");
         s += name;
@@ -781,12 +852,17 @@ std::string ContentTypes(const Builder& builder, bool numbering, const Theme& th
         s += type;
         Lit(s, "\"/>");
     };
-    part("/word/document.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml");
-    part("/word/styles.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml");
-    part("/word/settings.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml");
-    part("/docProps/core.xml", "application/vnd.openxmlformats-package.core-properties+xml");
-    part("/docProps/app.xml", "application/vnd.openxmlformats-officedocument.extended-properties+xml");
-    head = s.size();
+    types.Known(KnownPart::DocxTypes, [&] {
+        s += kXmlHead;
+        Lit(s, "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
+               "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
+               "<Default Extension=\"xml\" ContentType=\"application/xml\"/>");
+        part("/word/document.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml");
+        part("/word/styles.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml");
+        part("/word/settings.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml");
+        part("/docProps/core.xml", "application/vnd.openxmlformats-package.core-properties+xml");
+        part("/docProps/app.xml", "application/vnd.openxmlformats-officedocument.extended-properties+xml");
+    });
     for (const char* extension : { "png", "jpg", "gif", "svg" }) {
         for (const Picture& file : builder.pictures.all) {
             if (std::string_view(file.extension) != extension) continue;
@@ -801,34 +877,40 @@ std::string ContentTypes(const Builder& builder, bool numbering, const Theme& th
     if (!theme.fonts.empty()) {
         Lit(s, "<Default Extension=\"odttf\" ContentType=\"application/vnd.openxmlformats-officedocument.obfuscatedFont\"/>");
     }
-    if (numbering) part("/word/numbering.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml");
-    if (builder.noteCount != 0) {
-        if (builder.footnotes) {
-            part("/word/footnotes.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml");
-        } else {
-            part("/word/endnotes.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml");
+    const auto rest = [&] {
+        if (numbering) part("/word/numbering.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml");
+        if (builder.noteCount != 0) {
+            if (builder.footnotes) {
+                part("/word/footnotes.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.footnotes+xml");
+            } else {
+                part("/word/endnotes.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.endnotes+xml");
+            }
         }
-    }
-    if (theme.header) part("/word/header1.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml");
-    if (theme.footer) part("/word/footer1.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml");
-    if (!theme.fonts.empty()) {
-        part("/word/fontTable.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml");
-    }
-    Lit(s, "</Types>");
-    return s;
+        if (theme.header) part("/word/header1.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml");
+        if (theme.footer) part("/word/footer1.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml");
+        if (!theme.fonts.empty()) {
+            part("/word/fontTable.xml", "application/vnd.openxmlformats-officedocument.wordprocessingml.fontTable+xml");
+        }
+        Lit(s, "</Types>");
+    };
+    const int usual = UsualParts(builder, numbering, theme);
+    if (usual != 0) types.KnownEnd(Nth(KnownPart::DocxTypes, usual), rest);
+    else rest();
+    return types.Take();
 }
 
 // The document's head, which the body follows in the same string.
-void DocumentStart(std::string& body) {
-    body = kXmlHead;
+std::string DocumentStart() {
+    std::string body = kXmlHead;
     Lit(body, "<w:document");
     body += kNamespaces;
     Lit(body, "><w:body>");
+    return body;
 }
 
 // The parts of the DOCX once its body and notes are written.
 BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Layout& layout, Builder& builder, Theme& theme,
-    std::vector<PackageEntry>& entries) {
+    std::vector<PackageEntry>& entries, bool whole) {
     const PdfOptions& options = parse.Options();
     if (builder.cancelled || CancelSet(options.cancel)) return { BuildError::Cancelled };
     if (builder.tooLarge) return { BuildError::OutputTooLarge };
@@ -865,29 +947,24 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Layou
     std::vector<Picture>& pictures = builder.pictures.all;
     entries.clear();
     entries.reserve(16 + pictures.size() + theme.fonts.size());
-    size_t head = 0;
-    std::string part = ContentTypes(builder, numbering, theme, head);
-    entries.push_back({ "[Content_Types].xml", std::move(part), true, false, head });
-    entries.push_back({ "_rels/.rels", PackageRelationships("word/document.xml"), true, true });
+    entries.push_back(ContentTypes(builder, numbering, theme, whole));
+    entries.push_back(PackageRelationships(KnownPart::DocxPackage, "word/document.xml", whole));
     if (builder.stream) {
         entries.push_back({ "word/document.xml", std::string(), true });   // the stream holds its bytes
         entries.back().stream = std::move(builder.stream);
     } else {
         entries.push_back({ "word/document.xml", std::move(builder.body), true });
+        entries.back().StartsWith(KnownPart::DocxDocument, DocumentStart().size());
     }
-    part = DocumentRelationships(builder, numbering, theme, head);
-    entries.push_back({ "word/_rels/document.xml.rels", std::move(part), true, false, head });
-    entries.push_back({ "word/styles.xml", Styles(colors, layout, parse.front.lang, builder, theme), true, true });
-    entries.push_back({ "word/settings.xml", Settings(builder, theme), true, true });
-    if (numbering) {
-        part = Numbering(builder, head);
-        entries.push_back({ "word/numbering.xml", std::move(part), true, false, head });
-    }
+    entries.push_back(DocumentRelationships(builder, numbering, theme, whole));
+    entries.push_back(StylesPart(colors, layout, parse.front.lang, builder, theme, whole));
+    entries.push_back(SettingsPart(builder, theme, whole));
+    if (numbering) entries.push_back(Numbering(builder, whole));
     if (builder.noteCount != 0) {
-        const std::string name = builder.footnotes ? "footnotes.xml" : "endnotes.xml";
-        entries.push_back({ "word/" + name, Notes(builder), true });
+        entries.push_back(Notes(builder, whole));
         if (builder.noteRelationships.count != 0) {
-            entries.push_back({ "word/_rels/" + name + ".rels", RelationshipsPart(builder.noteRelationships.xml), true });
+            entries.push_back({ builder.footnotes ? "word/_rels/footnotes.xml.rels" : "word/_rels/endnotes.xml.rels",
+                RelationshipsPart(builder.noteRelationships.xml), true });
         }
     }
     if (theme.header) {
@@ -909,9 +986,8 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Layou
             entries.push_back({ "word/fonts/font" + std::to_string(index + 1) + ".odttf", std::move(theme.fonts[index].data), true });
         }
     }
-    entries.push_back({ "docProps/core.xml", CoreProperties(parse.front, parse.title, PackageDate(parse.front)), true, false,
-        sizeof(kCoreStart) - 1 });
-    entries.push_back({ "docProps/app.xml", AppProperties(), true, true, sizeof(kAppStart) - 1 });
+    entries.push_back(CoreProperties(parse.front, parse.title, PackageDate(parse.front), whole));
+    entries.push_back(AppProperties(whole));
     for (size_t index = 0; index < pictures.size(); index++) {
         std::string name = "word/media/";
         AppendMediaName(name, static_cast<uint32_t>(index), pictures[index].extension);
@@ -991,14 +1067,14 @@ private:
 };
 #endif
 
-// The DOCX of what `parse` read.
-BuildResult Write(ExportParse& parse, std::vector<PackageEntry>& entries) {
+// The DOCX of what `parse` read, `whole` where the entries' text is read, not just packed.
+BuildResult Write(ExportParse& parse, std::vector<PackageEntry>& entries, bool whole) {
     const PdfOptions& options = parse.Options();
     const Colors colors = MakeColors(options);
     const Layout layout = MakeLayout(options);
     Builder builder(options, colors, layout, parse);
     Theme theme = MakeTheme(options, builder);
-    DocumentStart(builder.body);
+    builder.body = DocumentStart();
     // A book's title on a page of its own (a cover holds it instead), then its table of contents
     // with --toc, as the PDF has them.
     if (theme.cover) WriteCover(builder, theme, parse, layout, colors);
@@ -1008,7 +1084,7 @@ BuildResult Write(ExportParse& parse, std::vector<PackageEntry>& entries) {
     ViewerBuild viewer(builder, parse);
 #endif
     for (size_t index = 0; index < builder.files.size() && !builder.cancelled && !builder.tooLarge; index++) builder.Write(index);
-    const BuildResult result = Assemble(parse, colors, layout, builder, theme, entries);
+    const BuildResult result = Assemble(parse, colors, layout, builder, theme, entries, whole);
 #ifdef RAYOMD_VIEWER
     if (result.Ok()) viewer.Keep(entries);
 #endif
@@ -1016,17 +1092,17 @@ BuildResult Write(ExportParse& parse, std::vector<PackageEntry>& entries) {
 }
 
 template <typename Source>
-BuildResult ReadAndWrite(const Source& source, const PdfOptions& options, std::vector<PackageEntry>& entries) {
+BuildResult ReadAndWrite(const Source& source, const PdfOptions& options, std::vector<PackageEntry>& entries, bool whole) {
     entries.clear();
     ExportParse parse(options);
     const BuildError error = parse.Read(source);
-    return error == BuildError::None ? Write(parse, entries) : BuildResult{ error };
+    return error == BuildError::None ? Write(parse, entries, whole) : BuildResult{ error };
 }
 
 } // namespace
 
 BuildResult BuildDocxEntries(const std::string& markdown, const PdfOptions& options, std::vector<PackageEntry>& entries) {
-    return ReadAndWrite(markdown, options, entries);
+    return ReadAndWrite(markdown, options, entries, true);
 }
 
 #ifdef RAYOMD_VIEWER
@@ -1048,7 +1124,7 @@ DocxSession::~DocxSession() = default;
 #endif
 
 BuildResult BuildBookDocxEntries(const Book& book, const PdfOptions& options, std::vector<PackageEntry>& entries) {
-    return ReadAndWrite(book, options, entries);
+    return ReadAndWrite(book, options, entries, true);
 }
 
 } // namespace TinyPdf::Internal
@@ -1059,14 +1135,14 @@ BuildResult BuildDocx(const std::string& markdown, const PdfOptions& options, st
     std::vector<Internal::PackageEntry> entries;
     if (&markdown == &docxBytes) {
         const std::string source = markdown;
-        return Internal::ZipPackage(Internal::BuildDocxEntries(source, options, entries), entries, docxBytes, options.cancel);
+        return Internal::ZipPackage(Internal::ReadAndWrite(source, options, entries, false), entries, docxBytes, options.cancel);
     }
-    return Internal::ZipPackage(Internal::BuildDocxEntries(markdown, options, entries), entries, docxBytes, options.cancel);
+    return Internal::ZipPackage(Internal::ReadAndWrite(markdown, options, entries, false), entries, docxBytes, options.cancel);
 }
 
 BuildResult BuildBookDocx(const Book& book, const PdfOptions& options, std::string& docxBytes) {
     std::vector<Internal::PackageEntry> entries;
-    return Internal::ZipPackage(Internal::BuildBookDocxEntries(book, options, entries), entries, docxBytes, options.cancel);
+    return Internal::ZipPackage(Internal::ReadAndWrite(book, options, entries, false), entries, docxBytes, options.cancel);
 }
 
 } // namespace TinyPdf

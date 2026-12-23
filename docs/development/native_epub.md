@@ -42,7 +42,8 @@ OEBPS/img/  OEBPS/fonts/
 ```
 
 XHTML, CSS, OPF, NCX and SVG are deflated by RayoMD's own encoder for packages (`Flate::DeflatePart`;
-`container.xml` and the default style sheet are in the binary deflated already, `packed_parts.inc`),
+`container.xml`, the default style sheet and what `content.opf`, `nav.xhtml`, `toc.ncx` and the chapters have alike
+without a language are in the binary deflated already, `packed_parts.inc`),
 each stored instead when that is not smaller; PNG,
 JPEG, GIF, WebP and fonts are stored. CRC-32 is `src/common/crc32.cpp`. Where the process may use
 more than one CPU, the entries are deflated on the helper threads (`helper_pool.h`), each on its

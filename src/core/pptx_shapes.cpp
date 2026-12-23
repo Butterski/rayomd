@@ -670,7 +670,7 @@ void SlideWriter::Impl::Write(size_t index, SlidePart& slidePart) {
     frame = FrameOf(deck, current, colors);
     palette = options.theme.palette;
     DiagramPalette(colors, palette);
-    BeginSlide(part->xml, colors, part->masterBackground);
+    part->start = BeginSlide(part->xml, colors, part->masterBackground);
     for (size_t at = 0; at < pictures.size(); at++) {
         if (pictures[at] == kNoPicture) continue;
         const Picture& file = w.pictures.all[pictures[at]];

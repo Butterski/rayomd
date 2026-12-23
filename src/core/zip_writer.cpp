@@ -126,22 +126,6 @@ bool ZipWriter::AddPacked(std::string_view name, std::string_view bytes, uint16_
     return true;
 }
 
-bool ZipWriter::AddContinued(std::string_view name, std::string_view packed, uint32_t headCrc, std::string_view data, size_t head) {
-    const size_t at = out.size();
-    const std::string_view rest = data.substr(head);
-    if (entries >= kMaxEntries || name.size() > 0xFFFF || rest.size() > RayoMd::Flate::kMaxPart ||
-        (uint64_t)at + kLocalHeaderBytes + name.size() + packed.size() + RayoMd::Flate::PartBound(rest.size()) > kMaxOffset)
-        return false;
-    const size_t body = at + kLocalHeaderBytes + name.size();
-    ResizeForOverwrite(out, body + packed.size() + RayoMd::Flate::PartBound(rest.size()));
-    std::memcpy(&out[body], packed.data(), packed.size());
-    const size_t written = packed.size() +
-        RayoMd::Flate::DeflatePart(rest, reinterpret_cast<uint8_t*>(&out[body + packed.size()]), ThreadScratch());
-    ResizeForOverwrite(out, body + written);
-    Record(name, at, 8, RayoMd::Crc32(reinterpret_cast<const uint8_t*>(rest.data()), rest.size(), headCrc), written, data.size());
-    return true;
-}
-
 size_t ZipWriter::Bound(size_t nameBytes, size_t dataBytes, bool deflate) {
     const size_t body = deflate && dataBytes <= RayoMd::Flate::kMaxPart ? RayoMd::Flate::PartBound(dataBytes) : dataBytes;
     return kLocalHeaderBytes + kDirectoryHeaderBytes + 2 * nameBytes + body;

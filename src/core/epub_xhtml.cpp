@@ -1393,6 +1393,7 @@ void Builder::PackChapter(size_t index) {
     if (text.find(kTargetToken) != std::string::npos) return;   // a link to what is not written yet
     text += chapterEnd;
     PackageEntry entry({}, std::move(text));
+    if (pageStart != 0) entry.StartsWith(KnownPart::EpubPage, pageStart);
     ahead->Take(entry);
     ended.resize(index + 1);
     ended[index] = { true, entry.ahead };
@@ -1403,10 +1404,11 @@ PackageEntry Builder::TakeChapter(size_t index, std::string name) {
     PackageEntry entry(std::move(name), std::move(chapters[index]));
     if (index < ended.size() && ended[index].whole) {
         entry.ahead = ended[index].ahead;
-        return entry;
+    } else {
+        Resolve(entry.data);
+        entry.data += chapterEnd;
     }
-    Resolve(entry.data);
-    entry.data += chapterEnd;
+    if (pageStart != 0 && entry.ahead == nullptr) entry.StartsWith(KnownPart::EpubPage, pageStart);
     return entry;
 }
 

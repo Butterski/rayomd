@@ -1054,7 +1054,10 @@ bool CheckDocxStream() {
     const bool streams = RayoMd::Thread::UsableCpus() >= 2;
     if (streams != (entries[2].stream != nullptr)) return Fail("a large body's stream where a CPU is spare");
     std::vector<PackageEntry> plain;
-    for (const PackageEntry& entry : entries) plain.emplace_back(entry.name, entry.Bytes(), entry.deflate, entry.shared, entry.head);
+    for (const PackageEntry& entry : entries) {
+        plain.emplace_back(entry.name, entry.Bytes(), entry.deflate, entry.shared);
+        plain.back().known = entry.known;
+    }
     std::string streamedZip, plainZip;
     if (!zipped(entries, streamedZip) || !zipped(plain, plainZip) || streamedZip != plainZip)
         return Fail("a body deflated while written differs from one deflated after");

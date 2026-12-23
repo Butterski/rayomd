@@ -26,14 +26,15 @@ int TextSize(double points);
 void AppendEmu(std::string& out, double points);
 
 // The start of a slide's part, up to its shapes, in `xml`: with a background of its own when that is not its
-// master's (pptx.cpp).
-void BeginSlide(std::string& xml, const DeckColors& colors, uint32_t masterBackground);
+// master's (pptx.cpp). Returns how many bytes of it are KnownPart::PptxSlide: all, or none with a background.
+size_t BeginSlide(std::string& xml, const DeckColors& colors, uint32_t masterBackground);
 
 // A slide as the package has it.
 struct SlidePart {
     std::string xml;              // the part, up to its last shape
     Relationships relationships;  // rId1, ...: links, slides, media; its layout's is the package's
     uint32_t masterBackground = 0xFFFFFF;   // given
+    size_t start = 0;             // BeginSlide's
     bool content = false;         // it has a title or a text placeholder: the layout "Title and Content"
 };
 

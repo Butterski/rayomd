@@ -4694,7 +4694,8 @@ bool CheckSourceMap() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 3 && std::string_view(argv[1]) == "--packed-parts") return packed_parts_tests::Write(argv[2]);
     if (!CheckFormatter()) return 1;
     if (!CheckClassicMarkdownPhaseOne()) return 48;
     if (!CheckStructuredContainers()) return 49;

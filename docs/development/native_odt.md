@@ -45,8 +45,9 @@ Pictures/N.ext            the pictures; an SVG as N.svg with the PNG of it after
 META-INF/manifest.xml
 ```
 
-`styles.xml`, `settings.xml` and the manifest of a text without formulas, fonts and pictures are shared entries (`PackageEntry::shared`): deflated once a thread
-while their bytes stay the same, those of the default options ahead (`packed_parts.inc`). Pictures are stored, the rest deflated on the helper threads
+`styles.xml` of the default options, `settings.xml`, the manifest of a text without formulas, fonts and pictures and what `meta.xml` and
+the start of `content.xml` have alike are in the binary deflated already (`packed_parts.inc`) and never written by an export;
+styles of other options are deflated once a thread while their bytes stay the same (`PackageEntry::shared`). Pictures are stored, the rest deflated on the helper threads
 (`ZipPackage`). The automatic styles stand before the text that names them and are known only after
 it, so a text of 128 KiB or more is deflated first, as it is written (`EntryStream`, on a helper thread or in turns with
 the writer, which then holds some 350 KB of it at most), and what stands before it goes before its data as DEFLATE

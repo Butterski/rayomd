@@ -123,6 +123,16 @@ uint32_t Tail(const uint8_t* data, size_t size, uint32_t crc) {
 }
 #endif
 
+// The product modulo the polynomial; the coefficient of x^0 is the top bit.
+uint32_t Times(uint32_t a, uint32_t b) {
+    uint32_t product = 0;
+    for (; a != 0; a <<= 1) {
+        product ^= b & (0u - (a >> 31));
+        b = b >> 1 ^ (0xEDB88320u & (0u - (b & 1u)));
+    }
+    return product;
+}
+
 } // namespace
 
 uint32_t Crc32(const uint8_t* data, size_t size, uint32_t crc) {
@@ -139,21 +149,16 @@ uint32_t Crc32(const uint8_t* data, size_t size, uint32_t crc) {
 }
 
 uint32_t Crc32Combine(uint32_t first, uint32_t second, uint64_t secondSize) {
-    // The bytes after the first piece multiply its register by x^8 each, modulo the polynomial; the
-    // coefficient of x^0 is the top bit.
-    const auto times = [](uint32_t a, uint32_t b) {
-        uint32_t product = 0;
-        for (; a != 0; a <<= 1) {
-            product ^= b & (0u - (a >> 31));
-            b = b >> 1 ^ (0xEDB88320u & (0u - (b & 1u)));
-        }
-        return product;
-    };
+    // The bytes after the first piece multiply its register by x^8 each.
     for (uint32_t power = uint32_t(1) << 23; secondSize != 0; secondSize >>= 1) {   // x^8, then its squares
-        if (secondSize & 1) first = times(power, first);
-        power = times(power, power);
+        if (secondSize & 1) first = Times(power, first);
+        power = Times(power, power);
     }
     return first ^ second;
+}
+
+uint32_t Crc32Append(uint32_t first, uint32_t second, uint32_t shift) {
+    return Times(first, shift) ^ second;
 }
 
 uint32_t Crc32Portable(const uint8_t* data, size_t size, uint32_t crc) {

@@ -12,6 +12,7 @@
 #include "contents.h"
 #include "front_matter.h"
 #include "markdown_parser.h"
+#include "packed_parts.h"
 #include "style_colors.h"
 #include "xml_text.h"
 #include "zip_writer.h"
@@ -19,9 +20,11 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <memory>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -190,7 +193,8 @@ std::string_view ImageFallbackText(const ImageSource& source, const std::string&
 
 // ---- metadata ---------------------------------------------------------------------------------
 // A package's date, YYYY-MM-DDThh:mm:ssZ: the front matter's when it reads as a date, else
-// SOURCE_DATE_EPOCH, else 2000-01-01T00:00:00Z. No clock enters a package.
+// SOURCE_DATE_EPOCH, else kNoDate. No clock enters a package.
+constexpr char kNoDate[] = "2000-01-01T00:00:00Z";
 std::string PackageDate(const DocumentMetadata& front);
 // A version-5-style UUID of `source`'s SHA-256, "xxxxxxxx-xxxx-5xxx-[89ab]xxx-xxxxxxxxxxxx": the
 // same source, the same identifier.
@@ -252,9 +256,18 @@ public:
     static constexpr size_t kKeepBytes = 16;
 };
 
+// A known piece of an entry's text (packed_parts.h): bytes [at, end) of its data, or, where at == end, left out of them.
+struct KnownSpan {
+    KnownPart part;
+    bool copied;   // what follows is deflated copying from it (StartsWith): the package's entry has it too
+    uint32_t at;
+    uint32_t end;
+};
+
 // An entry's bytes on their way into the package (PackAhead): their packed form in the end.
 struct AheadPart {
     std::string bytes;
+    std::vector<KnownSpan> known;
     ZipPacked packed;
     size_t size = 0;
     bool valid = false;
@@ -266,23 +279,69 @@ struct AheadPart {
 // form (Bytes() waits for them there), or, for the package alone, with a PackAhead in `ahead`.
 struct PackageEntry {
     PackageEntry() = default;
-    PackageEntry(std::string entryName, std::string entryData, bool deflated = true, bool sharedAlike = false, size_t headBytes = 0)
-        : name(std::move(entryName)), data(std::move(entryData)), deflate(deflated), shared(sharedAlike), head(headBytes) {}
+    PackageEntry(std::string entryName, std::string entryData, bool deflated = true, bool sharedAlike = false)
+        : name(std::move(entryName)), data(std::move(entryData)), deflate(deflated), shared(sharedAlike) {}
 
     std::string name;
     std::string data;
     bool deflate = true;   // false: stored (EPUB's mimetype, and images and fonts, which are compressed)
     bool shared = false;   // the same in every package of these options: deflated once a thread
-    size_t head = 0;       // so many bytes at its start are the same in every package: deflated ahead (packed_parts.h)
+    std::vector<KnownSpan> known;   // its pieces deflated ahead, in order (PartWriter)
+    uint32_t omitted = 0;           // the bytes of those not in `data`
     std::shared_ptr<const std::string> held;
     std::unique_ptr<EntryStream> stream;
     const AheadPart* ahead = nullptr;
 
+    // Its text's first `end` bytes are the piece `part`. A long text is deflated as if it were not known: what
+    // that saves is little then, and helpers and a cancelled build have a long one by its blocks.
+    void StartsWith(KnownPart part, size_t end) {
+        if (data.size() < kLongText) known.push_back({ part, true, 0, static_cast<uint32_t>(end) });
+    }
+    static constexpr size_t kLongText = size_t(32) << 10;
+
     const std::string& Bytes() const { return held ? *held : stream ? StreamBytes() : data; }
-    size_t Size() const { return stream ? stream->Size() : ahead ? ahead->size : Bytes().size(); }
+    size_t Size() const { return stream ? stream->Size() : ahead ? ahead->size : Bytes().size() + omitted; }
 
 private:
     const std::string& StreamBytes() const;   // out of line: the usual entry's Bytes() stays small
+};
+
+// Whether all that a known part is made of is what its text in the table was made of: a value that is compared whole, so
+// that a member added to it cannot be forgotten. One without padding, whose bytes are any: its type asserts that.
+template <typename Inputs>
+bool SameInputs(const Inputs& a, const Inputs& b) {
+    static_assert(std::is_trivially_copyable_v<Inputs>);
+    return std::memcmp(&a, &b, sizeof(Inputs)) == 0;
+}
+
+// Writes an entry that has known pieces, for a package or, `whole`, its text for tests and viewers.
+class PartWriter {
+public:
+    PartWriter(std::string name, bool whole, bool shared = false);
+
+    std::string& Text() { return entry_.data; }
+    // The piece `part`, which `write` appends to Text(): not called where the package takes it deflated. What decides
+    // that this piece comes here is all that its text may depend on.
+    template <typename Write>
+    void Known(KnownPart part, const Write& write) { Piece(part, write, false); }
+    // The same for a piece that ends the entry.
+    template <typename Write>
+    void KnownEnd(KnownPart part, const Write& write) { Piece(part, write, true); }
+    PackageEntry Take() { return std::move(entry_); }
+
+private:
+    template <typename Write>
+    void Piece(KnownPart part, const Write& write, bool ends) {
+        const size_t at = entry_.data.size();
+        if (Omit(part, ends)) return;
+        write();
+        Mark(part, at);
+    }
+    bool Omit(KnownPart part, bool ends);
+    void Mark(KnownPart part, size_t at);
+
+    PackageEntry entry_;
+    const bool whole_;
 };
 
 // Deflates the parts of a package that are whole while the builder writes the others: on the process's

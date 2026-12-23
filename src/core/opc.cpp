@@ -2,8 +2,6 @@
 
 #include "opc.h"
 
-#include "export_shared.h"
-
 #ifndef RAYOMD_VERSION
 #define RAYOMD_VERSION "0.0.0"
 #endif
@@ -93,19 +91,30 @@ std::string RelationshipsPart(const std::string& xml) {
     return s;
 }
 
-std::string PackageRelationships(const char* mainPart) {
-    std::string s = kRelationshipsStart;
-    AppendRelationship(s, "rId1", "officeDocument", mainPart);
-    Lit(s, "<Relationship Id=\"rId2\" "
-           "Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties\" "
-           "Target=\"docProps/core.xml\"/>");
-    AppendRelationship(s, "rId3", "extended-properties", "docProps/app.xml");
-    Lit(s, "</Relationships>");
-    return s;
+PackageEntry PackageRelationships(KnownPart known, const char* mainPart, bool whole) {
+    PartWriter part("_rels/.rels", whole);
+    std::string& s = part.Text();
+    part.KnownEnd(known, [&] {
+        s += kRelationshipsStart;
+        AppendRelationship(s, "rId1", "officeDocument", mainPart);
+        Lit(s, "<Relationship Id=\"rId2\" "
+               "Type=\"http://schemas.openxmlformats.org/package/2006/relationships/metadata/core-properties\" "
+               "Target=\"docProps/core.xml\"/>");
+        AppendRelationship(s, "rId3", "extended-properties", "docProps/app.xml");
+        Lit(s, "</Relationships>");
+    });
+    return part.Take();
 }
 
-std::string CoreProperties(const DocumentMetadata& front, const std::string& title, const std::string& date) {
-    std::string s = kCoreStart;
+PackageEntry CoreProperties(const DocumentMetadata& front, const std::string& title, const std::string& date, bool whole) {
+    PartWriter part("docProps/core.xml", whole);
+    std::string& s = part.Text();
+    part.Known(KnownPart::PackageCore, [&] {
+        s += "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+             "<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" "
+             "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:dcterms=\"http://purl.org/dc/terms/\" "
+             "xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">";
+    });
     const auto element = [&s](const char* open, const std::string& text, const char* close) {
         if (!HasText(text)) return;
         s += open;
@@ -117,18 +126,26 @@ std::string CoreProperties(const DocumentMetadata& front, const std::string& tit
     element("<dc:creator>", front.author, "</dc:creator>");
     element("<cp:keywords>", front.keywords, "</cp:keywords>");
     element("<dc:language>", front.lang, "</dc:language>");
-    Lit(s, "<dcterms:created xsi:type=\"dcterms:W3CDTF\">");
-    s += date;
-    Lit(s, "</dcterms:created><dcterms:modified xsi:type=\"dcterms:W3CDTF\">");
-    s += date;
-    Lit(s, "</dcterms:modified></cp:coreProperties>");
-    return s;
+    const auto dates = [&] {
+        Lit(s, "<dcterms:created xsi:type=\"dcterms:W3CDTF\">");
+        s += date;
+        Lit(s, "</dcterms:created><dcterms:modified xsi:type=\"dcterms:W3CDTF\">");
+        s += date;
+        Lit(s, "</dcterms:modified></cp:coreProperties>");
+    };
+    if (date == kNoDate) part.KnownEnd(KnownPart::PackageCoreDates, dates);
+    else dates();
+    return part.Take();
 }
 
-std::string AppProperties() {
-    std::string app = kAppStart;
-    Lit(app, RAYOMD_VERSION "</Application></Properties>");
-    return app;
+PackageEntry AppProperties(bool whole) {
+    PartWriter part("docProps/app.xml", whole);
+    part.Known(KnownPart::PackageApp, [&] {
+        part.Text() += "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
+                     "<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\"><Application>RayoMD ";
+    });
+    Lit(part.Text(), RAYOMD_VERSION "</Application></Properties>");
+    return part.Take();
 }
 
 } // namespace TinyPdf::Internal

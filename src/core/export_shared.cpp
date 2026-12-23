@@ -552,7 +552,7 @@ bool SourceDateEpoch(std::string& out) {
 std::string PackageDate(const DocumentMetadata& front) {
     std::string date;
     if (FrontMatterDate(front.date, date) || SourceDateEpoch(date)) return date;
-    return "2000-01-01T00:00:00Z";
+    return kNoDate;
 }
 
 namespace {
@@ -861,9 +861,39 @@ const std::string& PackageEntry::StreamBytes() const {
 
 namespace {
 
-// The entries the same in every package of the same options (PackageEntry::shared): those of the default options
-// packed ahead (packed_parts.h), others kept packed for the thread while their bytes stay the same, so that a
-// batch or --serve deflates them once.
+// The row of `part`, which stands at `at` of an entry's text and `ends` it or not; null when its data cannot stand there.
+// `before`: the last piece whose data were taken, or null.
+const PackedPart* UsablePacked(KnownPart part, const KnownSpan* before, size_t at, bool ends) {
+    const PackedPart* const row = FindPacked(part);
+    if (row == nullptr || (row->last != 0) != ends) return nullptr;
+    if (row->after == kAfterAny) return row;
+    return before != nullptr && static_cast<uint8_t>(before->part) == row->after && before->end == at ? row : nullptr;
+}
+
+} // namespace
+
+PartWriter::PartWriter(std::string name, bool whole, bool shared) : entry_(std::move(name), std::string(), true, shared), whole_(whole) {
+    entry_.known.reserve(4);
+}
+
+bool PartWriter::Omit(KnownPart part, bool ends) {
+    if (whole_) return false;
+    const size_t at = entry_.data.size();
+    const PackedPart* const row = UsablePacked(part, entry_.known.empty() ? nullptr : &entry_.known.back(), at, ends);
+    if (row == nullptr) return false;
+    entry_.known.push_back({ part, false, static_cast<uint32_t>(at), static_cast<uint32_t>(at) });
+    entry_.omitted += row->size;
+    return true;
+}
+
+void PartWriter::Mark(KnownPart part, size_t at) {
+    if (whole_) entry_.known.push_back({ part, false, static_cast<uint32_t>(at), static_cast<uint32_t>(entry_.data.size()) });
+}
+
+namespace {
+
+// The entries the same in every package of the same options (PackageEntry::shared), but for those known ahead, are kept
+// packed for the thread while their bytes stay the same, so that a batch or --serve deflates them once.
 struct SharedEntry {
     std::string name;
     std::string data;
@@ -872,10 +902,6 @@ struct SharedEntry {
 };
 
 bool AddShared(ZipWriter& zip, const PackageEntry& entry) {
-    const std::string& data = entry.Bytes();
-    const uint32_t crc = RayoMd::Crc32(reinterpret_cast<const uint8_t*>(data.data()), data.size());
-    const std::string_view ahead = FindPackedPart(data, crc);
-    if (!ahead.empty()) return zip.AddPacked(entry.name, ahead, 8, crc, static_cast<uint32_t>(data.size()));
     RAYOMD_THREAD_OBJECT(std::vector<SharedEntry>, kept);
     auto slot = std::find_if(kept.begin(), kept.end(), [&](const SharedEntry& e) { return e.name == entry.name; });
     if (slot == kept.end()) slot = kept.insert(kept.end(), SharedEntry{ entry.name, {}, {}, false });
@@ -887,14 +913,85 @@ bool AddShared(ZipWriter& zip, const PackageEntry& entry) {
     return zip.AddPacked(entry.name, slot->packed);
 }
 
-// An entry whose head is packed ahead: only the rest is deflated. False, and it is an entry as any other, when
-// its head is not in the table.
-bool AddHeaded(ZipWriter& zip, const PackageEntry& entry) {
-    const std::string_view data = entry.Bytes();
-    const std::string_view head = data.substr(0, entry.head);
-    const uint32_t crc = RayoMd::Crc32(reinterpret_cast<const uint8_t*>(head.data()), head.size());
-    const std::string_view packed = FindPackedPart(head, crc);
-    return !packed.empty() && zip.AddContinued(entry.name, packed, crc, data, head.size());
+// Texts between known pieces up to this size stand in a stored block, 5 bytes and themselves: to deflate them takes
+// some 40 instructions a byte and saves a third.
+constexpr size_t kStoredText = 160;
+
+// The bytes PackKnown needs at most.
+size_t KnownBound(size_t text, const std::vector<KnownSpan>& known) {
+    size_t size = 16;
+    for (const KnownSpan& span : known) {
+        const PackedPart* const row = FindPacked(span.part);
+        size += RayoMd::Flate::PartBound(0) + 16 + (row ? row->packed : 0);
+    }
+    return size + RayoMd::Flate::PartBound(text);
+}
+
+// `data`, an entry's text with its `known` pieces or without them, as one DEFLATE stream. False, and it is an entry as any
+// other, when none of its pieces is in the table: then its text is whole.
+bool PackKnown(std::string_view data, const std::vector<KnownSpan>& known, ZipPacked& entry) {
+    std::string& out = entry.bytes;
+    ResizeForOverwrite(out, KnownBound(data.size(), known));
+    auto* const begin = reinterpret_cast<uint8_t*>(&out[0]);
+    uint8_t* to = begin;
+    uint32_t crc = 0;
+    size_t omitted = 0;    // the bytes of pieces that `data` leaves out
+    size_t done = 0;       // of `data`
+    size_t window = 0;     // from there on matches may copy `data`
+    bool open = false;     // the three bits of a stored block are there, its length comes next
+    bool ended = false;
+    const KnownSpan* before = nullptr;   // the last piece taken
+    const auto text = [&](size_t end, bool last) {
+        const std::string_view piece = data.substr(done, end - done);
+        if (!piece.empty()) crc = RayoMd::Crc32(reinterpret_cast<const uint8_t*>(piece.data()), piece.size(), crc);
+        if (piece.size() > kStoredText) {
+            if (open) {
+                std::memcpy(to, "\0\0\xFF\xFF", 4);
+                to += 4;
+            }
+            open = false;
+            to += RayoMd::Flate::DeflateAfter(data.substr(window, end - window), done - window, !last, to, ZipWriter::ThreadScratch());
+            return;
+        }
+        if (piece.empty() && !open && !last) return;
+        const bool closed = !open && last;   // the block is itself the last
+        if (!open) *to++ = last ? 1 : 0;
+        const auto size = static_cast<uint32_t>(piece.size());
+        const uint8_t length[4] = { static_cast<uint8_t>(size), 0, static_cast<uint8_t>(~size), 0xFF };
+        std::memcpy(to, length, 4);
+        if (!piece.empty()) std::memcpy(to + 4, piece.data(), piece.size());
+        to += 4 + piece.size();
+        open = false;
+        if (last && !closed) {   // an empty block in the fixed code
+            *to++ = 3;
+            *to++ = 0;
+        }
+    };
+    for (size_t index = 0; index < known.size(); index++) {
+        const KnownSpan& span = known[index];
+        const bool left = span.at == span.end;
+        const PackedPart* const row = left ? FindPacked(span.part)
+                                           : UsablePacked(span.part, before, span.at, index + 1 == known.size() && span.end == data.size());
+        if (row == nullptr) continue;   // in the text
+        before = &span;
+        text(span.at, false);
+        const std::string_view packed = PackedBytes(*row);
+        std::memcpy(to, packed.data(), packed.size());
+        to += packed.size();
+        crc = RayoMd::Crc32Append(crc, row->crc, row->shift);
+        done = span.end;
+        if (left) omitted += row->size;
+        if (!span.copied) window = done;
+        open = row->last == 0;
+        ended = row->last != 0;
+    }
+    if (before == nullptr) return false;
+    if (!ended) text(data.size(), true);
+    ResizeForOverwrite(out, static_cast<size_t>(to - begin));
+    entry.crc = crc;
+    entry.size = static_cast<uint32_t>(data.size() + omitted);
+    entry.method = 8;
+    return true;
 }
 
 // Entries of up to a kilobyte of which a package has several alike, as the relationships of slides that show no
@@ -999,7 +1096,7 @@ public:
         return buffer;
     }
 
-    const AheadPart* Take(std::string&& bytes) {
+    const AheadPart* Take(std::string&& bytes, std::vector<KnownSpan>&& known) {
         bool ask = false;
         AheadPart* part = nullptr;
         {
@@ -1007,6 +1104,7 @@ public:
             part = &parts_.emplace_back();
             part->size = bytes.size();
             part->bytes = std::move(bytes);
+            part->known = std::move(known);
             if (helpers_ == 0) {
                 next_ = parts_.size();
             } else {
@@ -1050,7 +1148,9 @@ private:
     }
     void Pack(AheadPart& part) {
         RAYOMD_THREAD_OBJECT(ZipPacked, packed);   // its buffer has room for a whole part; the part gets what it needs
-        if (!ZipWriter::Pack(part.bytes, packed, cancel_)) return;
+        if (part.known.empty() || !PackKnown(part.bytes, part.known, packed)) {
+            if (!ZipWriter::Pack(part.bytes, packed, cancel_)) return;
+        }
         part.packed = packed;
         part.valid = true;
         part.bytes.clear();
@@ -1086,7 +1186,7 @@ std::string PackAhead::Buffer() {
 }
 
 void PackAhead::Take(PackageEntry& entry) {
-    if (entry.data.size() > kSmallEntryBytes) entry.ahead = job_->Take(std::move(entry.data));
+    if (entry.data.size() > kSmallEntryBytes) entry.ahead = job_->Take(std::move(entry.data), std::move(entry.known));
 }
 
 bool PackAhead::Finish() {
@@ -1108,9 +1208,10 @@ BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, s
         const size_t size = entry.Size();   // a streamed entry's without waiting for its helper
         total += size + entry.name.size() + 76;
         room += entry.ahead ? ZipWriter::Bound(entry.name.size(), entry.ahead->packed.bytes.size(), false)
+               : !entry.known.empty() ? ZipWriter::Bound(entry.name.size(), KnownBound(entry.Bytes().size(), entry.known), false)
                             : ZipWriter::Bound(entry.name.size(), size, entry.deflate);
         anyStream = anyStream || entry.stream;
-        if (entry.deflate && !entry.shared && entry.head == 0 && !entry.stream && !entry.ahead && size > kSmallEntryBytes) {
+        if (entry.deflate && !entry.shared && entry.known.empty() && !entry.stream && !entry.ahead && size > kSmallEntryBytes) {
             order.push_back(index);
             packBytes += size;
             largest = std::max(largest, size);
@@ -1142,6 +1243,7 @@ BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, s
         return true;
     };
     SmallEntries small;
+    ZipPacked known;   // an entry of known pieces
     for (size_t index = 0; index < entries.size(); index++) {
         if (stopped()) return { BuildError::Cancelled };
         PackageEntry& entry = entries[index];
@@ -1155,7 +1257,7 @@ BuildResult ZipPackage(BuildResult result, std::vector<PackageEntry>& entries, s
             packed = &streamed;
         }
         const bool added = packed         ? zip.AddPacked(entry.name, *packed)
-                           : entry.head != 0 && AddHeaded(zip, entry) ? true
+                           : !entry.known.empty() && PackKnown(entry.Bytes(), entry.known, known) ? zip.AddPacked(entry.name, known)
                            : entry.shared  ? AddShared(zip, entry)
                            : entry.deflate && entry.Size() <= kSmallEntryBytes ? small.Add(zip, entry.name, entry.Bytes())
                            : entry.deflate ? zip.AddDeflated(entry.name, entry.Bytes())

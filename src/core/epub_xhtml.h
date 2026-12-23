@@ -141,6 +141,7 @@ public:
     // An EPUB's, set by the caller: what each chapter's file begins and ends with, and what deflates the
     // chapters and media that are whole while the next are written, or null.
     std::string chapterStart, chapterEnd;
+    size_t pageStart = 0;                    // the bytes of chapterStart that are KnownPart::EpubPage
     PackAhead* ahead = nullptr;
 
     // What the build made.

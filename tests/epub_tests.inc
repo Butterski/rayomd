@@ -1369,13 +1369,18 @@ bool CheckEpubCodeReview() {
     std::string epub, zipped;
     if (!TinyPdf::BuildEpub(formulas, TinyPdf::PdfOptions(), epub).Ok() || !Entries(formulas, entries).Ok())
         return Fail("the chapters' EPUB");
+    std::vector<ZipEntry> read;
     ZipWriter zip(zipped);
-    for (const PackageEntry& entry : entries) {
-        const uint32_t crc = RayoMd::Crc32(reinterpret_cast<const uint8_t*>(entry.data.data()), entry.data.size());
-        const std::string_view ahead = entry.shared ? TinyPdf::Internal::FindPackedPart(entry.data, crc) : std::string_view();
-        if (!(!ahead.empty()   ? zip.AddPacked(entry.name, ahead, 8, crc, static_cast<uint32_t>(entry.data.size()))
-              : entry.deflate ? zip.AddDeflated(entry.name, entry.data)
-                              : zip.AddStored(entry.name, entry.data)))
+    if (!ReadZip(epub, read) || read.size() != entries.size()) return Fail("the chapters' EPUB does not read back");
+    for (size_t k = 0; k < entries.size(); k++) {
+        const PackageEntry& entry = entries[k];
+        if (read[k].name != entry.name || read[k].data != entry.data) return Fail("entries packed on helper threads");
+        // One with known pieces as it is in the EPUB, any other as this thread deflates it.
+        const size_t begin = read[k].offset + 30 + entry.name.size();
+        const std::string_view packed = std::string_view(epub).substr(begin, Le32(epub, read[k].offset + 18));
+        if (!(!entry.known.empty() ? zip.AddPacked(entry.name, packed, 8, Le32(epub, read[k].offset + 14), static_cast<uint32_t>(entry.data.size()))
+              : entry.deflate      ? zip.AddDeflated(entry.name, entry.data)
+                                   : zip.AddStored(entry.name, entry.data)))
             return Fail("the chapters' entries zipped");
     }
     zip.Finish();

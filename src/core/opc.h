@@ -5,6 +5,7 @@
 // What the Office packages share (DOCX: docx.cpp, PPTX: pptx.cpp), the Open Packaging
 // Conventions' parts: relationships, the package's own, the document's properties. Built at -Os.
 
+#include "export_shared.h"
 #include "front_matter.h"
 #include "xml_text.h"
 
@@ -56,23 +57,12 @@ void AppendBlip(std::string& s, uint32_t relationship, uint32_t svg);
 void AppendRelationship(std::string& s, const char* id, const char* type, const char* target);
 // A part's relationships file of its <Relationship/> elements.
 std::string RelationshipsPart(const std::string& xml);
-// _rels/.rels: the package's main part (`mainPart`, "word/document.xml") and its properties.
-std::string PackageRelationships(const char* mainPart);
-
-// The start of docProps/core.xml and docProps/app.xml, alike in every package (PackageEntry::head).
-constexpr char kCoreStart[] =
-    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
-    "<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" "
-    "xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:dcterms=\"http://purl.org/dc/terms/\" "
-    "xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">";
-constexpr char kAppStart[] =
-    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n"
-    "<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\"><Application>RayoMD ";
-
+// _rels/.rels: the package's main part (`mainPart`, "word/document.xml") and its properties. `known`: the piece it is.
+PackageEntry PackageRelationships(KnownPart known, const char* mainPart, bool whole);
 // docProps/core.xml: what the front matter says, as the PDF's /Info has it; `date`, the package's
 // (PackageDate), as its dates.
-std::string CoreProperties(const DocumentMetadata& front, const std::string& title, const std::string& date);
+PackageEntry CoreProperties(const DocumentMetadata& front, const std::string& title, const std::string& date, bool whole);
 // docProps/app.xml: the application that wrote the package.
-std::string AppProperties();
+PackageEntry AppProperties(bool whole);
 
 } // namespace TinyPdf::Internal

@@ -164,27 +164,27 @@ void CharacterStyle(std::string& s, const char* name, const char* display, const
 }
 
 // The fonts of a document by the names its styles use: the text's (Arial, or the theme's with its
-// faces embedded) and the code's.
-void FontFaces(std::string& s, const Theme& theme) {
+// `faces` embedded) and the code's.
+void FontFaces(std::string& s, const std::string* themeFamily, size_t faces) {
     Lit(s, "<office:font-face-decls><style:font-face style:name=\"Text\" svg:font-family=\"");
-    if (theme.family.empty()) {
+    if (themeFamily == nullptr) {
         s += kTextFont;
         Lit(s, "\" style:font-family-generic=\"swiss");
     } else {
         // A family is quoted, as CSS has it: names have blanks and digits.
         std::string family = "'";
-        for (const char c : theme.family) {
+        for (const char c : *themeFamily) {
             if (c != '\'') family += c;
         }
         family += '\'';
         AppendXmlText(s, family, true);
     }
     Lit(s, "\" style:font-pitch=\"variable\"");
-    if (theme.faces.empty()) {
+    if (faces == 0) {
         Lit(s, "/>");
     } else {
         Lit(s, "><svg:font-face-src>");
-        for (size_t index = 0; index < theme.faces.size(); index++) {
+        for (size_t index = 0; index < faces; index++) {
             Lit(s, "<svg:font-face-uri xlink:href=\"Fonts/");
             AppendUnsigned(s, index + 1);
             Lit(s, ".ttf\" xlink:type=\"simple\"><svg:font-face-format svg:string=\"truetype\"/></svg:font-face-uri>");
@@ -285,10 +285,30 @@ void ListStyle(std::string& s, const char* name, char kind) {
     Lit(s, "</text:list-style>");
 }
 
+// All that styles.xml is made of: StylesFile sees nothing else.
+struct StyleInputs {
+    Colors colors = kStyleColors;
+    Layout layout;
+    double header = 0.0;                     // how high the header's text is, 0 without one
+    double footer = 0.0;
+    const std::string* headerText = nullptr;   // its paragraph
+    const std::string* footerText = nullptr;
+    const std::string* lang = nullptr;       // null: none
+    const std::string* family = nullptr;     // of a theme's font; null: Arial
+    size_t faces = 0;                        // of it, embedded
+    int contentsTop = 0;                     // Builder::contentsTop, 0 without a table of contents
+    int footnotes = 0;                       // 1: notes at the foot of the page
+    int cover = 0;                           // 1: a page layout and a master page for a theme's cover
+    int unused = 0;
+};
+static_assert(std::has_unique_object_representations_v<Colors> && sizeof(Layout) == 6 * sizeof(double) &&
+    sizeof(StyleInputs) == sizeof(Colors) + sizeof(Layout) + 2 * sizeof(double) + 4 * sizeof(void*) + sizeof(size_t) + 4 * sizeof(int));   // no padding
+
 // <office:styles>: every named style the text names, after the document's defaults, with the PDF's
 // sizes, colours and spacing.
-void NamedStyles(std::string& s, const Colors& c, const Layout& layout, const std::string& lang, const Builder& builder,
-    const Theme& theme) {
+void NamedStyles(std::string& s, const StyleInputs& in) {
+    const Colors& c = in.colors;
+    const Layout& layout = in.layout;
     Lit(s, "<office:styles><style:default-style style:family=\"graphic\"><style:graphic-properties "
            "draw:stroke=\"none\" draw:fill=\"none\"/></style:default-style><style:default-style style:family=\"paragraph\">");
     Paragraph(s);
@@ -299,10 +319,10 @@ void NamedStyles(std::string& s, const Colors& c, const Layout& layout, const st
     Text(s);
     Attribute(s, "fo:color", c.text);
     Lit(s, " style:font-name=\"Text\"");
-    if (!theme.family.empty()) Lit(s, " style:font-name-asian=\"Text\"");
+    if (in.family != nullptr) Lit(s, " style:font-name-asian=\"Text\"");
     Lit(s, " style:font-name-complex=\"Text\"");
     Size(s, layout.bodySize);
-    Language(s, lang);
+    if (in.lang != nullptr) Language(s, *in.lang);
     Lit(s, " fo:hyphenate=\"false\"");
     End(s);
     Lit(s, "</style:default-style><style:default-style style:family=\"table\"/><style:default-style "
@@ -453,7 +473,7 @@ void NamedStyles(std::string& s, const Colors& c, const Layout& layout, const st
     End(s);
     StyleEnd(s);
     // Notes at 0.85 of the body size, their numbers raised.
-    const char* const noteStyle = builder.footnotes ? "Footnote" : "Endnote";
+    const char* const noteStyle = in.footnotes ? "Footnote" : "Endnote";
     StyleStart(s, noteStyle, nullptr, "paragraph", "Standard");
     Paragraph(s);
     Margins(s, 0, 3);
@@ -464,7 +484,7 @@ void NamedStyles(std::string& s, const Colors& c, const Layout& layout, const st
     StyleEnd(s);
     // The table of contents: its own heading, not listed in it; its entries, indented from its top
     // level, their page numbers at the right edge once a reader adds them.
-    if (builder.tableOfContents) {
+    if (in.contentsTop != 0) {
         StyleStart(s, "Contents_20_Heading", "Contents Heading", "paragraph", "Heading", "Text_20_body");
         Paragraph(s);
         Margins(s, 12, 8);
@@ -479,7 +499,7 @@ void NamedStyles(std::string& s, const Colors& c, const Layout& layout, const st
             display += static_cast<char>('0' + level);
             StyleStart(s, name.c_str(), display.c_str(), "paragraph", "Standard");
             Paragraph(s);
-            const double indent = 11.0 * std::max(0, level - builder.contentsTop);
+            const double indent = 11.0 * std::max(0, level - in.contentsTop);
             Attribute(s, "fo:margin-left", indent);
             Margins(s, 0, 3);
             Lit(s, "><style:tab-stops><style:tab-stop style:type=\"right\" style:leader-style=\"dotted\" "
@@ -657,39 +677,65 @@ void Band(std::string& s, const char* style, const std::string_view (&fields)[3]
     Lit(s, "</text:p>");
 }
 
-std::string StylesFile(const Colors& colors, const Layout& layout, const ExportParse& parse, Builder& builder, const Theme& theme) {
-    std::string s = kXmlStart;
+void StylesFile(std::string& s, const StyleInputs& in) {
     s.reserve(32000);
+    s += kXmlStart;
     Lit(s, "<office:document-styles");
     s += kNamespaces;
-    FontFaces(s, theme);
-    NamedStyles(s, colors, layout, parse.front.lang, builder, theme);
-    const double header = theme.hasHeader ? BandHeight(theme.header, theme, layout) : 0.0;
-    const double footer = theme.hasFooter ? BandHeight(theme.footer, theme, layout) : 0.0;
+    FontFaces(s, in.family, in.faces);
+    NamedStyles(s, in);
     Lit(s, "<office:automatic-styles>");
-    PageLayout(s, "Page", layout, header, footer);
-    if (theme.cover) PageLayout(s, "CoverPage", layout, 0, 0);
+    PageLayout(s, "Page", in.layout, in.header, in.footer);
+    if (in.cover) PageLayout(s, "CoverPage", in.layout, 0, 0);
     // The header and footer hold pictures of the frame style content.xml has as fr2.
     Lit(s, "<style:style style:name=\"fr2\" style:family=\"graphic\" style:parent-style-name=\"Graphics\"><style:graphic-properties "
            "style:vertical-pos=\"top\" style:vertical-rel=\"baseline\"/></style:style>"
            "</office:automatic-styles><office:master-styles><style:master-page style:name=\"Standard\" "
            "style:page-layout-name=\"Page\">");
-    if (theme.hasHeader) {
+    if (in.headerText != nullptr) {
         Lit(s, "<style:header>");
-        Band(s, "Header", theme.header, theme, parse, layout, builder);
+        s += *in.headerText;
         Lit(s, "</style:header>");
     }
-    if (theme.hasFooter) {
+    if (in.footerText != nullptr) {
         Lit(s, "<style:footer>");
-        Band(s, "Footer", theme.footer, theme, parse, layout, builder);
+        s += *in.footerText;
         Lit(s, "</style:footer>");
     }
     Lit(s, "</style:master-page>");
-    if (theme.cover) {
+    if (in.cover) {
         Lit(s, "<style:master-page style:name=\"Cover\" style:page-layout-name=\"CoverPage\" style:next-style-name=\"Standard\"/>");
     }
     Lit(s, "</office:master-styles></office:document-styles>");
-    return s;
+}
+
+PackageEntry StylesPart(const Colors& colors, const Layout& layout, const ExportParse& parse, Builder& builder, const Theme& theme) {
+    StyleInputs in;
+    in.colors = colors;
+    in.layout = layout;
+    std::string header, footer;
+    if (theme.hasHeader) {
+        in.header = BandHeight(theme.header, theme, layout);
+        Band(header, "Header", theme.header, theme, parse, layout, builder);
+        in.headerText = &header;
+    }
+    if (theme.hasFooter) {
+        in.footer = BandHeight(theme.footer, theme, layout);
+        Band(footer, "Footer", theme.footer, theme, parse, layout, builder);
+        in.footerText = &footer;
+    }
+    if (!parse.front.lang.empty()) in.lang = &parse.front.lang;
+    if (!theme.family.empty()) in.family = &theme.family;
+    in.faces = theme.faces.size();
+    if (builder.tableOfContents) in.contentsTop = builder.contentsTop;
+    in.footnotes = builder.footnotes;
+    in.cover = theme.cover;
+    StyleInputs plain;
+    plain.layout = MakeLayout(PdfOptions());
+    PartWriter part("styles.xml", builder.whole, true);
+    if (SameInputs(in, plain)) part.KnownEnd(KnownPart::OdtStyles, [&] { StylesFile(part.Text(), in); });
+    else StylesFile(part.Text(), in);
+    return part.Take();
 }
 
 // ---- the cover ------------------------------------------------------------------------------------
@@ -827,11 +873,16 @@ void WriteCover(Builder& builder, const Theme& theme, const ExportParse& parse, 
 
 // ---- the package ----------------------------------------------------------------------------------
 // meta.xml: what the front matter says, as the PDF's /Info has it.
-std::string MetaFile(const ExportParse& parse) {
-    std::string s = kXmlStart;
-    Lit(s, "<office:document-meta xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" "
-           "xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" "
-           "office:version=\"1.3\"><office:meta><meta:generator>RayoMD/" RAYOMD_VERSION "</meta:generator>");
+PackageEntry MetaFile(const ExportParse& parse, bool whole) {
+    PartWriter part("meta.xml", whole);
+    std::string& s = part.Text();
+    part.Known(KnownPart::OdtMeta, [&s] {
+        s += kXmlStart;
+        Lit(s, "<office:document-meta xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" "
+               "xmlns:meta=\"urn:oasis:names:tc:opendocument:xmlns:meta:1.0\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" "
+               "office:version=\"1.3\"><office:meta><meta:generator>RayoMD/");
+    });
+    Lit(s, RAYOMD_VERSION "</meta:generator>");
     const auto element = [&s](const char* name, std::string_view text) {
         if (!HasText(text)) return;
         s += '<';
@@ -853,19 +904,23 @@ std::string MetaFile(const ExportParse& parse) {
         at = end + 2;
     }
     element("dc:language", front.lang);
+    const auto dates = [&](std::string_view date) {
+        element("meta:creation-date", date);
+        element("dc:date", date);
+        Lit(s, "</office:meta></office:document-meta>");
+    };
     const std::string date = PackageDate(front);
-    element("meta:creation-date", date);
-    element("dc:date", date);
-    Lit(s, "</office:meta></office:document-meta>");
-    return s;
+    if (date == kNoDate) part.KnownEnd(KnownPart::OdtMetaDates, [&] { dates(kNoDate); });
+    else dates(date);
+    return part.Take();
 }
 
 // settings.xml: what LibreOffice would else take for a document of its early versions: the space
 // between paragraphs is that after the one and before the next, tabs are measured from the indent,
 // endnotes follow the text, letters are as far apart as their font has them (not rounded to a printer's
-// 600 dots to the inch), embedded fonts stay embedded.
-std::string SettingsFile(const Theme& theme) {
-    std::string s = kXmlStart;
+// 600 dots to the inch), embedded `fonts` stay embedded.
+void SettingsFile(std::string& s, bool fonts) {
+    s += kXmlStart;
     Lit(s, "<office:document-settings xmlns:office=\"urn:oasis:names:tc:opendocument:xmlns:office:1.0\" "
            "xmlns:config=\"urn:oasis:names:tc:opendocument:xmlns:config:1.0\" xmlns:ooo=\"http://openoffice.org/2004/office\" "
            "office:version=\"1.3\"><office:settings><config:config-item-set config:name=\"ooo:configuration-settings\">");
@@ -882,14 +937,20 @@ std::string SettingsFile(const Theme& theme) {
         item(name, true);
     }
     Lit(s, "<config:config-item config:name=\"PrinterIndependentLayout\" config:type=\"string\">high-resolution</config:config-item>");
-    if (!theme.faces.empty()) item("EmbedFonts", true);
+    if (fonts) item("EmbedFonts", true);
     Lit(s, "</config:config-item-set></office:settings></office:document-settings>");
-    return s;
 }
 
-std::string ManifestFile(const std::vector<PackageEntry>& entries, const Builder& builder, const Theme& theme) {
-    std::string s = kXmlStart;
+PackageEntry SettingsPart(bool fonts, bool whole) {
+    PartWriter part("settings.xml", whole, true);
+    if (fonts) SettingsFile(part.Text(), true);
+    else part.KnownEnd(KnownPart::OdtSettings, [&part] { SettingsFile(part.Text(), false); });
+    return part.Take();
+}
+
+void ManifestFile(std::string& s, const std::vector<PackageEntry>& entries, const Builder& builder, const Theme& theme) {
     s.reserve(1000 + entries.size() * 200);
+    s += kXmlStart;
     Lit(s, "<manifest:manifest xmlns:manifest=\"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0\" manifest:version=\"1.3\">"
            "<manifest:file-entry manifest:full-path=\"/\" manifest:version=\"1.3\" manifest:media-type=\"");
     s += kMimeType;
@@ -921,7 +982,6 @@ std::string ManifestFile(const std::vector<PackageEntry>& entries, const Builder
         }
     }
     Lit(s, "</manifest:manifest>");
-    return s;
 }
 
 // The files of the ODT once its text is written.
@@ -937,28 +997,38 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Layou
         if (theme.pages) builder.MarkEnd();
     }
     // The automatic styles before the text that names them.
-    std::string head = kXmlStart;
-    Lit(head, "<office:document-content");
-    head += kNamespaces;
-    FontFaces(head, theme);
-    Lit(head, "<office:automatic-styles>");
-    head += builder.automatic;
-    Lit(head, "</office:automatic-styles><office:body><office:text>");
+    PartWriter head("content.xml", builder.whole || builder.apart || builder.stream);
+    const auto start = [&head](const std::string* family, size_t faces) {
+        head.Text() += kXmlStart;
+        Lit(head.Text(), "<office:document-content");
+        head.Text() += kNamespaces;
+        FontFaces(head.Text(), family, faces);
+        Lit(head.Text(), "<office:automatic-styles>");
+    };
+    if (theme.family.empty() && theme.faces.empty()) head.Known(KnownPart::OdtContent, [&] { start(nullptr, 0); });
+    else start(&theme.family, theme.faces.size());
+    head.Text() += builder.automatic;
+    Lit(head.Text(), "</office:automatic-styles><office:body><office:text>");
     std::string content = std::move(builder.body);
     Lit(content, "</office:text></office:body></office:document-content>");
     // A long text's data stand apart from the head's, also where no stream took it: the same bytes on any number of CPUs.
     if (builder.apart && !builder.stream) builder.stream = EntryStream::Here(options.cancel, builder.whole);
-    if (builder.stream) builder.stream->Complete(content, std::move(head));
-    else content.insert(0, head);
+    if (builder.stream) {
+        builder.stream->Complete(content, std::move(head.Text()));
+    } else {
+        content.insert(0, head.Text());
+        head.Text() = std::move(content);
+    }
     std::vector<Picture>& pictures = builder.pictures.all;
     entries.clear();
     entries.reserve(8 + builder.formulas.size() + pictures.size() + theme.faces.size());
     entries.push_back({ "mimetype", kMimeType, false });
-    entries.push_back({ "content.xml", std::move(content), true });
+    entries.push_back(head.Take());
+    if (builder.stream) entries.back().known.clear();   // the stream has all of it
     entries.back().stream = std::move(builder.stream);
-    entries.push_back({ "styles.xml", StylesFile(colors, layout, parse, builder, theme), true, true });
-    entries.push_back({ "meta.xml", MetaFile(parse), true });
-    entries.push_back({ "settings.xml", SettingsFile(theme), true, true });
+    entries.push_back(StylesPart(colors, layout, parse, builder, theme));
+    entries.push_back(MetaFile(parse, builder.whole));
+    entries.push_back(SettingsPart(!theme.faces.empty(), builder.whole));
     for (size_t index = 0; index < builder.formulas.size(); index++) {
         std::string name = "Formula";
         AppendUnsigned(name, index + 1);
@@ -981,8 +1051,11 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Layou
     }
     // Without formulas, fonts and pictures every manifest is the same.
     const bool plain = builder.formulas.empty() && theme.faces.empty() && pictures.empty();
-    std::string manifest = ManifestFile(entries, builder, theme);
-    entries.push_back({ "META-INF/manifest.xml", std::move(manifest), true, plain });
+    PartWriter manifest("META-INF/manifest.xml", builder.whole);
+    const auto write = [&] { ManifestFile(manifest.Text(), entries, builder, theme); };
+    if (plain) manifest.KnownEnd(KnownPart::OdtManifest, write);
+    else write();
+    entries.push_back(manifest.Take());
     BuildResult result;
     result.failedImages = builder.pictures.failed;
     return result;

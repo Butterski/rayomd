@@ -82,7 +82,8 @@ What it took, the largest first:
 - **An encoder for packages.** The PDF's DEFLATE has two tables, 320 KB, for streams of megabytes; a package's parts are
   a few KB of XML each. One table of 16-bit places, two a hash; blocks written two tokens a store with no branch on
   their kind. The next section has its figures.
-- **Parts that never change** are in the binary, deflated by zopfli: two thirds of a short note's ODT.
+- **What never changes** is in the binary, deflated by zopfli, whole parts and pieces of others, and is not even written: a
+  note as DOCX, ODT, PPTX and EPUB took 17 to 30 % fewer instructions than when it was written and then recognised.
 - **Slides packed while the next are written** (`PackAhead`): on four CPUs the helpers' work overlaps the writing; on one
   the buffers of a slide serve the next, and a deck touches half the memory.
 - **Page faults.** One costs about 10,000 cycles here with the page it clears, as much as deflating 1 KB. Buffers from

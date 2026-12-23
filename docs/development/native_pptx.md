@@ -97,9 +97,9 @@ ppt/media/imageN.png|jpg|gif|svg
 ```
 
 A master stands for a look (normal, inverted, gaia's `gaia`), so that a slide added in PowerPoint has it.
-Masters, layouts, themes, `presProps.xml` and `app.xml` are deflated once a thread (`PackageEntry::shared`);
-those of a deck in Marp's default theme with the default options are in the binary deflated already
-(`packed_parts.inc`).
+Masters, layouts and themes are deflated once a thread (`PackageEntry::shared`); those of a deck in Marp's
+default theme with the default options, and what the other parts of all decks have alike (content types, relationships,
+the starts of slides and notes), are in the binary deflated already (`packed_parts.inc`) and never written by an export.
 
 ## Limits
 
