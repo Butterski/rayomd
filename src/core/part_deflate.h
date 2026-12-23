@@ -2,11 +2,12 @@
 #pragma once
 
 // The DEFLATE encoder of a package's parts (EPUB, DOCX, PPTX, ODT): XML, of which most repeats within a few
-// kilobytes. One table of 16-bit places, two for each hash of five bytes, 32 KB at most where
-// flate.h's two take 320, so that a small package's first part faults in 8 pages instead of 80; a
-// match shorter than 16 bytes gives way to a longer one a byte on. Against ZlibCompress on parts of eight
-// documents in four formats 15 % faster for 1.3 % more bytes (2026-12-22). Raw DEFLATE data, which depends only on
-// the input. Built at -O2.
+// kilobytes. One table of 16-bit places, two for each hash of five bytes, 16 KB at most where
+// flate.h's two take 320, so that a small package's first part faults in 4 pages instead of 80. A step rates
+// both places of two positions by their first 16 bytes without a branch: that beats choosing by comparing in turn,
+// as flate.h does, by more than the work costs (half the mispredictions). Against ZlibCompress on parts of
+// eight documents in four formats 23 to 34 % fewer cycles for 1 to 4 % more bytes (2026-12-22). Raw DEFLATE data, which
+// depends only on the input. Built at -O2.
 
 #include <cstddef>
 #include <cstdint>
@@ -18,7 +19,7 @@ namespace RayoMd::Flate {
 
 // Working memory, kept from part to part. One per thread.
 struct PartScratch {
-    std::unique_ptr<uint16_t[]> places;   // cleared for each part, as far as it uses them
+    std::unique_ptr<uint32_t[]> places;   // cleared for each part, as far as it uses them
     std::unique_ptr<uint32_t[]> tokens;   // a block's, never cleared
     size_t tokenRoom = 0;
 };

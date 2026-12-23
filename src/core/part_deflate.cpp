@@ -12,17 +12,15 @@ namespace RayoMd::Flate {
 namespace {
 
 constexpr uint32_t kWindow = 32768;
-// A token starts only before a block's start + kPartBlock, so a block covers at most 65277 + 258 = 65535 input
-// bytes (one more where a match gives way to the next byte's, whose literal is before that) and a stored
-// one is a single stored block.
-// What a block reads past its limit: the longest match from the byte after its last position, and the
-// eight bytes a hash takes.
-constexpr size_t kBlockLookahead = 1 + kMaxMatch + 8;
+// No match goes further than this past a block's start: what the block covers fits a single stored one.
+constexpr size_t kBlockEnd = kPartBlock + 257;
+// What a block looks at past its limit: up to its end, and there the eight bytes a hash takes from two before it.
+constexpr size_t kBlockLookahead = kBlockEnd - kPartBlock + 8;
 constexpr size_t kBlockOutputBound = 65535 + 6 + 8;   // a stored block, its header and pending bits, the writer's slack
-constexpr unsigned kMaxBits = 13;
-// A match shorter than this is held against the next byte's.
-constexpr uint32_t kLazyBelow = 16;
-// After 32 positions in a row without a match, each further one takes the next (count >> kSkipShift) bytes along.
+constexpr unsigned kMaxBits = 12;
+// The bytes compared to rate a place.
+constexpr uint32_t kRated = 16;
+// After 32 steps in a row without a match, each further one goes (count >> kSkipShift) bytes further.
 constexpr unsigned kSkipShift = 5;
 
 inline unsigned SharedBytes(uint64_t difference) {
@@ -48,13 +46,24 @@ inline uint32_t MatchLength(const uint8_t* earlier, const uint8_t* here, uint32_
     return length;
 }
 
+// MatchLength of kRated bytes, all within the input, without a branch.
+inline uint32_t RatedLength(const uint8_t* earlier, const uint8_t* here) {
+#if RAYOMD_FLATE_SSE2 && (defined(__GNUC__) || defined(__clang__))
+    const __m128i equal = _mm_cmpeq_epi8(_mm_loadu_si128(reinterpret_cast<const __m128i*>(earlier)),
+        _mm_loadu_si128(reinterpret_cast<const __m128i*>(here)));
+    return (uint32_t)__builtin_ctz(~(uint32_t)_mm_movemask_epi8(equal));
+#else
+    return MatchLength(earlier, here, kRated);
+#endif
+}
+
 // The hash's bits for a part of `size` bytes, its places cleared: place 0 for none, which is no worse a
 // place than any, as every match is compared.
 unsigned Prepare(size_t size, PartScratch& scratch) {
     unsigned bits = 8;
     while (bits < kMaxBits && (size_t(4) << bits) < size) bits++;
-    if (!scratch.places) scratch.places.reset(new uint16_t[size_t(2) << kMaxBits]);
-    std::memset(scratch.places.get(), 0, sizeof(uint16_t) * (size_t(2) << bits));
+    if (!scratch.places) scratch.places.reset(new uint32_t[size_t(1) << kMaxBits]);
+    std::memset(scratch.places.get(), 0, sizeof(uint32_t) << bits);
     const size_t tokenRoom = kTokenLead + std::min(size, kPartBlock) / 2 + 2 + kTokenSlack;   // two bytes a token, at least
     if (scratch.tokenRoom < tokenRoom) {
         scratch.tokens.reset(new uint32_t[tokenRoom]);
@@ -63,87 +72,113 @@ unsigned Prepare(size_t size, PartScratch& scratch) {
     return bits;
 }
 
-struct Match {
-    uint32_t length = 0;
-    uint32_t distance = 0;
-};
-
-// Where five bytes were last and the time before, by their hash, in the low 16 bits of the position: a
-// distance from here in those is the true one within the window, and what is compared at any other is
+// Where five bytes were last (the low half) and the time before, by their hash, in the low 16 bits of the
+// position: a distance from here in those is the true one within the window, and what is compared at any other is
 // what the input has there.
 struct Places {
-    uint16_t* const table;
+    uint32_t* const table;
     const unsigned shift;
-    const uint8_t* const in;
-    const size_t size;
 
-    uint16_t* BucketOf(uint64_t bytes) const { return table + 2 * (size_t)(((bytes << 24) * 0x9E3779B97F4A7C15ull) >> shift); }
-
-    void Enter(size_t position) const {
-        uint16_t* const bucket = BucketOf(Load64(in + position));
-        bucket[1] = bucket[0];
-        bucket[0] = (uint16_t)position;
-    }
-
-    // A longer match than `best` at `position`, which is entered; eight bytes from there are in the input.
-    void Look(size_t position, Match& best) const {
-        uint16_t* const bucket = BucketOf(Load64(in + position));
-        const uint32_t first = (uint16_t)(position - bucket[0]);
-        const uint32_t second = (uint16_t)(position - bucket[1]);
-        bucket[1] = bucket[0];
-        bucket[0] = (uint16_t)position;
-        const uint8_t* const here = in + position;
-        const uint32_t limit = (uint32_t)std::min<size_t>(kMaxMatch, size - position);
-        // A place can beat `best` only if it matches the byte there too: one byte rules most of them out.
-        for (const uint32_t distance : { first, second }) {
-            if (distance - 1 >= kWindow || best.length >= limit || here[best.length] != *(here - distance + best.length)) continue;
-            const uint32_t length = MatchLength(here - distance, here, limit);
-            if (length > best.length) best = { length, distance };
-        }
+    // The places of the five bytes at `position`, the low ones of `bytes`; it becomes the last.
+    uint32_t Enter(uint64_t bytes, size_t position) const {
+        uint32_t& bucket = table[((bytes << 24) * 0x9E3779B97F4A7C15ull) >> shift];
+        const uint32_t before = bucket;
+        bucket = before << 16 | (uint16_t)position;
+        return before;
     }
 };
+
+inline uint32_t Newer(size_t position, uint32_t places) { return (uint16_t)(position - places); }
+inline uint32_t Older(size_t position, uint32_t places) { return (uint16_t)(position - (places >> 16)); }
+
+// A place as one number, the best the largest: the bytes it shares from bit 17 on, whether it is one of the
+// earlier of two positions, how near it is. 0 for a distance of 0 or past the window.
+inline uint32_t Rating(uint32_t length, uint32_t earlier, uint32_t distance) {
+    const uint32_t within = 0u - (uint32_t)(distance - 1 < kWindow);   // a mask, which GCC does not make a branch of
+    return (length << 17 | earlier << 16 | (kWindow - distance)) & within;
+}
+
+// By value: std::max's references made GCC keep the ratings in memory and branch.
+inline uint32_t Better(uint32_t a, uint32_t b) { return a > b ? a : b; }
 
 // The block of in[0, size) from `at`, `size` being the part's or, for a stream, as much of it as came, at
 // least kPartBlock + kBlockLookahead past `at`: the block then comes out as with the whole part. Returns
 // where the next one starts.
+//
+// Two positions a step, two places each, all four rated without a branch: which is the best, and how long up to
+// 16 bytes, a predictor cannot learn. Branches ask whether there is a match, and whether it goes on.
 size_t Block(const PartScratch& scratch, unsigned bits, const uint8_t* in, size_t size, size_t at, BitWriter& writer) {
-    const Places places{ scratch.places.get(), 64 - bits, in, size };
+    const Places places{ scratch.places.get(), 64 - bits };
     uint32_t* const tokens = scratch.tokens.get() + kTokenLead;
     uint32_t* token = tokens;
     const size_t start = at;
     const size_t limit = std::min(size, start + kPartBlock);
+    const size_t stop = std::min(size, start + kBlockEnd);
     size_t literals = at;   // where those since the last match start
-    size_t misses = 0;      // the positions looked at since then
+    size_t misses = 0;      // the steps since then
     while (at < limit) {
-        if (at + 8 > size) {
+        const uint8_t* const here = in + at;
+        uint32_t best, step, entry, nextEntry = 0;
+        if (at + 1 + kRated <= size) {
+            const uint64_t bytes = Load64(here);
+            entry = places.Enter(bytes, at);
+            nextEntry = places.Enter(bytes >> 8, at + 1);
+            const auto rate = [&](size_t offset, uint32_t distance) {
+                return Rating(RatedLength(here + offset - distance, here + offset), 1 - (uint32_t)offset, distance);
+            };
+            best = Better(Better(rate(0, Newer(at, entry)), rate(0, Older(at, entry))),
+                Better(rate(1, Newer(at + 1, nextEntry)), rate(1, Older(at + 1, nextEntry))));
+            step = 2;
+        } else if (at + 8 <= size) {   // the part's last bytes
+            entry = places.Enter(Load64(here), at);
+            const auto rate = [&](uint32_t distance) {
+                return Rating(MatchLength(here - distance, here, (uint32_t)std::min<size_t>(kRated, size - at)), 1, distance);
+            };
+            best = Better(rate(Newer(at, entry)), rate(Older(at, entry)));
+            step = 1;
+        } else {
             at = limit;
             break;
         }
-        Match best;
-        places.Look(at, best);
-        if (best.length < kMinMatch) {
-            at = std::min(limit, at + 1 + (++misses >> kSkipShift));
+        if (best < kMinMatch << 17) {
+            at = std::min(limit, at + step + (++misses >> kSkipShift));
             continue;
         }
-        size_t inside = at + 1;   // the next position to enter
-        if (best.length < kLazyBelow && at + 9 <= size) {
-            Match next = best;
-            places.Look(at + 1, next);
-            if (next.length > best.length) at++;
-            best = next;
-            inside++;
+        uint32_t length = best >> 17;
+        uint32_t distance = kWindow - (best & 0xFFFF);
+        const uint32_t later = ~best >> 16 & 1;
+        at += later;
+        if (length == kRated) {
+            const uint8_t* const from = in + at;
+            const uint32_t most = (uint32_t)(stop - at);
+            length += MatchLength(from + kRated - distance, from + kRated, most - kRated);
+            // The other place wins only if it matches the byte there too: one byte rules most of them out.
+            if (later != 0) entry = nextEntry;
+            const uint32_t newer = Newer(at, entry);
+            const uint32_t other = newer == distance ? Older(at, entry) : newer;
+            if (other - 1 < kWindow && length < most && from[length] == *(from - other + length)) {
+                const uint32_t otherLength = MatchLength(from - other, from, most);
+                if (otherLength > length) {
+                    length = otherLength;
+                    distance = other;
+                }
+            }
         }
-        while (at > literals && at > best.distance && best.length < kMaxMatch && in[at - 1] == in[at - 1 - best.distance]) {
-            at--;
-            best.length++;
-        }
+        size_t end = at + length;
+        while (at > literals && at > distance && in[at - 1] == in[at - 1 - distance]) at--;
+        length = (uint32_t)(end - at);
         token = PutLiterals(token, in, literals, at, size);
-        *token++ = MatchToken(best.length, DistanceToken(best.distance));
-        const size_t end = at + best.length;
-        // Its next position and its last two enter the table: what follows a match and what one starts with come again.
-        const size_t last = std::min(end, size - 7);
-        if (inside < last) places.Enter(inside++);
-        for (inside = std::max(inside, end - 2); inside < last; inside++) places.Enter(inside);
+        const uint32_t distanceToken = DistanceToken(distance);
+        // What repeats goes on for kilobytes where a table's cells are alike.
+        for (; length > kMaxMatch; length -= kMaxMatch) *token++ = MatchToken(kMaxMatch, distanceToken);
+        if (length >= kMinMatch) *token++ = MatchToken(length, distanceToken);
+        else end -= length;
+        // A match's last two positions enter the table: what it starts with comes again, and what follows it.
+        if (end + 6 <= size) {
+            const uint64_t bytes = Load64(in + end - 2);
+            places.Enter(bytes, end - 2);
+            places.Enter(bytes >> 8, end - 1);
+        }
         literals = at = end;
         misses = 0;
     }
