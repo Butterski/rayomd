@@ -6,10 +6,10 @@
 
 # RayoMD
 
-**Markdown to PDF, slides, EPUB, DOCX, HTML and more from a single small executable, a short note in about a millisecond.**<br>
+**Markdown to PDF, slides, EPUB, DOCX, HTML and more from a single small executable, a short note in under a millisecond.**<br>
 No browser. No LaTeX. No Pandoc. No runtime.
 
-<a href="https://github.com/Butterski/rayomd/releases/latest"><img alt="Version: 6.1.1 Slides" src="https://img.shields.io/badge/version-6.1.1%20Slides-informational?style=for-the-badge"></a>
+<a href="https://github.com/Butterski/rayomd/releases/latest"><img alt="Version: 6.2.0 Faster Formats" src="https://img.shields.io/badge/version-6.2.0%20Faster%20Formats-informational?style=for-the-badge"></a>
 <a href="https://github.com/Butterski/rayomd/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/Butterski/rayomd/total?style=for-the-badge&color=2ea44f"></a>
 <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg?style=for-the-badge"></a>
 
@@ -32,12 +32,14 @@ No browser. No LaTeX. No Pandoc. No runtime.
 </div>
 
 > [!TIP]
-> **New in 6.1, Slides:** [decks in Marp's and Slidev's Markdown](#slides-pdf-pptx-png) as PDF pages and
-> as PowerPoint slides (PPTX) of text, tables and equations you can edit, in the tools' built-in
-> themes; pages and slides as [PNG images](#png-images); [HTML pages](#html-pages) complete in one
-> file, a book also as a folder of them; and [OpenDocument text](#opendocument-text-odt) (ODT) with
-> formulas LibreOffice edits. Name the output `.pptx`, `.png`, `.html` or `.odt`, or give `--format`.
-> 6.0 brought [EPUB 3](#epub-e-books) and [Word documents](#word-documents-docx).
+> **New in 6.2, Faster Formats:** an EPUB, DOCX, ODT or PPTX takes a fifth to two thirds less time than
+> in 6.1, PNG pages a third to three quarters less, in files up to three times smaller
+> ([by format](#by-format)). A table's columns are as wide as their content wants, an image inside a
+> sentence or a cell stands there in EPUB, DOCX, ODT and HTML, Arabic and Hebrew run from the right in
+> EPUB and HTML, a quote in a PDF is one panel with real bullets, and slides are closer to Marp's and
+> Slidev's own. 6.1 brought [slides](#slides-pdf-pptx-png) (PDF, PPTX), [PNG images](#png-images),
+> [HTML pages](#html-pages) and [OpenDocument text](#opendocument-text-odt), 6.0
+> [EPUB 3](#epub-e-books) and [Word documents](#word-documents-docx).
 
 RayoMD reads Markdown once and writes it as a PDF, an EPUB 3, a Word document (DOCX), PowerPoint
 slides (PPTX), an OpenDocument text (ODT), an HTML page or PNG images, in its own C++17 code: a
@@ -65,8 +67,8 @@ as you type and lets you write on the Word pages too; it lives in its own reposi
 <td width="33%" valign="top">
 
 ### Fast
-A short note in about **1 ms**, start to exit, as a PDF, EPUB or DOCX; a 1024×1024 PNG in a PDF
-in 7 to 11 ms, 2 ms once converted. Batches run on up to 64 threads.
+A short note in about **0.7 ms**, start to exit, as a PDF, EPUB, DOCX, ODT or HTML page; a
+1024×1024 PNG in a PDF in 7 to 11 ms, 2 ms once converted. Batches run on up to 64 threads.
 
 </td>
 <td width="33%" valign="top">
@@ -138,11 +140,11 @@ Named styles, real lists, notes and tables of contents, and formulas you can edi
 <summary><b>Linux</b>: download and run</summary>
 
 ```sh
-curl -LO https://github.com/Butterski/rayomd/releases/download/v6.1.1/rayomd-6.1.1-linux-x64-static.tar.gz
-tar -xzf rayomd-6.1.1-linux-x64-static.tar.gz
-./rayomd-6.1.1-linux-x64-static/rayomd --export input.md output.pdf
-./rayomd-6.1.1-linux-x64-static/rayomd --export input.md output.docx
-./rayomd-6.1.1-linux-x64-static/rayomd --export slides.md slides.pptx
+curl -LO https://github.com/Butterski/rayomd/releases/download/v6.2.0/rayomd-6.2.0-linux-x64-static.tar.gz
+tar -xzf rayomd-6.2.0-linux-x64-static.tar.gz
+./rayomd-6.2.0-linux-x64-static/rayomd --export input.md output.pdf
+./rayomd-6.2.0-linux-x64-static/rayomd --export input.md output.docx
+./rayomd-6.2.0-linux-x64-static/rayomd --export slides.md slides.pptx
 ```
 
 </details>
@@ -150,7 +152,7 @@ tar -xzf rayomd-6.1.1-linux-x64-static.tar.gz
 <details>
 <summary><b>Windows</b>: the command-line tool, <code>rayomd.exe</code></summary>
 
-Download `rayomd-6.1.1-windows-x64.zip` from
+Download `rayomd-6.2.0-windows-x64.zip` from
 [Releases](https://github.com/Butterski/rayomd/releases/latest) and unpack it. `rayomd.exe`
 is the same CLI as on Linux:
 
@@ -200,7 +202,8 @@ Measured on 2026-12-21 on an AMD Ryzen 5 PRO 4650GE in an Arch Linux container w
 RayoMD 6.0.0 and the other tools at their current versions, in one session. Each tool converts the
 repository's `tester.md` (headings, Unicode text, code, tables, lists, quotes, footnotes and
 formulas) as a fresh process, start to exit, median of 20 on four pinned cores; the EPUB and DOCX
-tools also convert a book, the 42 pages of RayoMD's wiki (644 KB).
+tools also convert a book, the 42 pages of RayoMD's wiki (644 KB). 6.2.0 is faster in every format
+but PDF, which takes as long: [by format](#by-format).
 
 ### Against other tools
 
@@ -292,33 +295,24 @@ tools run several. ³ The book's; mdBook converts books only.
 
 ### By format
 
-RayoMD 6.0.0 alone, each document as a PDF, an EPUB and a DOCX: a fresh process each, median of
-40 on the same four cores, timed by a plain loop (the comparison's harness adds up to 0.08 ms).
+RayoMD 6.2.0 alone on 2026-12-23, each document in every format: a fresh process each, median of
+120 on the same four cores, timed by a plain loop (the comparison's harness adds up to 0.08 ms).
 
-| Document | PDF | EPUB | DOCX |
-|---|---:|---:|---:|
-| Short note | 0.76 ms | 0.90 ms | 1.10 ms |
-| Essay, 10,000 words | 1.18 ms | 1.60 ms | 1.70 ms |
-| `tester.md`, no images | 1.30 ms | 2.04 ms | 1.40 ms |
-| `tester.md` with the PNG | 7.47 ms | 2.58 ms | 1.95 ms |
-| In a running process (`--bench`, `tester.md`) | 0.15 ms | 0.40 ms | 0.25 ms |
+| Document | PDF | EPUB | DOCX | ODT | HTML | PPTX | PNG pages, 144 dpi |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Short note | 0.62 ms | 0.65 ms | 0.66 ms | 0.69 ms | 0.60 ms | 0.89 ms, 4 slides | 2.7 ms, 2 pages |
+| Essay, 10,000 words | 1.05 ms | 1.02 ms | 1.09 ms | 1.04 ms | 0.86 ms | 2.11 ms, 31 slides | 12.6 ms, 19 pages |
+| `tester.md`, no images | 1.16 ms | 1.36 ms | 0.88 ms | 1.01 ms | 1.00 ms | 3.06 ms, 2 slides | 4.9 ms, 5 pages |
+| `tester.md` with the PNG | 7.10 ms | 1.60 ms | 1.23 ms | 1.29 ms | 1.59 ms | 3.37 ms | 13.4 ms |
+| In a running process (`--bench`, `tester.md`) | 0.16 ms | 0.27 ms | 0.16 ms | 0.25 ms | 0.13 ms | 0.75 ms | 1.7 ms |
 
-A PDF converts the PNG, which an EPUB or a DOCX stores as it is; an EPUB writes each formula as an
-SVG into its text, and a DOCX also draws a PNG of each diagram for Word before 2019.
-
-The formats 6.1.0 adds, the same way on 2026-12-22 (a PDF, an EPUB or a DOCX is 6.0.0's byte for byte,
-but for a deck's PDF, and takes as long, within 4 %):
-
-| Document | HTML | ODT | PPTX | PNG pages, 144 dpi |
-|---|---:|---:|---:|---:|
-| Short note | 0.77 ms | 1.17 ms | 1.40 ms, 4 slides | 6.6 ms, 2 pages |
-| Essay, 10,000 words | 0.97 ms | 1.57 ms | 3.79 ms, 31 slides | 52 ms, 19 pages |
-| `tester.md`, no images | 1.06 ms | 1.56 ms | 4.15 ms, 2 slides | 14 ms, 5 pages |
-| `tester.md` with the PNG | 1.87 ms | 2.05 ms | 4.91 ms | 22 ms |
-| In a running process (`--bench`, `tester.md`) | 0.16 ms | 0.41 ms | 1.14 ms | 5.9 ms |
+6.1.0, measured beside it, takes 1.2 to 1.8 times as long for an EPUB, a DOCX, an ODT or a PPTX, 1.7
+to 4 times for PNG pages, up to 1.2 times for HTML, and as long for a PDF. A PDF converts the PNG,
+which the others store as it is; an EPUB writes each formula as an SVG into its text, and a DOCX also
+draws a PNG of each diagram for Word before 2019.
 
 Pandoc 3.15 writes the HTML of `tester.md` without images in 79 ms and the ODT in 71 ms, in 129 to
-134 MiB of memory; RayoMD needs 2.4.
+134 MiB of memory; RayoMD needs 2.6.
 
 ### Release by release
 
@@ -332,9 +326,10 @@ and 5.2 add Mermaid diagrams, Obsidian notes and their embeds, page footnotes, l
 print output, and the rounds after 5.2.2 went into speed: a fresh export of these documents
 takes about as long as with 4.6.0 (starting the process is most of it), the essay 11 % less, and
 an export in a running process 29 % less (`tester.md`: 0.23 to 0.16 ms). 6.0 adds EPUB and DOCX
-output and twelve diagram types, and its PDFs take as long as 5.2.5's, within 4 %. One-shot
-export onto an existing PDF, one pinned core, median of 40, the six releases measured in one
-session:
+output and twelve diagram types, and its PDFs take as long as 5.2.5's, within 4 %. 6.1 writes the
+same files, and 6.2 sets tables, quotes and code anew in the time 6.0.0 takes, 8 % less to 3 % more
+on nine documents. One-shot export onto an existing PDF, one pinned core, median of 40, the six
+releases measured in one session:
 
 | Document | 3.2.0 | 4.0.0 | 4.4.0 | 4.6.0 | 5.2.5 | 6.0.0 |
 |---|---:|---:|---:|---:|---:|---:|
@@ -391,9 +386,10 @@ a PDF, a PPTX or PNG images.
 ### Markdown
 
 GitHub-flavoured Markdown as people write it. Headings become bookmarks and `#anchor` targets,
-bullets are drawn as a browser draws them (a disc, a circle one level in, then squares), and a
-table's header row repeats on every page it reaches. A DOCX, an ODT, an EPUB and a printed HTML page
-set a table whose words do not fit side by side in smaller text before they break one:
+bullets are drawn as a browser draws them (a disc, a circle one level in, then squares), a quote or an
+alert is one panel with its lists and code in it, and a table has columns as wide as their content
+wants and its header row on every page it reaches. A DOCX, an ODT, an EPUB and a printed HTML page set
+a table whose words do not fit side by side in smaller text before they break one:
 
 ```markdown
 # Report
@@ -1019,11 +1015,11 @@ rayomd --bench report.md bench-out 200 modern normal
 
 It does not promise full CommonMark/Pandoc compatibility, complete LaTeX math (packages,
 macros, automatic numbering), highlighting for every language, citations, filters, templates,
-right-to-left layout (HTML and EPUB have it), complete SVG (radial gradients and patterns are approximated; markers,
-filters and masks are not drawn), all of Mermaid (fifteen of its diagram types are drawn, a
-subset of each; Mermaid's own layout is not copied exactly), or HTML/CSS layout (inline styles,
-classes and style sheets are read only for page breaks). Missing or unsupported images and
-malformed math degrade to readable fallbacks instead of failing the export. By format:
+right-to-left layout (HTML and EPUB have it), complete SVG (radial gradients and patterns are
+approximated; markers, filters and masks are not drawn), all of Mermaid (fifteen of its diagram
+types are drawn, a subset of each; Mermaid's own layout is not copied exactly), or HTML/CSS layout
+(inline styles, classes and style sheets are read only for page breaks). Missing or unsupported
+images and malformed math degrade to readable fallbacks instead of failing the export. By format:
 
 - **PDF**: Arabic and Hebrew are drawn left to right, unshaped. Under `--pdfua` a theme's cover
   page is tagged as decoration and an inline formula is text showing its TeX source.

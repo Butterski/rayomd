@@ -44,29 +44,32 @@ said; a fresh export is a new `rayomd --export` process, start to exit.
 ## EPUB, DOCX, PPTX, ODT, HTML and PNG made faster (2026-12-22 and 23)
 
 Measured against 6.1.0 in fresh processes: g++ 13.3, Docker, Ryzen 5 PRO 4650GE, both binaries on
-ext4, `--no-image-cache`, one pinned CPU unless said. Every PDF of a document is 6.1.1's byte for byte (760 pairs of a
-document and options; tables with separators of a dash or two and items without text, which the parser reads now, aside).
-The other outputs also look otherwise than 6.1.0's, tables above all: what that takes is in these numbers.
+ext4, `--no-image-cache`, one pinned CPU unless said. This work left every PDF of a document 6.1.1's byte for byte
+(760 pairs of a document and options; tables with separators of a dash or two and items without text, which the parser
+reads now, aside); their [new look](#how-the-pages-of-a-pdf-look-2026-12-23) came after it. The other outputs also look
+otherwise than 6.1.0's, tables above all: what that takes is in these numbers.
 
-Milliseconds of a fresh export, medians of 60, 6.1.0 and now:
+Milliseconds of a fresh export, medians of 60, 6.1.0 and 6.2.0:
 
 | Document | EPUB | DOCX | PPTX | ODT | HTML | PNG |
 |---|---:|---:|---:|---:|---:|---:|
-| Short note | 0.84 → 0.69 | 1.03 → 0.74 | 1.43 → 1.05 | 1.14 → 0.74 | 0.70 → 0.66 | 6.66 → 2.98 |
-| Essay, 10,000 words | 1.56 → 1.14 | 1.64 → 1.16 | 4.24 → 2.25 | 1.63 → 1.13 | 1.02 → 0.92 | 107.8 → 27.9 |
-| `tester.md` without images | 1.98 → 1.37 | 1.36 → 0.98 | 4.11 → 3.12 | 1.59 → 1.11 | 1.13 → 1.07 | 17.1 → 6.8 |
-| `tester.md` with its PNG | 2.49 → 1.67 | 1.91 → 1.30 | 4.93 → 3.40 | 2.12 → 1.38 | 2.03 → 1.74 | 34.0 → 21.6 |
-| README.md, four diagrams | 2.55 → 1.75 | 15.5 → 4.8 | 19.0 → 6.7 | 15.4 → 4.8 | 1.94 → 1.56 | 72.6 → 27.7 |
-| `docs/slides_marp.md` | 1.72 → 1.26 | 3.73 → 1.93 | 5.68 → 2.90 | 3.82 → 1.98 | 1.46 → 1.20 | 33.1 → 18.4 |
-| 160 KB of tables | 5.17 → 3.55 | 6.05 → 4.30 | 25.1 → 12.5 | 6.41 → 4.48 | 3.29 → 2.67 | 480.4 → 113.8 |
-| Essay, four CPUs | 1.50 → 1.10 | 1.59 → 1.14 | 3.93 → 2.06 | 1.57 → 1.10 | 0.99 → 0.86 | 44.0 → 12.3 |
-| README.md, four CPUs | 2.47 → 1.80 | 11.4 → 4.5 | 14.5 → 6.1 | 11.4 → 4.4 | 1.89 → 1.55 | 36.0 → 18.3 |
-| 160 KB of tables, four CPUs | 4.97 → 3.74 | 5.51 → 3.51 | 22.7 → 10.6 | 6.18 → 3.66 | 3.51 → 2.90 | 168.8 → 38.0 |
+| Short note | 0.84 → 0.68 | 1.01 → 0.72 | 1.36 → 0.95 | 1.14 → 0.74 | 0.69 → 0.65 | 6.58 → 2.94 |
+| Essay, 10,000 words | 1.55 → 1.11 | 1.63 → 1.15 | 4.26 → 2.22 | 1.60 → 1.12 | 1.01 → 0.89 | 107.5 → 27.7 |
+| `tester.md` without images | 2.02 → 1.38 | 1.37 → 0.98 | 4.09 → 3.09 | 1.56 → 1.09 | 1.13 → 1.07 | 17.1 → 6.7 |
+| `tester.md` with its PNG | 2.49 → 1.67 | 1.89 → 1.29 | 4.93 → 3.41 | 2.11 → 1.39 | 2.02 → 1.73 | 33.9 → 21.5 |
+| README.md, four diagrams | 2.51 → 1.73 | 15.4 → 4.8 | 18.8 → 6.6 | 15.2 → 4.8 | 1.91 → 1.56 | 72.1 → 27.3 |
+| `docs/slides_marp.md` | 1.74 → 1.27 | 3.77 → 1.94 | 5.72 → 2.91 | 3.82 → 1.99 | 1.47 → 1.21 | 32.9 → 18.3 |
+| 160 KB of tables | 5.15 → 3.53 | 6.05 → 4.17 | 25.0 → 12.4 | 6.31 → 4.29 | 3.30 → 2.65 | 483.4 → 114.8 |
+| Essay, four cores | 1.49 → 1.10 | 1.62 → 1.15 | 3.90 → 2.14 | 1.57 → 1.09 | 0.98 → 0.85 | 52.1 → 12.6 |
+| README.md, four cores | 2.47 → 1.78 | 11.7 → 4.3 | 14.7 → 5.9 | 11.4 → 4.2 | 1.88 → 1.52 | 39.4 → 18.5 |
+| 160 KB of tables, four cores | 4.85 → 3.51 | 5.49 → 3.48 | 22.5 → 10.9 | 6.07 → 3.59 | 3.27 → 2.62 | 218.9 → 48.0 |
 
-A batch of 240 documents on four CPUs: DOCX 88 → 42 ms, EPUB 62 → 34, ODT 77 → 42, HTML 29 → 25, PPTX 260 → 108, PNG
-5,090 → 1,068 (3,440 pages). Peak memory: 2.0 MiB for a note in any of them (2.4 to 2.9; as PNG 3.4 for 12.3), README.md
-as DOCX or ODT 4.5 for 11.5, pages of text as PNG 4 to 7 for 13 to 16. PNG files are 2.5 to 3.2 times smaller (a page of the
-essay 426 → 157 KB), a DOCX 19 %, an ODT 17 and a PPTX 14, an EPUB 1.5 % larger (six documents together). `rayomd` grew from 2,116,928 to 2,448,768 bytes. An export of ten photos is
+In a running process (`--bench`, `tester.md` without images): EPUB 0.41 → 0.27 ms, DOCX 0.26 → 0.16, PPTX 1.15 → 0.75, ODT
+0.42 → 0.25, HTML 0.16 → 0.13, PNG 5.9 → 1.7. A batch of 240 documents on four cores: DOCX 106 → 57 ms, EPUB 78 → 45, ODT
+103 → 57, HTML 40 → 32, PPTX 327 → 148, PNG 6,690 → 1,460 (3,360 pages). Peak memory: 2.0 MiB for a note in any of them
+(2.4 to 2.9; as PNG 3.5 for 12.3), README.md as DOCX or ODT 4.5 for 11.5, pages of text as PNG 4 to 7 for 13 to 16. PNG
+files are 2.5 to 3.2 times smaller (a page of the essay 426 → 157 KB), a DOCX 19 %, an ODT 17 and a PPTX 14, an EPUB 1.5 %
+larger (six documents together). `rayomd` grew from 2,116,928 to 2,452,864 bytes. An export of ten photos is
 [further down](#from-the-finished-parts-to-the-file-2026-12-23).
 
 What it took, the largest first:
@@ -206,6 +209,25 @@ instructions on one CPU, 41 runs each; 35 to 70 page faults fewer on the two lar
 - Lost: the notes of a paragraph numbered by a scan from one byte of inline syntax to the next, without its parse. It must
   give up at a link, a tag, a formula or a URL, and saved nothing measurable. Styles of a DOCX as views, without
   their `strlen`: even.
+
+## How the pages of a PDF look (2026-12-23)
+
+Columns as wide as their content wants, one panel behind a quote, tabs in code, headings that stay with what follows them:
+PDFs changed on purpose. Fresh exports, one CPU, medians of 60, before and after:
+
+| Document | ms | |
+|---|---:|---:|
+| Short note | 0.65 → 0.65 | -0.4 % |
+| Essay | 1.07 → 1.09 | +1.7 % |
+| README.md | 10.92 → 10.94 | +0.2 % |
+| 300 KB of mixed text | 10.18 → 10.37 | +1.9 % |
+| 95 KB of code | 2.84 → 2.94 | +3.4 % |
+| 160 KB of tables | 5.93 → 6.40 | +8.0 % |
+
+Three fifths of what tables take is `TableColumns`, which reads every cell for its longest word and its longest number. A table
+whose cells all have one line in equal columns keeps those, which the cells' sizes tell without reading them. Against 6.1.0 the
+faster parser ([Reading Markdown](#reading-markdown-2026-12-23)) wins it back: a PDF of the seven documents of the first table
+takes 4.1 % less to 0.1 % more, and of nine documents 7.6 % less to 3.3 % more than with 6.0.0.
 
 ## Slides, PPTX, PNG, HTML and ODT (2026-12-22)
 
