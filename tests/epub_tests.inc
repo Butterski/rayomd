@@ -720,10 +720,23 @@ bool CheckEpubWriter() {
     if (svgItems.find("href=\"c0001.xhtml\" media-type=\"application/xhtml+xml\" properties=\"svg\"/>") == std::string::npos ||
         svgItems.find("href=\"c0002.xhtml\" media-type=\"application/xhtml+xml\"/>") == std::string::npos)
         return Fail("properties=\"svg\" where a chapter has one");
-    // A formula with characters the formula fonts lack shows its source.
-    if (!Entries("$\\text{caf\xC3\xA9}$\n", entries).Ok() ||
-        Find(entries, "OEBPS/c0001.xhtml")->find("<code>$\\text{caf\xC3\xA9}$</code>") == std::string::npos)
-        return Fail("a formula the fonts cannot show is its source");
+    // Characters the formula fonts lack are text of the page's font in the formula, as wide as it was laid out.
+    if (!Entries("$\\text{caf\xC3\xA9<&} + x$\n", entries).Ok() || !CheckEntries(entries, "letters in a formula"))
+        return Fail("letters the formula fonts lack");
+    const std::string& letters = *Find(entries, "OEBPS/c0001.xhtml");
+    const size_t text = letters.find("<text transform=\"matrix(1 0 0 -1 ");
+    if (text == std::string::npos || letters.find("lengthAdjust=\"spacingAndGlyphs\">", text) == std::string::npos ||
+        letters.find("\xC3\xA9", text) == std::string::npos || letters.find("<code>") != std::string::npos)
+        return Fail("letters the formula fonts lack as text of the formula");
+    // What touches a formula stays on its line; text after CJK letters is not taken along whole.
+    if (!Entries("such ($x$), the $n$-th, $a$ $b$ and \xE5\x85\xAC$c$\xE6\x98\xAF.\n\n| ($d$) | f |\n|---|---|\n| $e$, | g |\n", entries).Ok() ||
+        !CheckEntries(entries, "joined formulas"))
+        return Fail("formulas in text");
+    std::string joined = *Find(entries, "OEBPS/c0001.xhtml");
+    for (size_t at; (at = joined.find("<svg")) != std::string::npos;) joined.replace(at, joined.find("</svg>") + 6 - at, "F");
+    if (joined.find("such <span class=\"k\">(F),</span> the <span class=\"k\">F-th,</span> F F and \xE5\x85\xAC" "F\xE6\x98\xAF.") == std::string::npos ||
+        joined.find("<th><span class=\"k\">(F)</span></th>") == std::string::npos || joined.find("<td><span class=\"k\">F,</span></td>") == std::string::npos)
+        return Fail("a formula and what touches it in one span");
     // Mermaid: a diagram file; --no-diagrams: code.
     if (!Entries("```mermaid\ngraph TD; A-->B\n```\n", entries).Ok() || !CheckEntries(entries, "diagram") ||
         Find(entries, "OEBPS/img/d0.svg") == nullptr ||
@@ -985,14 +998,50 @@ bool CheckEpubContract() {
         return Fail("blocks");
     const std::string& blocks = *Find(entries, "OEBPS/c0001.xhtml");
     for (const char* markup :
-         { "<p class=\"c\">Centred</p>", "<ol start=\"3\">\n<li>three</li>", "<ul class=\"task\">\n<li>\xE2\x98\x90 open</li>\n"
-           "<li>\xE2\x98\x91 done</li>", "<blockquote>\n<p>quoted</p>\n<ul>\n<li>in a list</li>\n</ul>\n</blockquote>",
+         { "<p class=\"c\">Centred</p>", "<ol start=\"3\">\n<li>three</li>", "<ul>\n<li class=\"task\"><span class=\"box\">\xE2\x98\x90</span> open</li>\n"
+           "<li class=\"task\"><span class=\"box\">\xE2\x98\x91</span> done</li>", "<blockquote>\n<p>quoted</p>\n<ul>\n<li>in a list</li>\n</ul>\n</blockquote>",
            "<thead><tr><th>L</th><th class=\"c\">C</th><th class=\"r\">R</th></tr></thead>",
            "<td>a<sup>2</sup></td><td class=\"c\">H<sub>2</sub>O</td>", "<hr/>", "<span id=\"a0\"></span>",
            "<strong>b</strong> <em>i</em> <del>s</del> <u>u</u> <mark>m</mark> <code>c</code> line<br/>break "
            "<a href=\"c0001.xhtml#a0\">to here</a> away.", "<span class=\"t4\">def</span>" }) {
         if (blocks.find(markup) == std::string::npos) return Fail((std::string("block markup: ") + markup).c_str());
     }
+    // Bullets and tasks are one list, numbers another; short code is kept whole.
+    if (!Entries("- a\n- [ ] b\n- c\n\n1. d\n2. e\n\n`--bench` `a-very-long-piece-of-code/x` `plain`\n", entries).Ok()) return Fail("a mixed list");
+    const std::string& mixed = *Find(entries, "OEBPS/c0001.xhtml");
+    if (Occurrences(mixed, "<ul>") != 1 || Occurrences(mixed, "<ol>") != 1 || mixed.find("<code class=\"k\">--bench</code> <code>a-very") == std::string::npos ||
+        mixed.find("<code>plain</code>") == std::string::npos)
+        return Fail("bullets and tasks in one list, short code");
+    // Tables: words whole where they fit side by side, else in none; a long word's cell apart.
+    const auto row = [](int columns, const char* cell) {
+        std::string line = "|";
+        for (int column = 0; column < columns; column++) line += std::string(cell) + '|';
+        return line + '\n';
+    };
+    const std::string digest(40, 'f');
+    if (!Entries(row(8, "extraordinary") + row(8, "---") + "\n" + row(8, "ab") + row(8, "---") + "\n" + row(3, "extraordinary") + row(3, "---") +
+                 row(3, digest.c_str()) + "\n| a | b |\n|:-:|--:|\n| " + digest + " | [x](https://" + digest + ".org) |\n", entries).Ok() ||
+        !CheckEntries(entries, "tables"))
+        return Fail("tables");
+    const std::string& tables = *Find(entries, "OEBPS/c0001.xhtml");
+    if (Occurrences(tables, "<table class=\"wide\">") != 1 || tables.find("<table class=\"wide\">") > tables.find("<table>") ||
+        Occurrences(tables, "<td class=\"w\">") != 3 || Occurrences(tables, "<td class=\"w c\">") != 1 || Occurrences(tables, "<td class=\"r\">") != 1)
+        return Fail("the classes of tables and cells");
+    // A night theme gives text without a colour of its own one: no black in the style sheet, a theme's colour there.
+    const std::string& sheet = *Find(entries, "OEBPS/style.css");
+    TinyPdf::PdfOptions coloured;
+    std::string themeError;
+    if (sheet.find("body { font-family: sans-serif; line-height") == std::string::npos ||
+        sheet.find("h1, h2, h3, h4, h5, h6 { font-weight") == std::string::npos ||
+        !TinyPdf::Internal::ParseTheme("heading-color = #0B3D91\n", "", coloured.theme, themeError) || !Entries("# A\n", entries, coloured).Ok() ||
+        Find(entries, "OEBPS/style.css")->find("h1, h2, h3, h4, h5, h6 { color: #0b3d91; font-weight") == std::string::npos)
+        return Fail("colours a night theme may change");
+    // Lists of headings show a formula as text.
+    if (!Entries("# The $x^2$ rule\n\n## Of $\\frac{a+b}{2}$[^1]\n\n[^1]: Note.\n", entries).Ok() ||
+        Find(entries, "OEBPS/nav.xhtml")->find("The x\xC2\xB2 rule") == std::string::npos ||
+        Find(entries, "OEBPS/toc.ncx")->find("Of (a + b)/2<") == std::string::npos ||
+        Find(entries, "OEBPS/content.opf")->find("<dc:title>The x\xC2\xB2 rule</dc:title>") == std::string::npos)
+        return Fail("formulas in the navigation and the title");
     TinyPdf::PdfOptions plainCode;
     plainCode.highlightCode = false;
     if (!Entries("```python\ndef f(): pass\n```\n", entries, plainCode).Ok() ||

@@ -61,14 +61,14 @@ constexpr size_t kWholeWordColumns = 3;
 constexpr double kWholeWordEm = 8.0;
 constexpr double kNarrowPageEm = 20.0;
 
-// Characters the formula fonts lack: measured roughly, never painted, so that such a formula shows
-// its TeX source (EmitSvg declines formulas with fallback text) instead of question marks.
+// Characters the formula fonts lack: measured roughly; a formula's <svg> has them as text of that width in the
+// font of the text around it.
 double MeasureFallback(void*, std::string_view utf8, double size) {
     std::string latin;
     RayoMd::Text::TranscodeToWinAnsiLossy(utf8, latin);
     return StandardTextWidth(latin, size, StandardTextFont::Regular);
 }
-const MathFallbackFont kSourceOnlyFallback{ nullptr, &MeasureFallback, nullptr, 0.75, 0.25 };
+const MathFallbackFont kTextFallback{ nullptr, &MeasureFallback, nullptr, 0.75, 0.25 };
 
 // Mermaid's labels measured as the standard renderer's Helvetica measures them; the SVG names
 // Helvetica, which the reading system or browser substitutes.
@@ -1237,8 +1237,8 @@ public:
 
     // ---- formulas -------------------------------------------------------------------------------
     // Writes `before` and the <svg> element of a formula, made once for the same TeX and style, in the text's
-    // colour; false, with nothing written, when it shows its source instead (a math limit, characters the
-    // formula fonts lack, the build's 64 MiB of formulas spent). An EPUB's has its glyphs' outlines in
+    // colour; false, with nothing written, when it shows its source instead (a math limit, the build's 64 MiB
+    // of formulas spent). An EPUB's has its glyphs' outlines in
     // itself, each time it is shown, and counts each time: readers that draw an <svg> on its own
     // (KOReader's crengine) find no outlines defined elsewhere in the chapter. In an HTML page its glyphs
     // are <use> elements.
@@ -1252,7 +1252,7 @@ public:
         if (found == formulas.end()) {
             Formula entry;
             if (formulaBytes < kMaxFormulaBytes) {
-                const MathFormula formula = MathFormula::Layout(tex, kMathSize, display, &kSourceOnlyFallback, 0.0, bold, 0.0);
+                const MathFormula formula = MathFormula::Layout(tex, kMathSize, display, &kTextFallback, 0.0, bold, 0.0);
                 std::string svg;
                 MathGlyphUse glyphs;
                 if (!formula.Empty() && !formula.SourceFallback() &&

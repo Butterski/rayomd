@@ -84,18 +84,18 @@ tableOfContents, readingOrder (and alternativeText with the visual mode),
 |---|---|
 | headings | `<h1>`..`<h6>` with generated `id`s; GitHub's slugs (`HeadingSlug`, shared with the PDF) resolve to them |
 | paragraphs | `<p>`; centred and right alignment as classes |
-| lists, task lists | `<ul>`/`<ol start>` from runs of sibling items; tasks as ☐ and ☑, no form controls |
+| lists, task lists | `<ul>`/`<ol start>` from runs of sibling items; a task among them is `<li class="task">` with ☐ or ☑ in a `<span class="box">` that hangs where a bullet stands, no form control |
 | quotes | `<blockquote>`; lists inside quotes stay lists (the PDF flattens them) |
 | GitHub alerts, Obsidian callouts | `<div class="alert aK" role="note">` (K the PDF's alert number, 1 to 7) with the title the PDF draws, a callout's title as inline Markdown |
 | code | `<pre><code>`, tabs kept (`tab-size: 4`); highlighted code as one `<span class="tN">` a token run, with GitHub light colours in the style sheet; `--no-highlight` and unknown languages plain |
 | Mermaid | `<img src="img/dN.svg" alt="SOURCE">`, one file a source; a diagram `ToSvg` refuses, one past the diagram limits, or `--no-diagrams`, is code |
 | math | see [Math](#math) |
-| tables | `<table>` with `<thead>`; column alignment as classes; `<sup>`/`<sub>` in cells stay markup |
+| tables | `<table>` with `<thead>`; column alignment as classes; `<sup>`/`<sub>` in cells stay markup. Words stay whole; a cell with one of 28 bytes or more, a path or a digest, is of class `w` (24 em wide at most, broken anywhere), and a table of more than three columns whose words do not fit a phone side by side of class `wide`, whose words may all be broken rather than run off the page |
 | rules | `<hr/>` |
 | images | `<img>` (in `<a>` when linked); size hints as CSS; image rows side by side, an image of a row that cannot be shown as its alt text among them (the PDF shows the row's alt texts) |
 | HTML anchors | `<span id>` where the next block starts |
 | footnotes | `<a epub:type="noteref">` and `<aside epub:type="footnote">` at the end of the chapter that holds the first reference, which readers show as pop-ups; a note first referred to from another note goes with that note; a note never referred to goes at the end of its file's last chapter; `--footnotes=page` gives the same |
-| inline | `<strong>`, `<em>`, `<del>`, `<code>`, `<u>`, `<mark>`, `<sup>`, `<sub>`, `<br/>` |
+| inline | code of up to 24 bytes with a `-` or `/` is `<code class="k">`, which no line is broken in; `<strong>`, `<em>`, `<del>`, `<code>`, `<u>`, `<mark>`, `<sup>`, `<sub>`, `<br/>` |
 | status symbols | U+2705, U+26A0 and U+274C as written (`KeepSymbolsScope`); the PDF's standard fonts show them as `[OK]`, `[!]` and `[X]` |
 
 Links: external targets are those the PDF links (every one has passed `Html::SafeUrl`) that name
@@ -124,9 +124,14 @@ in a reader's night theme, which an SVG file shown by `<img>` does not. A chapte
 
 Each `<svg>` is complete in itself: unlike in HTML its glyphs are no `<use>` of outlines defined once a
 chapter, as KOReader draws every `<svg>` on its own (crengine's `writeSVGNode` copies the one element into
-the document its SVG library reads) and would show no glyph. A formula shown again is written again. A
-formula past a math limit, one with characters the formula fonts lack (`\text{zażółć}`), and those past
-the build's 64 MiB of formula SVGs, each counted as often as it is shown, show their TeX source as code.
+the document its SVG library reads) and would show no glyph. A formula shown again is written again.
+Characters the formula fonts lack (`\text{zażółć}`) are a `<text>` in the font around the formula, spread or
+squeezed (`textLength`) to the width they were laid out at. A formula past a math limit and those past the
+build's 64 MiB of formula SVGs, each counted as often as it is shown, show their TeX source as code.
+
+What touches a formula in the text, up to 12 letters or signs on each side (`(x`, `n-th`, the comma after it),
+is with it in a `<span class="k">` that no line is broken in: an `<svg>` is a box that lines may end on
+either side of.
 
 ## Images
 

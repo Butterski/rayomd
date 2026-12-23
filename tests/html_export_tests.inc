@@ -148,6 +148,18 @@ bool CheckBody() {
     if (Has(html, "=\"var(") || Occurrences(html, "=\"URL(") != 0 || !Has(html, "fill=\"hsl(1,2%,3%)\"")) {
         return Fail("a diagram's paint that names a file");
     }
+    // A wide diagram is not narrowed until its labels cannot be read; a small one has no floor.
+    std::string wide = "```mermaid\nflowchart LR\n";
+    for (int k = 0; k < 9; k++) wide += "n" + std::to_string(k) + "[A label of some words] --> n" + std::to_string(k + 1) + "\n";
+    if (!Page(wide + "```\n", html) || !Has(html, "<svg style=\"min-width:") || !Page(diagram, html) || Has(html, "min-width:4") || Has(html, "<svg style=")) {
+        return Fail("the least width of a diagram");
+    }
+    // Cells of sentences have a least width in a table that scrolls; the browser needs no class for wide tables.
+    if (!Page("| a | b |\n|---|--:|\n| " + std::string(30, 'x') + " and words that make this cell one of sentences | " +
+              "words that make this cell one of sentences, more than sixty bytes |\n", html) ||
+        !Has(html, "<td class=\"w p\">") || !Has(html, "<td class=\"p r\">") || Has(html, "class=\"wide\"")) {
+        return Fail("the classes of cells");
+    }
     TinyPdf::PdfOptions options;
     options.diagrams = false;
     options.highlightCode = false;

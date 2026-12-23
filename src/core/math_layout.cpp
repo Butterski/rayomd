@@ -1258,6 +1258,18 @@ private:
     char buffer_[2048];
 };
 
+// Well-formed UTF-8 without controls (a Fallback node's bytes) as XML text.
+void AppendSvgText(OpWriter& out, std::string_view text) {
+    for (size_t at = 0; at < text.size(); at++) {
+        const char c = text[at];
+        if (c == '&') out.Lit("&amp;");
+        else if (c == '<') out.Lit("&lt;");
+        else if (c == '>') out.Lit("&gt;");
+        else if (text.compare(at, 2, "\xEF\xBF") == 0 && static_cast<unsigned char>(text[at + 2]) >= 0xBE) at += 2;   // U+FFFE, U+FFFF: no XML
+        else out.Char(c);
+    }
+}
+
 // Writes "<w> w" when the width, in 1/100 pt, differs from the last one written in this formula.
 void LineWidth(OpWriter& out, double width, long long& last) {
     const long long centi = std::max<long long>(1, RayoMd::ExactMath::LlRound(width * 100.0));
@@ -2090,6 +2102,9 @@ void AppendMathGlyphDefs(std::string& out, const MathGlyphUse& use) {
 }
 
 bool MathFormula::EmitSvg(std::string& svg, uint32_t rgb) const {
+    svg.clear();
+    for (const MathItem& item : items_)
+        if (item.kind == kItemFallbackText) return false;
     std::string color;
     AppendSvgColor(color, rgb);
     return EmitSvgIn(svg, color, nullptr);
@@ -2106,8 +2121,6 @@ bool MathFormula::EmitSvgUses(std::string& svg, MathGlyphUse& use) const {
 bool MathFormula::EmitSvgIn(std::string& svg, std::string_view color, MathGlyphUse* use) const {
     svg.clear();
     if (Empty() || sourceFallback_) return false;
-    for (const MathItem& item : items_)
-        if (item.kind == kItemFallbackText) return false;
     const double pad = SvgPad(), overhang = SvgOverhang();
     OpWriter out(svg);
     if (use != nullptr) out.Lit("<svg viewBox=");
@@ -2170,7 +2183,20 @@ bool MathFormula::EmitSvgIn(std::string& svg, std::string_view color, MathGlyphU
     }
     SvgShapeSink sink{ out, color };
     for (const MathItem& item : items_) {
-        if (item.kind == kItemRule) {
+        if (item.kind == kItemFallbackText) {
+            // Letters the formula fonts lack, in the font around the formula at the width laid out.
+            const std::string_view text = std::string_view(text_).substr(item.textOffset, item.textLength);
+            out.Lit("<text transform=\"matrix(1 0 0 -1");
+            out.Number(item.x);
+            out.Number(item.y);
+            out.Lit(")\" font-size=");
+            out.Number(item.a, '"');
+            out.Lit("\" textLength=");
+            out.Number(fallback_->measure(fallback_->context, text, item.a), '"');
+            out.Lit("\" lengthAdjust=\"spacingAndGlyphs\">");
+            AppendSvgText(out, text);
+            out.Lit("</text>");
+        } else if (item.kind == kItemRule) {
             out.Lit("<path d=\"");
             out.Number(item.x, 'M');
             out.Number(item.y);

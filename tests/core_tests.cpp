@@ -10,7 +10,9 @@
 #include "../src/core/inflate.h"
 #include "../src/core/flate_block.h"
 #include "../src/core/part_deflate.h"
+#include "../src/core/math_plain.h"
 #include "../src/core/packed_parts.h"
+#include "../src/core/table_columns.h"
 #include "../src/common/text_utils.h"
 #include "../src/core/export_options.h"
 #include "../src/core/long_page.h"
@@ -4675,6 +4677,7 @@ bool CheckSourceMap() {
 #include "png_tests.inc"
 #include "palette_tests.inc"
 #include "packed_parts_tests.inc"
+#include "look_tests.inc"
 
 } // namespace
 
@@ -4773,6 +4776,7 @@ int main() {
     if (!palette_tests::Check()) return 150;
     if (!packed_parts_tests::Check()) return 151;
     if (!CheckFindAny()) return 152;
+    if (!look_tests::Check()) return 153;
 #ifdef _WIN32
     if (!CheckDirectImageLinks()) return 123;
 #endif
