@@ -99,10 +99,11 @@ tableOfContents, readingOrder (and alternativeText with the visual mode),
 | status symbols | U+2705, U+26A0 and U+274C as written (`KeepSymbolsScope`); the PDF's standard fonts show them as `[OK]`, `[!]` and `[X]` |
 
 Links: external targets are those the PDF links (every one has passed `Html::SafeUrl`) that name
-their scheme (`https:`, `mailto:`) and whose authority URL parsers take (a port of digits, a host
-without spaces, a colon or `<>[]\^|"{}` but an IPv6 address in brackets, a host at all for
-`http:`, `https:`, `ftp:`, `ws:` and `wss:`; `http://localhost:PORT/` and `http://` keep their
-text without a link); brackets after the authority are percent-encoded. Any scheme the PDF links
+their scheme (`https:`, `mailto:`) and whose authority epubcheck's URL parser takes (`UsableAuthority`: a port
+up to 65535, at most one `@`, a host without spaces, a colon or `<>[]\^|"{}` but an IPv6 address in
+brackets; for `http:`, `https:`, `ftp:`, `ws:` and `wss:` a host at all after `//`, without empty
+labels, and a `%` in it only before the hex digits of a byte a host may hold;
+`http://localhost:PORT/`, `http://` and `http://e.com:99999/` keep their text without a link); brackets after the authority are percent-encoded. Any scheme the PDF links
 stays a link: epubcheck warns (HTM-025) of schemes outside the URI scheme list it carries, which
 predates `sms:`, `geo:` and `magnet:` and lacks applications' own (`obsidian:`, `zotero:`), but a
 reader may hand them to the system; the test documents have none. A relative link that names

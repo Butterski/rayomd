@@ -215,21 +215,80 @@ struct UrlBytes {
 };
 constexpr UrlBytes kUrlBytes;
 
+// Whether `text` is an IPv6 address: eight groups of up to four hex digits, "::" once for one group of
+// zeros or more, the last two perhaps as an IPv4 address.
+bool Ipv6Address(std::string_view text) {
+    int groups = 0;
+    bool gap = false;
+    size_t at = 0;
+    if (text.substr(0, 2) == "::") {
+        gap = true;
+        at = 2;
+    }
+    while (at < text.size()) {
+        const size_t start = at;
+        while (at < text.size() && IsHexDigit(text[at])) at++;
+        if (at < text.size() && text[at] == '.') {
+            int bytes = 0;
+            for (at = start;; at++) {
+                const size_t digits = at;
+                int value = 0;
+                for (; at < text.size() && text[at] >= '0' && text[at] <= '9' && at - digits < 3; at++) value = value * 10 + (text[at] - '0');
+                if (at == digits || value > 255 || (at - digits > 1 && text[digits] == '0')) return false;
+                if (++bytes == 4) break;
+                if (at == text.size() || text[at] != '.') return false;
+            }
+            if (at != text.size()) return false;
+            groups += 2;
+            break;
+        }
+        if (at == start || at - start > 4) return false;
+        groups++;
+        if (at == text.size()) break;
+        if (text[at++] != ':') return false;
+        if (at < text.size() && text[at] == ':') {
+            if (gap) return false;
+            gap = true;
+            at++;
+        } else if (at == text.size()) {
+            return false;
+        }
+    }
+    return gap ? groups < 8 : groups == 8;
+}
+
+// Whether a special URL's `host` is one: labels between single dots (one more dot may end it), and each
+// '%' before two hex digits that stand for a byte a host may hold.
+bool UsableHost(std::string_view host) {
+    if (host.empty() || host[0] == '.') return false;
+    for (size_t at = 0; at < host.size(); at++) {
+        if (host[at] == '.' && at + 1 < host.size() && host[at + 1] == '.') return false;
+        if (host[at] != '%') continue;
+        if (host.size() - at < 3 || !IsHexDigit(host[at + 1]) || !IsHexDigit(host[at + 2])) return false;
+        const auto digit = [](char c) { return c <= '9' ? c - '0' : (c | 0x20) - 'a' + 10; };
+        const char byte = static_cast<char>(digit(host[at + 1]) * 16 + digit(host[at + 2]));
+        if (kUrlBytes.notInHost[static_cast<unsigned char>(byte)] || std::strchr("%/?#:@", byte) != nullptr) return false;
+    }
+    return true;
+}
+
 } // namespace
 
 bool UsableAuthority(std::string_view url) {
     const size_t end = AuthorityEnd(url);
-    if (end == 0) return true;
-    const size_t start = url.find(':') + 3;
+    const size_t scheme = url.find(':');
+    if (end == 0) return !SpecialScheme(url) && scheme + 1 < url.size();   // "http:x", "mailto:"
+    const size_t start = scheme + 3;
     std::string_view authority = url.substr(start, end - start);
     const size_t user = authority.rfind('@');
-    if (user != std::string_view::npos) authority.remove_prefix(user + 1);
+    if (user != std::string_view::npos) {
+        if (authority.find('@') != user) return false;
+        authority.remove_prefix(user + 1);
+    }
     std::string_view port;
     if (!authority.empty() && authority[0] == '[') {
         const size_t close = authority.find(']');
-        if (close == std::string_view::npos || close == 1) return false;
-        for (const char c : authority.substr(1, close - 1))
-            if (!IsHexDigit(c) && c != ':' && c != '.') return false;
+        if (close == std::string_view::npos || !Ipv6Address(authority.substr(1, close - 1))) return false;
         const std::string_view rest = authority.substr(close + 1);
         if (!rest.empty()) {
             if (rest[0] != ':') return false;
@@ -239,12 +298,16 @@ bool UsableAuthority(std::string_view url) {
         const size_t colon = authority.find(':');
         if (colon != std::string_view::npos) port = authority.substr(colon + 1);
         const std::string_view host = authority.substr(0, colon);
-        if (host.empty() && SpecialScheme(url)) return false;
+        if (SpecialScheme(url) && !UsableHost(host)) return false;
         for (const char c : host)
             if (kUrlBytes.notInHost[static_cast<unsigned char>(c)]) return false;
     }
-    for (const char c : port)
+    unsigned number = 0;
+    for (const char c : port) {
         if (c < '0' || c > '9') return false;
+        number = number * 10 + static_cast<unsigned>(c - '0');
+        if (number > 65535) return false;
+    }
     return true;
 }
 

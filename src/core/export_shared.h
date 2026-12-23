@@ -78,9 +78,10 @@ std::string_view NoteBody(const Block& note, size_t number);
 // Whether a URL names its scheme ("https:", "mailto:"): one that does not is relative, and in a
 // package would name a part of it.
 bool HasScheme(std::string_view url);
-// Whether a URL's authority is one URL parsers take: a host without the bytes a host may not hold
-// (an IPv6 address in brackets), a port of digits, a host for a special scheme. Checkers refuse
-// others ("http://localhost:PORT/" is no URL), so such a target stays text.
+// Whether a URL's authority is one epubcheck's URL parser takes: a host without the bytes a host may not
+// hold, also percent-encoded (an IPv6 address in brackets), a port up to 65535, at most one '@'; a host
+// without empty labels for a special scheme ("http://"), and something after any other's colon. Checkers
+// refuse others ("http://localhost:PORT/" is no URL), so such a target stays text.
 bool UsableAuthority(std::string_view url);
 // An external URL as an attribute value: what a URL may not hold percent-encoded (white space,
 // controls, bytes from 0x80, "<>\^`{|}", brackets after the authority, a '%' that starts no

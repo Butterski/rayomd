@@ -554,6 +554,18 @@ bool CheckExternalUrls() {
             return Fail("UsableAuthority against the byte-at-a-time host check");
         }
     }
+    // As epubcheck 5.4 judges them.
+    for (const char* url : { "http://e.com%41/", "http://e.com:65535/", "http://e.com:/", "http://e.com./", "http://1.2.3/",
+                             "http://[::ffff:1.2.3.4]/", "http://[1:2:3:4:5:6:7:8]:80/", "http://[::]/", "http://[1::]/",
+                             "http://u:p@e.com/", "http://\xC3\xA9.com/", "http://a_b.com/", "foo://a%b/", "mailto:a@b.c", "urn:x" }) {
+        if (!TinyPdf::Internal::UsableAuthority(url)) return Fail((std::string("a usable URL refused: ") + url).c_str());
+    }
+    for (const char* url : { "http://e.com%%", "http://e.com%2f/", "http://a%20b.com/", "http://a.b%zz/c", "http://e.com:65536/",
+                             "http://e.com:4294967376/", "http://e..com/", "http://.com/", "http://a@b@e.com/", "http://[1]/",
+                             "http://[::1:::]/", "http://[1:2:3:4:5:6:7:8:9]/", "http://[::1.2.3.256]/", "http://[1:]/",
+                             "http://[12345::]/", "http:/x", "http:x", "HTTP:", "mailto:" }) {
+        if (TinyPdf::Internal::UsableAuthority(url)) return Fail((std::string("no URL, but accepted: ") + url).c_str());
+    }
     return true;
 }
 
