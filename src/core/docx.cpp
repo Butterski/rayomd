@@ -212,7 +212,7 @@ int Twips(double points) {
 // body size, the PDF's 1.35 line height), with the PDF's sizes, colours and spacing.
 std::string Styles(const Colors& c, const Layout& layout, const std::string& lang, const Builder& builder, const Theme& theme) {
     std::string s = kXmlHead;
-    s.reserve(12000);
+    s.reserve(14000);
     Lit(s, "<w:styles");
     s += kWordNamespace;
     Lit(s, "><w:docDefaults><w:rPrDefault><w:rPr>");
@@ -253,6 +253,17 @@ std::string Styles(const Colors& c, const Layout& layout, const std::string& lan
         Size(s, kHeadingSizes[level - 1]);
         Lit(s, "</w:rPr></w:style>");
     }
+    // In a quote's box the PDF's smaller ones.
+    static constexpr int kQuoteHeadingSizes[] = { 36, 32, 28, 26, 24, 23 };
+    for (int level = 1; level <= 6; level++) {
+        const char digit = static_cast<char>('0' + level);
+        const std::string id = std::string("QuoteHeading") + digit, name = std::string("Quote Heading ") + digit;
+        const std::string base = std::string("Heading") + digit;
+        StyleStart(s, "paragraph", id.c_str(), name.c_str(), base.c_str(), "QuoteText", false);
+        Lit(s, "<w:pPr><w:spacing w:before=\"100\" w:after=\"100\"/></w:pPr><w:rPr>");
+        Size(s, kQuoteHeadingSizes[level - 1]);
+        Lit(s, "</w:rPr></w:style>");
+    }
     StyleStart(s, "paragraph", "Title", "Title", "Normal", "BodyText", true);
     Lit(s, "<w:pPr><w:spacing w:before=\"3600\" w:after=\"240\"/><w:jc w:val=\"center\"/></w:pPr><w:rPr><w:b/><w:bCs/>");
     Color(s, c.heading);
@@ -260,11 +271,13 @@ std::string Styles(const Colors& c, const Layout& layout, const std::string& lan
     Lit(s, "</w:rPr></w:style>");
     // A quote: the PDF's bar 14 points before its text, on the quote's fill.
     StyleStart(s, "paragraph", "Quote", "Quote", "BodyText", "BodyText", true);
-    Lit(s, "<w:pPr><w:pBdr><w:left w:val=\"single\" w:sz=\"18\" w:space=\"8\" w:color=\"");
-    AppendHexColor(s, c.quoteBar);
-    Lit(s, "\"/></w:pBdr>");
+    Lit(s, "<w:pPr>");
+    {
+        XmlTail w(s);
+        AppendQuoteBorders(w, c.quoteBar, c.quoteFill);
+    }
     Shading(s, c.quoteFill);
-    Lit(s, "<w:ind w:left=\"280\"/></w:pPr><w:rPr>");
+    Lit(s, "<w:ind w:left=\"280\" w:right=\"170\"/></w:pPr><w:rPr>");
     Color(s, c.quoteText);
     Lit(s, "</w:rPr></w:style>");
     // A quote's text in its box (one that holds more than paragraphs): the box draws the bar.

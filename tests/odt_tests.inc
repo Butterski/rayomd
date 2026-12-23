@@ -156,7 +156,7 @@ bool CheckText() {
         !Has(warning, "fo:border-left=\"2.25pt solid #996600\"") || !Has(warning, "fo:padding-left=\"8pt\"") ||
         !Has(quotes, "style:parent-style-name=\"Strong_20_Emphasis\"><style:text-properties fo:color=\"#946300\"/>") ||
         !Has(quotes, "fo:border-left=\"2.25pt solid #1a8038\"/></style:style>") ||
-        !Has(quotes, "<text:p text:style-name=\"List_20_Text\">one</text:p></text:list-item></text:list></table:table-cell>"))
+        !Has(quotes, "<text:p text:style-name=\"Quotation_20_Text\">one</text:p></text:list-item></text:list></table:table-cell>"))
         return Fail("quotes and alerts");
 
     // Page breaks before what follows them, a table too.
@@ -358,11 +358,6 @@ bool CheckMath() {
         !Has(Automatic(frames, "fr1"), "style:vertical-pos=\"from-top\" style:vertical-rel=\"baseline\"") ||
         !Has(File(entries, "Formula4/content.xml"), "<math xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\">"))
         return Fail("the frames of formulas");
-    // A display formula in a sentence has a line of its own.
-    if (!Built("Text $$a$$ goes on.\n", entries, "a display formula in a sentence") ||
-        !Has(File(entries, "content.xml"), "Text <text:line-break/><draw:frame") ||
-        !Has(File(entries, "content.xml"), "</draw:frame><text:line-break/>goes on."))
-        return Fail("a display formula in a sentence");
     // Past the parser's limits, and too wide for half its size on the line, a formula is its TeX.
     std::string wide = "$$";
     for (int k = 0; k < 120; k++) wide += "x + ";
@@ -577,8 +572,120 @@ bool CheckLimits() {
     return warm == fresh || Fail("a warm thread's ODT differs from a fresh one's");
 }
 
+// The styles of the paragraphs of `content`'s text, each after a '|' with its text, a formula as "#", a blank and a
+// tab element as "_" and "^".
+std::vector<std::pair<std::string, std::string>> Paragraphs(const std::string& content) {
+    std::vector<std::pair<std::string, std::string>> paragraphs;
+    int skipped = 0;   // in a frame, whose title is no text
+    for (size_t at = content.find("<office:text>") + 13; at < content.size();) {
+        if (content[at] != '<') {
+            const size_t end = content.find('<', at);
+            if (skipped == 0 && !paragraphs.empty()) paragraphs.back().second += content.substr(at, end - at);
+            at = end;
+            continue;
+        }
+        const size_t end = content.find('>', at) + 1;
+        const std::string tag = content.substr(at, end - at);
+        if (tag.compare(0, 8, "<text:p ") == 0 || tag.compare(0, 8, "<text:h ") == 0) {
+            const size_t name = tag.find("text:style-name=\"") + 17;
+            paragraphs.push_back({ tag.substr(name, tag.find('"', name) - name), std::string() });
+        } else if (tag.compare(0, 11, "<draw:frame") == 0) {
+            skipped++;
+            paragraphs.back().second += '#';
+        } else if (tag == "</draw:frame>") {
+            skipped--;
+        } else if (tag.compare(0, 7, "<text:s") == 0 && tag.compare(0, 8, "<text:sp") != 0) {
+            paragraphs.back().second += '_';
+        } else if (tag == "<text:tab/>") {
+            paragraphs.back().second += '^';
+        } else if (tag == "<text:line-break/>") {
+            paragraphs.back().second += '/';
+        }
+        at = end;
+    }
+    return paragraphs;
+}
+std::string Texts(const std::string& content) {
+    std::string texts;
+    for (const auto& paragraph : Paragraphs(content)) texts += '|' + paragraph.second;
+    return texts;
+}
+// The value of `attribute` in `xml` as a number.
+double Number(const std::string& xml, const std::string& attribute) {
+    const size_t at = xml.find(attribute + "=\"");
+    return at == std::string::npos ? -1e9 : std::atof(xml.c_str() + at + attribute.size() + 2);
+}
+std::string Named(const std::string& styles, const std::string& name) {
+    const size_t start = styles.find("<style:style style:name=\"" + name + "\"");
+    return start == std::string::npos ? std::string() : styles.substr(start, styles.find("</style:style>", start) - start);
+}
+
+bool CheckLooks() {
+    std::vector<PackageEntry> entries;
+    // A display formula in a sentence, as in the DOCX; its paragraphs' styles say how they are aligned.
+    if (!Built("Before $$x$$ after\nit.<br>$$y$$\n\n3. item $$z$$ and $$w$$ m\n4. $$v$$ first\n\n$$u$$ alone[^1] $$t$$\n\n[^1]: In $$s$$ it.\n",
+               entries, "sentences"))
+        return false;
+    const std::string sentences = File(entries, "content.xml");
+    const auto cut = Paragraphs(sentences);
+    if (Texts(sentences) != "|Before |#|after it.|#|item |#|and |#|m|# first|#|alone1|In |#|it. |#")
+        return Fail("the paragraphs of a sentence with display formulas: " + Texts(sentences));
+    for (size_t k = 0; k < cut.size(); k++) {
+        const std::string style = Automatic(sentences, cut[k].first);
+        const bool goesOn = k != 3 && k != 8 && k != 9 && k != 14 && k != 15;
+        if (Has(style, "fo:text-align=\"center\"") != (cut[k].second == "#") || Has(style, "fo:margin-bottom=\"0pt\"") != goesOn)
+            return Fail("a sentence with a display formula: " + cut[k].second + " in " + style);
+    }
+
+    // White space as Markdown's readers show it; a code's as it is, its blanks past the first as elements.
+    if (!Built("a\tb   c **d**  e&#32;&#32;f `g  h`<br>  i\n\n| j   k | x |\n|---|---|\n\n# l\t m\n\n```\nn\to  p\n```\n\nq [^1] r\n\n[^1]: s\n", entries, "white space") ||
+        Texts(File(entries, "content.xml")) != "|a b c d e f g _h/i|j k|x|l m|n^o _p|q 1|s_r")
+        return Fail("white space in text: " + Texts(File(entries, "content.xml")));
+
+    const std::string styles = File(entries, "styles.xml");
+    // A quote of paragraphs and one in a box: the bar and the text at the same places.
+    if (!Built("> one\n\n> # two\n>\n> - three\n\n\\pagebreak\n\n# four\n\n## five\n", entries, "quotes")) return false;
+    const std::string quotes = File(entries, "content.xml");
+    const std::string quote = Named(styles, "Quotations"), box = quotes.substr(quotes.find("style:name=\"Quote"));
+    const double bar = Number(quote, "fo:border-left"), margin = Number(quote, "fo:margin-left");
+    const double frame = Number(quotes.substr(quotes.find("style:family=\"table\"")), "fo:margin-left");
+    if (std::abs(frame - bar / 2 - margin) > 0.011 || std::abs(frame + Number(box, "fo:padding-left") - margin - bar - Number(quote, "fo:padding-left")) > 0.011 ||
+        Number(quote, "fo:padding-top") < 4 || Number(quote, "fo:padding-bottom") < 4)
+        return Fail("a quote's bar and text in both its forms");
+    if (Number(Named(styles, "Quotation_20_Heading_20_1"), "fo:font-size") != 18 ||
+        !Has(Automatic(quotes, StyleOf(quotes, "<text:bookmark text:name=\"_h0\"/>two")), "style:parent-style-name=\"Quotation_20_Heading_20_1\""))
+        return Fail("a heading in a quote");
+    // A forced break leaves no space over a heading, as none is there at another page's top, and what is under it.
+    const std::string top = Automatic(quotes, StyleOf(quotes, "<text:bookmark text:name=\"_h1\"/>four"));
+    if (Number(top, "fo:margin-top") != 0 || Number(top, "fo:margin-bottom") != Number(Named(styles, "Heading_20_1"), "fo:margin-bottom") ||
+        StyleOf(quotes, "<text:bookmark text:name=\"_h2\"/>five") != "Heading_20_2")
+        return Fail("a heading after a page break");
+
+    // Formulas in the text's colour where that is not as good as black.
+    TinyPdf::PdfOptions theme;
+    const std::string formulas = "$a$ b\n\n# $c$\n\n> $d$ e\n\n| $f$ | g |\n|---|---|\n";
+    const auto colors = [&entries]() {
+        std::string all;
+        for (int k = 1; k <= 4; k++) {
+            const std::string& formula = File(entries, "Formula" + std::to_string(k) + "/content.xml");
+            const size_t at = formula.find(" mathcolor=\"");
+            all += at == std::string::npos ? "-" : formula.substr(at + 12, 7);
+            if ((at == std::string::npos) == Has(formula, "color rgb ")) all += "?";
+        }
+        return all;
+    };
+    if (!Built(formulas, entries, "formulas' colours") || colors() != "--#2E383F-") return Fail("only a quote's formula is not black");
+    theme.theme.palette.fg = 0x1F2A37;
+    theme.theme.headingColor = 0x0B3D91;
+    if (!Built(formulas, entries, "formulas' colours", theme) || colors() != "#1F2A37#0B3D91#2E383F#1F2A37" ||
+        !Has(File(entries, "Formula1/content.xml"), "<annotation encoding=\"StarMath 5.0\">color rgb 31 42 55 {a}</annotation>"))
+        return Fail("formulas in a theme's colours");
+
+    return true;
+}
+
 bool CheckOdt() {
-    return CheckPackage() && CheckText() && CheckLists() && CheckNotes() && CheckContents() && CheckMath() && CheckPictures() &&
+    return CheckPackage() && CheckText() && CheckLooks() && CheckLists() && CheckNotes() && CheckContents() && CheckMath() && CheckPictures() &&
         CheckPages() && CheckTheme() && CheckBook() && CheckLimits();
 }
 

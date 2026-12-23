@@ -342,6 +342,20 @@ void NamedStyles(std::string& s, const Colors& c, const Layout& layout, const st
         End(s);
         StyleEnd(s);
     }
+    // In a quote the PDF's smaller ones.
+    for (int level = 1; level <= 6; level++) {
+        const char digit = static_cast<char>('0' + level);
+        const std::string name = std::string("Quotation_20_Heading_20_") + digit, display = std::string("Quotation Heading ") + digit;
+        const std::string base = std::string("Heading_20_") + digit;
+        StyleStart(s, name.c_str(), display.c_str(), "paragraph", base.c_str(), "Quotation_20_Text");
+        Paragraph(s);
+        Margins(s, 5, 5);
+        End(s);
+        Text(s);
+        Size(s, kQuoteHeadingSizes[level - 1]);
+        End(s);
+        StyleEnd(s);
+    }
     StyleStart(s, "Title", nullptr, "paragraph", "Heading", "Text_20_body");
     Paragraph(s);
     Margins(s, 180, 12);
@@ -356,11 +370,7 @@ void NamedStyles(std::string& s, const Colors& c, const Layout& layout, const st
     Paragraph(s);
     Attribute(s, "fo:margin-left", kQuoteMargin);
     Attribute(s, "fo:background-color", c.quoteFill);
-    Lit(s, " fo:padding-left=\"");
-    AppendPoints(s, kQuotePadding);
-    Lit(s, "\" fo:padding-right=\"0pt\" fo:padding-top=\"0pt\" fo:padding-bottom=\"0pt\" fo:border-top=\"none\" "
-           "fo:border-bottom=\"none\" fo:border-right=\"none\"");
-    Border(s, "-left", kQuoteBar, c.quoteBar);
+    AppendQuoteBorders(s, c.quoteBar, c.quoteFill, kQuotePadding);
     End(s);
     Text(s);
     Attribute(s, "fo:color", c.quoteText);
@@ -644,7 +654,7 @@ void Band(std::string& s, const char* style, const std::string_view (&fields)[3]
 
 std::string StylesFile(const Colors& colors, const Layout& layout, const ExportParse& parse, Builder& builder, const Theme& theme) {
     std::string s = kXmlStart;
-    s.reserve(24000);
+    s.reserve(32000);
     Lit(s, "<office:document-styles");
     s += kNamespaces;
     FontFaces(s, theme);

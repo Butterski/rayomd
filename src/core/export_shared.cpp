@@ -117,6 +117,76 @@ size_t NoteMarkNumber(std::string_view segment) {
     return number;
 }
 
+uint32_t FormulaColor(uint32_t rgb) {
+    return (rgb >> 16) < 0x20 && (rgb >> 8 & 255) < 0x20 && (rgb & 255) < 0x20 ? 0 : rgb;
+}
+
+size_t TextBreak(std::string_view text, size_t from, bool blank) {
+    const char* const p = text.data();
+    const size_t size = text.size();
+    const auto breaks = [](char c) { return c == '\t' || c == '\n' || c == '\r'; };
+    if (from >= size || breaks(p[from]) || (blank && p[from] == ' ')) return from;
+    size_t at = from + 1;
+#if RAYOMD_TEXT_SSE2
+    // The bytes of `v` that break the text, `before` the bytes one before them.
+    const auto broken = [](__m128i v, __m128i before) RAYOMD_HOT_LAMBDA {
+        const __m128i space = _mm_set1_epi8(' ');
+        const __m128i blanks = _mm_and_si128(_mm_cmpeq_epi8(v, space), _mm_cmpeq_epi8(before, space));
+        const __m128i controls = _mm_or_si128(_mm_cmpeq_epi8(v, _mm_set1_epi8('\t')), _mm_cmpeq_epi8(v, _mm_set1_epi8('\n')));
+        return static_cast<unsigned>(_mm_movemask_epi8(_mm_or_si128(_mm_or_si128(controls, _mm_cmpeq_epi8(v, _mm_set1_epi8('\r'))), blanks)));
+    };
+    if (size - from > 16) {
+        while (at < size) {   // the last sixteen once more for what is left
+            const size_t start = at + 16 <= size ? at : size - 16;
+            const unsigned hits = broken(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p + start)),
+                                         _mm_loadu_si128(reinterpret_cast<const __m128i*>(p + start - 1))) >> (at - start);
+            if (hits != 0) return at + RayoMd::Text::Detail::LowestBit(hits);
+            at = start + 16;
+        }
+        return size;
+    }
+    if (size - from > 8) {
+        while (at < size) {
+            const size_t start = at + 8 <= size ? at : size - 8;
+            const unsigned hits = (broken(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(p + start)),
+                                          _mm_loadl_epi64(reinterpret_cast<const __m128i*>(p + start - 1))) & 255) >> (at - start);
+            if (hits != 0) return at + RayoMd::Text::Detail::LowestBit(hits);
+            at = start + 8;
+        }
+        return size;
+    }
+#endif
+    while (at < size && !breaks(p[at]) && !(p[at] == ' ' && p[at - 1] == ' ')) at++;
+    return at;
+}
+
+std::string_view FlowingText(std::string_view text, bool& blank, std::string& scratch) {
+    if (blank) {
+        while (!text.empty() && (text[0] == ' ' || text[0] == '\t' || text[0] == '\r')) text.remove_prefix(1);
+    }
+    if (text.empty()) return text;
+    if (TextBreak(text, 0, false) == text.size()) {
+        blank = text.back() == ' ';
+        return text;
+    }
+    scratch.clear();
+    blank = false;
+    for (size_t at = 0; at < text.size();) {
+        const size_t stop = TextBreak(text, at, blank);
+        if (stop > at) {
+            scratch.append(text.data() + at, stop - at);
+            blank = text[stop - 1] == ' ';
+            at = stop;
+            continue;
+        }
+        if (text[at] == '\n') scratch += '\n';
+        else if (!blank) scratch += ' ';
+        blank = true;
+        at++;
+    }
+    return scratch;
+}
+
 std::string_view CodeText(const Block& block, std::string& scratch) {
     std::string_view text(block.text);
     if (text.size() >= 3 && std::memcmp(text.data(), "\xEF\xBB\xBF", 3) == 0) text.remove_prefix(3);

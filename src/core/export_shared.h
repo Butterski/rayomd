@@ -45,6 +45,9 @@ void AppendColor(std::string& out, uint32_t rgb);
 void AppendHexColor(std::string& out, uint32_t rgb);
 // --black-text: the "#rrggbb" and "#rgb" colours in a diagram's attribute values as greys.
 std::string GreySvgColors(const std::string& svg);
+// The colour a formula is given in text of `rgb`: 0, for none, where that is as good as black, which
+// formulas are.
+uint32_t FormulaColor(uint32_t rgb);
 
 // ---- text -------------------------------------------------------------------------------------
 // A heading's text without footnote marks and formula delimiters: what its slug and a package's
@@ -69,6 +72,16 @@ void WalkBlocks(const std::vector<Block>& blocks, const Fn& fn) {
 // A code block's text as it is written: without a byte order mark, a CR before a LF (a copy into
 // `scratch`, only of code that has one) and the last line's LF.
 std::string_view CodeText(const Block& block, std::string& scratch);
+
+// The first byte of `text` from `from` on that is not character data as it stands: a tab, LF or CR,
+// and a blank after a blank (`blank`: the byte before `from` is one); else its size.
+size_t TextBreak(std::string_view text, size_t from, bool blank);
+
+// Text that is no code as Markdown's readers show it: a blank for each run of blanks, tabs and CRs, none
+// where `blank` says that the line begins or a blank stands before it. LFs stay, for line breaks.
+// `blank` is then that of what follows. A view of `text` when that has nothing to change and no LF,
+// else `scratch`.
+std::string_view FlowingText(std::string_view text, bool& blank, std::string& scratch);
 
 // The first paragraph's text of note `number` (footnotes.cpp) without its number, "[N.](#^rN) ",
 // for which an output's own note number stands.

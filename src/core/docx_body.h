@@ -46,6 +46,10 @@ struct Layout {
 };
 Layout MakeLayout(const PdfOptions& options);
 
+// The borders of a quote's paragraphs: its bar, and at the other sides, in the colour of its fill, what
+// makes the fill reach past the text. Paragraphs in a row that have the same are one box.
+void AppendQuoteBorders(XmlTail& w, uint32_t bar, uint32_t fill);
+
 // The w:num of every list of bullets: they look alike, as Word's own lists of bullets share theirs.
 constexpr uint32_t kBulletList = 1;
 
@@ -75,7 +79,8 @@ struct WrittenBlock {
     size_t omml = 0;               // bytes of it that are formulas
     bool pageBreak = false;        // began on a new page
     bool breakLeft = false;        // and left that to the next one
-    bool afterTable = false;       // stood below a table
+    uint8_t behind = 0;            // what it stood below, which sets it off (Builder::Impl::Behind)
+    bool quote = false;            // ends with a quote
     bool math = false;
     bool bullets = false;          // has a list of bullets
     bool own = false;              // depends on more: a note, a picture, a table of contents

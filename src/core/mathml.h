@@ -9,6 +9,7 @@
 // and shows operators without two operands as errors. Contract: docs/development/native_odt.md
 // ("Math"). Built with the math units' small-step options.
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -27,8 +28,9 @@ struct MathMlBox {
 // Appends `tex` (one formula's TeX, without its delimiters) as a <math> element and returns true,
 // its box in `box`. Returns false and appends nothing for a formula the parser shows as its source
 // (past a limit) or that holds nothing: the caller shows its TeX. `parsed` is the parse's arena and
-// `star` the annotation's text, both reused from call to call.
+// `star` the annotation's text, both reused from call to call. The formula has the colour `rgb`, unless
+// that is 0.
 bool AppendMathMl(std::string& out, std::string_view tex, bool display, MathParseResult& parsed, std::string& star,
-    MathMlBox& box);
+    MathMlBox& box, uint32_t rgb = 0);
 
 } // namespace TinyPdf::Internal

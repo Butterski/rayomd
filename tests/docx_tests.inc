@@ -216,7 +216,8 @@ bool CheckDocxBlocks() {
     const std::string& tables = Part(entries, "word/document.xml");
     if (epub_tests::Occurrences(tables, "<w:tbl>") != 3 || epub_tests::Occurrences(tables, "<w:gridCol ") != 130 ||
         epub_tests::Occurrences(tables, "</w:tbl><w:p><w:pPr><w:spacing w:before=\"0\"") != 2 ||
-        !Has(tables, "<w:tr><w:tc><w:p><w:pPr><w:pStyle w:val=\"TableText\"/><w:jc w:val=\"right\"/></w:pPr><w:r><w:t>c64</w:t>"))
+        !Has(tables, "<w:tr><w:tc><w:p><w:pPr><w:pStyle w:val=\"TableText\"/><w:jc w:val=\"right\"/></w:pPr><w:r>"
+                     "<w:t>c64</w:t>"))
         return Fail("a table of more than 63 columns");
 
     // Page breaks start pages where something follows them, after something.
@@ -1094,8 +1095,96 @@ bool CheckDocxStream() {
     return true;
 }
 
+// ---- looks --------------------------------------------------------------------------------------
+// The paragraphs of `document` that hold text, each its properties and, after a '|', its text, a formula as "#".
+std::vector<std::string> Paragraphs(const std::string& document) {
+    std::vector<std::string> paragraphs;
+    for (size_t at = document.find("<w:p>"); at != std::string::npos; at = document.find("<w:p>", at + 1)) {
+        const std::string whole = document.substr(at + 5, document.find("</w:p>", at) - at - 5);
+        const size_t end = whole.find("</w:pPr>");
+        std::string text = end == std::string::npos ? "|" : whole.substr(0, end) + "|";
+        for (size_t tag = 0; (tag = whole.find('<', tag)) != std::string::npos; tag++) {
+            const size_t close = whole.find('>', tag);
+            if (whole.compare(tag, 5, "<w:t>") == 0 || whole.compare(tag, 5, "<w:t ") == 0)
+                text += whole.substr(close + 1, whole.find('<', close) - close - 1);
+            else if (whole.compare(tag, 5, "<w:br") == 0) text += "/";
+            else if (whole.compare(tag, 9, "<m:oMath>") == 0) text += "#";
+        }
+        paragraphs.push_back(text);
+    }
+    return paragraphs;
+}
+// The texts of those paragraphs, one after the other.
+std::string Texts(const std::string& document) {
+    std::string texts;
+    for (const std::string& paragraph : Paragraphs(document)) texts += paragraph.substr(paragraph.find('|')) ;
+    return texts;
+}
+// The numbers of `attribute` on the elements `element`.
+std::vector<int> Numbers(const std::string& xml, std::string_view element, std::string_view attribute) {
+    std::vector<int> numbers;
+    for (const std::string& value : DocxChecks::ElementValues(xml, element, attribute)) numbers.push_back(std::atoi(value.c_str()));
+    return numbers;
+}
+
+bool CheckDocxLooks() {
+    std::vector<PackageEntry> entries;
+    // A display formula in a sentence has a paragraph of its own, without space around it; what follows it in
+    // an item has no number, and nothing follows one at the end.
+    if (!Built("Before $$x$$ after\nit.<br>$$y$$\n\n3. item $$z$$ and $$w$$ m\n4. $$v$$ first\n", entries, "sentences"))
+        return false;
+    const std::vector<std::string> cut = Paragraphs(Part(entries, "word/document.xml"));
+    const char* const pieces[] = { "|Before ", "|#", "|after it.", "|#", "|item ", "|#", "|and ", "|#", "|m", "|# first" };
+    if (cut.size() != 10) return Fail("the paragraphs of a sentence with display formulas: " + Texts(Part(entries, "word/document.xml")));
+    for (size_t k = 0; k < cut.size(); k++) {
+        const bool goesOn = k != 3 && k != 8 && k != 9, numbered = k == 4 || k == 9;
+        if (!Has(cut[k], pieces[k]) || Has(cut[k], "<w:spacing w:after=\"0\"/>") != goesOn || Has(cut[k], "<w:numPr>") != numbered ||
+            Has(cut[k], "<w:ind w:left=\"720\"/>") != (k > 4 && k < 9))
+            return Fail("a sentence with a display formula: " + cut[k]);
+    }
+
+    // White space as Markdown's readers show it: one blank, none at a line's start; code keeps its own.
+    if (!Built("a\tb   c **d**  e&#32;&#32;f `g  h`<br>  i\n\n| j   k | x |\n|---|---|\n\n# l\t m\n\n```\nn\to  p\n```\n", entries, "white space") ||
+        Texts(Part(entries, "word/document.xml")) != "|a b c d e f g  h/i|j k|x|l m|no  p" ||
+        epub_tests::Occurrences(Part(entries, "word/document.xml"), "<w:tab/>") != 1)
+        return Fail("white space in text: " + Texts(Part(entries, "word/document.xml")));
+
+    // A quote of paragraphs and one in a box: the bar and the text at the same places, padding at the top.
+    if (!Built("> one\n\n> two\n\n> # three\n>\n> - four\n\nfive\n", entries, "quotes")) return false;
+    const std::string quotes = Part(entries, "word/document.xml"), styles = Part(entries, "word/styles.xml");
+    const std::string quote = styles.substr(styles.find("w:styleId=\"Quote\""), 1000);
+    const int left = Numbers(quote, "w:ind", "w:left").at(0);
+    const std::vector<int> spaces = Numbers(quote.substr(0, quote.find("</w:pBdr>")), "w:left", "w:space");
+    const std::string box = quotes.substr(quotes.find("<w:tbl>"));
+    const int indent = Numbers(box, "w:tblInd", "w:w").at(0), margin = Numbers(box.substr(box.find("<w:tblCellMar>")), "w:left", "w:w").at(0);
+    if (spaces.empty() || indent != left - spaces[0] * 20 - 45 || indent + margin + 22 != left || !Has(quote, "<w:top w:val=\"single\"") ||
+        !Has(quote, "<w:bottom w:val=\"single\""))
+        return Fail("a quote's bar and text in both its forms");
+    if (!Has(quotes, "<w:t>one</w:t></w:r></w:p><w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"20\"") ||
+        !Has(quotes, "<w:pStyle w:val=\"QuoteHeading1\"/><w:spacing w:before=\"0\"/>") ||
+        !Has(styles, "<w:basedOn w:val=\"Heading1\"/><w:next w:val=\"QuoteText\"/><w:pPr><w:spacing w:before=\"100\" w:after=\"100\"/></w:pPr>"
+                     "<w:rPr><w:sz w:val=\"36\"/>") ||
+        !Has(quotes, "</w:tbl><w:p><w:pPr><w:pStyle w:val=\"BodyText\"/><w:spacing w:before=\"100\"/>"))
+        return Fail("two quotes in a row, a heading in one, what follows one");
+
+    // Formulas in the text's colour where that is not as good as black.
+    TinyPdf::PdfOptions theme;
+    const std::string formulas = "$a$ b\n\n# $c$\n\n> $d$ e\n\n| $f$ | g |\n|---|---|\n";
+    if (!Built(formulas, entries, "formulas' colours") ||
+        DocxChecks::ElementValues(Part(entries, "word/document.xml"), "w:color", "w:val") != std::vector<std::string>{ "2E383F" })
+        return Fail("only a quote's formula is not black");
+    theme.theme.palette.fg = 0x1F2A37;
+    theme.theme.headingColor = 0x0B3D91;
+    if (!Built(formulas, entries, "formulas' colours", theme) || DocxChecks::ElementValues(Part(entries, "word/document.xml"), "w:color", "w:val") !=
+            std::vector<std::string>{ "1F2A37", "0B3D91", "2E383F", "1F2A37" } ||
+        !Has(Part(entries, "word/document.xml"), "<m:r><w:rPr><w:color w:val=\"1F2A37\"/></w:rPr><m:t>a</m:t></m:r>"))
+        return Fail("formulas in a theme's colours");
+
+    return true;
+}
+
 bool CheckDocx() {
-    return CheckDocxBlocks() && CheckDocxNotes() && CheckDocxContents() && CheckDocxPictures() && CheckDocxPages() &&
+    return CheckDocxBlocks() && CheckDocxLooks() && CheckDocxNotes() && CheckDocxContents() && CheckDocxPictures() && CheckDocxPages() &&
         CheckDocxBook() && CheckDocxLimits() && CheckDocxMath() && CheckDocxTheme() && CheckPngCodec() && CheckFormRaster() &&
         CheckDocxSvg() && CheckDocxStream();
 }

@@ -40,7 +40,8 @@ constexpr size_t kBodyRoom = 6;
 // their text without a link.
 constexpr size_t kMaxLinkBytes = 2048;
 constexpr double kMaxPagePoints = 1584;   // a page's side, 22 inches: Word opens no larger one
-constexpr int kQuoteIndent = 280;   // twips a quote moves its text right (the PDF's 14 points)
+constexpr int kQuoteIndent = 280;      // twips a quote moves its text right (the PDF's 14 points)
+constexpr int kQuoteBoxIndent = 75;    // where its bar begins, and a quote's box
 constexpr int kListStep = 360;      // twips a list level moves right (18 points)
 constexpr double kEmuPerPoint = 12700.0;
 constexpr size_t kMaxTableColumns = 63;   // of a table Word opens; wider ones are cut into several
@@ -74,10 +75,11 @@ const char* NoteReferenceStyle(bool footnotes) {
 // The paragraph properties of one paragraph, written in the schema's order.
 struct Para {
     const char* style = nullptr;
+    bool heading = false;
     bool keepNext = false;
     uint32_t numId = 0;          // a list item's numbering instance, 0 for none
     int level = 0;               // and its level
-    bool bar = false;            // a quote's bar at the left
+    bool bar = false;            // a quote's bar at the left, its padding around (AppendQuoteBorders)
     uint32_t barColor = 0;
     bool fill = false;           // a shading
     uint32_t fillColor = 0;
@@ -98,6 +100,7 @@ struct RunProps {
     bool underline = false;
     bool mark = false;
     bool mono = false;           // inline code in a link, whose style is Hyperlink: the code's font and fill
+    bool code = false;           // code, whose tabs and runs of blanks stay
     uint8_t script = 0;          // 1 superscript, 2 subscript
     uint32_t color = kNone;
 };
@@ -119,6 +122,18 @@ Layout MakeLayout(const PdfOptions& options) {
     layout.fitHeight = page.height - margin * 2.0;
     layout.bodySize = options.style == PdfStyle::Tech ? 21 : 23;
     return layout;
+}
+
+void AppendQuoteBorders(XmlTail& w, uint32_t bar, uint32_t fill) {
+    w.Lit("<w:pBdr><w:top w:val=\"single\" w:sz=\"4\" w:space=\"4\" w:color=\"");
+    w.Hex(fill);
+    w.Lit("\"/><w:left w:val=\"single\" w:sz=\"18\" w:space=\"8\" w:color=\"");
+    w.Hex(bar);
+    w.Lit("\"/><w:bottom w:val=\"single\" w:sz=\"4\" w:space=\"4\" w:color=\"");
+    w.Hex(fill);
+    w.Lit("\"/><w:right w:val=\"single\" w:sz=\"4\" w:space=\"8\" w:color=\"");
+    w.Hex(fill);
+    w.Lit("\"/></w:pBdr>");
 }
 
 class Builder::Impl {
@@ -169,6 +184,7 @@ public:
         int listLevel = -1;           // the list item around, -1 for none
         bool note = false;            // a note's text
         bool box = false;             // in a quote's box (WriteQuoteBox)
+        bool cell = false;            // in a table's cell
         int inset = 0;                // twips of the text width the boxes around take
     };
     Context ctx;
@@ -194,15 +210,26 @@ public:
 
     size_t nextOffer = EntryStream::kStreamFromBytes;   // the body's size at which OfferBody runs next
     uint32_t drawings = 0;            // wp:docPr ids, across all parts
+    size_t quoteEnd = SIZE_MAX;       // `out`'s size when the last quote ended
+    size_t boxStart = SIZE_MAX;       // and when the last quote's box began
     std::vector<uint8_t> codeClasses;
     std::string codeText;             // a code block's text with CRLF line ends made LF
     MathParseResult mathParse;        // a formula's parse, reused
     std::string displayMath;          // a display formula's OMML before its paragraph is started
-    // What the paragraph being written holds: text (a run or a note's reference), an inline
-    // formula. One that holds only formulas gets a U+200B run, as Word shows such a paragraph's
-    // formula in display style.
+    // The paragraph being written: how it began, its properties at [begin, end) of `out`.
+    struct {
+        Para para;
+        bool pageBreak = false;
+        size_t begin = 0;
+        size_t end = 0;
+    } current;
+    // What it holds: text (a run or a note's reference), an inline formula. One that holds only formulas
+    // gets a U+200B run, as Word shows such a paragraph's formula in display style.
     bool paragraphText = false;
     bool paragraphMath = false;
+    bool blank = true;                // the last character was a blank, or none came yet in the line
+    bool afterDisplay = false;        // it is a display formula's: its sentence goes on in the next one
+    std::string flowing;              // FlowingText's
 
 #ifdef RAYOMD_VIEWER
     // ---- where the text comes from (BuildDocxEntriesWithSource) -----------------------------------
@@ -241,7 +268,7 @@ public:
         step.begin = out->size();
         step.omml = b.ommlBytes;
         step.pageBreak = pendingBreak;
-        step.afterTable = AfterTable();
+        step.behind = static_cast<uint8_t>(LastWritten());
         step.math = b.math;
         step.own = !pending.empty();
         b.math = false;
@@ -253,6 +280,7 @@ public:
         step.lists = static_cast<uint32_t>(b.lists.size()) - step.list;
         step.bookmarks = bookmarks - step.bookmark;
         step.end = out->size();
+        step.quote = quoteEnd == out->size();
         step.omml = b.ommlBytes - step.omml;
         step.breakLeft = pendingBreak;
         step.own = step.own || !pending.empty();
@@ -273,7 +301,8 @@ public:
     bool Same(const std::vector<Block>& blocks, size_t at, const WrittenBlock& was) {
         const DocxSession::Kept& last = *b.last;
         const size_t next = at + was.blocks;
-        if (was.own || was.sources == 0 || next > blocks.size() || was.pageBreak != pendingBreak || was.afterTable != AfterTable() ||
+        if (was.own || was.sources == 0 || next > blocks.size() || was.pageBreak != pendingBreak ||
+            was.behind != static_cast<uint8_t>(LastWritten()) ||
             (was.lists != 0 && was.list != b.lists.size()) || (was.bookmarks != 0 && was.bookmark != bookmarks) ||
             (was.bookmarks != 0 && (was.heading != headingsBefore || !parse.numbers.empty())) ||
             b.ommlBytes + was.omml >= kMaxOmmlBytes) {
@@ -374,6 +403,7 @@ public:
         step.bullets = was->bullets;
         pendingBreak = was->breakLeft;
         anyContent = true;
+        if (was->quote) quoteEnd = out->size();
         const size_t next = at + was->blocks;
         EndBlock(blocks, next);
         return next;
@@ -431,8 +461,8 @@ public:
         }
         return at;
     }
-    // A run's text, its pieces each with what it comes from.
-    void SourceRunText(XmlTail& w, std::string_view text) const {
+    // A run's text, its pieces each with what it comes from; what is not `code` as FlowingText has it.
+    void SourceRunText(XmlTail& w, std::string_view text, bool code) {
         b.source->ForEachPiece(text, [&](std::string_view stretch, const SourceText::Piece* piece) {
             size_t from = 0;
             const auto range = [&]() {
@@ -441,7 +471,12 @@ public:
                 SourceRange(w, begin, piece->from + piece->size, !piece->copied);
             };
             while (from < stretch.size()) {
-                const size_t stop = RunBreak(stretch, from);
+                if (!code && blank && stretch[from] != '\n' && TextBreak(stretch, from, true) == from) {
+                    from++;
+                    continue;
+                }
+                const size_t stop = code ? RunBreak(stretch, from) : TextBreak(stretch, from, blank);
+                if (stop > from) blank = stretch[stop - 1] == ' ';
                 while (from < stop) {
                     // Copied text byte for byte; what the DOCX leaves out of it, or replaces, as one thing.
                     size_t next = 0;
@@ -457,9 +492,23 @@ public:
                 }
                 from = stop;
                 if (stop < stretch.size()) {
-                    if (stretch[stop] != '\r') {
-                        if (stretch[stop] == '\t') w.Lit("<w:tab");
-                        else w.Lit("<w:br");
+                    if (stretch[stop] == '\n') {
+                        w.Lit("<w:br");
+                        range();
+                        w.Lit("/>");
+                        blank = true;
+                    } else if (!code) {
+                        if (!blank) {
+                            w.Lit("<w:t xml:space=\"preserve\"");
+                            if (piece != nullptr) {
+                                SourceRange(w, piece->from + (piece->copied ? from : 0),
+                                            piece->from + (piece->copied ? from + 1 : piece->size), true);
+                            }
+                            w.Lit("> </w:t>");
+                        }
+                        blank = true;
+                    } else if (stretch[stop] == '\t') {
+                        w.Lit("<w:tab");
                         range();
                         w.Lit("/>");
                     }
@@ -684,14 +733,23 @@ public:
         w.Lit("\"/>");
     }
 
-    bool AfterTable() const {
-        return out->size() >= 8 && std::memcmp(out->data() + out->size() - 8, "</w:tbl>", 8) == 0;
+    // What the body ends with, which says how the next paragraph or table is set off from it.
+    enum class Behind : uint8_t { Paragraph, Table, QuoteBox, Quote };
+    Behind LastWritten() const {
+        const bool table = out->size() >= 8 && std::memcmp(out->data() + out->size() - 8, "</w:tbl>", 8) == 0;
+        if (out->size() == quoteEnd) return table ? Behind::QuoteBox : Behind::Quote;
+        return table ? Behind::Table : Behind::Paragraph;
     }
 
     void StartParagraph(const Para& p) {
-        // The PDF's 9 points below a table.
-        const int spaceBefore = p.spaceBefore < 0 && AfterTable() ? 180 : p.spaceBefore;
-        const bool pageBreak = pendingBreak && !ctx.note;
+        current.para = p;
+        if (p.spaceBefore < 0) {
+            // The PDF's 9 points below a table; below a quote's box the 5 below a quote of paragraphs.
+            const Behind last = LastWritten();
+            if (last == Behind::Table) current.para.spaceBefore = 180;
+            else if (last == Behind::QuoteBox) current.para.spaceBefore = 100;
+        }
+        current.pageBreak = pendingBreak && !ctx.note;
         {
             XmlTail w(*out);
 #ifdef RAYOMD_VIEWER
@@ -703,73 +761,105 @@ public:
             } else
 #endif
             w.Lit("<w:p>");
-            if (p.style != nullptr || p.keepNext || pageBreak || p.numId != 0 || p.bar || p.box || p.fill ||
-                p.indent >= 0 || spaceBefore >= 0 || p.spaceAfter >= 0 || p.align != 0) {
-                w.Lit("<w:pPr>");
-                if (p.style != nullptr) {
-                    w.Lit("<w:pStyle w:val=\"");
-                    w.Bytes(p.style, std::strlen(p.style));
-                    w.Lit("\"/>");
-                }
-                if (p.keepNext) w.Lit("<w:keepNext/>");
-                if (pageBreak) w.Lit("<w:pageBreakBefore/>");
-                if (p.numId != 0) {
-                    w.Lit("<w:numPr><w:ilvl w:val=\"");
-                    w.Unsigned(static_cast<uint64_t>(p.level));
-                    w.Lit("\"/><w:numId w:val=\"");
-                    w.Unsigned(p.numId);
-                    w.Lit("\"/></w:numPr>");
-                }
-                if (p.bar) {
-                    w.Lit("<w:pBdr><w:left w:val=\"single\" w:sz=\"18\" w:space=\"8\" w:color=\"");
-                    w.Hex(p.barColor);
-                    w.Lit("\"/></w:pBdr>");
-                }
-                if (p.fill) {
-                    w.Lit("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"");
-                    w.Hex(p.fillColor);
-                    w.Lit("\"/>");
-                }
-                if (spaceBefore >= 0 || p.spaceAfter >= 0) {
-                    w.Lit("<w:spacing");
-                    if (spaceBefore >= 0) {
-                        w.Lit(" w:before=\"");
-                        w.Int(spaceBefore);
-                        w.Byte('"');
-                    }
-                    if (p.spaceAfter >= 0) {
-                        w.Lit(" w:after=\"");
-                        w.Int(p.spaceAfter);
-                        w.Byte('"');
-                    }
-                    w.Lit("/>");
-                }
-                if (p.indent >= 0) {
-                    w.Lit("<w:ind w:left=\"");
-                    w.Int(p.indent);
-                    w.Byte('"');
-                    if (p.hanging > 0) {
-                        w.Lit(" w:hanging=\"");
-                        w.Int(p.hanging);
-                        w.Byte('"');
-                    }
-                    w.Lit("/>");
-                }
-                if (p.align == 2) w.Lit("<w:jc w:val=\"center\"/>");
-                else if (p.align == 3) w.Lit("<w:jc w:val=\"right\"/>");
-                else if (p.align != 0) w.Lit("<w:jc w:val=\"left\"/>");
-                w.Lit("</w:pPr>");
-            }
+            current.begin = w.Size();
+            ParagraphProperties(w, current.para, current.pageBreak);
+            current.end = w.Size();
         }
-        if (pageBreak) pendingBreak = false;
+        if (current.pageBreak) pendingBreak = false;
         // Bookmarks of the place: HTML ids and a file's top before it.
         for (const uint32_t target : pending) {
             BookmarkEnd(BookmarkStart(target));
         }
         pending.clear();
         anyContent = true;
+        BeginText();
+    }
+
+    void BeginText() {
         paragraphText = false;
         paragraphMath = false;
+        blank = true;
+        afterDisplay = false;
+    }
+
+    void ParagraphProperties(XmlTail& w, const Para& p, bool pageBreak) const {
+        if (p.style == nullptr && !p.keepNext && !pageBreak && p.numId == 0 && !p.bar && !p.box && !p.fill && p.indent < 0 &&
+            p.spaceBefore < 0 && p.spaceAfter < 0 && p.align == 0) {
+            return;
+        }
+        w.Lit("<w:pPr>");
+        if (p.style != nullptr) {
+            w.Lit("<w:pStyle w:val=\"");
+            w.Bytes(p.style, std::strlen(p.style));
+            w.Lit("\"/>");
+        }
+        if (p.keepNext) w.Lit("<w:keepNext/>");
+        if (pageBreak) w.Lit("<w:pageBreakBefore/>");
+        if (p.numId != 0) {
+            w.Lit("<w:numPr><w:ilvl w:val=\"");
+            w.Unsigned(static_cast<uint64_t>(p.level));
+            w.Lit("\"/><w:numId w:val=\"");
+            w.Unsigned(p.numId);
+            w.Lit("\"/></w:numPr>");
+        }
+        if (p.bar) AppendQuoteBorders(w, p.barColor, colors.quoteFill);
+        if (p.fill) {
+            w.Lit("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"");
+            w.Hex(p.fillColor);
+            w.Lit("\"/>");
+        }
+        if (p.spaceBefore >= 0 || p.spaceAfter >= 0) {
+            w.Lit("<w:spacing");
+            if (p.spaceBefore >= 0) {
+                w.Lit(" w:before=\"");
+                w.Int(p.spaceBefore);
+                w.Byte('"');
+            }
+            if (p.spaceAfter >= 0) {
+                w.Lit(" w:after=\"");
+                w.Int(p.spaceAfter);
+                w.Byte('"');
+            }
+            w.Lit("/>");
+        }
+        if (p.indent >= 0) {
+            w.Lit("<w:ind w:left=\"");
+            w.Int(p.indent);
+            w.Byte('"');
+            if (p.hanging > 0) {
+                w.Lit(" w:hanging=\"");
+                w.Int(p.hanging);
+                w.Byte('"');
+            }
+            w.Lit("/>");
+        }
+        if (p.align == 2) w.Lit("<w:jc w:val=\"center\"/>");
+        else if (p.align == 3) w.Lit("<w:jc w:val=\"right\"/>");
+        else if (p.align != 0) w.Lit("<w:jc w:val=\"left\"/>");
+        w.Lit("</w:pPr>");
+    }
+
+    // A sentence with a display formula in it goes on in another paragraph: the one being written loses
+    // the space after it and a line break at its end; the next has its style and place, no list's number.
+    RAYOMD_COLD void ContinueSentence() {
+        const std::string_view text = std::string_view(*out).substr(current.end);
+        const size_t run = text.rfind("<w:r>");
+        if (run != std::string_view::npos && text.compare(run, 10, "<w:r><w:br") == 0) out->resize(current.end + run);
+        Para next = current.para;
+        current.para.spaceAfter = 0;
+        std::string properties;
+        {
+            XmlTail w(properties);
+            ParagraphProperties(w, current.para, current.pageBreak);
+        }
+        out->replace(current.begin, current.end - current.begin, properties);
+        EndParagraph();
+        if (next.hanging != 0) next.indent = ctx.quoteIndent + ListTextIndent(next.level);
+        next.numId = 0;
+        next.hanging = 0;
+        next.spaceBefore = -1;
+        next.keepNext = false;
+        StartParagraph(next);
     }
 
     // Ends the paragraph with `end`: "</w:p>", what its container ends with after it.
@@ -803,7 +893,9 @@ public:
         }
         const size_t before = b.body.size();
         b.stream->Offer(b.body);   // leaves the body its last bytes
-        b.streamedBytes += before - b.body.size();   // the output limit counts them (Stopped)
+        const size_t taken = before - b.body.size();
+        b.streamedBytes += taken;   // the output limit counts them (Stopped)
+        quoteEnd = quoteEnd != SIZE_MAX && quoteEnd >= taken ? quoteEnd - taken : SIZE_MAX;
         nextOffer = b.body.size() + EntryStream::kOfferStep;
     }
 
@@ -821,8 +913,12 @@ public:
     void WriteHeading(const Block& block) {
         const int level = std::clamp(block.level, 1, 6);
         static constexpr const char kStyles[][9] = { "Heading1", "Heading2", "Heading3", "Heading4", "Heading5", "Heading6" };
+        static constexpr const char kQuoteStyles[][14] = { "QuoteHeading1", "QuoteHeading2", "QuoteHeading3", "QuoteHeading4",
+                                                           "QuoteHeading5", "QuoteHeading6" };
         Para p;
-        p.style = kStyles[level - 1];
+        p.heading = true;
+        p.style = ctx.box ? kQuoteStyles[level - 1] : kStyles[level - 1];
+        if (ctx.box && out->size() == boxStart) p.spaceBefore = 0;   // the box's padding is enough
         p.align = block.align;
         Contain(p, true);
         RAYOMD_SOURCE(if (b.source != nullptr) b.source->Heading(block);)
@@ -853,12 +949,16 @@ public:
                 return;
             }
         }
+        // Word and LibreOffice draw one box around paragraphs with the same borders: two quotes in a row
+        // are kept apart.
+        if (LastWritten() == Behind::Quote && !(pendingBreak && !ctx.note)) WriteHairline(0);
         const Context saved = ctx;
         ctx.quotes++;
         ctx.quoteIndent += kQuoteIndent;
         ctx.bar = bar;
         WriteQuoteContent(block, alert);
         ctx = saved;
+        quoteEnd = out->size();
     }
 
     void WriteQuoteContent(const Block& block, unsigned alert) {
@@ -888,21 +988,18 @@ public:
     // anywhere, their paragraphs in the quote's text colour (QuoteText).
     void WriteQuoteBox(const Block& block, unsigned alert, uint32_t bar) {
         BreakBeforeTable();
-        const int indent = Indent();
+        const int indent = Indent() + kQuoteBoxIndent;
         const int width = AvailableWidth(indent);
         Lit(*out, "<w:tbl><w:tblPr><w:tblW w:w=\"");
         AppendInt(*out, width);
-        Lit(*out, "\" w:type=\"dxa\"/>");
-        if (indent != 0) {
-            Lit(*out, "<w:tblInd w:w=\"");
-            AppendInt(*out, indent);
-            Lit(*out, "\" w:type=\"dxa\"/>");
-        }
-        Lit(*out, "<w:tblBorders><w:top w:val=\"nil\"/><w:left w:val=\"single\" w:sz=\"18\" w:space=\"0\" w:color=\"");
+        Lit(*out, "\" w:type=\"dxa\"/><w:tblInd w:w=\"");
+        AppendInt(*out, indent);
+        Lit(*out, "\" w:type=\"dxa\"/><w:tblBorders><w:top w:val=\"nil\"/><w:left w:val=\"single\" w:sz=\"18\" w:space=\"0\" w:color=\"");
         AppendHexColor(*out, bar);
+        // No margin at the bottom: the 5 points after the last paragraph stand in the cell.
         Lit(*out, "\"/><w:bottom w:val=\"nil\"/><w:right w:val=\"nil\"/><w:insideH w:val=\"nil\"/><w:insideV w:val=\"nil\"/>"
-                  "</w:tblBorders><w:tblLayout w:type=\"fixed\"/><w:tblCellMar><w:top w:w=\"80\" w:type=\"dxa\"/>"
-                  "<w:left w:w=\"200\" w:type=\"dxa\"/><w:bottom w:w=\"80\" w:type=\"dxa\"/><w:right w:w=\"160\" w:type=\"dxa\"/>"
+                  "</w:tblBorders><w:tblLayout w:type=\"fixed\"/><w:tblCellMar><w:top w:w=\"90\" w:type=\"dxa\"/>"
+                  "<w:left w:w=\"183\" w:type=\"dxa\"/><w:bottom w:w=\"0\" w:type=\"dxa\"/><w:right w:w=\"170\" w:type=\"dxa\"/>"
                   "</w:tblCellMar><w:tblLook w:val=\"0000\" w:firstRow=\"0\" w:lastRow=\"0\" w:firstColumn=\"0\" "
                   "w:lastColumn=\"0\" w:noHBand=\"1\" w:noVBand=\"1\"/></w:tblPr><w:tblGrid><w:gridCol w:w=\"");
         AppendInt(*out, width);
@@ -915,31 +1012,39 @@ public:
         ctx = Context();
         ctx.note = saved.note;
         ctx.box = true;
-        ctx.inset = saved.inset + indent + 400;   // the cell's margins and the bar
+        ctx.inset = saved.inset + indent + 375;   // the cell's margins and half the bar
+        boxStart = out->size();
         WriteQuoteContent(block, alert);
         EndWithParagraph();
         ctx = saved;
         Lit(*out, "</w:tc></w:tr></w:tbl>");
+        quoteEnd = out->size();
     }
 
     // A table takes no page break of its own: a paragraph before it does. Two tables in a row would
     // be one in Word and LibreOffice: a hairline paragraph keeps them apart.
     void BreakBeforeTable() {
+        const Behind last = LastWritten();
         if (pendingBreak && !ctx.note) {
             StartParagraph(Para());
             EndParagraph();
-        } else if (AfterTable()) {
-            Lit(*out, "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"20\" w:lineRule=\"exact\"/><w:rPr>"
-                      "<w:sz w:val=\"2\"/></w:rPr></w:pPr></w:p>");
+        } else if (last == Behind::Table || last == Behind::QuoteBox) {
+            WriteHairline(0);
         }
     }
 
-    // A table cell, a note and the body end with a paragraph, as Word requires.
+    // A paragraph a point high, `after` twips below it.
+    void WriteHairline(int after) {
+        XmlTail w(*out);
+        w.Lit("<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"");
+        w.Int(after);
+        w.Lit("\" w:line=\"20\" w:lineRule=\"exact\"/><w:rPr><w:sz w:val=\"2\"/></w:rPr></w:pPr></w:p>");
+    }
+
+    // A table cell and a note end with a paragraph, as Word requires: after a table in them a hairline.
     void EndWithParagraph() {
         const size_t size = out->size();
-        if ((size >= 6 && out->compare(size - 6, 6, "</w:p>") == 0) || (size >= 6 && out->compare(size - 6, 6, "<w:p/>") == 0))
-            return;
-        Lit(*out, "<w:p/>");
+        if (size < 6 || out->compare(size - 6, 6, "</w:p>") != 0) WriteHairline(80);
     }
 
     void WriteRule() {
@@ -983,7 +1088,7 @@ public:
             if (ordered && item.number != expected) numId = NewList(level, item.number);
             expected = static_cast<long long>(item.number) + 1;
             Para p;
-            p.style = ctx.note ? NoteTextStyle(b.footnotes) : "ListParagraph";
+            p.style = ctx.note ? NoteTextStyle(b.footnotes) : ctx.box ? "QuoteText" : "ListParagraph";
             p.numId = numId;
             p.level = level;
             p.hanging = kListStep;
@@ -1083,8 +1188,10 @@ public:
             Contain(p, false);
             RAYOMD_SOURCE(if (b.source != nullptr) b.source->CodeLine(text.substr(line, lineEnd - line));)
             StartParagraph(p);
+            RunProps code;
+            code.code = true;
             if (!highlight) {
-                WriteTextRun(text.substr(line, lineEnd - line), RunProps());
+                WriteTextRun(text.substr(line, lineEnd - line), code);
             } else if (!WriteCodeRuns(text, line, lineEnd)) {
                 for (size_t at = line; at < lineEnd;) {
                     const uint8_t color = kCodeColorOfClass[codeClasses[at] & 15];
@@ -1092,9 +1199,8 @@ public:
                     static constexpr const char kTokens[][11] = { "", "CodeToken1", "CodeToken2", "CodeToken3", "CodeToken4",
                                                                   "CodeToken5", "CodeToken6", "CodeToken7", "CodeToken8",
                                                                   "CodeToken9" };
-                    RunProps props;
-                    if (color != 0) props.style = kTokens[color];
-                    WriteTextRun(text.substr(at, end - at), props);
+                    code.style = color != 0 ? kTokens[color] : nullptr;
+                    WriteTextRun(text.substr(at, end - at), code);
                     at = end;
                 }
             }
@@ -1105,27 +1211,49 @@ public:
     }
 
     // ---- formulas -------------------------------------------------------------------------------
-    // A formula as Office Math (omml.cpp) where it has a part: inline in its paragraph, a display
-    // formula as an m:oMathPara there. A formula past the parser's limits, or past the build's
-    // kMaxOmmlBytes, shows its TeX.
+    // The colour of the paragraph's formulas where they need one (FormulaColor).
+    uint32_t MathColor() const {
+        if (ctx.cell || ctx.note) return FormulaColor(colors.text);
+        if (current.para.heading) return FormulaColor(colors.heading);
+        return FormulaColor(ctx.quotes > 0 || ctx.box ? colors.quoteText : colors.text);
+    }
+    // `tex` as Office Math (omml.cpp) at the end of `to`; false, and nothing is written, for a formula past
+    // the parser's limits, or past the build's kMaxOmmlBytes.
+    bool AppendFormula(std::string& to, std::string_view tex, bool display) {
+        const size_t before = to.size();
+        if (b.ommlBytes >= kMaxOmmlBytes || !AppendOmml(to, tex, display, mathParse, nullptr, MathColor())) return false;
+        b.ommlBytes += to.size() - before;
+        b.math = true;
+        return true;
+    }
+
+    // A formula of a sentence: inline in its paragraph; a display formula in one of its own, which cuts the
+    // sentence's paragraph in two. One without Office Math shows its TeX.
     void WriteFormula(std::string_view tex, bool display) {
-        if (b.ommlBytes < kMaxOmmlBytes) {
-            const size_t before = out->size();
-            if (AppendOmml(*out, tex, display, mathParse)) {
-                b.ommlBytes += out->size() - before;
-                b.math = true;
-                if (!display) paragraphMath = true;
-                else paragraphText = true;   // an m:oMathPara is display by itself
+        // The first thing after a list's number stays inline: centred, it would take the number with it.
+        if (display && !paragraphText && !paragraphMath && current.para.numId != 0) display = false;
+        if (display && !ctx.cell) {
+            displayMath.clear();
+            if (AppendFormula(displayMath, tex, true)) {
+                if (paragraphText || paragraphMath) ContinueSentence();
+                RAYOMD_SOURCE(SourceMark(tex);)
+                *out += displayMath;
+                paragraphText = blank = afterDisplay = true;
                 return;
             }
         }
-        WriteFormulaSource(tex, display);
-    }
-
-    // A formula's TeX, its delimiters kept, as inline code.
-    void WriteFormulaSource(std::string_view tex, bool display) {
+        if (afterDisplay) ContinueSentence();
+        RAYOMD_SOURCE(SourceMark(tex);)
+        if (AppendFormula(*out, tex, display)) {
+            if (!display) paragraphMath = true;
+            else paragraphText = true;   // an m:oMathPara is display by itself
+            blank = false;
+            return;
+        }
+        // Its TeX, its delimiters kept, as inline code.
         RunProps props;
         props.style = "VerbatimChar";
+        props.code = true;
         WriteTextRun(display ? "$$" : "$", props);
         WriteTextRun(tex, props);
         WriteTextRun(display ? "$$" : "$", props);
@@ -1138,9 +1266,8 @@ public:
         while (!tex.empty() && tex.back() == '\n') tex.remove_suffix(1);
         RAYOMD_SOURCE(if (b.source != nullptr) b.source->Whole(BlockType::MathBlock);)
         displayMath.clear();
-        if (b.ommlBytes < kMaxOmmlBytes && AppendOmml(displayMath, tex, true, mathParse)) {
-            b.ommlBytes += displayMath.size();
-            b.math = true;
+        current.para = Para();
+        if (AppendFormula(displayMath, tex, true)) {
             Para p;
             p.style = TextStyle();
             Contain(p, true);
@@ -1161,8 +1288,8 @@ public:
                 WriteTextRun(segment, base);
                 return;
             }
-            RAYOMD_SOURCE(SourceMark(segment);)
             if (segment[0] == kNoteMark) {
+                RAYOMD_SOURCE(SourceMark(segment);)
                 WriteNoteReference(NoteMarkNumber(segment));
             } else {
                 WriteFormula(segment, false);
@@ -1219,6 +1346,7 @@ public:
         ctx.quotes = 0;   // cells are no quote's paragraphs
         ctx.quoteIndent = 0;
         ctx.listLevel = -1;
+        ctx.cell = true;
         for (size_t row = 0; row < block.rows.size() && !Stopped(); row++) {
             const bool header = row == 0;
             if (header) Lit(*out, "<w:tr><w:trPr><w:tblHeader/></w:trPr>");
@@ -1271,8 +1399,7 @@ public:
         if (align == 0) w.Lit("<w:jc w:val=\"center\"/>");
         else if (align == 1) w.Lit("<w:jc w:val=\"right\"/>");
         w.Lit("</w:pPr>");
-        paragraphText = false;
-        paragraphMath = false;
+        BeginText();
     }
 
     // ---- table of contents ----------------------------------------------------------------------
@@ -1382,6 +1509,7 @@ public:
             else {
                 RAYOMD_SOURCE(if (wholeSource) SourceMark(wholeBegin, wholeEnd);)
                 WriteDrawing(item.media, *item.source, *item.alt, maxW);
+                blank = false;
             }
             if (linked) Lit(*out, "</w:hyperlink>");
         }
@@ -1474,16 +1602,26 @@ public:
             const size_t end = text.find('\n', start);
             WriteRuns(text.substr(start, end == std::string_view::npos ? std::string_view::npos : end - start), base);
             if (end == std::string_view::npos) return;
-#ifdef RAYOMD_VIEWER
-            if (b.source != nullptr) {
-                const bool wrote = paragraphText;
-                WriteTextRun(text.substr(end, 1), RunProps());
-                paragraphText = wrote;
-            } else
-#endif
-            Lit(*out, "<w:r><w:br/></w:r>");
+            LineBreak(text.substr(end, 1), true);
             start = end + 1;
         }
+    }
+
+    // A line break; none after a display formula, whose line has ended. It stands for `from` of the text, a
+    // line feed or an element.
+    void LineBreak([[maybe_unused]] std::string_view from, [[maybe_unused]] bool lineFeed) {
+        if (afterDisplay) return;
+#ifdef RAYOMD_VIEWER
+        if (b.source != nullptr && lineFeed) {
+            const bool wrote = paragraphText;
+            WriteTextRun(from, RunProps());
+            paragraphText = wrote;
+            return;
+        }
+        if (b.source != nullptr) SourceMark(from);
+#endif
+        Lit(*out, "<w:r><w:br/></w:r>");
+        blank = true;
     }
 
     // As the EPUB's: a link's runs in one w:hyperlink, its target compared and asked for once a
@@ -1552,6 +1690,7 @@ public:
             if (const Footnotes* fileNotes = b.files[file].notes) {
                 const auto found = fileNotes->numbers.find(NormalizeReferenceLabel(text));
                 if (found != fileNotes->numbers.end() && found->second > 0) {
+                    if (afterDisplay) ContinueSentence();
                     RAYOMD_SOURCE(SourceMark(text);)
                     WriteNoteReference(static_cast<size_t>(found->second));
                     return;
@@ -1566,17 +1705,13 @@ public:
         }
         case InlineMath::Inline:
         case InlineMath::Display:
-            RAYOMD_SOURCE(SourceMark(text);)
             WriteFormula(text, run.math == InlineMath::Display);
             return;
         default:
             break;
         }
         if (run.lineBreak) {
-#ifdef RAYOMD_VIEWER
-            if (b.source != nullptr) SourceMark(text);
-#endif
-            Lit(*out, "<w:r><w:br/></w:r>");
+            LineBreak(text, false);
             return;
         }
         if (text.empty()) return;
@@ -1587,6 +1722,7 @@ public:
         props.underline = (run.decor & kDecorUnderline) != 0;
         props.mark = (run.decor & kDecorMark) != 0;
         props.script = run.math == InlineMath::Sup ? 1 : run.math == InlineMath::Sub ? 2 : 0;
+        props.code = run.code;
         if (linked) {
             props.style = "Hyperlink";
             props.mono = run.code;
@@ -1597,9 +1733,18 @@ public:
         WriteTextRun(text, props);
     }
 
-    // One w:r of `text` in `props`: tabs as w:tab, the edges' spaces kept.
+    // One w:r of `text` in `props`: a code's tabs as w:tab, other text as FlowingText has it.
     void WriteTextRun(std::string_view text, const RunProps& props) {
-        if (text.empty()) return;
+        [[maybe_unused]] const bool blankBefore = blank;
+        std::string_view shown = text;
+        if (props.code) blank = false;
+        else shown = FlowingText(text, blank, flowing);
+        if (shown.empty()) return;
+        if (afterDisplay) {
+            const bool blankAfter = blank;
+            ContinueSentence();
+            blank = blankAfter;
+        }
         paragraphText = true;
         XmlTail w(*out);
         w.Lit("<w:r>");
@@ -1633,12 +1778,14 @@ public:
         }
 #ifdef RAYOMD_VIEWER
         if (b.source != nullptr) {
-            SourceRunText(w, text);
+            blank = blankBefore;
+            SourceRunText(w, text, props.code);
             w.Lit("</w:r>");
             return;
         }
 #endif
-        WritePieces(w, text);
+        if (!props.code && shown.data() != flowing.data()) WritePiece(w, shown);   // without a break
+        else WritePieces(w, shown);
         w.Lit("</w:r>");
     }
 
@@ -1647,17 +1794,17 @@ public:
         size_t from = 0;
         while (from < text.size()) {
             const size_t stop = RunBreak(text, from);
-            if (stop > from) {
-                const std::string_view piece = text.substr(from, stop - from);
-                if (piece.front() == ' ' || piece.back() == ' ') w.Lit("<w:t xml:space=\"preserve\">");
-                else w.Lit("<w:t>");
-                w.Text(piece);
-                w.Lit("</w:t>");
-            }
+            if (stop > from) WritePiece(w, text.substr(from, stop - from));
             if (stop < text.size() && text[stop] == '\t') w.Lit("<w:tab/>");
             else if (stop < text.size() && text[stop] == '\n') w.Lit("<w:br/>");
             from = stop + 1;
         }
+    }
+    static RAYOMD_HOT_INLINE void WritePiece(XmlTail& w, std::string_view piece) {
+        if (piece.front() == ' ' || piece.back() == ' ') w.Lit("<w:t xml:space=\"preserve\">");
+        else w.Lit("<w:t>");
+        w.Text(piece);
+        w.Lit("</w:t>");
     }
 
     // ---- notes ----------------------------------------------------------------------------------
@@ -1669,6 +1816,7 @@ public:
         const SourceFile& f = b.files[file];
         if (number == 0 || number > f.noteTargets.size()) return;
         paragraphText = true;
+        blank = false;
         const size_t index = number - 1;
         const char* style = NoteReferenceStyle(b.footnotes);
         if (!ctx.note && labels[index] == 0 && index < f.notes->referenced) {
@@ -1715,6 +1863,7 @@ public:
         if (queue.empty()) return;
         out = &b.notes;
         rels = &b.noteRelationships;
+        quoteEnd = SIZE_MAX;
         ctx = Context();
         ctx.note = true;
         const SourceFile& f = b.files[file];
@@ -1745,6 +1894,7 @@ public:
                 else w.Lit("\"/></w:rPr><w:endnoteRef/></w:r>");
             }
             BookmarkEnd(id);
+            blank = false;
             WriteTextRun(" ", RunProps());
             WriteInlineText(NoteBody(note, number), RunProps());
             EndParagraph();
@@ -1759,6 +1909,7 @@ public:
         RAYOMD_SOURCE(LeaveSource();)
         queue.clear();
         out = &b.body;
+        quoteEnd = SIZE_MAX;
         rels = &b.bodyRelationships;
     }
 
@@ -1811,6 +1962,7 @@ public:
         }
         RAYOMD_SOURCE(if (url[0] == '#') NoteLink(url, target, 0);)
         if (target != kNone) {
+            if (afterDisplay) ContinueSentence();
             XmlTail w(*out);
             w.Lit("<w:hyperlink w:anchor=\"");
             w.Bytes(targets[target]);
@@ -1820,6 +1972,7 @@ public:
         if (url[0] == '#' || !HasScheme(url) || !UsableAuthority(url)) return false;
         // What counts is the target as written, up to three bytes a byte.
         if (url.size() > kMaxLinkBytes || (url.size() > kMaxLinkBytes / 3 && ExternalUrlSize(url) > kMaxLinkBytes)) return false;
+        if (afterDisplay) ContinueSentence();
         const uint32_t id = rels->Link(url);
         RAYOMD_SOURCE(NoteLink(url, kNone, id);)
         XmlTail w(*out);

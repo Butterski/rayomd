@@ -31,7 +31,9 @@ constexpr double kQuoteInset = 14.0;     // a quote's text from the margin, its 
 constexpr double kQuoteBar = 2.25;       // between them
 constexpr double kQuotePadding = 8.0;
 constexpr double kQuoteMargin = kQuoteInset - kQuoteBar - kQuotePadding;
+constexpr double kQuoteRight = 8.5;      // from its text to the right edge
 constexpr double kHeadingSizes[6] = { 26, 22, 18, 15, 13, 12 };
+constexpr double kQuoteHeadingSizes[6] = { 18, 16, 14, 13, 12, 11.5 };   // in a quote, the PDF's
 constexpr double kCellSize = 9.6;
 constexpr double kNoteFactor = 0.85;     // a note's text to the body's
 
@@ -54,6 +56,11 @@ Layout MakeLayout(const PdfOptions& options);
 // "12.5pt", to a hundredth.
 void AppendPoints(XmlTail& w, double points);
 void AppendPoints(std::string& out, double points);
+
+// The borders and padding of a quote's paragraphs: its bar, `left` from the text, and at the other sides, in
+// the colour of its fill, what makes the fill reach past the text. LibreOffice joins paragraphs in a row
+// that have the same into one box.
+void AppendQuoteBorders(std::string& out, uint32_t bar, uint32_t fill, double left);
 
 // A Markdown file of a build with the bookmarks links to it may name.
 struct SourceFile : ParsedFile {

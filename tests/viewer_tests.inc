@@ -235,7 +235,9 @@ bool CheckSource() {
         { "# H[^n]\n\n[^n]: N\n", "{H[^n]} H<<[^n]>>\n", "\n\n{N} ? ?N\n", false },
         { "<div>x <b>y</b></div>\n\nz\n", "?x ??y?\n{z} z\n", "", false },
         { "a \xFF" "b\x01" "c\n", "{a \xFF" "b\x01" "c} a <\xFF=\xEF\xBF\xBD>b<\x01=>c\n", "", false },
-        { "a ==b== %%c%% [[N|d_e]] [[N]]\n", "{a ==b== %%c%% [[N|d_e]] [[N]]} a b  d<_=_>e N\n", "", true },
+        { "a ==b== %%c%% [[N|d_e]] [[N]]\n", "{a ==b== %%c%% [[N|d_e]] [[N]]} a b d<_=_>e N\n", "", true },
+        { "a\tb  c `d  e`\n", "{a\tb  c `d  e`} a<\t= >b c d  e\n", "", false },
+        { "x $$y$$ z\n", "{x $$y$$ z} x \n<<$$y$$>>\nz\n", "", false },
         { "> [!tip]- T *i*\n> x ^id\n", "{T *i*} T i\n{x ^id} x\n", "", true },
     };
     std::string body, notes;
