@@ -1066,7 +1066,7 @@ Important image/link details:
 - `src/common/large_room.h` and `src/common/large_room.cpp`
   Room for large buffers, on Linux on 2 MB pages from 512 KB (`LargeRoom`: the image encoder's, `Region`'s and
   decoded images'), and an allocator for vectors in it that are not cleared first (`R::PixelVector`: whoever
-  resizes one writes every pixel). A fault takes about as long as clearing 50 KB.
+  resizes one writes every pixel). A page fault costs 6,500 cycles, those of clearing the page among them.
 
 - `src/core/helper_pool.h` and `src/core/helper_pool.cpp`
   The process's helper threads (at most three, started on first use, never stopped) that image

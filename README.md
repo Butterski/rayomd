@@ -392,8 +392,8 @@ a PDF, a PPTX or PNG images.
 
 GitHub-flavoured Markdown as people write it. Headings become bookmarks and `#anchor` targets,
 bullets are drawn as a browser draws them (a disc, a circle one level in, then squares), and a
-table's header row repeats on every page it reaches. A DOCX or an ODT sets a table whose words do not
-fit side by side in smaller text before it breaks one:
+table's header row repeats on every page it reaches. A DOCX, an ODT, an EPUB and a printed HTML page
+set a table whose words do not fit side by side in smaller text before they break one:
 
 ```markdown
 # Report
@@ -876,7 +876,8 @@ rayomd --batch notes odt-out --format=odt --recursive
 An output named `.html`, or `--format=html`, writes one page complete in itself: its style, images,
 Mermaid diagrams and formulas (as SVG) are in the file, it runs no script and loads nothing, so it can
 be mailed, archived or opened from a folder. Headings have the anchors GitHub gives them, wide tables,
-code and formulas scroll on their own, and printed it breaks pages where the Markdown does. The content
+code and formulas scroll on their own, Arabic and Hebrew run from the right, and printed it breaks pages
+where the Markdown does. The content
 flags apply as for a PDF (`--toc`, `--number-headings`, `--dialect=obsidian`, `--black-text`, a theme's
 colours, cover and, with `--embed-fonts`, fonts); page size, margins and page numbers are the browser's.
 

@@ -41,32 +41,33 @@ said; a fresh export is a new `rayomd --export` process, start to exit.
   (4.0: digit-pair numbers, one-lookup widths, formulas without a string per
   word, the static runtime).
 
-## EPUB, DOCX, PPTX, ODT, HTML and PNG made faster (2026-12-22)
+## EPUB, DOCX, PPTX, ODT, HTML and PNG made faster (2026-12-22 and 23)
 
 Measured against 6.1.0 in fresh processes: g++ 13.3, Docker, Ryzen 5 PRO 4650GE, both binaries on
-ext4, `--no-image-cache`, one pinned CPU unless said. 505 PDFs of the corpus are 6.1.0's byte for byte, and so are the
-parts of 1,212 packages and 303 HTML pages, but for the paths of formulas, which lead through the same points, and the
-PNGs of pictures. Their DEFLATE data is new: EPUBs are 0.7 % smaller, PPTX 2.4, ODT 2.9 and DOCX 3.4.
+ext4, `--no-image-cache`, one pinned CPU unless said. Every PDF of a document is 6.1.1's byte for byte (760 pairs of a
+document and options; tables with separators of a dash or two and items without text, which the parser reads now, aside).
+The other outputs also look otherwise than 6.1.0's, tables above all: what that takes is in these numbers.
 
 Milliseconds of a fresh export, medians of 60, 6.1.0 and now:
 
-| Document | EPUB | DOCX | PPTX | ODT | PNG |
-|---|---:|---:|---:|---:|---:|
-| Short note | 0.83 → 0.76 | 1.02 → 0.86 | 1.35 → 1.10 | 1.14 → 0.87 | 6.49 → 3.21 |
-| Essay, 10,000 words | 1.51 → 1.28 | 1.60 → 1.35 | 4.19 → 2.89 | 1.63 → 1.39 | 107.2 → 29.1 |
-| `tester.md` without images | 1.95 → 1.56 | 1.33 → 1.11 | 4.07 → 3.23 | 1.55 → 1.27 | 17.1 → 7.5 |
-| `tester.md` with its PNG | 2.47 → 2.08 | 1.88 → 1.64 | 4.89 → 4.03 | 2.09 → 1.79 | 34.0 → 22.7 |
-| README.md, four diagrams | 2.50 → 2.17 | 15.4 → 5.9 | 18.7 → 8.6 | 15.3 → 5.8 | 72.2 → 31.8 |
-| `docs/slides_marp.md` | 1.70 → 1.53 | 3.75 → 2.35 | 5.73 → 3.63 | 3.82 → 2.38 | 32.8 → 19.0 |
-| 160 KB of tables | 5.39 → 4.75 | 6.07 → 5.97 | 25.0 → 18.7 | 6.27 → 6.02 | 476.6 → 175.0 |
-| Essay, four CPUs | 1.51 → 1.29 | 1.62 → 1.36 | 3.98 → 2.58 | 1.62 → 1.35 | 43.3 → 12.6 |
-| README.md, four CPUs | 2.48 → 2.16 | 10.9 → 5.4 | 13.9 → 7.7 | 11.0 → 5.4 | 35.5 → 19.5 |
+| Document | EPUB | DOCX | PPTX | ODT | HTML | PNG |
+|---|---:|---:|---:|---:|---:|---:|
+| Short note | 0.84 → 0.69 | 1.03 → 0.74 | 1.43 → 1.05 | 1.14 → 0.74 | 0.70 → 0.66 | 6.66 → 2.98 |
+| Essay, 10,000 words | 1.56 → 1.14 | 1.64 → 1.16 | 4.24 → 2.25 | 1.63 → 1.13 | 1.02 → 0.92 | 107.8 → 27.9 |
+| `tester.md` without images | 1.98 → 1.37 | 1.36 → 0.98 | 4.11 → 3.12 | 1.59 → 1.11 | 1.13 → 1.07 | 17.1 → 6.8 |
+| `tester.md` with its PNG | 2.49 → 1.67 | 1.91 → 1.30 | 4.93 → 3.40 | 2.12 → 1.38 | 2.03 → 1.74 | 34.0 → 21.6 |
+| README.md, four diagrams | 2.55 → 1.75 | 15.5 → 4.8 | 19.0 → 6.7 | 15.4 → 4.8 | 1.94 → 1.56 | 72.6 → 27.7 |
+| `docs/slides_marp.md` | 1.72 → 1.26 | 3.73 → 1.93 | 5.68 → 2.90 | 3.82 → 1.98 | 1.46 → 1.20 | 33.1 → 18.4 |
+| 160 KB of tables | 5.17 → 3.55 | 6.05 → 4.30 | 25.1 → 12.5 | 6.41 → 4.48 | 3.29 → 2.67 | 480.4 → 113.8 |
+| Essay, four CPUs | 1.50 → 1.10 | 1.59 → 1.14 | 3.93 → 2.06 | 1.57 → 1.10 | 0.99 → 0.86 | 44.0 → 12.3 |
+| README.md, four CPUs | 2.47 → 1.80 | 11.4 → 4.5 | 14.5 → 6.1 | 11.4 → 4.4 | 1.89 → 1.55 | 36.0 → 18.3 |
+| 160 KB of tables, four CPUs | 4.97 → 3.74 | 5.51 → 3.51 | 22.7 → 10.6 | 6.18 → 3.66 | 3.51 → 2.90 | 168.8 → 38.0 |
 
-HTML is 0 to 2 % faster: a note's page is 60 µs of work in a process of 0.66 ms. PDF stays (0 to -2.5 %, the kernel's
-part of larger ones). A batch of 240 documents on four CPUs: DOCX 86 → 62 ms, EPUB 60 → 53, ODT 80 → 56, HTML 30 → 27,
-PPTX 255 → 179, PNG 5,063 → 1,263 (3,440 pages). An export of pages of text as PNG peaks at 4 to 8 MiB where it took
-13 to 16, and its files are 2.6 to 3.1 times smaller (a page of the essay 424 → 156 KB); of 120 pages no pixel differs by
-more than 17 of 255, and at most one in 200 by more than 4. `rayomd` grew from 2,116,928 to 2,202,944 bytes.
+A batch of 240 documents on four CPUs: DOCX 88 → 42 ms, EPUB 62 → 34, ODT 77 → 42, HTML 29 → 25, PPTX 260 → 108, PNG
+5,090 → 1,068 (3,440 pages). Peak memory: 2.0 MiB for a note in any of them (2.4 to 2.9; as PNG 3.4 for 12.3), README.md
+as DOCX or ODT 4.5 for 11.5, pages of text as PNG 4 to 7 for 13 to 16. PNG files are 2.5 to 3.2 times smaller (a page of the
+essay 426 → 157 KB), a DOCX 19 %, an ODT 17 and a PPTX 14, an EPUB 1.5 % larger (six documents together). `rayomd` grew from 2,116,928 to 2,448,768 bytes. An export of ten photos is
+[further down](#from-the-finished-parts-to-the-file-2026-12-23).
 
 What it took, the largest first:
 
@@ -78,17 +79,26 @@ What it took, the largest first:
   of the page's calls, they take what one thread takes. To draw the page anew for each band (its operators read again)
   cost 77 %; the list costs nothing that shows.
 - **Letters known to repeat.** A list of what is drawn knows where the same letter stood before. The encoder compares
-  there, finds the whole letter, and needs no table: smaller files in less time.
+  there, finds the whole letter, and needs no table: smaller files in less time. A letter's outline is read, flattened and
+  turned once for its four places in a pixel, and its mask found by its code.
+- **Boxes, not shapes.** The borders of a table were a third of its pages' cycles, cut into cells as any outline is. An upright
+  box is a few rows that are alike: they are worked out once.
 - **An encoder for packages.** The PDF's DEFLATE has two tables, 320 KB, for streams of megabytes; a package's parts are
-  a few KB of XML each. One table of 16-bit places, two a hash; blocks written two tokens a store with no branch on
-  their kind. The next section has its figures.
+  a few KB of XML each. One table of 16-bit places, several rated at once for each position, blocks written with no branch
+  on what a token is. The next section has its figures.
 - **What never changes** is in the binary, deflated by zopfli, whole parts and pieces of others, and is not even written: a
   note as DOCX, ODT, PPTX and EPUB took 17 to 30 % fewer instructions than when it was written and then recognised.
-- **Slides packed while the next are written** (`PackAhead`): on four CPUs the helpers' work overlaps the writing; on one
-  the buffers of a slide serve the next, and a deck touches half the memory.
-- **Page faults.** One costs about 10,000 cycles here with the page it clears, as much as deflating 1 KB. Buffers from
-  512 KB lie on 2 MB pages, decoded images are not cleared first, and the command line keeps what an export frees
-  (`mallopt`): a warm DOCX of 150 KB of tables faulted 430 pages a build, now none.
+- **A slide laid out, not drawn.** A PPTX asked the PDF's renderer where things stand on a slide, up to four times a full
+  one, and threw the drawing away. Now a slide's texts are read once, as words and their widths, and each layout breaks them
+  at its scale, counting lines (`slide_flow.h`); only one that is drawn makes a list of what to draw.
+- **What a cell, a run or a slide says once.** A quarter of a DOCX table's markup said nothing, half of a PPTX table's was four
+  identical borders: styles, and the start of a column's cells made once for all its rows.
+- **The process.** The parse of an export that ends its process is not freed, the locale is not asked for, the output is not
+  flushed before it is written, headers, code and constants are one mapping, and each format's code lies in the fewest
+  windows of 64 KB (`src/hot.ld`): six windows for a note in each format instead of up to 15.
+- **Page faults.** One costs 6,500 cycles, the page it clears with it. Buffers from 512 KB lie on 2 MB pages, decoded images
+  are not cleared first, a long body is deflated and forgotten as it is written, and the command line keeps what an export
+  frees (`mallopt`): a warm DOCX of 150 KB of tables faulted 430 pages a build, now none.
 - **`find_first_of` calls memchr for each byte of the text.** Three loops of the deck reader and the PPTX writer did it,
   up to a quarter of a deck's instructions.
 
@@ -103,8 +113,22 @@ Learned on the way:
   one CPU with four and found it; keys come from what the letter is.
 - A distance to an earlier letter can lead before the first row, for a letter partly above the page. A decoder refuses
   such a file, and only a buffer that happens to look right hides it.
+- A fixed DEFLATE block's three header bits and two long tokens are more than the 64 bits the writer held: one byte in some
+  thousand parts was wrong, and no test of random text had met it. The writer's bits are now summed up and checked in the
+  tests at the widest codes there are.
 - Compare the cycles of all threads, not the time: `perf stat` on one and on four CPUs showed the 20 % that the
-  bands took away.
+  bands took away. And a binary just written lies in the page cache otherwise than one that was copied: 4 to 5 % of a note.
+- What a process does not do is the floor. An empty C program takes 46 % of the cycles of a note's DOCX, the dynamic loader a
+  quarter. The static edition takes 25 to 41 % fewer cycles for a note than the dynamic one and is 0.9 MB larger.
+
+Lost:
+
+- **Whole PNG pages as lists, without their pixels**: each letter's rows made once as DEFLATE's tokens and laid out in the
+  order of the page. An essay 1 to 6 % fewer cycles, code 14 % more, notes 3: a letter is used 1.7 to 5 times on most pages, not often
+  enough to be made first, and the tokens' bits take a fifth of the time either way. For lines of text alone an
+  essay took 18 % less, with files 6 % larger and 24 KB of code.
+- **The table's columns of an HTML page read byte for byte** for what words take side by side: a page of tables 16 % more
+  instructions. A bit a byte for blanks, 64 at a time, and a look at the words longer than any before: 6 %.
 
 ## The package parts' DEFLATE, second round (2026-12-23)
 
@@ -154,8 +178,6 @@ of those 60 to 67.
   a fault does), but a file cut short under it ends the process with SIGBUS, and one written to between the checksum
   and the write makes a ZIP that says it is broken.
 - **A helper for every worker's document** cost a batch 4 to 6 % of its CPU time where each CPU had a worker already.
-
-### Reading Markdown (2026-12-23)
 
 ## Reading Markdown (2026-12-23)
 

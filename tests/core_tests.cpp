@@ -3587,8 +3587,8 @@ bool CheckExactMath() {
     // between glibc versions; every other case must match bit for bit.
     auto binary = [&](double x, double y) {
         const double ours = X::Fmod(x, y), theirs = std::fmod(x, y);
-        const bool same = std::isnan(y) ? std::isnan(ours) && std::isnan(theirs) : bits(ours) == bits(theirs);
-        if (!same && failures++ < 5) {
+        const bool alike = std::isnan(y) ? std::isnan(ours) && std::isnan(theirs) : bits(ours) == bits(theirs);
+        if (!alike && failures++ < 5) {
             std::cerr << "ExactMath::Fmod differs from libm for " << std::hexfloat << x << ", " << y << std::defaultfloat << std::endl;
         }
     };
