@@ -15012,7 +15012,12 @@ RAYOMD_COLD static bool BuildDeck(const std::string& markdown, const PdfOptions&
         // are as wide in Arial as those (Polish, Czech), so Helvetica's widths are the right ones.
         winAnsi.clear();
         RayoMd::Text::TranscodeToWinAnsiLossy(deck.text, winAnsi);
-        if (std::count(winAnsi.begin(), winAnsi.end(), '?') == std::count(deck.text.begin(), deck.text.end(), '?')) fonts = TextFonts::WinAnsi;
+        const auto marks = [](const std::string& text) {
+            size_t count = 0;
+            for (size_t at = text.find('?'); at != std::string::npos; at = text.find('?', at + 1)) count++;
+            return count;
+        };
+        if (marks(winAnsi) == marks(deck.text)) fonts = TextFonts::WinAnsi;
     }
     if (fonts != TextFonts::TrueType) {
         return BuildStandardPdfBytes(deck.text, markdown, false, *own, pdfBytes, stats, nullptr, &extras);
