@@ -112,11 +112,15 @@ private:
         }
     }
 
+    static bool MayBeSpecial(std::string_view input) {
+        return MayContainMath(input) || input.find("[^") != std::string_view::npos;
+    }
+
     // Heading or cell text as StripInlineMarkdownKeepMath makes it, its footnote references as
     // kMathTextOpen + kNoteMark + number + kMathTextClose; `special` when it has either.
     std::string Visible(std::string_view input, bool& special) {
         special = false;
-        if (!MayContainMath(input) && input.find("[^") == std::string_view::npos) return StripInlineMarkdown(input);
+        if (!MayBeSpecial(input)) return StripInlineMarkdown(input);
         ParseInlineRuns(input, runs);
         for (const InlineRun& run : runs.runs) special = special || (run.math != InlineMath::None && !IsScript(run.math));
         if (!special) return Trimmed(runs.text);
@@ -147,24 +151,29 @@ private:
         }
         // A table with a formula or a footnote reference shows its other cells as plain text,
         // as the parser makes a table with formulas.
-        std::vector<std::vector<std::string>> visible(block.rows.size());
-        std::vector<std::vector<unsigned char>> special(block.rows.size());
-        bool any = false;
+        struct SpecialCell {
+            size_t row, column;
+            std::string text;
+        };
+        std::vector<SpecialCell> special;
         for (size_t row = 0; row < block.rows.size(); row++) {
-            for (const std::string& cell : block.rows[row]) {
+            for (size_t column = 0; column < block.rows[row].size(); column++) {
+                const std::string& cell = block.rows[row][column];
+                if (!MayBeSpecial(cell)) continue;
                 bool cellSpecial = false;
-                visible[row].push_back(Visible(cell, cellSpecial));
-                special[row].push_back(cellSpecial ? 1 : 0);
-                any = any || cellSpecial;
+                std::string text = Visible(cell, cellSpecial);
+                if (cellSpecial) special.push_back({ row, column, std::move(text) });
             }
         }
-        if (!any) return;
+        if (special.empty()) return;
         constexpr unsigned char kSyntax = RayoMd::Text::kByteInlineSyntax | RayoMd::Text::kByteSymbolLead;
+        auto next = special.begin();
         for (size_t row = 0; row < block.rows.size(); row++) {
             for (size_t column = 0; column < block.rows[row].size(); column++) {
                 std::string& cell = block.rows[row][column];
-                if (special[row][column] != 0) {
-                    cell = std::move(visible[row][column]);
+                if (next != special.end() && next->row == row && next->column == column) {
+                    cell = std::move(next->text);
+                    ++next;
                     continue;
                 }
                 if (RayoMd::Text::ContainsByteClass(cell, kSyntax)) cell = StripInlineMarkdown(cell);
