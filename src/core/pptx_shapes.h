@@ -37,6 +37,16 @@ struct SlidePart {
     bool content = false;         // it has a title or a text placeholder: the layout "Title and Content"
 };
 
+// What the cells of a table have in common, a table style of the package (ppt/tableStyles.xml).
+constexpr uint32_t kNoFill = 0xFFFFFFFFu;
+struct TableStyle {
+    long long line;               // the borders' width in EMU
+    uint32_t border;
+    uint32_t header;              // the first row's fill, or kNoFill
+};
+// The id of table style `style`, a GUID: decimal digits are hexadecimal ones too.
+void AppendTableStyleId(std::string& out, size_t style);
+
 // Writes the slides of a build from the deck's geometry and a parse of its text.
 class SlideWriter {
 public:
@@ -53,6 +63,7 @@ public:
     bool TooLarge() const;
 
     PictureStore pictures;        // ppt/media/imageN.ext
+    std::vector<TableStyle> tableStyles;   // those of the slides written so far
 
 private:
     class Impl;

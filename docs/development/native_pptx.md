@@ -50,7 +50,9 @@ left there. Boxes shrink their text on overflow (`a:normAutofit`), which takes u
 fonts do differently. A box stands a tenth of its text's size higher than in the PDF, as Office and
 LibreOffice set the text of an exact line height lower.
 
-A run names a colour only where it is not that of its master's text.
+What most text of a box is like stands in its list style (`a:lstStyle`) once: the size, the height of the lines,
+code's font and colour. A paragraph or run says only what differs from that, or in a title from the master's: a
+size, a weight, a colour. The insets of placeholders are their layout's.
 
 ## Shapes
 
@@ -65,7 +67,7 @@ A run names a colour only where it is not that of its master's text.
 | links | `a:hlinkClick`: external URLs by the EPUB's rules, `#heading` and `#3` to their slides |
 | code | a box on the code tile, a paragraph a line, tokens in their colours, a diff's lines on `a:highlight`; a tab is a space |
 | quote, alert | a box on its fill and a bar; lists, code, table rows and formulas in it are its paragraphs |
-| table | `a:tbl` with equal columns, borders and the header's fill |
+| table | `a:tbl` with equal columns; the borders and the header's fill are a table style's, one for each width of line and look |
 | image, SVG, diagram | `p:pic` with its alt text and link; an SVG with the PNG drawn of it (`PictureStore`) |
 | those inside of an item, a quote or a note | the same over the text box, in which a blank line as high keeps their room (`FlowPictures`) |
 | display formula | `mc:AlternateContent`: Office Math (`omml.cpp`) for PowerPoint 2010 and later, else a picture of it as large as the PDF draws it |
@@ -90,6 +92,7 @@ ppt/presentation.xml, presProps.xml
 ppt/slideMasters/slideMasterN.xml    a look of the deck: its colours, type and placeholders
 ppt/slideLayouts/slideLayout2N-1.xml "Title and Content", 2N "Blank", of each master
 ppt/theme/themeN.xml                 the look's colours and fonts; one more for the notes' master
+ppt/tableStyles.xml                  only with a table
 ppt/slides/slideN.xml
 ppt/notesSlides/notesSlideN.xml      only of slides with notes; ppt/notesMasters with the first
 ppt/media/imageN.png|jpg|gif|svg

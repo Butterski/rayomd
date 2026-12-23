@@ -73,6 +73,18 @@ struct Box {
     double height = 0.0;
 };
 
+// What the paragraphs and runs of a box have without saying so: from its own list style (WriteText), or its
+// master's. 0 and kNone: nothing, each says it.
+struct BoxStyle {
+    int size = 0;                // hundredths of a point
+    int pitch = -1;              // the lines' height, likewise; -1 for none
+    uint32_t color = kNone;
+    uint8_t align = 1;           // 2 centred
+    bool bold = false;
+    bool mono = false;
+    int levels = 0;              // of the list style, 0 for none
+};
+
 } // namespace
 
 int TextSize(double points) {
@@ -82,6 +94,12 @@ int TextSize(double points) {
 void AppendEmu(std::string& out, double points) {
     XmlTail w(out);
     w.Int(RayoMd::ExactMath::LlRound(points * kEmuPerPoint));
+}
+
+void AppendTableStyleId(std::string& out, size_t style) {
+    Lit(out, "{7A4E0B10-52D1-4C3E-9A00-");
+    AppendUnsigned(out, style, 12);
+    out += '}';
 }
 
 class SlideWriter::Impl {
@@ -116,7 +134,9 @@ private:
     void WriteRect(const Box& box, uint32_t rgb, int alpha = 0);
     void WritePicture(uint32_t picture, const Box& box, std::string_view alt, std::string_view link, const double* crop = nullptr);
     template <typename Content>
-    void WriteText(Kind kind, const Box& box, double insetLeft, double insetTop, double insetRight, uint32_t fill, const Content& content);
+    void WriteText(Kind kind, const Box& box, double insetLeft, double insetTop, double insetRight, uint32_t fill, const BoxStyle& list,
+        const Content& content);
+    void AppendListStyle(const BoxStyle& given, const BoxStyle& list);
     template <typename Shape>
     void WriteVariants(const Shape& shape);
 
@@ -165,6 +185,17 @@ private:
         props.color = textColor;
         return props;
     }
+    // The list style of a box whose text is of `size` units at the slide's scale, in lines of its pitch.
+    BoxStyle ListStyle(double size, int levels) const {
+        BoxStyle list;
+        list.size = TextSize(size * scale);
+        list.pitch = Pitch(size * kPitch * scale);
+        list.levels = levels;
+        return list;
+    }
+    static int Pitch(double points) {
+        return static_cast<int>(std::clamp<long long>(RayoMd::ExactMath::LlRound(points * 100.0), 0, 158400));
+    }
     // A colour as a run names it: not at all when text there has it by itself.
     uint32_t Named(uint32_t rgb) const { return rgb == ownColor ? kNone : rgb; }
 
@@ -181,8 +212,10 @@ private:
     SlidePart* part = nullptr;
     DeckColors colors;           // the slide's
     DeckColors look;             // those of its master
-    uint8_t lookAlign = 0;       // and how its text is aligned
+    BoxStyle lookTitle;          // what the text of its placeholders is like
+    BoxStyle lookBody;
     uint32_t ownColor = kNone;   // what text has without naming a colour: the master's of its placeholder
+    BoxStyle own;                // and the rest of what it does not name
     bool contentUsed = false;    // the slide's text placeholder is taken
     SlideFrame frame;
     uint32_t nextId = 2;
@@ -367,11 +400,52 @@ void SlideWriter::Impl::WriteVariants(const Shape& shape) {
     Lit(o, "</mc:Fallback></mc:AlternateContent>");
 }
 
-// A text box at `box`, its text at the insets (points) from its edges; `content` writes the paragraphs.
+// The list style of a box: what most of its paragraphs and runs are like, once for all of them, where it is not
+// what they have by themselves (`given`).
+void SlideWriter::Impl::AppendListStyle(const BoxStyle& given, const BoxStyle& list) {
+    if (list.levels == 0) return;
+    XmlTail o(part->xml);
+    o.Lit("<a:lstStyle>");
+    for (int level = 1; level <= list.levels; level++) {
+        o.Lit("<a:lvl");
+        o.Int(level);
+        o.Lit("pPr");
+        if (list.align != given.align) o.Bytes(list.align == 2 ? std::string_view(" algn=\"ctr\"") : std::string_view(" algn=\"l\""));
+        o.Lit("><a:lnSpc><a:spcPts val=\"");
+        o.Int(list.pitch);
+        o.Lit("\"/></a:lnSpc>");
+        const bool size = list.size != given.size;
+        if (size || list.color != kNone || list.mono) {
+            o.Lit("<a:defRPr");
+            if (size) {
+                o.Lit(" sz=\"");
+                o.Int(list.size);
+                o.Byte('"');
+            }
+            o.Byte('>');
+            if (list.color != kNone) {
+                o.Lit("<a:solidFill><a:srgbClr val=\"");
+                o.Hex(list.color);
+                o.Lit("\"/></a:solidFill>");
+            }
+            if (list.mono) o.Lit("<a:latin typeface=\"Courier New\"/><a:cs typeface=\"Courier New\"/>");
+            o.Lit("</a:defRPr>");
+        }
+        o.Lit("</a:lvl");
+        o.Int(level);
+        o.Lit("pPr>");
+    }
+    o.Lit("</a:lstStyle>");
+}
+
+// A text box at `box`, its text at the insets (points) from its edges and like `list`, unless it says otherwise;
+// `content` writes the paragraphs. A placeholder's insets are its layout's: none.
 template <typename Content>
 void SlideWriter::Impl::WriteText(Kind kind, const Box& box, double insetLeft, double insetTop, double insetRight, uint32_t fill,
-    const Content& content) {
+    const BoxStyle& list, const Content& content) {
     if (kind != Kind::Text) part->content = true;
+    const BoxStyle given = kind == Kind::Title ? lookTitle : kind == Kind::Content ? lookBody : BoxStyle();
+    const uint32_t savedColor = ownColor;
     WriteVariants([&]() {
         std::string& o = part->xml;
         Lit(o, "<p:sp><p:nvSpPr>");
@@ -386,19 +460,32 @@ void SlideWriter::Impl::WriteText(Kind kind, const Box& box, double insetLeft, d
             Lit(o, "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>");
             AppendFill(o, fill);
         }
-        Lit(o, "</p:spPr><p:txBody><a:bodyPr wrap=\"square\" lIns=\"");
-        AppendEmu(o, insetLeft);
-        Lit(o, "\" tIns=\"");
-        AppendEmu(o, insetTop);
-        Lit(o, "\" rIns=\"");
-        AppendEmu(o, insetRight);
-        Lit(o, "\" bIns=\"0\" rtlCol=\"0\" anchor=\"t\"><a:normAutofit/></a:bodyPr><a:lstStyle/>");
+        if (kind == Kind::Text) {
+            Lit(o, "</p:spPr><p:txBody><a:bodyPr wrap=\"square\" lIns=\"");
+            AppendEmu(o, insetLeft);
+            Lit(o, "\" tIns=\"");
+            AppendEmu(o, insetTop);
+            Lit(o, "\" rIns=\"");
+            AppendEmu(o, insetRight);
+            Lit(o, "\" bIns=\"0\"><a:normAutofit/></a:bodyPr>");
+        } else {
+            Lit(o, "</p:spPr><p:txBody><a:bodyPr><a:normAutofit/></a:bodyPr>");
+        }
+        AppendListStyle(given, list);
+        own = given;
+        if (list.levels != 0) {
+            own = list;
+            own.bold = given.bold;
+            if (list.color != kNone) ownColor = list.color;
+        }
         std::fill(std::begin(counters), std::end(counters), Counter());
         const size_t start = o.size();
         content();
         if (o.size() == start) Lit(o, "<a:p/>");
         Lit(o, "</p:txBody></p:sp>");
     });
+    ownColor = savedColor;
+    own = BoxStyle();
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -425,7 +512,12 @@ void SlideWriter::Impl::Write(size_t index, SlidePart& slidePart) {
     Slide plain;
     plain.look = current.look;
     look = ColorsOf(deck, plain, options);
-    lookAlign = FrameOf(deck, plain, look).align;
+    const SlideFrame lookFrame = FrameOf(deck, plain, look);
+    lookTitle = lookBody = BoxStyle();
+    lookTitle.align = lookBody.align = lookFrame.align == 2 ? 2 : 1;
+    lookTitle.size = TextSize(lookFrame.headings[1]);
+    lookTitle.bold = lookFrame.bold;
+    lookBody.size = TextSize(lookFrame.body);
     ownColor = look.roles.text;
     textColor = Named(colors.roles.text);
     frame = FrameOf(deck, current, colors);
@@ -453,7 +545,7 @@ void SlideWriter::Impl::Write(size_t index, SlidePart& slidePart) {
         const SlideRect& area = frame.pictures.front();
         scale = frame.body / kText;
         const double height = frame.body * kPitch;
-        WriteText(Kind::Text, { area.x, area.top + (area.height - height) * 0.5, area.width, height }, 0.0, 0.0, 0.0, kNone, [&]() {
+        WriteText(Kind::Text, { area.x, area.top + (area.height - height) * 0.5, area.width, height }, 0.0, 0.0, 0.0, kNone, BoxStyle(), [&]() {
             Para p;
             p.align = 2;
             p.pitch = height;
@@ -501,8 +593,8 @@ void SlideWriter::Impl::WriteEdge(const SlideText& text, bool number) {
     AppendBox(box);
     Lit(o, "</a:xfrm>");
     if (!field) Lit(o, "<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:noFill/>");
-    Lit(o, "</p:spPr><p:txBody><a:bodyPr wrap=\"square\" lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\" rtlCol=\"0\" anchor=\"t\"><a:normAutofit/>"
-           "</a:bodyPr><a:lstStyle/>");
+    if (field) Lit(o, "</p:spPr><p:txBody><a:bodyPr><a:normAutofit/></a:bodyPr>");
+    else Lit(o, "</p:spPr><p:txBody><a:bodyPr wrap=\"square\" lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\"><a:normAutofit/></a:bodyPr>");
     RunProps props;
     props.size = TextSize(text.size);
     props.color = text.rgb;
@@ -602,7 +694,7 @@ void SlideWriter::Impl::WriteBlocks() {
                 if (shown != kNoPicture) {
                     WritePicture(shown, box, *alt, source->link);
                 } else {
-                    WriteText(Kind::Text, box, 0.0, 0.0, 0.0, kNone, [&]() {
+                    WriteText(Kind::Text, box, 0.0, 0.0, 0.0, kNone, BoxStyle(), [&]() {
                         Para p;
                         p.pitch = kText * kPitch * scale;
                         Begin(p);
@@ -629,11 +721,21 @@ void SlideWriter::Impl::WriteBlocks() {
 // ---------------------------------------------------------------------------------------------
 // Blocks
 
+// How many list levels the paragraphs of `block` take (Para::level), whose own are at `depth`.
+int Levels(const Block& block, int depth) {
+    const bool item = block.type == BlockType::Bullet || block.type == BlockType::Numbered;
+    const int level = depth + (item ? block.level : 0);
+    int levels = level + 1;
+    if (levels >= 9) return 9;
+    for (const Block& child : block.children) levels = std::max(levels, Levels(child, item ? level + 1 : level));
+    return levels;
+}
+
 void SlideWriter::Impl::WriteTitle(const Block& block, const PlacedBlock& place) {
     const double size = place.size;
     const double rise = size * kLineRise;
     ownColor = look.title;
-    WriteText(Kind::Title, { place.x, place.top - rise, place.width, place.bottom - place.top + rise }, 0.0, 0.0, 0.0, kNone, [&]() {
+    WriteText(Kind::Title, { place.x, place.top - rise, place.width, place.bottom - place.top + rise }, 0.0, 0.0, 0.0, kNone, BoxStyle(), [&]() {
         RunProps props;
         props.size = TextSize(size);
         props.color = Named(block.level == 1 ? colors.title : colors.roles.heading);
@@ -672,7 +774,14 @@ size_t SlideWriter::Impl::WriteFlow(const std::vector<PlacedBlock>& placed, size
     const Kind kind = contentUsed ? Kind::Text : Kind::Content;
     contentUsed = true;
     const Box box{ first.x, first.top - rise, first.width, bottom - first.top + rise };
-    WriteText(kind, box, 0.0, 0.0, 0.0, kNone, [&]() {
+    int levels = 1;
+    for (size_t index = at; index < end; index++) {
+        if (!placed[index].nested) levels = std::max(levels, Levels(blocks[placed[index].block], 0));
+    }
+    BoxStyle list = ListStyle(kText, levels);
+    list.align = frame.align == 2 ? 2 : 1;
+    list.color = textColor;
+    WriteText(kind, box, 0.0, 0.0, 0.0, kNone, list, [&]() {
         inlays.clear();
         double above = first.top;
         for (size_t index = at; index < end && !Stopped(); index++) {
@@ -725,7 +834,10 @@ void SlideWriter::Impl::WriteInlays() {
 void SlideWriter::Impl::WriteCode(const Block& block, const PlacedBlock& place) {
     // The tile reaches 3 units above the first line and 2 below the last.
     const Box box{ place.x, place.top - 3.0 * scale, place.width, place.bottom - place.top + 5.0 * scale };
-    WriteText(Kind::Text, box, 8.0 * scale, (3.0 - kCode * kLineRise) * scale, 8.0 * scale, colors.roles.codeTile, [&]() {
+    BoxStyle list = ListStyle(kCode, 1);
+    list.mono = true;
+    if (colors.roles.plainCode != ownColor) list.color = colors.roles.plainCode;
+    WriteText(Kind::Text, box, 8.0 * scale, (3.0 - kCode * kLineRise) * scale, 8.0 * scale, colors.roles.codeTile, list, [&]() {
         Para line;
         line.pitch = kCode * kPitch * scale;
         gap = 0.0;
@@ -741,9 +853,11 @@ void SlideWriter::Impl::WriteQuote(const std::vector<PlacedBlock>& placed, size_
     const unsigned alert = std::min<unsigned>(block.alert, 7);
     const Box box{ place.x, place.top - 2.0 * scale, place.width, place.bottom - place.top + 3.0 * scale };
     const uint32_t saved = textColor;
-    textColor = Named(colors.roles.quoteText);
+    textColor = kNone;
+    BoxStyle list = ListStyle(kText, Levels(block, 0));
+    if (colors.roles.quoteText != ownColor) list.color = colors.roles.quoteText;
     WriteText(Kind::Text, box, 14.0 * scale, (2.0 - kText * kLineRise) * scale, 8.0 * scale,
-        colors.roles.quoteFill == colors.background ? kNone : colors.roles.quoteFill, [&]() {
+        colors.roles.quoteFill == colors.background ? kNone : colors.roles.quoteFill, list, [&]() {
             inlays.clear();
             Hold(placed, at);
             gap = 0.0;
@@ -789,6 +903,15 @@ void SlideWriter::Impl::WriteTable(const Block& block, const PlacedBlock& place)
         total += heights.back();
     }
     const double stretch = std::max(1.0, height / (total * scale));
+    const TableStyle wanted{ RayoMd::ExactMath::LlRound(0.45 * scale * kEmuPerPoint), colors.roles.border,
+        colors.roles.tableFill == colors.background ? kNoFill : colors.roles.tableFill };
+    // Tables of a slide have one, and mostly those of its neighbours.
+    size_t style = w.tableStyles.size();
+    for (size_t back = 1; back <= std::min<size_t>(w.tableStyles.size(), 8) && style == w.tableStyles.size(); back++) {
+        const TableStyle& known = w.tableStyles[w.tableStyles.size() - back];
+        if (known.line == wanted.line && known.border == wanted.border && known.header == wanted.header) style -= back;
+    }
+    if (style == w.tableStyles.size()) w.tableStyles.push_back(wanted);
     WriteVariants([&]() {
         std::string& o = part->xml;
         Lit(o, "<p:graphicFrame><p:nvGraphicFramePr>");
@@ -796,46 +919,32 @@ void SlideWriter::Impl::WriteTable(const Block& block, const PlacedBlock& place)
         Lit(o, "/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp=\"1\"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm>");
         AppendBox({ place.x, place.top + 3.0 * scale, place.width, height });
         Lit(o, "</p:xfrm><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/table\"><a:tbl>"
-               "<a:tblPr firstRow=\"1\"/><a:tblGrid>");
+               "<a:tblPr firstRow=\"1\"><a:tableStyleId>");
+        AppendTableStyleId(o, style);
+        Lit(o, "</a:tableStyleId></a:tblPr><a:tblGrid>");
         for (size_t column = 0; column < columns; column++) {
             Lit(o, "<a:gridCol w=\"");
             AppendEmu(o, width);
             Lit(o, "\"/>");
         }
         Lit(o, "</a:tblGrid>");
-        // The borders and margins of a cell, the same for all.
-        std::string cell;
-        Lit(cell, "<a:tcPr marL=\"");
-        AppendEmu(cell, kCellPad * scale);
-        Lit(cell, "\" marR=\"");
-        AppendEmu(cell, kCellPad * scale);
-        Lit(cell, "\" marT=\"");
-        AppendEmu(cell, (kCellPad - kTable * kLineRise) * scale);
-        Lit(cell, "\" marB=\"");
-        AppendEmu(cell, (kCellPad - kTable * kLineRise) * scale);
-        Lit(cell, "\">");
-        for (const char* side : { "a:lnL", "a:lnR", "a:lnT", "a:lnB" }) {
-            cell += '<';
-            cell += side;
-            Lit(cell, " w=\"");
-            AppendEmu(cell, 0.45 * scale);
-            Lit(cell, "\">");
-            AppendFill(cell, colors.roles.border);
-            Lit(cell, "</");
-            cell += side;
-            cell += '>';
-        }
-        std::string header = cell;
-        AppendFill(header, colors.roles.tableFill == colors.background ? kNone : colors.roles.tableFill);
-        AppendFill(cell, kNone);
-        Lit(header, "</a:tcPr></a:tc>");
-        Lit(cell, "</a:tcPr></a:tc>");
+        // The margins of a cell, the same for all: its borders and the header's fill are the table style's.
+        std::string margins;
+        Lit(margins, "</a:txBody><a:tcPr marL=\"");
+        AppendEmu(margins, kCellPad * scale);
+        Lit(margins, "\" marR=\"");
+        AppendEmu(margins, kCellPad * scale);
+        Lit(margins, "\" marT=\"");
+        AppendEmu(margins, (kCellPad - kTable * kLineRise) * scale);
+        Lit(margins, "\" marB=\"");
+        AppendEmu(margins, (kCellPad - kTable * kLineRise) * scale);
+        Lit(margins, "\"/></a:tc>");
         for (size_t row = 0; row < block.rows.size() && !Stopped(); row++) {
             Lit(o, "<a:tr h=\"");
             AppendEmu(o, heights[row] * stretch * scale);
             Lit(o, "\">");
             for (size_t column = 0; column < columns; column++) {
-                Lit(o, "<a:tc><a:txBody><a:bodyPr/><a:lstStyle/>");
+                Lit(o, "<a:tc><a:txBody><a:bodyPr/>");
                 Para p;
                 const int align = column < block.aligns.size() ? block.aligns[column] : -1;
                 p.align = align == 0 ? 2 : align == 1 ? 3 : 0;
@@ -849,8 +958,7 @@ void SlideWriter::Impl::WriteTable(const Block& block, const PlacedBlock& place)
                     else WriteInline(block.rows[row][column], props);
                 }
                 End();
-                Lit(o, "</a:txBody>");
-                o += row == 0 ? header : cell;
+                o += margins;
             }
             Lit(o, "</a:tr>");
         }
@@ -869,7 +977,7 @@ void SlideWriter::Impl::WriteFormulaBlock(const Block& block, const PlacedBlock&
     if (ommlBytes < kMaxOmmlBytes && !AppendOmml(office, tex, true, mathParse, &drawing)) office.clear();
     ommlBytes += office.size();
     const auto source = [&]() {
-        WriteText(Kind::Text, box, 12.0 * scale, 0.0, 12.0 * scale, kNone, [&]() {
+        WriteText(Kind::Text, box, 12.0 * scale, 0.0, 12.0 * scale, kNone, BoxStyle(), [&]() {
             Para p;
             p.pitch = kCode * kPitch * scale;
             RunProps props = Base(kCode);
@@ -887,7 +995,7 @@ void SlideWriter::Impl::WriteFormulaBlock(const Block& block, const PlacedBlock&
     const uint32_t id = nextId;
     Lit(o, "<mc:AlternateContent xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\">"
            "<mc:Choice xmlns:a14=\"http://schemas.microsoft.com/office/drawing/2010/main\" Requires=\"a14\">");
-    WriteText(Kind::Text, box, 0.0, 0.0, 0.0, kNone, [&]() {
+    WriteText(Kind::Text, box, 0.0, 0.0, 0.0, kNone, BoxStyle(), [&]() {
         Lit(o, "<a:p><a:pPr algn=\"ctr\"/><a14:m xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\">");
         o += office;
         Lit(o, "</a14:m></a:p>");
@@ -932,7 +1040,11 @@ void SlideWriter::Impl::WriteNotes(const std::vector<PlacedBlock>& placed, size_
     for (size_t index = at; index < placed.size(); index++) {
         if (!placed[index].nested) bottom = placed[index].bottom;
     }
-    WriteText(Kind::Text, { first.x, first.top - rise, first.width, bottom - first.top + rise }, 0.0, 0.0, 0.0, kNone, [&]() {
+    int levels = 1;
+    for (size_t index = at; index < placed.size(); index++) {
+        if (!placed[index].nested) levels = std::max(levels, Levels(notes.notes[placed[index].block - blocks.size()], 0));
+    }
+    WriteText(Kind::Text, { first.x, first.top - rise, first.width, bottom - first.top + rise }, 0.0, 0.0, 0.0, kNone, ListStyle(kText, levels), [&]() {
         inlays.clear();
         for (size_t index = at; index < placed.size() && !Stopped(); index++) {
             if (placed[index].nested) continue;
@@ -1221,52 +1333,65 @@ void SlideWriter::Impl::Begin(const Para& p) {
 // Writes the paragraph Begin began: its properties, which depend on what it holds, and its runs.
 void SlideWriter::Impl::End() {
     XmlTail o(part->xml);
-    o.Lit("<a:p><a:pPr");
     const auto emu = [&o](double points) { o.Int(RayoMd::ExactMath::LlRound(points * kEmuPerPoint)); };
-    if (para.left != 0.0 || para.hanging != 0.0 || para.bullet != nullptr || para.number != 0) {
-        o.Lit(" marL=\"");
-        emu(std::clamp(para.left, 0.0, 4032.0));
-        o.Lit("\" indent=\"");
-        emu(-std::min(para.hanging, 4032.0));
-        o.Byte('"');
-    }
-    if (para.level != 0) {
-        o.Lit(" lvl=\"");
-        o.Int(para.level);
-        o.Byte('"');
-    }
-    if (para.align == 2) o.Lit(" algn=\"ctr\"");
-    else if (para.align == 3) o.Lit(" algn=\"r\"");
-    else if (lookAlign == 2) o.Lit(" algn=\"l\"");
-    // Lines of the layout's height; a formula makes its line as high as it needs.
-    if (paragraphMath) {
-        o.Lit("><a:lnSpc><a:spcPct val=\"117000\"/></a:lnSpc>");
-    } else {
-        o.Lit("><a:lnSpc><a:spcPts val=\"");
-        o.Int(std::clamp<long long>(RayoMd::ExactMath::LlRound(para.pitch * 100.0), 0, 158400));
-        o.Lit("\"/></a:lnSpc>");
-    }
-    if (para.before > 0.005) {
-        o.Lit("<a:spcBef><a:spcPts val=\"");
-        o.Int(std::clamp<long long>(RayoMd::ExactMath::LlRound(para.before * 100.0), 0, 158400));
-        o.Lit("\"/></a:spcBef>");
-    }
-    if (para.bullet != nullptr) {
-        o.Lit("<a:buFont typeface=\"Arial\"/><a:buChar char=\"");
-        o.Bytes(para.bullet, 3);
-        o.Lit("\"/>");
-    } else if (para.number != 0) {
-        o.Lit("<a:buFont typeface=\"+mj-lt\"/><a:buAutoNum type=\"arabicPeriod");
-        if (para.number != 1) {
-            o.Lit("\" startAt=\"");
-            o.Int(para.number);
+    // What its box has said already is left out, all of it where that is everything.
+    static constexpr std::string_view kAligned[3] = { " algn=\"l\"", " algn=\"ctr\"", " algn=\"r\"" };
+    const uint8_t align = std::max<uint8_t>(para.align, 1);
+    const int pitch = Pitch(para.pitch);
+    const bool marked = para.bullet != nullptr || para.number != 0;
+    const bool indented = para.left != 0.0 || para.hanging != 0.0 || marked;
+    const bool holds = paragraphMath || pitch != own.pitch || para.before > 0.005 || marked;
+    o.Lit("<a:p>");
+    if (holds || indented || para.level != 0 || align != own.align) {
+        o.Lit("<a:pPr");
+        if (indented) {
+            o.Lit(" marL=\"");
+            emu(std::clamp(para.left, 0.0, 4032.0));
+            o.Lit("\" indent=\"");
+            emu(-std::min(para.hanging, 4032.0));
+            o.Byte('"');
         }
-        o.Lit("\"/>");
+        if (para.level != 0) {
+            o.Lit(" lvl=\"");
+            o.Int(para.level);
+            o.Byte('"');
+        }
+        if (align != own.align) o.Bytes(kAligned[align - 1]);
+        if (!holds) {
+            o.Lit("/>");
+        } else {
+            o.Byte('>');
+            // Lines of the layout's height; a formula makes its line as high as it needs.
+            if (paragraphMath) {
+                o.Lit("<a:lnSpc><a:spcPct val=\"117000\"/></a:lnSpc>");
+            } else if (pitch != own.pitch) {
+                o.Lit("<a:lnSpc><a:spcPts val=\"");
+                o.Int(pitch);
+                o.Lit("\"/></a:lnSpc>");
+            }
+            if (para.before > 0.005) {
+                o.Lit("<a:spcBef><a:spcPts val=\"");
+                o.Int(Pitch(para.before));
+                o.Lit("\"/></a:spcBef>");
+            }
+            if (para.bullet != nullptr) {
+                o.Lit("<a:buFont typeface=\"Arial\"/><a:buChar char=\"");
+                o.Bytes(para.bullet, 3);
+                o.Lit("\"/>");
+            } else if (para.number != 0) {
+                o.Lit("<a:buFont typeface=\"+mj-lt\"/><a:buAutoNum type=\"arabicPeriod");
+                if (para.number != 1) {
+                    o.Lit("\" startAt=\"");
+                    o.Int(para.number);
+                }
+                o.Lit("\"/>");
+            }
+            o.Lit("</a:pPr>");
+        }
     }
-    o.Lit("</a:pPr>");
     if (!runsText.empty()) {
         o.Bytes(runsText);
-    } else {
+    } else if (empty.size != own.size) {
         o.Lit("<a:endParaRPr sz=\"");
         o.Int(empty.size);
         o.Lit("\"/>");
@@ -1279,24 +1404,34 @@ void SlideWriter::Impl::End() {
 // Text
 
 void SlideWriter::Impl::WriteProperties(const char* element, const RunProps& props) {
+    const bool mono = props.mono && !own.mono;
+    const bool colored = props.color != kNone && props.color != ownColor;
+    const bool plain = !colored && props.highlight == kNone && !mono && props.link == 0;
+    if (plain && props.size == own.size && props.bold == own.bold && !props.italic && !props.underline && !props.strike && props.script == 0) return;
     XmlTail o(*out);
     o.Byte('<');
     o.Bytes(element, std::char_traits<char>::length(element));
-    o.Lit(" sz=\"");
-    o.Int(props.size);
-    o.Byte('"');
-    if (props.bold) o.Lit(" b=\"1\"");
+    if (props.size != own.size) {
+        o.Lit(" sz=\"");
+        o.Int(props.size);
+        o.Byte('"');
+    }
+    if (props.bold != own.bold) {
+        o.Lit(" b=\"");
+        o.Byte(props.bold ? '1' : '0');
+        o.Byte('"');
+    }
     if (props.italic) o.Lit(" i=\"1\"");
     if (props.underline) o.Lit(" u=\"sng\"");
     if (props.strike) o.Lit(" strike=\"sngStrike\"");
     if (props.script == 1) o.Lit(" baseline=\"30000\"");
     else if (props.script == 2) o.Lit(" baseline=\"-25000\"");
-    if (props.color == kNone && props.highlight == kNone && !props.mono && props.link == 0) {
+    if (plain) {
         o.Lit("/>");
         return;
     }
     o.Byte('>');
-    if (props.color != kNone) {
+    if (colored) {
         o.Lit("<a:solidFill><a:srgbClr val=\"");
         o.Hex(props.color);
         o.Lit("\"/></a:solidFill>");
@@ -1306,7 +1441,7 @@ void SlideWriter::Impl::WriteProperties(const char* element, const RunProps& pro
         o.Hex(props.highlight);
         o.Lit("\"/></a:highlight>");
     }
-    if (props.mono) o.Lit("<a:latin typeface=\"Courier New\"/><a:cs typeface=\"Courier New\"/>");
+    if (mono) o.Lit("<a:latin typeface=\"Courier New\"/><a:cs typeface=\"Courier New\"/>");
     if (props.link != 0) {
         o.Lit("<a:hlinkClick r:id=\"rId");
         o.Unsigned(props.link);

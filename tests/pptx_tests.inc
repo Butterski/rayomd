@@ -143,7 +143,7 @@ bool CheckReviewed() {
     const std::string list = centred.Slide(1);
     const size_t item = list.find("<a:buChar");
     if (!centred.problem.empty() || item == std::string::npos || list.rfind(" algn=\"l\"", item) < list.rfind("<a:pPr", item)) return Fail("a list in centred text");
-    if (centred.result.failedImages != 1 || !Has(list.substr(list.rfind("<a:pPr")), " algn=\"ctr\"")) return Fail("an image that cannot be shown");
+    if (centred.result.failedImages != 1 || list.rfind("<a:lvl1pPr algn=\"ctr\">") == std::string::npos || list.rfind("<a:lvl1pPr algn=\"ctr\">") < item) return Fail("an image that cannot be shown");
     // Pictures inside of an item and a quote, with room for them in the text.
     const Package inside("1. Open\n\n   ![logo](assets/branding/rayomd.png)\n\n   then ![x](assets/branding/rayomd.png)\n\n2. next\n\n"
         "> see\n>\n> ```mermaid\n> graph TD; A-->B\n> ```\n>\n> after[^1]\n\n[^1]: a\n\n    ![note](assets/branding/rayomd.png)\n");

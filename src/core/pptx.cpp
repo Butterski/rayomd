@@ -147,14 +147,32 @@ void AppendLevel(std::string& s, const char* element, double size, bool bold, co
     s += '>';
 }
 
-constexpr char kLevels[9][11] = { "a:lvl1pPr", "a:lvl2pPr", "a:lvl3pPr", "a:lvl4pPr", "a:lvl5pPr", "a:lvl6pPr", "a:lvl7pPr", "a:lvl8pPr", "a:lvl9pPr" };
+// The nine levels of a text style, alike but for their elements' digit.
+void AppendLevels(std::string& s, double size, int align, const std::string& lang) {
+    std::string level;
+    AppendLevel(level, "a:lvl1pPr", size, false, "tx1", "+mn", align, lang);
+    const size_t open = 6;                      // the digit in "<a:lvl1pPr"
+    const size_t close = level.size() - 5;      // and in "</a:lvl1pPr>"
+    for (char digit = '1'; digit <= '9'; digit++) {
+        level[open] = level[close] = digit;
+        s += level;
+    }
+}
+
+// The start of a part of about `room` bytes.
+std::string PartStart(size_t room) {
+    std::string s;
+    s.reserve(room);
+    s = kXmlHead;
+    return s;
+}
 
 constexpr char kColorMap[] =
     "<p:clrMap bg1=\"lt1\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\" accent1=\"accent1\" accent2=\"accent2\" accent3=\"accent3\" accent4=\"accent4\" "
     "accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folHlink=\"folHlink\"/>";
 
 std::string Master(const Look& look, size_t index, const std::string& lang) {
-    std::string s = kXmlHead;
+    std::string s = PartStart(7600);
     Lit(s, "<p:sldMaster");
     s += kNamespaces;
     Lit(s, "<p:cSld>");
@@ -174,17 +192,17 @@ std::string Master(const Look& look, size_t index, const std::string& lang) {
         Lit(s, "\"/>");
     }
     Lit(s, "</p:sldLayoutIdLst><p:txStyles><p:titleStyle>");
-    AppendLevel(s, kLevels[0], look.frame.headings[1], look.frame.bold, "tx2", "+mj", look.frame.align, lang);
+    AppendLevel(s, "a:lvl1pPr", look.frame.headings[1], look.frame.bold, "tx2", "+mj", look.frame.align, lang);
     Lit(s, "</p:titleStyle><p:bodyStyle>");
-    for (const auto& level : kLevels) AppendLevel(s, level, look.frame.body, false, "tx1", "+mn", look.frame.align, lang);
+    AppendLevels(s, look.frame.body, look.frame.align, lang);
     Lit(s, "</p:bodyStyle><p:otherStyle>");
-    for (const auto& level : kLevels) AppendLevel(s, level, look.frame.body, false, "tx1", "+mn", 1, lang);
+    AppendLevels(s, look.frame.body, 1, lang);
     Lit(s, "</p:otherStyle></p:txStyles></p:sldMaster>");
     return s;
 }
 
 std::string LayoutPart(const Look& look, bool content) {
-    std::string s = kXmlHead;
+    std::string s = PartStart(2800);
     Lit(s, "<p:sldLayout");
     s += kNamespaces;
     s.pop_back();
@@ -200,7 +218,7 @@ std::string LayoutPart(const Look& look, bool content) {
 
 // A theme: the look's colours, its font for headings and text, and Office's plain fills, lines and effects.
 std::string Theme(const DeckColors& colors, const std::string& font, const char* name) {
-    std::string s = kXmlHead;
+    std::string s = PartStart(2400);
     Lit(s, "<a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" name=\"");
     s += name;
     Lit(s, "\"><a:themeElements><a:clrScheme name=\"");
@@ -250,7 +268,7 @@ std::string Theme(const DeckColors& colors, const std::string& font, const char*
 
 // The notes' master: the slide's picture over its notes.
 std::string NotesMaster(const Deck& deck) {
-    std::string s = kXmlHead;
+    std::string s = PartStart(4000);
     Lit(s, "<p:notesMaster");
     s += kNamespaces;
     Lit(s, "<p:cSld>");
@@ -273,7 +291,7 @@ std::string NotesMaster(const Deck& deck) {
     Lit(s, "</p:spTree></p:cSld>");
     s += kColorMap;
     Lit(s, "<p:notesStyle>");
-    for (const auto& level : kLevels) AppendLevel(s, level, 12.0, false, "tx1", "+mn", 1, std::string());
+    AppendLevels(s, 12.0, 1, std::string());
     Lit(s, "</p:notesStyle></p:notesMaster>");
     return s;
 }
@@ -309,7 +327,7 @@ std::string NotesSlide(const std::string& notes) {
 }
 
 std::string Presentation(const Deck& deck, size_t looks, bool notes, const std::string& lang) {
-    std::string s = kXmlHead;
+    std::string s = PartStart(2800 + deck.slides.size() * 40);
     Lit(s, "<p:presentation");
     s += kNamespaces;
     s.pop_back();
@@ -336,12 +354,48 @@ std::string Presentation(const Deck& deck, size_t looks, bool notes, const std::
     Lit(s, "\" cy=\"");
     AppendEmu(s, deck.height);
     Lit(s, "\"/><p:notesSz cx=\"6858000\" cy=\"9144000\"/><p:defaultTextStyle>");
-    for (const auto& level : kLevels) AppendLevel(s, level, 18.0, false, "tx1", "+mn", 1, lang);
+    AppendLevels(s, 18.0, 1, lang);
     Lit(s, "</p:defaultTextStyle></p:presentation>");
     return s;
 }
 
-std::string PresentationRelationships(size_t slides, size_t looks, bool notes) {
+// The styles of the slides' tables: borders around every cell, the first row filled.
+std::string TableStyles(const std::vector<TableStyle>& styles) {
+    std::string s = kXmlHead;
+    Lit(s, "<a:tblStyleLst xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" def=\"");
+    AppendTableStyleId(s, 0);
+    Lit(s, "\">");
+    for (size_t index = 0; index < styles.size(); index++) {
+        const TableStyle& style = styles[index];
+        Lit(s, "<a:tblStyle styleId=\"");
+        AppendTableStyleId(s, index);
+        Lit(s, "\" styleName=\"RayoMD ");
+        AppendUnsigned(s, index + 1);
+        Lit(s, "\"><a:wholeTbl><a:tcStyle><a:tcBdr>");
+        for (const char* side : { "a:left", "a:right", "a:top", "a:bottom", "a:insideH", "a:insideV" }) {
+            s += '<';
+            s += side;
+            Lit(s, "><a:ln w=\"");
+            AppendUnsigned(s, static_cast<uint64_t>(style.line));
+            Lit(s, "\">");
+            AppendSolid(s, style.border);
+            Lit(s, "</a:ln></");
+            s += side;
+            s += '>';
+        }
+        Lit(s, "</a:tcBdr></a:tcStyle></a:wholeTbl>");
+        if (style.header != kNoFill) {
+            Lit(s, "<a:firstRow><a:tcStyle><a:tcBdr/><a:fill>");
+            AppendSolid(s, style.header);
+            Lit(s, "</a:fill></a:tcStyle></a:firstRow>");
+        }
+        Lit(s, "</a:tblStyle>");
+    }
+    Lit(s, "</a:tblStyleLst>");
+    return s;
+}
+
+std::string PresentationRelationships(size_t slides, size_t looks, bool notes, bool tables) {
     std::string s = kRelationshipsStart;
     for (size_t look = 1; look <= looks; look++) {
         AppendRelationship(s, Numbered("rIdMaster", look, "").c_str(), "slideMaster", Numbered("slideMasters/slideMaster", look, ".xml").c_str());
@@ -351,13 +405,14 @@ std::string PresentationRelationships(size_t slides, size_t looks, bool notes) {
     }
     if (notes) AppendRelationship(s, "rIdNotesMaster", "notesMaster", "notesMasters/notesMaster1.xml");
     AppendRelationship(s, "rIdProperties", "presProps", "presProps.xml");
+    if (tables) AppendRelationship(s, "rIdTables", "tableStyles", "tableStyles.xml");
     AppendRelationship(s, "rIdTheme", "theme", "theme/theme1.xml");
     Lit(s, "</Relationships>");
     return s;
 }
 
-std::string ContentTypes(const Deck& deck, const std::vector<Picture>& pictures, size_t looks, const std::vector<bool>& noted, bool notes) {
-    std::string s = kXmlHead;
+std::string ContentTypes(const Deck& deck, const std::vector<Picture>& pictures, size_t looks, const std::vector<bool>& noted, bool notes, bool tables) {
+    std::string s = PartStart(2000 + deck.slides.size() * 180);
     Lit(s, "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">"
            "<Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>"
            "<Default Extension=\"xml\" ContentType=\"application/xml\"/>");
@@ -380,6 +435,7 @@ std::string ContentTypes(const Deck& deck, const std::vector<Picture>& pictures,
     };
     part("ppt/presentation.xml", "officedocument.presentationml.presentation.main");
     part("ppt/presProps.xml", "officedocument.presentationml.presProps");
+    if (tables) part("ppt/tableStyles.xml", "officedocument.presentationml.tableStyles");
     for (size_t look = 1; look <= looks; look++) {
         part(Numbered("ppt/slideMasters/slideMaster", look, ".xml"), "officedocument.presentationml.slideMaster");
         part(Numbered("ppt/slideLayouts/slideLayout", look * 2 - 1, ".xml"), "officedocument.presentationml.slideLayout");
@@ -405,7 +461,8 @@ void Pptx::BeginSlide(std::string& xml, uint32_t background, uint32_t masterBack
     xml += kNamespaces;
     Lit(xml, "<p:cSld>");
     if (background != masterBackground) AppendBackground(xml, background);
-    xml += kTreeStart;
+    // As kTreeStart, whose place and size of nothing a reader takes by itself.
+    Lit(xml, "<p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>");
 }
 
 BuildResult BuildPptxEntries(const std::string& markdown, const PdfOptions& options, std::vector<PackageEntry>& entries,
@@ -485,16 +542,18 @@ BuildResult BuildPptxEntries(const std::string& markdown, const PdfOptions& opti
     if (font.empty()) font = "Arial";
 
     const std::string& lang = deck->meta.lang;
+    const bool tables = !writer.tableStyles.empty();
     entries.reserve(slides.size() + files.size() + looks.size() * 8 + 16);
-    entries.push_back({ "[Content_Types].xml", ContentTypes(*deck, files, looks.size(), noted, anyNotes), true });
+    entries.push_back({ "[Content_Types].xml", ContentTypes(*deck, files, looks.size(), noted, anyNotes, tables), true });
     entries.push_back({ "_rels/.rels", PackageRelationships("ppt/presentation.xml"), true, true });
     entries.push_back({ "ppt/presentation.xml", Presentation(*deck, looks.size(), anyNotes, lang), true });
-    entries.push_back({ "ppt/_rels/presentation.xml.rels", PresentationRelationships(deck->slides.size(), looks.size(), anyNotes), true });
+    entries.push_back({ "ppt/_rels/presentation.xml.rels", PresentationRelationships(deck->slides.size(), looks.size(), anyNotes, tables), true });
     std::string properties = kXmlHead;
     Lit(properties, "<p:presentationPr");
     properties += kNamespaces;
     Lit(properties, "</p:presentationPr>");
     entries.push_back({ "ppt/presProps.xml", std::move(properties), true, true });
+    if (tables) entries.push_back({ "ppt/tableStyles.xml", TableStyles(writer.tableStyles), true });
     for (size_t index = 0; index < looks.size(); index++) {
         const Look& look = looks[index];
         entries.push_back({ Numbered("ppt/slideMasters/slideMaster", index + 1, ".xml"), Master(look, index, lang), true, true });

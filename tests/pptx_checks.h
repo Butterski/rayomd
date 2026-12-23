@@ -6,7 +6,7 @@
 // target check it: the package complete (docx_checks.h), slide, master and layout ids unique and in
 // their ranges, each slide's shapes with ids of their own, every relationship a part names there,
 // Office Math only where an application that reads it is asked for and without what PowerPoint does not
-// take, tables with as many cells a row as columns, no size below zero, and every shape on its slide.
+// take, tables with as many cells a row as columns and of a style the package has, no size below zero, and every shape on its slide.
 
 #include "docx_checks.h"
 
@@ -91,7 +91,7 @@ inline std::string SlideProblems(const std::string& xml, const std::vector<std::
         } else if (tag.name == "a:buAutoNum" && tag.Has("startAt")) {
             const long long start = std::atoll(tag.Get("startAt").c_str());
             if (start < 1 || start > 32767) return fail("a list from " + tag.Get("startAt"));
-        } else if ((tag.name == "a:rPr" || tag.name == "a:endParaRPr") && tag.Has("sz")) {
+        } else if ((tag.name == "a:rPr" || tag.name == "a:endParaRPr" || tag.name == "a:defRPr") && tag.Has("sz")) {
             const long long size = std::atoll(tag.Get("sz").c_str());
             if (size < 100 || size > 400000) return fail("text of size " + tag.Get("sz"));
         } else if (tag.name == "a:srcRect") {
@@ -149,6 +149,12 @@ inline std::string Problems(const std::vector<PackageEntry>& entries) {
         parts += slide;
         const std::string found = SlideProblems(entry.Bytes(), DocxChecks::RelationshipIds(entries, entry.name), slide ? width : 1LL << 40, slide ? height : 1LL << 40);
         if (!found.empty()) return entry.name + ": " + found;
+        const std::string* styles = Part(entries, "ppt/tableStyles.xml");
+        const std::string open = "<a:tableStyleId>";
+        for (size_t at = entry.Bytes().find(open); at != std::string::npos; at = entry.Bytes().find(open, at + 1)) {
+            const std::string id = entry.Bytes().substr(at + open.size(), 38);
+            if (styles == nullptr || styles->find("<a:tblStyle styleId=\"" + id + "\"") == std::string::npos) return entry.name + ": a table of no style: " + id;
+        }
     }
     return parts == slides.size() ? std::string() : "slides that are no parts";
 }
