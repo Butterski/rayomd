@@ -47,6 +47,8 @@ constexpr size_t kMaxPictureMaskBytes = size_t(8) << 20;
 // A picture in a palette's colours is drawn and encoded in bands of about so many bytes, as a page is
 // (page_raster.cpp): in the second-level cache, and one of 0.6 megapixels touches 40 pages in place of 150.
 constexpr size_t kBandBytes = size_t(128) << 10;
+// A form of more operators than this is drawn whole: the calls kept of 400,000 shapes took 70 MB.
+constexpr size_t kMaxKeptContent = size_t(1) << 20;
 
 // What drawing a picture and writing its PNG keep from picture to picture on a thread: the canvas
 // (its rasterizer's cells and masks), the calls that draw the picture, a band of a palette's entries or all
@@ -604,14 +606,17 @@ bool FormRasterizer::Draw(const SvgForm& form, double scale, std::string& png) {
         return whole && !CancelSet(i.options.cancel);
     };
     // In a palette's colours where they are few enough, as a diagram's are: its calls kept, then drawn a band of rows
-    // at a time. One whose colours are too many, or whose shapes would pass the budget band by band, is drawn in pixels.
+    // at a time, or all rows at once. One whose colours are too many, or whose shapes would pass the budget band by band, is drawn in pixels.
     if (form.shadings.empty() && i.host.images.empty()) {
         R::WorkBudget budget = newBudget();
-        i.host.ReleaseMasks();
-        canvas.Record(kept.list, width, height);
-        if (!draw(budget)) return false;
+        const bool listed = form.content.size() <= kMaxKeptContent;
+        if (listed) {
+            i.host.ReleaseMasks();
+            canvas.Record(kept.list, width, height);
+            if (!draw(budget)) return false;
+        }
         const size_t stride = columns + 1;   // PNG's filter byte before each row
-        const size_t bandRows = std::min(rows, kBandBytes / stride + 1);
+        const size_t bandRows = listed ? std::min(rows, kBandBytes / stride + 1) : rows;
         IndexedPngEncoder encoder(columns, rows, png);
         const size_t history = bandRows < rows ? encoder.History() : 0;   // rows of the bands before
         uint8_t* const room = kept.pixels.Take(stride * (history + bandRows) + 2 * kIndexedMargin);
@@ -621,13 +626,14 @@ bool FormRasterizer::Draw(const SvgForm& form, double scale, std::string& png) {
         if (kept.palette == nullptr) kept.palette.reset(new R::Palette);
         R::Palette& palette = *kept.palette;
         palette.Reset(0);
-        const auto going = [&] { return kept.list.Whole() && !palette.Failed() && !budget.Stopped(); };
+        const auto going = [&] { return (!listed || kept.list.Whole()) && !palette.Failed() && !budget.Stopped(); };
         for (size_t top = 0; top < rows && going(); top += bandRows) {
             const size_t bandCount = std::min(bandRows, rows - top);
             if (top != 0) std::memmove(before, before + bandRows * stride, history * stride);
             std::memset(band, 0, bandCount * stride + kIndexedMargin);
             canvas.SetTarget(R::IndexedSurface{ band + 1, width, static_cast<int>(bandCount), static_cast<int>(stride) }, palette, static_cast<int>(top));
-            canvas.Draw(kept.list);
+            if (listed) canvas.Draw(kept.list);
+            else if (!draw(budget) && !palette.Failed()) return false;
             if (going()) encoder.Encode(band, bandCount);   // which looks for what repeats: a picture has more than letters
         }
         if (CancelSet(i.options.cancel)) return false;
