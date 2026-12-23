@@ -47,6 +47,7 @@ constexpr size_t kMaxAllImageBytes = size_t(256) << 20;
 constexpr size_t kMaxFormulaBytes = size_t(64) << 20;
 constexpr size_t kMaxDiagramBytes = size_t(64) << 20;
 constexpr size_t kReserveFromBytes = size_t(256) << 10;   // Write: a chapter's room taken once
+constexpr size_t kPageHeadBytes = size_t(12) << 10;       // and an HTML page's head and style sheet
 
 // Characters the formula fonts lack: measured roughly, never painted, so that such a formula shows
 // its TeX source (EmitSvg declines formulas with fallback text) instead of question marks.
@@ -410,11 +411,13 @@ public:
         std::unique_ptr<FootnoteLabels> labels;
         if (noteCount != 0) labels.reset(new FootnoteLabels(f.notes->numbers));
         NewChapter();
-        // A chapter's XHTML is mostly 1.1 to 1.7 times its Markdown. From 256 KiB of Markdown room is
-        // taken once (mapped, so what is not written is not touched) instead of doubling the text
-        // again and again, each doubling holding the old text and the new at once; below, the
-        // doublings cost less than the room taken.
-        if (f.sourceBytes >= kReserveFromBytes) out->Reserve(f.sourceBytes + f.sourceBytes / 2);
+        // A chapter's XHTML is mostly 1.1 to 1.7 times its Markdown. An EPUB's takes the room once
+        // from 256 KiB of Markdown (mapped, so what is not written is not touched) instead of doubling
+        // the text again and again, each doubling holding the old text and the new at once; below, the
+        // doublings cost less than the room taken. A document's one page becomes the output where it
+        // lies (html_export.cpp's WriteInPlace), with room for its head.
+        if (Html() && parse.book == nullptr) out->Reserve(f.sourceBytes + f.sourceBytes / 2 + kPageHeadBytes);
+        else if (f.sourceBytes >= kReserveFromBytes) out->Reserve(f.sourceBytes + f.sourceBytes / 2);
         f.firstChapter = chapter;
         b.targets[f.top].chapter = chapter;
         const std::vector<Block>& blocks = *f.blocks;

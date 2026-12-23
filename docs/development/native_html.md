@@ -66,7 +66,7 @@ reads as without it.
 - **Notes** are `<aside role="doc-footnote">` at the end of the document, or of the book's file.
 - **Diagrams** are the EPUB's SVG in the text, in `<figure class="diagram" role="img"
   aria-label="SOURCE">`. Mermaid's styles reach it as checked paint values and lengths only
-  (`IsPaintValue`), so it names nothing outside.
+  (`IsPaintValue`, which takes no `url(` anywhere in a value), so it names nothing outside.
 - **Formulas** are `<svg class="mi" role="img" aria-label="TEX">` in `currentColor`, sized and set on
   the baseline in `em` as the EPUB's images. A glyph is a `<use>` of an outline the page defines once
   (`MathFormula::EmitSvgUses`, `AppendMathGlyphDefs`): the 20 formulas of `tester.md` and their 68
@@ -117,8 +117,12 @@ text.
 
 The text is written once with five-byte tokens in place of what is not known yet: `\x01` and a
 target's index for a link, `\x02` and an image's for its data. `PageText` finds them in one pass, makes
-the hrefs and sums the size; `Join` then takes the output's room once, or refuses it, and copies the
-pieces, encoding each image where it stands. Base64 (`src/common/base64.cpp`, `-O2`) takes 24 bytes a
+the hrefs and sums the size. A document's body then becomes the page where it lies
+(`PageText::WriteInPlace`): its string was given room for one and a half times the Markdown and 12 KB,
+and from its end back each piece moves right by the head's size and what the tokens before it grew, a
+token's href or image written between. Where that room is short (images) or links shrink the text by more
+than the head, and for books, `Join` takes the output's room once, or refuses it, and copies the pieces.
+Base64 (`src/common/base64.cpp`, `-O2`) takes 24 bytes a
 step with AVX2 where the CPU has it, else three by a table; the core tests hold both to a
 byte-at-a-time encoder.
 
