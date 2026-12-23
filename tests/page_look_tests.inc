@@ -8,8 +8,8 @@ namespace page_look_tests {
 
 const std::string kUnicode = "Za\xC5\xBC\xC3\xB3\xC5\x82\xC4\x87\n\n";
 
-// What a page draws, in order: text at its baseline (the bytes of a standard font's string, else its CIDs in
-// hexadecimal) and filled rectangles.
+// What a page draws, in order: text at its baseline (the bytes of its string, two a character
+// in the document's own font) and filled rectangles.
 struct Mark {
     size_t page = 0;
     bool text = false;
@@ -423,9 +423,40 @@ bool CheckHeadingKeep() {
     return true;
 }
 
+// A formula in a heading is typeset in the table of contents as in the heading, and text in the bookmarks and the
+// title; a tagged document's table has it as text.
+bool CheckContentsFormulas() {
+    const std::string body = "[TOC]\n\n## Energy $x^2$ here\n\nText.\n\n### Deeper $\\alpha$[^n]\n\nText.\n\n[^n]: Note.\n";
+    for (const std::string& before : { std::string(), std::string("Latin caf\xC3\xA9\n\n"), kUnicode }) {
+        std::string pdf;
+        if (!Build(before + body, pdf)) return false;
+        // Twice each formula: in the table and in the heading, the table's first and at the size of the text.
+        std::vector<Mark> squares;
+        for (const Mark& mark : Marks(pdf)) {
+            if (mark.text && (mark.font == "/M2" || mark.font == "/M4") && mark.shown == "x") squares.push_back(mark);
+        }
+        if (squares.size() != 2 || squares[0].size > 13.0 || squares[1].size < 20.0 || pdf.find("x^2") != std::string::npos ||
+            pdf.find("\\alpha") != std::string::npos) {
+            return Fail("a formula in the table of contents");
+        }
+        // "Energy x\u00B2 here" and "Deeper \u03B1".
+        if (CountOccurrences(pdf, "<FEFF0045006E00650072006700790020007800B200200068006500720065>") != 2) {
+            return Fail("a formula in a bookmark or the title");
+        }
+        if (pdf.find("<FEFF004400650065007000650072002003B1>") == std::string::npos) return Fail("a Greek letter in a bookmark");
+    }
+    TinyPdf::PdfOptions options = Options();
+    options.pdfua = true;
+    std::string pdf;
+    if (!TinyPdf::BuildPdf(kUnicode + body, options, pdf).Ok()) return false;
+    size_t squares = 0;   // the CID of the raised two is its code point
+    for (const Mark& mark : Marks(pdf)) squares += mark.text && mark.shown.find(std::string("\0x\0\xB2", 4)) != std::string::npos;
+    return squares == 1 || Fail("a formula in a tagged table of contents");
+}
+
 bool Check() {
     return CheckCodeTabs() && CheckCodeEnd() && CheckLongCode() && CheckQuotePanel() && CheckQuotePages() && CheckListEdges() &&
-        CheckNestedPages() && CheckHeadingKeep();
+        CheckNestedPages() && CheckHeadingKeep() && CheckContentsFormulas();
 }
 
 } // namespace page_look_tests

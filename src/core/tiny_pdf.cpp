@@ -33,6 +33,7 @@
 #include "highlight.h"
 #include "long_page.h"
 #include "math_layout.h"
+#include "math_plain.h"
 #include "page_notes.h"
 #include "page_numbers.h"
 #include "page_scene.h"
@@ -4618,6 +4619,16 @@ RAYOMD_COLD static const std::vector<HeadingMark>& TitledHeadings(const std::vec
     return out;
 }
 
+// Whether heading text has formulas, which a bookmark and a title show as plain text (PlainHeading): "x^2" as "x\u00B2".
+static bool HasFormulas(std::string_view text) {
+    return memchr(text.data(), Internal::kMathTextOpen, text.size()) != nullptr;
+}
+// In UTF-8, whatever the text is in.
+RAYOMD_COLD static std::string PlainHeading(std::string_view text, bool winAnsi) {
+    if (winAnsi && !IsAllAscii(text)) return Internal::PlainText(RayoMd::Text::WinAnsiToUtf8(text));
+    return Internal::PlainText(text);
+}
+
 // Writes `text`, a heading as the parser left it, as a PDF text string: ASCII as a literal,
 // other text as UTF-16BE with its byte order mark. Control bytes, the formula markers among
 // them, are dropped. Needs room for text.size() * 4 + 6 bytes.
@@ -4782,10 +4793,14 @@ RAYOMD_COLD static void AddOutline(PdfObjects& pdf, std::string& catalog, const 
             }
         }
 #endif
-        const size_t room = heading.text.size() * 4 + 6 + kEntryBytes;
+        std::string plain;
+        const bool formulas = HasFormulas(heading.text);
+        if (formulas) plain = PlainHeading(heading.text, winAnsi);
+        const std::string_view title = formulas ? std::string_view(plain) : heading.text;
+        const size_t room = title.size() * 4 + 6 + kEntryBytes;
         if (scratch.size() < room) scratch.resize(room);
         out = lit(&scratch[0], "<< /Title ");
-        out = WriteTextString(out, heading.text, winAnsi);
+        out = WriteTextString(out, title, winAnsi && !formulas);
         out = lit(out, " /Parent ");
         out = number(out, entry.parent == kNone ? (size_t)rootId : id(entry.parent));
         out = lit(out, " 0 R");
@@ -4861,7 +4876,8 @@ RAYOMD_COLD static std::string InfoDictionary(const char* producer, const Docume
     if (!metadata.title.empty()) {
         field(" /Title ", metadata.title, false);
     } else if (!headings.empty()) {
-        field(" /Title ", headings.front().text, winAnsi);
+        if (HasFormulas(headings.front().text)) field(" /Title ", PlainHeading(headings.front().text, winAnsi), false);
+        else field(" /Title ", headings.front().text, winAnsi);
     }
     field(" /Author ", metadata.author, false);
     field(" /Subject ", metadata.subject, false);
@@ -4890,8 +4906,8 @@ static void AppendLanguage(std::string& catalog, const DocumentMetadata& metadat
 RAYOMD_COLD static void AddArchivalCatalogEntries(PdfObjects& pdf, std::string& catalog, DocumentMetadata& metadata,
     const std::vector<HeadingMark>& headings, const char* producer, std::string_view source, bool pdfa,
     int structTreeRoot) {
-    metadata.title = Internal::PdfaText(!metadata.title.empty() || headings.empty() ? std::string_view(metadata.title)
-        : headings.front().text);
+    metadata.title = Internal::PdfaText(!metadata.title.empty() || headings.empty() ? metadata.title
+        : PlainHeading(headings.front().text, false));
     metadata.author = Internal::PdfaText(metadata.author);
     metadata.subject = Internal::PdfaText(metadata.subject);
     metadata.keywords = Internal::PdfaText(metadata.keywords);
@@ -9513,6 +9529,37 @@ private:
         if (pageBottoms != nullptr) y = std::min(y, top + margin);
     }
 
+    // An entry of the table of contents with formulas, typeset as in its heading; `last` is where it ends.
+    RAYOMD_MATH_COLD void RenderContentsFormulas(const std::string& text, double x, double width, bool bold, const SharedUrl& link,
+        ContentsLine& last) {
+        const double lh = bodySize * 1.35;
+        math.Clear();
+        for (const auto& line : WrapMathText(text, width, bodySize, bold)) {
+            const MathLineExtent extent = MeasureMathLine(math, line, bodySize, lh);
+            Ensure(lh + extent.above + extent.below);
+            y -= extent.above;
+            const double baseline = y - bodySize;
+            const double used = MathLineWidth(line, bodySize, bold);
+            PaintMathTextLine(line, x, baseline, bodySize, documentColors.body.text, bold);
+            AddLink(x, baseline, used, bodySize, link);
+            last = { last.entry, pageStarts.size() - 1, baseline, x + used };
+            y -= lh + extent.below;
+        }
+        math.Clear();
+    }
+
+    // Its text where formulas are not typeset (PDF/UA): plain, if the font has all of it, else as TeX.
+    RAYOMD_COLD std::wstring PlainFormulas(const std::string& text) const {
+        const std::wstring plain = Utf8ToWide(Internal::PlainText(text));
+        for (const wchar_t unit : plain) {
+            if ((uint32_t)unit <= 0x20 || font.HasGlyph((uint32_t)unit)) continue;
+            std::wstring source = Utf8ToWide(text);
+            source.erase(std::remove_if(source.begin(), source.end(), [](wchar_t ch) { return (uint32_t)ch < 0x20; }), source.end());
+            return source;
+        }
+        return plain;
+    }
+
     // The table of contents (contents.h), once: a title, then each entry indented by its level and
     // linked to its heading, the top level in bold with room above it. The page numbers come later
     // (ContentsNumbers), so the entries' text ends 2.55 em before the right margin.
@@ -9544,14 +9591,20 @@ private:
             const int item = TagBegin(Internal::StructType::TOCI);
             TagBegin(Internal::StructType::Reference);
             TagBegin(Internal::StructType::Link);
+            const double width = margin + textW - x - 2.55 * em;
+            if (HasFormulas(entry.text) && !math.Disabled()) {
+                RenderContentsFormulas(entry.text, x, width, top, link, last);
+                TagEnd(item);
+                continue;
+            }
             const TtfFont& entryFont = SpanFont(top, false);
-            for (const std::wstring& line : WrapText(entryFont, Utf8ToWide(entry.text), pageW - margin - x - 2.55 * em, bodySize)) {
+            for (const std::wstring& line : WrapText(entryFont, HasFormulas(entry.text) ? PlainFormulas(entry.text) : Utf8ToWide(entry.text), width, bodySize)) {
                 Ensure(lh);
                 const double baseline = y - bodySize;
-                const double width = TextWidth(entryFont, line, bodySize);
+                const double used = TextWidth(entryFont, line, bodySize);
                 PaintSpanText(x, baseline, bodySize, line, documentColors.body.text, top, false, false);
-                AddLink(x, baseline, width, bodySize, link);
-                last = { index, pageStarts.size() - 1, baseline, x + width };
+                AddLink(x, baseline, used, bodySize, link);
+                last = { index, pageStarts.size() - 1, baseline, x + used };
                 y -= lh;
             }
             TagEnd(item);
@@ -12678,6 +12731,25 @@ private:
         if (pageBottoms != nullptr) y = std::min(y, top + margin);
     }
 
+    // An entry of the table of contents with formulas, typeset as in its heading; `last` is where it ends.
+    RAYOMD_MATH_COLD void RenderContentsFormulas(const std::string& text, double x, double width, bool bold, const SharedUrl& link,
+        ContentsLine& last) {
+        const double lh = bodySize * 1.35;
+        math.Clear();
+        for (const auto& line : WrapMathText(text, width, bodySize, bold)) {
+            const MathLineExtent extent = MeasureMathLine(math, line, bodySize, lh);
+            Ensure(lh + extent.above + extent.below);
+            y -= extent.above;
+            const double baseline = y - bodySize;
+            const double used = MathLineWidth(line, bodySize, bold);
+            PaintMathTextLine(line, x, baseline, bodySize, documentColors.body.text, bold);
+            AddLink(x, baseline, used, bodySize, link);
+            last = { last.entry, pageStarts.size() - 1, baseline, x + used };
+            y -= lh + extent.below;
+        }
+        math.Clear();
+    }
+
     // The table of contents (contents.h), once: a title, then each entry indented by its level and
     // linked to its heading, the top level in bold with room above it. The page numbers come later
     // (ContentsNumbers), so the entries' text ends 2.55 em before the right margin.
@@ -12701,7 +12773,12 @@ private:
             const SharedUrl link(std::string_view(url, (size_t)(std::to_chars(url + 2, url + sizeof(url), index).ptr - url)));
             ContentsLine& last = contentsLines[index];
             last = { index, pageStarts.size() - 1, y - bodySize, x };
-            WrapAsciiTextCold(entry.text, pageW - margin - x - 2.55 * em, bodySize,
+            const double width = margin + textW - x - 2.55 * em;
+            if (HasFormulas(entry.text)) {
+                RenderContentsFormulas(entry.text, x, width, top, link, last);
+                continue;
+            }
+            WrapAsciiTextCold(entry.text, width, bodySize,
                 top ? StandardTextFont::Bold : StandardTextFont::Regular, lines);
             for (size_t i = 0; i < lines.Count(); i++) {
                 Ensure(lh);

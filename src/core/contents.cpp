@@ -62,9 +62,9 @@ struct HeadingCensus {
     }
 };
 
-// Heading text as it shows: a formula keeps its TeX, a footnote reference goes.
+// Heading text without its footnote references; its formulas keep their marks.
 std::string VisibleHeading(const std::string& text) {
-    if (text.find(kMathTextOpen) == std::string::npos) return text;
+    if (text.find(kNoteMark) == std::string::npos) return text;
     std::string visible;
     visible.reserve(text.size());
     for (size_t at = 0; at < text.size(); at++) {
@@ -72,7 +72,7 @@ std::string VisibleHeading(const std::string& text) {
             const size_t close = text.find(kMathTextClose, at);
             if (close == std::string::npos) break;
             at = close;
-        } else if (text[at] != kMathTextOpen && text[at] != kMathTextClose) {
+        } else {
             visible += text[at];
         }
     }
