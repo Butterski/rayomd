@@ -101,7 +101,7 @@ A document in TrueType fonts (a theme's, or one whose text the standard fonts la
 PDF embeds, TrueType or PostScript outlines, formulas with RayoMD's own. The standard fonts a PDF only names are
 drawn in the system's faces that look like them: the first of Liberation Sans, Arial, DejaVu Sans, Noto Sans,
 FreeSans and Roboto (Windows: Arial, Segoe UI, Tahoma), and Liberation Mono, Courier New, DejaVu Sans Mono, Noto
-Sans Mono or FreeMono for code (`face_files.cpp`). A family whose small letters are wider or narrower than
+Sans Mono or FreeMono for code (`font_families.cpp`). A family whose small letters are wider or narrower than
 Helvetica's is drawn smaller or larger by that ratio, as the lines are measured with Helvetica. Without a bold
 file bold text is drawn twice, 0.28 pt apart; without an italic one it leans; without a monospaced one code is
 set in the sans face, each letter in the middle of its cell. A system with none of them is asked for the font a

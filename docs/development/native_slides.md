@@ -23,10 +23,12 @@ deck is pages. A book is never slides. A file exported as pages that shows Slide
 matter after the first with `layout` or `transition`, a line `::right::`, outside of code) has the command lines
 say so on standard error: "looks like a Slidev deck; --slides makes slides of it" (`LooksLikeSlidev`).
 
-The syntax, unless it is given: a front matter with `marp` is Marp's; one with `layout`, `transition`,
-`mdc`, `colorSchema`, `canvasWidth`, `aspectRatio`, `routerMode`, `drawings`, `highlighter` or
-`lineNumbers`, a line `::name::`, or a later `---` followed by a front matter with a key Slidev knows,
-is Slidev's; anything else Marp's. A document without `marp` that has no separator and at least two
+The syntax, unless it is given: a front matter with `marp`, another key Marp alone has (`paginate`, `headingDivider`,
+`header`, `size`, ...), the theme `gaia` or `uncover`, or the class `lead` or `invert` is Marp's; one with any other
+theme but `default`, which both have, or with `layout`, `transition`, `mdc`, `colorSchema`, `canvasWidth`,
+`aspectRatio`, `routerMode`, `drawings`, `highlighter`, `lineNumbers`, `background`, `class`, `info`, `fonts`,
+`favicon`, `addons`, `defaults` or another key Slidev alone has, a line `::name::`, or a later `---` followed by a
+front matter with a key Slidev knows, is Slidev's; anything else Marp's. A document without `marp` that has no separator and at least two
 headings of level 1 or 2 is divided before those (a link target, `<a id>`, goes with the heading after it), so
 that an ordinary document gives useful slides.
 
@@ -129,19 +131,35 @@ layout, `ColorsOf` the colours of a look. The spaces above and below blocks coll
 | text, its line | 29, 43.5 | 35, 47.25 | 40, 56 | 17.6, 24 |
 | space at each letter | | 1.25 | 3 (small headings 2 and 1) | |
 | level 1 and 2 headings | 46.4, 37.7 bold | 63, 52.5 bold | 80, 68 bold | 36, 30 regular; 60 and 96 by layout |
-| lists: indent, space between items | 58, 7.25 | 40, 10.5 | 40, none; as wide as they are, in the middle | 22.9, none in lines of 31.7; square bullets |
-| code in text | 85 % on a round tile | 80 % on dark, never broken | 100 % on pale | 90 % on pale |
+| lists: indent, space between items | 58, 7.25 | 40, 10.5 | 40, none; at the left | 22.9, none in lines of 31.7; square bullets |
+| code in text | 85 % on a round tile, 100 % in headings | 80 % on dark, never broken | 100 % on pale | 90 % on pale |
 | code | 24.65 in a frame | 24.5 on dark | 28 on pale | 12, Vitesse's colours |
 | quotes | grey, a bar | marks at both ends | 90 %, centred, large pale marks | 80 % on a tile with a thin bar |
 | tables | a grid, every second row tinted | a solid head, the odd rows tinted | centred, open: 3 below the head, 1 between rows | rules below rows, a regular head, as wide as the column |
 | besides | | two faint halves behind it | a corner behind the number | the paragraph after a title at half its colour; statements and facts bold; links in the text's colour over dashes; a cover's picture darker towards its foot; `layout: none` in a browser's bare 16 |
 
 A table's text has the size of the slide's, its columns the widths their cells take on one line; one wider than
-its place gives each column what its longest word needs and shares the rest (`ColumnWidths`).
+its place gives each column what its longest word needs and shares the rest (`ColumnWidths`); where those words
+together are wider than it, the widest columns alone give way, down to one width.
 
-seriph is set in Times, one of the standard fonts (`/S1`, `/S2`, `/S4`, `/S5`). Where a deck needs a TrueType font it
-is a serif family of the system's that has all of its characters (`FindSystemSerif`: Liberation Serif, Times New
-Roman, DejaVu Serif, Noto Serif, FreeSerif), else the font any document gets.
+Headings and cells show the marks their Markdown has, also in a table with formulas: the parse keeps it for slides
+(`SlideTextScope`, `HeadingMarkdown`), where documents show headings plain. Links, bookmarks and titles take the
+plain text.
+
+The headers and footers of the default theme and uncover take a second line where they are long, uncover's between
+the text's margins; gaia's, which cuts them off below one line, end in "…".
+
+seriph is set in Times, one of the standard fonts (`/S1`, `/S2`, `/S4`, `/S5`).
+
+A deck with a character the standard fonts lack is set in TrueType fonts (`DeckFonts` in `tiny_pdf.cpp`): `--theme`'s
+family; else `RAYOMD_FONT`; else a family of the system's with its own bold and italic faces, Helvetica's look first
+(`font_families.cpp`: Liberation Sans, Arial, DejaVu Sans, Noto Sans, FreeSans, Roboto), in seriph Times' (Liberation
+Serif, Times New Roman, DejaVu Serif, Noto Serif, FreeSerif). Code is in a monospaced one (Liberation Mono, Courier
+New, DejaVu Sans Mono, Noto Sans Mono, FreeMono). A face is read when text first asks for it, and embedded as a subset
+when it has shown some. A character that face lacks comes from the first of these that has it: the family's regular
+face, the font other documents get, up to two fallback fonts, those with the most of what is missing first; one beyond
+the BMP (emoji) from the font that has most of the deck's, with codes of the private use area whose ToUnicode is the
+character. What no font has is `?` and is reported. A diagram's text takes its characters the same way.
 
 Alerts are GitHub's in every theme, with the theme's bar or marks in their colour. The colours of code and of
 alerts' titles have a contrast of 4.5 on gaia's grounds; on its blue (`class: gaia`), where no colour has, the

@@ -26,11 +26,13 @@ build change.
 
 1. `LayOutDeck` (`slides.h`) reads the deck, parses it, with its status symbols as written, which PowerPoint's
    fonts have, and lays its slides out. `DeckGeometry` has that parse and the place and scale of every block of
-   it, also of the pictures inside of lists, quotes and notes (`PlacedBlock::nested`), and the columns and rows of
+   it, also of the pictures, code, quotes, tables and formulas inside of lists, quotes and notes (`PlacedBlock::nested`),
+   and the columns and rows of
    its tables (`SlideTable`). Images are not decoded: their headers tell their sizes (`ImageBytes::Sized`). Text is
    measured with Helvetica's widths, which Arial has, or in seriph with Times', which Times New Roman has; so are
    letters the standard fonts lack but have without their marks (Polish, Czech). Other scripts are measured in the
-   system's font. Nothing is drawn.
+   fonts a PDF of the deck shows them in (native_slides.md), Chinese and Japanese in the font that has them. Nothing
+   is drawn.
 2. `SlideWriter` writes each slide's shapes from the parse; `pptx.cpp` the other parts, then the ZIP
    (`ZipPackage`). A slide's part goes to `PackAhead` as soon as it is whole: a helper deflates it while the
    next is written, or this thread at once where the process has one CPU, and its buffer takes a later slide.
@@ -64,12 +66,12 @@ size, a weight, a colour. The insets of placeholders are their layout's.
 | emphasis, `<u>`, `<mark>`, `<sup>`, `<sub>`, code | `b`, `i`, `strike`, `u`, `a:highlight`, `baseline`, Courier New on the code colour; in gaia, which keeps code in text on one line, its blanks are U+00A0 |
 | links | `a:hlinkClick`: external URLs by the EPUB's rules, `#heading` and `#3` to their slides |
 | code | a box on the code tile, round and framed as the theme has it, a paragraph a line, tokens in their colours, a diff's lines on `a:highlight`; a tab is a space |
-| quote, alert | a box on its fill with its bar, or with the theme's marks as shapes at both ends; lists, code, table rows and formulas in it are its paragraphs |
+| quote, alert | a box on its fill with its bar, or with the theme's marks as shapes at both ends; lists in it are its paragraphs |
 | table | `a:tbl` with the layout's columns and rows; the borders, the head's fill and the stripes are a table style's, one for each width of line and look |
 | image, SVG, diagram | `p:pic` with its alt text and link; an SVG with the PNG drawn of it (`PictureStore`) |
-| those inside of an item, a quote or a note | the same over the text box, in which a blank line as high keeps their room (`FlowPictures`) |
+| those, code, quotes, tables and display formulas inside of an item, a quote or a note | the same over the text box, in which a blank line as high keeps their room (`FlowInlay`) |
 | display formula | `mc:AlternateContent`: Office Math (`omml.cpp`) for PowerPoint 2010 and later, else a picture of it as large as the PDF draws it |
-| text or a table with inline formulas | the shape twice in `mc:AlternateContent`: with Office Math, and with the formulas as plain text, "ax² + bx + c = 0" (`AppendPlainMath`) |
+| text or a table with inline formulas | the shape twice in `mc:AlternateContent`: with Office Math, and with the formulas as text, their letters in italics and their scripts raised and lowered runs (`AppendMathRuns`); a table's columns have room for either |
 | rule; footnotes | a thin rectangle; a text box at the foot of the slide |
 | background, pictures behind | `p:bg` where it is not the master's, gaia's two halves a gradient; `p:pic` cut to its part of the slide (`a:srcRect`); the film over a cover a gradient of opacity |
 | header, footer, page number, a company theme's | text boxes; the number a field where it is the slide's place in the deck |

@@ -1208,8 +1208,10 @@ Important image/link details:
   what writes them as a page's operators (`SlidePainter`), and the fonts both see (`SlideFonts`,
   `StandardSlideFonts`: Helvetica or Times, and Courier, in WinAnsiEncoding). Built at `-O2`; core check 153.
 
-- `src/core/serif_files.h` and `src/core/serif_files.cpp`
-  The files of the system's first serif family: decks in seriph that need a TrueType font, and Times in PNG pages.
+- `src/core/font_families.h` and `src/core/font_families.cpp`
+  Where the common systems keep sans, serif and monospaced families that look like the standard fonts
+  (`NextSystemFamily`): what a deck is set in that those cannot show (`DeckFonts` in `tiny_pdf.cpp`), and what PNG
+  pages and pictures draw them in (`face_files.cpp`), whose look its order decides. Built at `-Os`.
 
 - `src/core/export_parse.h`, `src/core/export_parse.cpp`, `src/core/style_colors.h`,
   `src/core/style_colors.cpp`, `src/core/picture_store.h`, `src/core/picture_store.cpp`, `src/core/opc.h`,
@@ -1318,7 +1320,7 @@ Important image/link details:
 - `src/core/form_raster.h` and `src/core/form_raster.cpp`
   The PNGs of SVG pictures (DOCX, PPTX, ODT): `FormRasterizer` draws a `ConvertSvg` form at two pixels a point
   (text stretched to Helvetica's AFM widths, in the fonts it finds: the theme's TrueType face, `RAYOMD_FONT`, the
-  system's Arial or Liberation Sans ..., `face_files.cpp`), its `SvgHost` (Helvetica's metrics, `data:` PNGs decoded
+  system's Arial or Liberation Sans ..., `font_families.cpp`), its `SvgHost` (Helvetica's metrics, `data:` PNGs decoded
   within 2^30 pixels a build), drawn a band of 128 KB of rows at a time from a `DisplayList` where a palette holds
   its colours, the thread's kept buffers (`Kept`: what passes 8 MiB let go), the kept
   pictures of the process and of the image cache directory (`DrawSvg`, `FindKeptPicture`,
@@ -1334,9 +1336,8 @@ Important image/link details:
   `DecodePngPixels` (`form_raster.cpp`) are the tests' way in. Built at `-O2`.
 
 - `src/core/face_files.h` and `src/core/face_files.cpp`
-  Font files whose outlines the rasterizer draws, mapped read-only, and where the common systems keep faces like
-  the standard fonts (`OpenSystemSans`, `OpenSystemMono`): one table for the pictures and the pages; its order decides
-  what DOCX pictures look like. Built at `-Os`.
+  Font files whose outlines the rasterizer draws, mapped read-only (`OpenFaceFile`, `OpenSystemFamily`). Built at
+  `-Os`.
 
 - `src/core/page_scene.h`, `src/core/page_raster.cpp`, `src/core/page_text.h`, `src/core/page_text.cpp`,
   `src/core/page_png.h` and `src/core/page_png.cpp`
