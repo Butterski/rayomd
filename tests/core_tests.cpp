@@ -39,6 +39,7 @@
 #include "../src/core/print_colors.h"
 #include "../src/core/theme.h"
 #include "../src/core/word_bounds.h"
+#include "../src/core/text_way.h"
 #include "../src/core/xml_check.h"
 #include "../src/core/zip_writer.h"
 #include "../src/core/epub.h"

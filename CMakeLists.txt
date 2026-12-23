@@ -279,6 +279,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/font_names.cpp
         src/core/math_text.cpp
         src/core/math_plain.cpp
+        src/core/text_way.cpp
         src/core/deck.cpp
         src/core/deck_looks.cpp
         src/core/slides.cpp
@@ -457,6 +458,7 @@ set(RAYOMD_PACKAGE_SOURCES
     src/core/export_parse.cpp
     src/core/math_text.cpp
     src/core/math_plain.cpp
+    src/core/text_way.cpp
     src/core/table_columns.cpp)
 # Drawing: SVG pictures beside their SVG (DOCX, PPTX, ODT) and pages (PNG).
 set(RAYOMD_RASTER_SOURCES

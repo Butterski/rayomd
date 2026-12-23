@@ -108,6 +108,19 @@ float LengthOf(std::string_view value, bool& percent) {
     return static_cast<float>(number * 0.75);
 }
 
+} // namespace
+
+void SetImageSize(ImageSource& image, std::string_view width, std::string_view height) {
+    bool percent = false;
+    image.widthHint = LengthOf(width, percent);
+    image.widthPercent = percent && image.widthHint > 0.0f;
+    bool heightPercent = false;
+    image.heightHint = LengthOf(height, heightPercent);
+    if (heightPercent) image.heightHint = 0.0f;
+}
+
+namespace {
+
 // Where the first close tag of `tag` at or after `from` begins and ends; kNone for both when the
 // text has none. For <pre> and the elements dropped with their content, which do not nest: the
 // caller goes on behind the close tag, or at the end when there is none, so each byte is read once.
@@ -209,12 +222,7 @@ size_t OneImage(std::string_view text, size_t at, QuoteCache& quotes, ImageSourc
     image.src = DecodeAscii(token.src);
     if (image.src.empty() || !SafeUrl(image.src, true)) return 0;
     alt = StripInlineMarkdown(token.alt);
-    bool percent = false;
-    image.widthHint = LengthOf(token.width, percent);
-    image.widthPercent = percent && image.widthHint > 0.0f;
-    bool heightPercent = false;
-    image.heightHint = LengthOf(token.height, heightPercent);
-    if (heightPercent) image.heightHint = 0.0f;
+    SetImageSize(image, token.width, token.height);
     return at + length;
 }
 

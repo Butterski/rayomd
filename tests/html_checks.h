@@ -72,7 +72,7 @@ inline std::string PercentDecoded(std::string_view text) {
 
 // Reads a page into `page`; what is wrong with it, or nothing.
 inline std::string Read(std::string_view html, Page& page) {
-    constexpr const char* kVoid = " meta link img br hr ";
+    constexpr const char* kVoid = " meta link img br hr wbr ";
     constexpr const char* kBlocks = " address blockquote div figure footer form h1 h2 h3 h4 h5 h6 header hr main nav ol p pre section table ul ";
     constexpr std::string_view kStart = "<!DOCTYPE html>\n<html", kEnd = "</body>\n</html>\n";
     const auto near = [&html](size_t at) { return " at \"" + std::string(html.substr(at, 80)) + "\""; };

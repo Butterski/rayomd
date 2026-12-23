@@ -17,8 +17,6 @@ namespace {
 
 // ---- metadata -----------------------------------------------------------------------------------
 constexpr char kNoLanguage[] = "und";
-// A blue that reads on white and on a night theme's black (4.6 to 1), where the PDF's has 2.7 on the latter.
-constexpr uint32_t kLinkColor = 0x2376D1;
 
 struct Package {
     std::string identifier;   // urn:uuid:...
@@ -58,8 +56,11 @@ void AppendXhtmlHead(std::string& out, const std::string& language) {
     Lit(out, "\">\n<head><meta charset=\"UTF-8\"/><title>");
 }
 
-constexpr char kTitleEnd[] = "</title><link rel=\"stylesheet\" type=\"text/css\" href=\"style.css\"/></head>\n"
-    "<body dir=\"auto\">\n";   // from the right in Arabic and Hebrew
+// From there to its text, which runs from the right in Arabic or Hebrew.
+void AppendTitleEnd(std::string& out, bool fromRight) {
+    Lit(out, "</title><link rel=\"stylesheet\" type=\"text/css\" href=\"style.css\"/></head>\n<body");
+    out += fromRight ? " dir=\"rtl\">\n" : ">\n";
+}
 constexpr char kXhtmlEnd[] = "</body>\n</html>\n";
 
 // A theme's cover: its logo, the title, the subject, the author and the date.
@@ -70,19 +71,21 @@ std::string CoverBody(const PdfOptions& options, const Package& package, Builder
     return body;
 }
 
-PackageEntry NavDocument(const Package& package, const Builder& builder, bool whole) {
+PackageEntry NavDocument(const Package& package, const Builder& builder, bool fromRight, bool whole) {
     PartWriter part("OEBPS/nav.xhtml", whole);
     std::string& nav = part.Text();
     if (package.NoLanguage()) part.Known(KnownPart::EpubPage, [&nav] { AppendXhtmlHead(nav, kNoLanguage); });
     else AppendXhtmlHead(nav, package.language);
     AppendXmlText(nav, package.title);
-    part.Known(KnownPart::EpubNav, [&nav] {
-        nav += kTitleEnd;
+    const auto list = [&nav](bool right) {
+        AppendTitleEnd(nav, right);
         Lit(nav, "<nav epub:type=\"toc\" id=\"toc\" role=\"doc-toc\"><h1>Contents</h1>\n");
-    });
-    const size_t list = nav.size();
+    };
+    if (fromRight) list(true);
+    else part.Known(KnownPart::EpubNav, [&] { list(false); });
+    const size_t entries = nav.size();
     if (builder.AppendContentsList(nav, package.nav, true) == 0) {
-        nav.resize(list);
+        nav.resize(entries);
         Lit(nav, "<ol>\n<li><a href=\"");
         AppendChapterName(nav, 0);
         Lit(nav, "\">");
@@ -155,7 +158,8 @@ PackageEntry NcxDocument(const Package& package, const Builder& builder, bool wh
     return part.Take();
 }
 
-PackageEntry PackageDocument(const Package& package, const Builder& builder, bool cover, bool titlePage, bool contentsPage, bool whole) {
+PackageEntry PackageDocument(const Package& package, const Builder& builder, bool fromRight, bool cover, bool titlePage, bool contentsPage,
+    bool whole) {
     PartWriter part("OEBPS/content.opf", whole);
     std::string& opf = part.Text();
     const auto head = [&opf](const std::string& language) {
@@ -247,7 +251,8 @@ PackageEntry PackageDocument(const Package& package, const Builder& builder, boo
             opf += file.type;
             Lit(opf, "\"/>\n");
         }
-        Lit(opf, "</manifest>\n<spine toc=\"ncx\">\n");
+        Lit(opf, "</manifest>\n<spine toc=\"ncx\"");
+        opf += fromRight ? " page-progression-direction=\"rtl\">\n" : ">\n";
         if (cover) Lit(opf, "<itemref idref=\"cover\"/>\n");
         if (titlePage) Lit(opf, "<itemref idref=\"title\"/>\n");
         if (contentsPage) Lit(opf, "<itemref idref=\"contents\"/>\n");
@@ -260,7 +265,7 @@ PackageEntry PackageDocument(const Package& package, const Builder& builder, boo
         }
         Lit(opf, "</spine>\n</package>\n");
     };
-    const bool onlyChapter = !cover && !titlePage && !contentsPage && builder.chapters.size() == 1 && builder.media.empty() &&
+    const bool onlyChapter = !fromRight && !cover && !titlePage && !contentsPage && builder.chapters.size() == 1 && builder.media.empty() &&
         std::find(builder.svgChapters.begin(), builder.svgChapters.end(), 1) == builder.svgChapters.end();
     if (onlyChapter) part.KnownEnd(KnownPart::EpubPackageChapter, rest);
     else rest();
@@ -278,11 +283,9 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Packa
     if (cover) coverBody = CoverBody(options, package, builder);
     const bool titlePage = !cover && parse.book != nullptr && !parse.book->title.empty();
     const std::string fontFaces = EmbedFonts(options, builder);
-    const auto style = [](std::string& css, const Colors& c, const std::string& faces) {   // sees nothing else
+    const auto style = [](std::string& css, const Colors& c, const std::string& faces, bool turned) {   // sees nothing else
         Lit(css, "@charset \"UTF-8\";\n");
-        AppendStyleSheet(css, c, faces, true);
-        // On a night theme's black: a diagram's lines are dark.
-        Lit(css, "svg.mi { max-width: 100%; } figure.diagram img { background: #fff; }\n");
+        AppendStyleSheet(css, c, faces, true, turned);
     };
     const bool whole = builder.ahead == nullptr;   // a package's build has it
     PartWriter container("META-INF/container.xml", whole);
@@ -294,18 +297,18 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Packa
     });
     PartWriter sheet("OEBPS/style.css", whole, true);
     Colors plain = kStyleColors;
-    plain.link = kLinkColor;
-    if (fontFaces.empty() && SameInputs(colors, plain)) {
-        sheet.KnownEnd(KnownPart::EpubStyle, [&] { style(sheet.Text(), plain, std::string()); });
+    plain.link = kReaderLinkColor;
+    if (fontFaces.empty() && !builder.turned && SameInputs(colors, plain)) {
+        sheet.KnownEnd(KnownPart::EpubStyle, [&] { style(sheet.Text(), plain, std::string(), false); });
     } else {
-        style(sheet.Text(), colors, fontFaces);
+        style(sheet.Text(), colors, fontFaces, builder.turned);
     }
     entries.clear();
     entries.reserve(8 + builder.chapters.size() + builder.media.size());
     entries.push_back({ "mimetype", "application/epub+zip", false });
     entries.push_back(container.Take());
-    entries.push_back(PackageDocument(package, builder, cover, titlePage, parse.contentsPage, whole));
-    entries.push_back(NavDocument(package, builder, whole));
+    entries.push_back(PackageDocument(package, builder, parse.fromRight, cover, titlePage, parse.contentsPage, whole));
+    entries.push_back(NavDocument(package, builder, parse.fromRight, whole));
     entries.push_back(NcxDocument(package, builder, whole));
     entries.push_back(sheet.Take());
     const auto page = [&](std::string name, std::string text) {
@@ -373,14 +376,14 @@ BuildResult Write(const ExportParse& parse, const std::string& identifier, std::
     package.title = HasText(parse.title) ? parse.title : "Untitled";
     package.modified = PackageDate(parse.front);
     Colors colors = MakeColors(options);
-    if (options.theme.linkColor < 0 && !options.blackText) colors.link = kLinkColor;
+    if (options.theme.linkColor < 0 && !options.blackText) colors.link = kReaderLinkColor;
     Builder builder(options, parse);
     builder.ahead = ahead;
     builder.keepFiles = use == EntriesFor::Filing;
     AppendXhtmlHead(builder.chapterStart, package.language);
     if (package.NoLanguage()) builder.pageStart = builder.chapterStart.size();
     AppendXmlText(builder.chapterStart, package.title);
-    builder.chapterStart += kTitleEnd;
+    AppendTitleEnd(builder.chapterStart, parse.fromRight);
     builder.chapterEnd = kXhtmlEnd;
 #ifdef RAYOMD_VIEWER
     builder.sourceBlocks = tEpubBlocks;
@@ -396,7 +399,7 @@ BuildResult Write(const ExportParse& parse, const std::string& identifier, std::
 BuildResult BuildEpubEntries(const std::string& markdown, const PdfOptions& options, std::vector<PackageEntry>& entries,
     PackAhead* ahead, EntriesFor use) {
     entries.clear();
-    ExportParse parse(options, true);
+    ExportParse parse(options, true, true);
     const BuildError error = parse.Read(markdown);
     return error == BuildError::None ? Write(parse, ContentUuid(markdown), entries, ahead, use) : BuildResult{ error };
 }
@@ -416,7 +419,7 @@ BuildResult BuildEpubEntriesWithSource(const std::string& markdown, const PdfOpt
 BuildResult BuildBookEpubEntries(const Book& book, const PdfOptions& options, std::vector<PackageEntry>& entries,
     PackAhead* ahead, EntriesFor use) {
     entries.clear();
-    ExportParse parse(options, true);
+    ExportParse parse(options, true, true);
     const BuildError error = parse.Read(book);
     if (error != BuildError::None) return { error };
     std::string identifiers;   // its files', in order

@@ -602,8 +602,8 @@ constexpr size_t kBookBytesPerThread = 128 * 1024;
 
 // `parse(index)` for each file of the book, on `threads` threads (this one among them) that each
 // take the next file, until the build is abandoned; false then. Each helper parses under the
-// calling thread's parser state: its dialect, hidden tags, WinAnsi character references and
-// kept status symbols (KeepSymbols; the embeds of a document never are a book's).
+// calling thread's parser state: its dialect, hidden tags, WinAnsi character references, and whether
+// it keeps status symbols and pictures (KeepSymbols, KeepPictures; the embeds of a document never are a book's).
 template <class Parse>
 bool ForEachBookFile(size_t count, unsigned threads, const PdfOptions& options, Parse&& parse) {
     std::atomic<size_t> next{ 0 };
@@ -620,10 +620,11 @@ bool ForEachBookFile(size_t count, unsigned threads, const PdfOptions& options, 
     const MarkdownDialect dialect = ObsidianDialect() ? MarkdownDialect::Obsidian : MarkdownDialect::GitHub;
     const bool hideTags = HiddenTags();
     const bool winAnsi = WinAnsiReferences::Active();
-    const bool keepSymbols = KeepSymbols();
+    const bool keepSymbols = KeepSymbols(), keepPictures = KeepPictures();
     const auto help = [&]() {
         const DialectScope scope(dialect, hideTags);
         const KeepSymbolsScope symbols(keepSymbols);
+        const KeepPicturesScope pictures(keepPictures);
         if (!winAnsi) return work();
         const WinAnsiReferences references;
         work();

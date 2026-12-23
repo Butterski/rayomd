@@ -122,12 +122,12 @@ private:
         special = false;
         if (!MayBeSpecial(input)) return StripInlineMarkdown(input);
         ParseInlineRuns(input, runs);
-        for (const InlineRun& run : runs.runs) special = special || (run.math != InlineMath::None && !IsScript(run.math));
+        for (const InlineRun& run : runs.runs) special = special || !HoldsText(run.math);
         if (!special) return Trimmed(runs.text);
         std::string visible;
         visible.reserve(input.size() + 8);
         for (const InlineRun& run : runs.runs) {
-            if (run.math == InlineMath::None || IsScript(run.math)) {
+            if (HoldsText(run.math)) {
                 AppendWithoutMarkers(visible, runs.Text(run));
                 continue;
             }

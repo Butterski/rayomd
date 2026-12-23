@@ -1008,10 +1008,11 @@ bool CheckEpubContract() {
            "<a href=\"c0001.xhtml#a0\">to here</a> away.", "<span class=\"t4\">def</span>" }) {
         if (blocks.find(markup) == std::string::npos) return Fail((std::string("block markup: ") + markup).c_str());
     }
-    // Bullets and tasks are one list, numbers another; short code is kept whole.
-    if (!Entries("- a\n- [ ] b\n- c\n\n1. d\n2. e\n\n`--bench` `a-very-long-piece-of-code/x` `plain`\n", entries).Ok()) return Fail("a mixed list");
+    // Bullets and tasks are one list, numbers another; short code is kept whole, and options in long.
+    if (!Entries("- a\n- [ ] b\n- c\n\n1. d\n2. e\n\n`--bench` `a-very-long-piece-of-code/x` `plain` `a --toc x/y https://z/ --no-highlight`\n", entries).Ok()) return Fail("a mixed list");
     const std::string& mixed = *Find(entries, "OEBPS/c0001.xhtml");
-    if (Occurrences(mixed, "<ul>") != 1 || Occurrences(mixed, "<ol>") != 1 || mixed.find("<code class=\"k\">--bench</code> <code>a-very") == std::string::npos ||
+    if (Occurrences(mixed, "<ul>") != 1 || Occurrences(mixed, "<ol>") != 1 || mixed.find("<code class=\"k\">--bench</code> <code>a-very-long-piece-of-code/<wbr/>x</code>") == std::string::npos ||
+        mixed.find("<code>a <span class=\"k\">--toc</span> x/<wbr/>y https://z/ --no-highlight</code>") == std::string::npos ||
         mixed.find("<code>plain</code>") == std::string::npos)
         return Fail("bullets and tasks in one list, short code");
     // Tables: words whole where they fit side by side, else in none; a long word's cell apart.
@@ -1021,31 +1022,48 @@ bool CheckEpubContract() {
         return line + '\n';
     };
     const std::string digest(40, 'f');
-    if (!Entries(row(8, "extraordinary") + row(8, "---") + "\n" + row(8, "ab") + row(8, "---") + "\n" + row(3, "extraordinary") + row(3, "---") +
-                 row(3, digest.c_str()) + "\n| a | b |\n|:-:|--:|\n| " + digest + " | [x](https://" + digest + ".org) |\n", entries).Ok() ||
+    if (!Entries(row(8, "extraordinary") + row(8, "---") + "\n" + row(4, "a<sup>2</sup>") + row(4, "---") + "\n" + row(3, "extraordinary") + row(3, "---") +
+                 row(3, digest.c_str()) + "\n| a | b |\n|:-:|--:|\n| " + digest + " | [x](https://" + digest + ".org) |\n| a | 1 480 KB |\n", entries).Ok() ||
         !CheckEntries(entries, "tables"))
         return Fail("tables");
     const std::string& tables = *Find(entries, "OEBPS/c0001.xhtml");
-    // Three columns of a digest each, and one beside a link, are too wide too.
-    if (Occurrences(tables, "<table class=\"wide\" style=\"--n:8\">") != 1 || Occurrences(tables, "<table class=\"wide\" style=\"--n:3\">") != 1 ||
-        Occurrences(tables, "<table>") != 2 || tables.find("--n:8") > tables.find("<table>") ||
-        Occurrences(tables, "<td class=\"w\">") != 3 || Occurrences(tables, "<td class=\"w c\">") != 1 || Occurrences(tables, "<td class=\"r\">") != 1)
+    // Eight columns of 13 letters, bold, 6.9 em each and 0.45 beside them; three of a digest each, as 11 em, and one of
+    // them beside a number with its unit are too wide too.
+    if (Occurrences(tables, "<div class=\"wide many\" style=\"--t:58.8\">") != 1 || Occurrences(tables, "<th style=\"--w:6.9\">") != 8 ||
+        Occurrences(tables, "<div class=\"wide\" style=\"--t:36.45\">\n<table>\n<thead><tr><th style=\"--w:11\">") != 1 ||
+        Occurrences(tables, "<div class=\"wide\"") != 2 || Occurrences(tables, "<table>") != 4 || Occurrences(tables, "</table>\n</div>") != 3 ||
+        tables.find("</div>\n<table>\n<thead><tr><th>a<sup>2</sup></th>") == std::string::npos || Occurrences(tables, "<td class=\"w\">") != 3 ||
+        Occurrences(tables, "<td class=\"w c\">") != 1 || Occurrences(tables, "<td class=\"r\">") != 1 || Occurrences(tables, "<td class=\"k r\">") != 1)
         return Fail("the classes of tables and cells");
     // A list's numbers stand in its indent, which grows with them; a formula wider than a phone's page has a class.
     if (!Entries("98. a\n99. b\n\ntext\n\n1996. a\n1997. b\n\n$x + y$ $" + std::string(80, 'x') + "$\n", entries).Ok()) return Fail("large numbers");
     const std::string& numbers = *Find(entries, "OEBPS/c0001.xhtml");
-    if (numbers.find("<ol start=\"98\">") == std::string::npos || numbers.find("<ol start=\"1996\" style=\"padding-inline-start:3.14em\">") == std::string::npos ||
+    if (numbers.find("<ol start=\"98\">") == std::string::npos || numbers.find("<ol start=\"1996\" style=\"padding-left:3.14em\">") == std::string::npos ||
         Occurrences(numbers, "<svg class=\"mi\"") != 1 || Occurrences(numbers, "<svg class=\"mi w\"") != 1)
         return Fail("the indent of large numbers, a wide formula");
     // A night theme gives text without a colour of its own one: no black in the style sheet, a theme's colour there.
-    const std::string& sheet = *Find(entries, "OEBPS/style.css");
+    const std::string sheet = *Find(entries, "OEBPS/style.css");
     TinyPdf::PdfOptions coloured;
     std::string themeError;
     if (sheet.find("body { font-family: sans-serif; line-height") == std::string::npos ||
         sheet.find("h1, h2, h3, h4, h5, h6 { font-weight") == std::string::npos ||
         !TinyPdf::Internal::ParseTheme("heading-color = #0B3D91\n", "", coloured.theme, themeError) || !Entries("# A\n", entries, coloured).Ok() ||
-        Find(entries, "OEBPS/style.css")->find("h1, h2, h3, h4, h5, h6 { color: #0b3d91; font-weight") == std::string::npos)
+        Find(entries, "OEBPS/style.css")->find("h1, h2, h3, h4, h5, h6 { color: #0b3d91; font-weight") == std::string::npos ||
+        Find(entries, "OEBPS/style.css")->find("(prefers-color-scheme: dark) { h1, h2, h3, h4, h5, h6 { color: #") == std::string::npos)
         return Fail("colours a night theme may change");
+    // A Hebrew book is read from the right, its pages and its lists too; one of its blocks makes no other document so.
+    const std::string shin = "\xD7\xA9";
+    if (!Entries("# " + shin + "\n\n> " + shin + "\n", entries).Ok() || !CheckEntries(entries, "Hebrew") ||
+        Find(entries, "OEBPS/content.opf")->find("<spine toc=\"ncx\" page-progression-direction=\"rtl\">") == std::string::npos ||
+        Find(entries, "OEBPS/nav.xhtml")->find("<body dir=\"rtl\">\n<nav ") == std::string::npos ||
+        Find(entries, "OEBPS/c0001.xhtml")->find("<body dir=\"rtl\">\n<h1") == std::string::npos ||
+        Find(entries, "OEBPS/style.css")->find("border-inline-start-width") == std::string::npos)
+        return Fail("a document from the right");
+    if (!Entries("# A\n\n> " + shin + "\n", entries).Ok() || !CheckEntries(entries, "a Hebrew quote") ||
+        Find(entries, "OEBPS/content.opf")->find("<spine toc=\"ncx\">") == std::string::npos ||
+        Find(entries, "OEBPS/c0001.xhtml")->find("<blockquote dir=\"rtl\">") == std::string::npos ||
+        Find(entries, "OEBPS/style.css")->find("border-inline-start-width") == std::string::npos || sheet.find("inline-start") != std::string::npos)
+        return Fail("a quote from the right");
     // Lists of headings show a formula as text.
     if (!Entries("# The $x^2$ rule\n\n## Of $\\frac{a+b}{2}$[^1]\n\n[^1]: Note.\n", entries).Ok() ||
         Find(entries, "OEBPS/nav.xhtml")->find("The x\xC2\xB2 rule") == std::string::npos ||

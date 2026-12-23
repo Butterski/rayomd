@@ -156,6 +156,8 @@ public:
     std::vector<SourceFile> files;
     uint32_t failedImages = 0;
     bool visual = false;                     // an image, diagram or formula was shown
+    bool turned = false;                     // text runs from the right: the page's (ExportParse) or an element's
+    bool wideFormula = false;                // a line of an HTML page holds a formula wider than a phone's page
     bool cancelled = false;
     bool tooLarge = false;                   // writing stopped past kMaxOutputBytes
     size_t writtenBytes = 0;                 // media and finished chapters
@@ -178,9 +180,14 @@ private:
     std::unique_ptr<Impl> impl;
 };
 
+// A blue that reads on white and on a night theme's black (4.6 to 1), where the PDF's has 2.7 on the latter: an EPUB's links.
+constexpr uint32_t kReaderLinkColor = 0x2376D1;
 // The style sheet of a build in `colors`, appended to `css`: `fontFaces` (EmbedFonts) first.
-// `reader`: for a reading system, whose themes give text its colours.
-void AppendStyleSheet(std::string& css, const Colors& colors, const std::string& fontFaces, bool reader);
+// `reader`: for a reading system, whose themes give text its colours. `turned`: Builder's.
+void AppendStyleSheet(std::string& css, const Colors& colors, const std::string& fontFaces, bool reader, bool turned);
+// The rules of tables that need more letters than their page has (`wide`), which is --page wide: their letters get
+// smaller until they fit, to half the text's size; from there on words break, each column keeping its share.
+void AppendWideTables(std::string& css);
 // --embed-fonts: the theme's font files whole, at most 32 MiB in all, as @font-face rules; none
 // when the regular face cannot be embedded, as the family would then set all text in another.
 std::string EmbedFonts(const PdfOptions& options, Builder& builder);

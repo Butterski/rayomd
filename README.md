@@ -564,8 +564,9 @@ $$
 ![Team photo](photos/team.jpg)
 ```
 
-- PNG and JPEG, sized to the page; a missing or unreadable image shows its alt text, and an
-  image inside a paragraph reads `image: alt`. A warning on standard error counts the images
+- PNG and JPEG, sized to the page; a missing or unreadable image shows its alt text. An image
+  inside a sentence, a list item or a table cell stands there in HTML and EPUB; the other formats
+  read `image: alt`. A warning on standard error counts the images
   that could not be shown and names the flags that would admit them.
 - An EPUB stores PNG, JPEG, GIF, WebP and SVG files as they are, and an HTML page holds them in
   itself; a DOCX, PPTX or ODT stores PNG, JPEG and GIF as they are, and an SVG with a PNG that
@@ -1016,7 +1017,7 @@ rayomd --bench report.md bench-out 200 modern normal
 
 It does not promise full CommonMark/Pandoc compatibility, complete LaTeX math (packages,
 macros, automatic numbering), highlighting for every language, citations, filters, templates,
-right-to-left layout, complete SVG (radial gradients and patterns are approximated; markers,
+right-to-left layout (HTML and EPUB have it), complete SVG (radial gradients and patterns are approximated; markers,
 filters and masks are not drawn), all of Mermaid (fifteen of its diagram types are drawn, a
 subset of each; Mermaid's own layout is not copied exactly), or HTML/CSS layout (inline styles,
 classes and style sheets are read only for page breaks). Missing or unsupported images and

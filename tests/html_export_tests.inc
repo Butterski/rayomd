@@ -154,11 +154,22 @@ bool CheckBody() {
     if (!Page(wide + "```\n", html) || !Has(html, "<svg class=\"wide\" style=\"min-width:") || !Page(diagram, html) || Has(html, "min-width:4") || Has(html, "<svg style=") || Has(html, "<svg class=\"wide")) {
         return Fail("the least width of a diagram");
     }
-    // Cells of sentences have a least width in a table that scrolls; the browser needs no class for wide tables.
-    if (!Page("| a | b |\n|---|--:|\n| " + std::string(30, 'x') + " and words that make this cell one of sentences | " +
-              "words that make this cell one of sentences, more than sixty bytes |\n", html) ||
-        !Has(html, "<td class=\"w p\">") || !Has(html, "<td class=\"p r\">") || Has(html, "class=\"wide\"")) {
-        return Fail("the classes of cells");
+    // Cells of sentences and with long words have a least width in a table that scrolls, a number and its unit stay
+    // together, and a table whose words are wider than the text uses the window: the first three columns never do.
+    const std::string longWord(30, 'x');
+    if (!Page("| a | b | c |\n|---|--:|--:|\n| " + longWord + " and words that make this cell one of sentences | " +
+              "words that make this cell one of sentences, more than sixty bytes | 1,480 KB |\n| " + longWord + "|" + longWord + "|" + longWord +
+              " |\n\n> | a | b | c | d |\n> |---|---|---|---|\n> |" + longWord + "|" + longWord + "|" + longWord + "|" + longWord + "|\n", html) ||
+        !Has(html, "<td class=\"w p\">") || !Has(html, "<td class=\"p r\">") || !Has(html, "<td class=\"k r\">1,480 KB</td>") ||
+        Occurrences(html, "<div class=\"wide") != 1 || !Has(html, "<blockquote>\n<div class=\"wide\" style=\"--t:54.6\">\n<table>") ||
+        Occurrences(html, "<th style=\"--w:12.5\">") != 4) {
+        return Fail("the classes of tables and cells");
+    }
+    // A path's lines may end after its slashes: an address's and code's.
+    if (!Page("https://example.org/a/long/path/index.html [and/or](x) `src/core/markdown_parser.cpp` `src/core/html.h`\n", html) ||
+        !Has(html, ">https://example.org/<wbr/>a/<wbr/>long/<wbr/>path/<wbr/>index.html</a>") || !Has(html, "<a href=\"x\">and/or</a>") ||
+        !Has(html, "<code>src/<wbr/>core/<wbr/>markdown_parser.cpp</code> <code class=\"k\">src/core/html.h</code>")) {
+        return Fail("the breaks of paths");
     }
     TinyPdf::PdfOptions options;
     options.diagrams = false;
@@ -181,6 +192,58 @@ bool CheckBody() {
     return Page("", html) && (Has(html, "<p>Empty document</p>") || Fail("an empty document"));
 }
 
+// Text from the right: the way of the document, of a block that runs the other, and of what is in it.
+bool CheckWays() {
+    using TinyPdf::Internal::TextWay;
+    using TinyPdf::Internal::WayOf;
+    const std::string alef = "\xD8\xA7", shin = "\xD7\xA9", armenian = "\xD5\xA1", cjk = "\xE4\xBD\xA0", emoji = "\xF0\x9F\x98\x80";
+    const struct {
+        std::string text;
+        TextWay left, right;   // in text from the left, and from the right
+    } cases[] = {
+        { "", TextWay::None, TextWay::None }, { "1. (2) \xE2\x80\x94 " + emoji, TextWay::None, TextWay::None },
+        { "a" + alef, TextWay::Left, TextWay::Right }, { "**" + shin + "** a", TextWay::Right, TextWay::Right },
+        { armenian + alef, TextWay::Left, TextWay::Right }, { cjk, TextWay::Left, TextWay::Left },
+        { "`code` $x$ <b>&nbsp;" + alef, TextWay::Right, TextWay::Right }, { "$5 and " + shin, TextWay::Left, TextWay::Right },
+        { "\xEF\xB7\xB2 a", TextWay::Right, TextWay::Right }, { "\xE0\xA2\xA0", TextWay::Right, TextWay::Right },
+        { std::string(256, '1') + alef, TextWay::None, TextWay::None },
+    };
+    for (const auto& c : cases) {
+        if (WayOf(std::string_view(c.text), false) != c.left || WayOf(std::string_view(c.text), true) != c.right) return Fail("the way of \"" + c.text + "\"");
+    }
+    // The scan for such letters, wherever in a step of 64 bytes they are.
+    for (size_t size = 0; size < 200; size++) {
+        std::string text(size, 'x');
+        if (TinyPdf::Internal::MayRunFromRight(text)) return Fail("Latin letters that run from the right");
+        for (size_t at = 0; at + 1 < size; at++) {
+            text.replace(at, 2, at % 2 == 0 ? shin : alef);
+            const bool found = TinyPdf::Internal::MayRunFromRight(text);
+            text.replace(at, 2, cjk, 0, 2);
+            if (!found || TinyPdf::Internal::MayRunFromRight(text)) return Fail("a letter that runs from the right at " + std::to_string(at));
+            text.replace(at, 2, "xx");
+        }
+    }
+    std::string html;
+    if (!Page("# Title\n\n" + alef + " one\n\n- " + shin + "\n  - " + alef + "\n- item\n\n> " + shin + "\n>\n> a\n\n| " + alef + " | b |\n|---|---|\n| 1 | c |\n\n`x`\n", html) ||
+        !Has(html, "<html>") || !Has(html, "<p dir=\"rtl\">" + alef + " one</p>") ||
+        !Has(html, "<ul dir=\"rtl\">\n<li>" + shin + "\n<ul>\n<li>" + alef + "</li>\n</ul>\n</li>\n<li dir=\"ltr\">item</li>") ||
+        !Has(html, "<blockquote dir=\"rtl\">\n<p>" + shin + "</p>\n<p dir=\"ltr\">a</p>") ||
+        !Has(html, "<table dir=\"rtl\">\n<thead><tr><th>" + alef + "</th><th dir=\"ltr\">b</th></tr></thead>\n<tbody>\n<tr><td>1</td><td dir=\"ltr\">c</td>") ||
+        !Has(html, "<p><code>x</code></p>") || !Has(html, "pre, code, svg { direction: ltr;")) {
+        return Fail("blocks from the right in a page from the left");
+    }
+    // The document's way: its first letter's, but its language's where that runs from the right.
+    if (!Page("## RayoMD " + shin + "\n", html) || !Has(html, "<html>") || !Has(html, "<h2 id=\"rayomd-" + shin + "\">") ||
+        !Page("---\nlang: he-IL\n---\n## RayoMD " + shin + "\n\nText.\n\n2000. a\n", html) || !Has(html, "<html dir=\"rtl\" lang=\"he-IL\">") ||
+        !Has(html, "<h2 id=\"rayomd-" + shin + "\">") || !Has(html, "<p dir=\"ltr\">Text.</p>") ||
+        !Has(html, "<ol dir=\"ltr\" start=\"2000\" style=\"padding-left:3.14em\">") ||
+        !Page(alef + "\n\n2000. " + alef + "\n", html) || !Has(html, "<html dir=\"rtl\">") || !Has(html, "<ol start=\"2000\" style=\"padding-right:3.14em\">") ||
+        !Page("---\nlang: ar\n---\nText\n", html) || !Has(html, "<html lang=\"ar\">") || Has(html, "direction: ltr")) {
+        return Fail("the way of a page");
+    }
+    return true;
+}
+
 bool CheckMedia() {
     const fs::path folder = TempFolder();
     const auto put = [&folder](const char* name, const std::string& bytes) {
@@ -201,6 +264,15 @@ bool CheckMedia() {
     TinyPdf::BuildResult result;
     const bool built = Page("![A dot](dot.png)\n\n![again](./dot.png)\n\n![gone](missing.png)\n\n![drawn](drawing.svg)\n\n"
         "<img src=\"dot.png\" width=\"40\" height=\"20\">\n", html, options, &result);
+    std::string among, sizes;
+    TinyPdf::BuildResult amongResult;
+    const bool amongText = Page("See ![a &amp; b](dot.png \"t\"), then.\n\n- ![](dot.png) item\n\n| t |\n|---|\n| ![c](dot.png) cell |\n\n"
+        "x [![d](dot.png)](https://e.org/) y\n\nz <a href=\"https://f.org/\">go <img src=\"dot.png\" alt=\"e\" width=\"40\"></a>\n\n"
+        "**bold ![f](dot.png) on**\n\nno ![gone](missing.png), no ![way](javascript:x).\n\nand ![gone](other.png)\n\n## Dot ![icon](dot.png)\n",
+        among, options, &amongResult);
+    put("box.svg", "<?xml version=\"1.0\"?>\n<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100%\" viewBox=\"0,0 200.5 60\"><path d=\"M0 0h9\"/></svg>");
+    put("own.svg", "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9' width='30'><path d='M0 0h9'/></svg>");
+    const bool sized = Page("![box](box.svg)\n\n![own](own.svg)\n\n<img src=\"box.svg\" alt=\"asked\" width=\"20\">\n", sizes, options);
     std::string shown;
     for (int k = 0; k < 30; k++) shown += "![large](large.png)\n\n";
     const TinyPdf::BuildResult refused = TinyPdf::BuildHtml(shown, options, tooLarge);
@@ -228,6 +300,21 @@ bool CheckMedia() {
     std::error_code ignored;
     fs::remove_all(folder, ignored);
     const std::string dot = "<img src=\"data:image/png;base64," + ReferenceBase64(png) + "\"";
+    // Among text: in a sentence, a list item, a cell, a link of either kind and with a size; what cannot be shown is its
+    // alternative text, as an image in a heading is.
+    const std::string small = "<img class=\"t\" src=\"data:image/png;base64," + ReferenceBase64(png) + "\" alt=";
+    if (!amongText || amongResult.failedImages != 2 || Occurrences(among, small) != 6 || !Has(among, "<p>See " + small + "\"a &amp; b\"/>, then.</p>") ||
+        !Has(among, "<li>" + small + "\"\"/> item</li>") || !Has(among, "<td>" + small + "\"c\"/> cell</td>") ||
+        !Has(among, "x <a href=\"https://e.org/\">" + small + "\"d\"/></a> y") ||
+        !Has(among, "<a href=\"https://f.org/\">go </a><a href=\"https://f.org/\">" + small + "\"e\" style=\"width:40px;\"/></a>") ||
+        !Has(among, "<strong>bold </strong>" + small + "\"f\"/><strong> on</strong>") || !Has(among, "no gone, no way.") ||
+        !Has(among, "\">Dot icon</h2>")) {
+        return Fail("images among text");
+    }
+    // An SVG with a viewBox alone has the size the PDF gives it, not the page's.
+    if (!sized || Occurrences(sizes, "alt=\"box\" width=\"201\"/>") != 1 || Occurrences(sizes, "alt=\"own\"/>") != 1 || !Has(sizes, "alt=\"asked\" style=\"width:20px;\"/>")) {
+        return Fail("the size of an SVG with a viewBox alone");
+    }
     if (!built || result.failedImages != 1 || Occurrences(html, dot + " alt=\"A dot\"/>") != 1 || Occurrences(html, dot) != 3 ||
         !Has(html, "<p>gone</p>") || !Has(html, "<img src=\"data:image/svg+xml;base64,") || Has(html, "alert(1)") ||
         !Has(html, "width:40px;aspect-ratio:40/20;")) {
@@ -276,6 +363,16 @@ bool CheckBooks() {
     TinyPdf::BuildBookSite(book, TinyPdf::PdfOptions(), again);
     TinyPdf::Book parts;
     parts.chapters.push_back({ "", "", "Alone", 0, true });
+    // A book without a title goes by its folder's name, but by its README where that is its first file.
+    TinyPdf::Book untitled;
+    untitled.directory = folder.string();
+    untitled.chapters.push_back(File(folder, "a.md", "# First\n"));
+    std::vector<TinyPdf::OutputFile> named, told;
+    TinyPdf::BuildBookSite(untitled, TinyPdf::PdfOptions(), named);
+    untitled.chapters[0].path = (folder / "ReadMe.md").string();
+    TinyPdf::BuildBookSite(untitled, TinyPdf::PdfOptions(), told);
+    const bool titles = !named.empty() && !told.empty() && Has(named[0].bytes, "<h1 class=\"title\">" + folder.filename().string() + "</h1>") &&
+        Has(told[0].bytes, "<h1 class=\"title\">First</h1>");
     std::string partsPage;
     std::vector<TinyPdf::OutputFile> partsSite;
     const bool alone = TinyPdf::BuildBookHtml(parts, TinyPdf::PdfOptions(), partsPage).Ok() && HtmlChecks::Problems(partsPage).empty() &&
@@ -303,7 +400,7 @@ bool CheckBooks() {
     // name, and leads on; the page without a heading is in the index by its name.
     if (!Has(site[1].bytes, "<a href=\"sub-two.html#second\">two</a>") || !Has(site[1].bytes, "<a href=\"Index-1.html\">three</a>") ||
         !Has(site[1].bytes, "<a href=\"#one\">it</a>") || Has(site[1].bytes, "rel=\"prev\"") || !Has(site[2].bytes, "<a href=\"README.html\">back</a>") ||
-        !Has(site[2].bytes, "<a rel=\"prev\" href=\"README.html\">") || !Has(site[2].bytes, "<a rel=\"next\" href=\"Index-1.html\">Index \xE2\x86\x92</a>") ||
+        !Has(site[2].bytes, "<a rel=\"prev\" href=\"README.html\">") || !Has(site[2].bytes, "<a rel=\"next\" href=\"Index-1.html\">Index\xC2\xA0\xE2\x86\x92</a>") ||
         !Has(site[2].bytes, "<defs>") || !Has(site[2].bytes, "<title>Two - The &lt;Book&gt;</title>") || !Has(site[2].bytes, "src=\"img/i0.png\"") ||
         !Has(site[0].bytes, "<a href=\"Index-1.html\">Index</a>") || !Has(site[3].bytes, "<a href=\"README.html\">home</a>")) {
         return Fail("a site's links");
@@ -316,6 +413,7 @@ bool CheckBooks() {
         if (!Has(html, anchor) || !Has(site[2].bytes, anchor)) return Fail("a link from a subfolder: " + anchor);
     }
     if (!alone) return Fail("a book of parts alone");
+    if (!titles) return Fail("the title of a site without one");
     // Names: letter case, characters a file system refuses, a path outside the folder, a long one.
     std::vector<TinyPdf::Internal::ParsedFile> files(7);
     for (size_t k = 0; k < files.size(); k++) files[k].bookIndex = k;
@@ -327,7 +425,7 @@ bool CheckBooks() {
 }
 
 bool CheckHtmlExport() {
-    if (!CheckBase64() || !CheckIds() || !CheckBody() || !CheckMedia() || !CheckBooks()) return false;
+    if (!CheckBase64() || !CheckIds() || !CheckBody() || !CheckWays() || !CheckMedia() || !CheckBooks()) return false;
     std::atomic<bool> cancel{ true };
     TinyPdf::PdfOptions cancelled;
     cancelled.cancel = &cancel;

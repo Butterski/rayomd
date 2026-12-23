@@ -45,8 +45,8 @@ struct ParsedFile {
 // note embeds (whose images resolve from their notes' folders) hold for its thread while it lives.
 class ExportParse {
 public:
-    // `navigation`: `nav` is asked for (an EPUB's).
-    explicit ExportParse(const PdfOptions& options, bool navigation = false);
+    // `navigation`: `nav` is asked for (an EPUB's). `pictures`: images in lines of text are InlineMath::Picture.
+    explicit ExportParse(const PdfOptions& options, bool navigation = false, bool pictures = false);
     ~ExportParse();
     ExportParse(const ExportParse&) = delete;
     ExportParse& operator=(const ExportParse&) = delete;
@@ -75,6 +75,8 @@ public:
     std::vector<std::string> bookPaths;     // its files' paths, normalized
     std::vector<uint32_t> sourceOfBookFile; // Book::chapters index -> files index, kNoFile for a part
     bool contentsPage = false;              // the table of contents has a page of its own (a book's --toc)
+    bool rightLetters = false;              // some of the text may run from the right (text_way.h), and
+    bool fromRight = false;                 // the document does: its language or its first letter
 
 #ifdef RAYOMD_VIEWER
     // For a viewer's builds (docx.h's BuildDocxEntriesWithSource): the text of a document, null for a
@@ -86,13 +88,14 @@ public:
 
 private:
     void Number(const std::vector<HeadingNumber>& headingNumbers);
-    void Describe(const std::string& fallbackTitle);
+    void Describe(const std::string& fallbackTitle);   // once `files` and `front` are there
     bool Cancelled() const;
 
     const PdfOptions& options_;
     const bool navigation_;
     DialectScope dialect_;
     KeepSymbolsScope symbols_;
+    KeepPicturesScope pictures_;
     EmbedSet embeds_;
     std::unique_ptr<EmbedScope> embedScope_;
     std::unique_ptr<PdfOptions> bookOptions_;

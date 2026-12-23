@@ -22,11 +22,16 @@ enum class InlineMath : unsigned char {
     Note,     // a footnote reference, "[^label]", whose text is the label: one box, like a formula
     Sup,      // <sup>: its text, plain, raised and smaller in a box of its own, like a note
     Sub,      // <sub>: the same, lowered
+    Picture,  // an image among text (KeepPictures): its alt text, and PictureTarget's bytes for its link
 };
 
 // <sup> or <sub>: text in a box, which readers of formulas and notes take as text.
 constexpr bool IsScript(InlineMath math) {
     return math == InlineMath::Sup || math == InlineMath::Sub;
+}
+// A run whose text is shown where nothing but text can be: not a formula or a footnote reference.
+constexpr bool HoldsText(InlineMath math) {
+    return math == InlineMath::None || math >= InlineMath::Sup;
 }
 
 // InlineRun::decor and InlineSpan::decor bits: HTML's <u> and <ins>, and <mark>.
@@ -168,6 +173,25 @@ private:
     bool previous;
 };
 bool KeepSymbols();
+// Images in lines of text as pictures (InlineMath::Picture) in the parse on this thread while one lives, instead of
+// their alt text behind "image: ": for outputs that set them there (EPUB, HTML). A book's helper threads take the caller's.
+class KeepPicturesScope {
+public:
+    explicit KeepPicturesScope(bool keep);
+    ~KeepPicturesScope();
+    KeepPicturesScope(const KeepPicturesScope&) = delete;
+    KeepPicturesScope& operator=(const KeepPicturesScope&) = delete;
+
+private:
+    const bool previous;
+};
+bool KeepPictures();
+// What an InlineMath::Picture's run has for a link: what the link around it leads to, empty without one, the picture's
+// source, and its width and height attributes as written.
+struct PictureTarget {
+    std::string_view link, source, width, height;
+    explicit PictureTarget(std::string_view url);
+};
 // Text for slides (slides.h) on this thread while one lives. The parse keeps the inline Markdown of headings, and of
 // a table with formulas or footnotes, which documents show without it: a heading's text is then its Markdown
 // (DivideDeck makes it plain and keeps the Markdown), and no table has Block::hasMath.

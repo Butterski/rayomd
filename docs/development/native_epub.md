@@ -91,12 +91,13 @@ tableOfContents, readingOrder (and alternativeText with the visual mode),
 | code | `<pre><code>`, tabs kept (`tab-size: 4`); highlighted code as one `<span class="tN">` a token run, with GitHub light colours in the style sheet; `--no-highlight` and unknown languages plain |
 | Mermaid | `<img src="img/dN.svg" alt="SOURCE">`, one file a source; a diagram `ToSvg` refuses, one past the diagram limits, or `--no-diagrams`, is code |
 | math | see [Math](#math) |
-| tables | `<table>` with `<thead>`; column alignment as classes; `<sup>`/`<sub>` in cells stay markup. Words stay whole; a cell with one of 28 bytes or more, a path or a digest, is of class `w` (24 em wide at most, broken anywhere), and a table whose longest words do not fit a phone side by side of class `wide` with its count of columns (`--n`): there words may be broken rather than run off the page, but each column keeps the room of a short word, up to its share of the page |
+| tables | `<table>` with `<thead>`; column alignment as classes; `<sup>`/`<sub>` in cells stay markup. Words stay whole; a cell with one of 24 letters or more, a path or a digest, is of class `w` (24 em wide at most, broken anywhere). A table whose longest words do not fit a phone's page of large text side by side (`TableWidth`) is in a `<div class="wide">` that has what it needs in em (`--t`, and `--w` for each column's head): its letters are as large as its words fit the page with, at least half the text's size, and only below that are words broken, each column keeping its share of the page (`AppendWideTables`) |
 | rules | `<hr/>` |
-| images | `<img>` (in `<a>` when linked); size hints as CSS; image rows side by side, an image of a row that cannot be shown as its alt text among them (the PDF shows the row's alt texts) |
+| images | `<img>` (in `<a>` when linked); size hints as CSS, an SVG with a `viewBox` alone as wide as the PDF draws it (`ViewBoxWidth`); image rows side by side, an image of a row that cannot be shown as its alt text among them (the PDF shows the row's alt texts) |
+| images among text | `<img class="t">` in the sentence, list item or cell (`KeepPicturesScope`, `InlineMath::Picture`), where the PDF has `image: ALT`; one that cannot be shown is its alt text and counts in `failedImages`; in a heading, whose text the navigation repeats, the alt text |
 | HTML anchors | `<span id>` where the next block starts |
 | footnotes | `<a epub:type="noteref">` and `<aside epub:type="footnote">` at the end of the chapter that holds the first reference, which readers show as pop-ups; a note first referred to from another note goes with that note; a note never referred to goes at the end of its file's last chapter; `--footnotes=page` gives the same |
-| inline | code of up to 24 bytes with a `-` or `/` is `<code class="k">`, which no line is broken in; `<strong>`, `<em>`, `<del>`, `<code>`, `<u>`, `<mark>`, `<sup>`, `<sub>`, `<br/>` |
+| inline | code of up to 12 bytes (24 in HTML) with a `-` or `/` is `<code class="k">`, which no line is broken in, as is an option in longer code; `<strong>`, `<em>`, `<del>`, `<code>`, `<u>`, `<mark>`, `<sup>`, `<sub>`, `<br/>` |
 | status symbols | U+2705, U+26A0 and U+274C as written (`KeepSymbolsScope`); the PDF's standard fonts show them as `[OK]`, `[!]` and `[X]` |
 
 Links: external targets are those the PDF links (every one has passed `Html::SafeUrl`) that name
@@ -134,6 +135,13 @@ What touches a formula in the text, up to 12 letters or signs on each side (`(x`
 is with it in a `<span class="k">` that no line is broken in: an `<svg>` is a box that lines may end on
 either side of.
 
+## Text from the right
+
+A document whose language, or else whose first letter, runs from the right has `dir="rtl"` on each `<body>` and
+`page-progression-direction="rtl"` in the spine, so its pages turn that way; what begins the other way in either
+kind of document has its own `dir`, as in [HTML](native_html.md#style). The style sheet then has the logical
+properties that turn lists and quote bars; any other EPUB has the older physical ones, which every reader knows.
+
 ## Images
 
 - Local images resolve and are confined by the PDF's rules (`LocalImagePolicy`, shared), a book's
@@ -162,14 +170,16 @@ whole only with `--embed-fonts` (font licences often forbid embedding the files)
 in all, and none when the regular face cannot be (a TrueType collection, a file that cannot be
 read): the family would set all text in another face. A theme's `cover` makes `cover.xhtml`. For WCAG 2.1 AA, which DAISY Ace checks: links in
 text are underlined (the navigation's and tables of contents' are not), and alert titles take
-their bars' colours darkened where those have less than 4.5:1 on the quote's fill. A word wider
+their bars' colours darkened where those have less than 4.5:1 on the quote's fill, and links in quotes, code and
+table heads are the PDF's darker blue. A word wider
 than the line is cut, as in the PDF; what tables do is [above](#blocks); code is sized from the text, not
 from browsers' smaller default for monospace.
 
 A reading system's night theme must find nothing dark on its black: text and headings in a black have no
-colour of their own (a theme's colours stay), whatever has a fill (table heads, marks, quotes, code) has its
-text colour with it, links are #2376D1, 4.6:1 on white and on black, formulas `currentColor`, and a diagram's
-image has a white ground.
+colour of their own, whatever has a fill (table heads, marks, quotes, code) has its text colour with it, links are
+#2376D1, 4.6:1 on white and on black, formulas `currentColor`, and every image has a white ground, as black lines on
+a clear one would vanish. A theme's headings and links are lightened to 4.5:1 on black where the reader says that it
+is dark (`prefers-color-scheme`).
 
 PDF only, ignored for EPUB (so one set of batch flags serves both): `--page-size`, the margins,
 `--page-numbers`, `--style` (PDF styles differ only in body size, which readers control),

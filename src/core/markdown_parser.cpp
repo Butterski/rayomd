@@ -453,12 +453,12 @@ std::string StripInlineMarkdownKeepMath(std::string_view input, bool& hasMath) {
     const InlineRuns& runs = scratch.Runs();
     ParseInlineRuns(input, scratch.Runs());
     // A script (<sup>, <sub>) is text here; a formula or note keeps its bytes around it.
-    for (const InlineRun& run : runs.runs) hasMath = hasMath || (run.math != InlineMath::None && !IsScript(run.math));
+    for (const InlineRun& run : runs.runs) hasMath = hasMath || !HoldsText(run.math);
     if (!hasMath) return ToString(TrimView(runs.text));
     std::string visible;
     visible.reserve(input.size() + 8);
     for (const InlineRun& run : runs.runs) {
-        if (run.math == InlineMath::None || IsScript(run.math)) {
+        if (HoldsText(run.math)) {
             AppendWithoutMathTextBytes(visible, runs.Text(run));
             continue;
         }

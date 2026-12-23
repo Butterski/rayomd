@@ -357,7 +357,11 @@ a style sheet of other options (`PackageEntry::shared`, which only an entry that
 set) is deflated once a thread and added again while its bytes stay the same (`ZipWriter::Pack`, `AddPacked`,
 through `ZipPackage` in `export_shared.cpp`, which the package formats share).
 Every output but PDF and PNG keeps the status symbols U+2705, U+26A0 and U+274C (`KeepSymbolsScope`, read by
-`ParseInlineRuns` only for text with a 0xE2), which the PDF turns into `[OK]`, `[!]` and `[X]`.
+`ParseInlineRuns` only for text with a 0xE2), which the PDF turns into `[OK]`, `[!]` and `[X]`. EPUB and HTML
+keep images among text (`KeepPicturesScope`: a run `InlineMath::Picture`, its text the alt text, its link
+`PictureTarget`'s bytes); a writer that takes them up must handle that run before it reads a run's link.
+Which way text runs is `text_way.cpp`'s: `ExportParse::rightLetters` is false for nearly every document (one scan),
+`fromRight` the document's way, and only EPUB and HTML write `dir`.
 A book's PDF and EPUB key a file's image sources by its folder (`ImageRegistry::SetChapter`).
 DOCX output (`BuildDocx`, `BuildBookDocx`; `--format=docx` or an output named `.docx`; contract and
 limits: `docs/development/native_docx.md`) writes the same parse as WordprocessingML in one pass,
@@ -755,7 +759,7 @@ Important image/link details:
   (`RayoMd::File::FileIdentity`, device and inode or volume and file index), not their names.
   From 256 KiB of text `ParseBookFiles` parses the files on up to six threads (`ForEachBookFile`,
   one a usable CPU), each helper under the calling thread's dialect, hidden tags, WinAnsi
-  character references (`WinAnsiReferences::Active`) and status symbols (`KeepSymbols`, which an
+  character references (`WinAnsiReferences::Active`), pictures (`KeepPictures`) and status symbols (`KeepSymbols`, which an
   EPUB build keeps as written); a new thread-local the parser reads must be
   handed to them there too, or a large book parses differently from a small one (`CheckBook`,
   core check 96, builds a 400 KB book with references and Obsidian's syntax on all CPUs and on one).
@@ -1231,7 +1235,8 @@ Important image/link details:
 - `src/core/epub.h`, `src/core/epub.cpp`, `src/core/epub_xhtml.h` and `src/core/epub_xhtml.cpp`
   EPUB output: `epub.cpp` the build, package documents and navigation; `epub_xhtml.cpp` the
   chapters (blocks, inline runs, links as target tokens, notes, images, diagrams, formulas), the
-  style sheet, the embedded fonts and a cover's body, for HTML's pages too (`Flavour`). `epub.h`
+  style sheet, the embedded fonts and a cover's body, for HTML's pages too (`Flavour`). A table's `TableWidth` and
+  the rules of `AppendWideTables` are two ends of one sum: the paddings in both must agree. `epub.h`
   gives the entries (`BuildEpubEntries`) for the tests and the fuzz target. Built at `-Os`; checked
   by `tests/epub_tests.inc` (core checks 139 and 140).
 

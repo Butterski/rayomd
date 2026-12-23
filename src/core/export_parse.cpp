@@ -4,6 +4,7 @@
 
 #include "export_shared.h"
 #include "math_plain.h"
+#include "text_way.h"
 #include "../common/file_io.h"
 #include "../common/path.h"
 #include "../common/process_end.h"
@@ -35,8 +36,8 @@ int DotSegment(std::string_view segment) {
 
 } // namespace
 
-ExportParse::ExportParse(const PdfOptions& options, bool navigation)
-    : options_(options), navigation_(navigation), dialect_(options.dialect, options.hideTags), symbols_(true) {}
+ExportParse::ExportParse(const PdfOptions& options, bool navigation, bool pictures)
+    : options_(options), navigation_(navigation), dialect_(options.dialect, options.hideTags), symbols_(true), pictures_(pictures) {}
 
 // A parse is a string an item and cell: to free those of 160 KB of tables took 8 % of an HTML export's
 // instructions, for a process about to end.
@@ -59,6 +60,10 @@ void ExportParse::Number(const std::vector<HeadingNumber>& headingNumbers) {
 
 void ExportParse::Describe(const std::string& fallbackTitle) {
     title = HasText(front.title) ? front.title : fallbackTitle;
+    if (!rightLetters) return;
+    TextWay way = RunsFromRight(front.lang) ? TextWay::Right : TextWay::None;
+    for (size_t index = 0; index < files.size() && way == TextWay::None; index++) way = WayOf(*files[index].blocks, false);
+    fromRight = way == TextWay::Right;
 }
 
 BuildError ExportParse::Read(const std::string& markdown) {
@@ -85,6 +90,7 @@ BuildError ExportParse::Read(const std::string& markdown) {
     file.blocks = &blocks_;
     file.notes = &notes_;
     file.sourceBytes = markdown.size();
+    rightLetters = MayRunFromRight(embedScope_ ? std::string_view(embeds_.all) : std::string_view(markdown));
     files.push_back(std::move(file));
     front = FrontMatterMetadata(markdown);
     std::string fallbackTitle;
@@ -146,6 +152,7 @@ BuildError ExportParse::Read(const Book& source) {
         file.path = chapter.path;
         file.bookIndex = index;
         file.sourceBytes = chapter.markdown.size();
+        rightLetters = rightLetters || MayRunFromRight(chapter.markdown);
         sourceOfBookFile[index] = static_cast<uint32_t>(files.size());
         files.push_back(std::move(file));
     }

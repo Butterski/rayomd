@@ -322,8 +322,8 @@ size_t FindDestinationEnd(std::string_view source, size_t openParen) {
 // Appends the destination of a link target to `urls`, unescaped and with its character
 // references decoded: the text between angle brackets, or else the text up to the first
 // space. Appends nothing when there is none, or when Html::SafeUrl refuses it (javascript:,
-// file:, ...): the link's text then links nowhere.
-RAYOMD_NOINLINE void AppendDestination(std::string_view target, std::string& urls) {
+// file:, ...; of an `image` what it may not have): the link's text then links nowhere.
+RAYOMD_NOINLINE void AppendDestination(std::string_view target, std::string& urls, bool image = false) {
     const size_t begin = urls.size();
     target = TrimView(target);
     if (target.empty()) return;
@@ -358,7 +358,7 @@ RAYOMD_NOINLINE void AppendDestination(std::string_view target, std::string& url
             i++;
         }
     }
-    if (!Html::SafeUrl(std::string_view(urls).substr(begin))) urls.resize(begin);
+    if (!Html::SafeUrl(std::string_view(urls).substr(begin), image)) urls.resize(begin);
 }
 
 // The format of plain text in this emphasis, as InlineRun::Format has it.
@@ -481,6 +481,19 @@ public:
         out.scripts = true;
     }
 
+    // An image among text whose alt text was appended since the last run: `target`, PictureTarget's bytes, is behind
+    // what `link` has of out.urls, a copy of which it begins with.
+    void Picture(size_t linkBegin, size_t linkEnd, std::string_view target) {
+        const size_t begin = out.urls.size();
+        out.urls.reserve(begin + (linkEnd - linkBegin) + target.size());
+        out.urls.append(out.urls.data() + linkBegin, linkEnd - linkBegin);
+        out.urls.append(target);
+        InlineRun& run = Add(out.text.size());
+        run.math = InlineMath::Picture;
+        run.urlBegin = begin;
+        run.urlEnd = out.urls.size();
+    }
+
     // A <br>: one space in a run of its own, at which the wrappers end the line and which
     // other readers take as the space it is. Text after it never joins it.
     void Break() {
@@ -507,6 +520,10 @@ public:
         }
         for (const InlineRun& part : label.runs) {
             out.text.append(label.text, part.begin, part.end - part.begin);
+            if (part.math == InlineMath::Picture) {
+                Picture(urlBegin, urlEnd, label.Url(part));
+                continue;
+            }
             InlineRun& run = Add(out.text.size());
             run.urlBegin = urlBegin;
             run.urlEnd = urlEnd;
@@ -886,6 +903,23 @@ CloseTag FindCloseTag(std::string_view source, size_t from, std::string_view nam
     return { source.size(), source.size() };
 }
 
+constexpr char kPictureSeparator = '\x1F';
+static thread_local bool t_keepPictures = false;
+
+// An image among text as a picture in the link of the <a> it is in. With a `source` no picture can have only its alt
+// text stays.
+RAYOMD_COLD void WritePicture(RunWriter& writer, InlineRuns& out, std::string_view alt, std::string_view source,
+    std::string_view width, std::string_view height) {
+    AppendDecoded(out.text, alt);
+    if (source.empty() || !Html::SafeUrl(source, true) || source.find(kPictureSeparator) != std::string_view::npos) return;
+    std::string target;
+    for (const std::string_view part : { source, width, height }) {
+        target += kPictureSeparator;
+        target += part;
+    }
+    writer.Picture(writer.html.urlBegin, writer.html.urlEnd, target);
+}
+
 // The text of a <sup> or <sub>, source[begin, end), as plain text: character references
 // decoded, tags left out, line breaks as spaces.
 void AppendScriptText(InlineScanner& scan, std::string& text, size_t begin, size_t end) {
@@ -972,10 +1006,15 @@ RAYOMD_NOINLINE size_t WriteHtmlTag(InlineScanner& scan, RunWriter& writer, Inli
         }
         break;
     case Tag::Img:
-        if (!token.closing) {
-            out.text += "image: ";
-            AppendDecoded(out.text, token.alt);
+        if (token.closing) break;
+        if (t_keepPictures) {
+            std::string source;
+            AppendDecoded(source, token.src);
+            WritePicture(writer, out, token.alt, source, token.width, token.height);
+            break;
         }
+        out.text += "image: ";
+        AppendDecoded(out.text, token.alt);
         break;
     case Tag::Q: AppendReference(out.text, token.closing ? 0x201D : 0x201C); break;
     case Tag::Br:
@@ -1947,6 +1986,26 @@ bool KeepSymbols() {
     return t_keepSymbols;
 }
 
+KeepPicturesScope::KeepPicturesScope(bool keep) : previous(t_keepPictures) {
+    t_keepPictures = keep;
+}
+
+KeepPicturesScope::~KeepPicturesScope() {
+    t_keepPictures = previous;
+}
+
+bool KeepPictures() {
+    return t_keepPictures;
+}
+
+PictureTarget::PictureTarget(std::string_view url) {
+    for (std::string_view* part : { &link, &source, &width, &height }) {
+        const size_t end = std::min(url.find(kPictureSeparator), url.size());
+        *part = url.substr(0, end);
+        url.remove_prefix(std::min(end + 1, url.size()));
+    }
+}
+
 static thread_local bool t_slideText = false;
 
 SlideTextScope::SlideTextScope() : previous(t_slideText) {
@@ -2033,6 +2092,14 @@ void ParseInlineRuns(std::string_view input, InlineRuns& out, bool recognizeMath
         if (source[i] == '!' && i + 1 < source.size() && source[i + 1] == '[') {
             InlineLink image;
             if (ParseLinkAt(scan, i, 2, image)) {
+                if (t_keepPictures) {
+                    flush();
+                    std::string destination;
+                    AppendDestination(image.target, destination, true);
+                    WritePicture(writer, out, image.label, destination, {}, {});
+                    i = image.end;
+                    continue;
+                }
                 text += "image: ";
                 AppendDecoded(text, image.label);
                 i = image.end;

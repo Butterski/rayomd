@@ -13,6 +13,9 @@
 #define NormalizeSymbols TracedNormalizeSymbols
 #define KeepSymbolsScope TracedKeepSymbolsScope
 #define KeepSymbols TracedKeepSymbols
+#define KeepPicturesScope TracedKeepPicturesScope
+#define KeepPictures TracedKeepPictures
+#define PictureTarget TracedPictureTarget
 #define SlideTextScope TracedSlideTextScope
 #define InSlideText TracedInSlideText
 #define ParseInlineSpans TracedParseInlineSpans
