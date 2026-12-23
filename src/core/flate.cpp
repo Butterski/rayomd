@@ -233,7 +233,7 @@ uint32_t PrepareTables(size_t size, Scratch& scratch, unsigned& bits) {
     scratch.tables.Touch(bits);
     const uint32_t base = scratch.base;
     scratch.base += (uint32_t)size + kWindow;
-    const size_t tokenRoom = kTokenLead + std::min(size, kBlockStart) / 2 + 2 + kTokenSlack;   // two bytes a token, at least
+    const size_t tokenRoom = std::min(size, kBlockStart) / 2 + 2 + kTokenSlack;   // two bytes a token, at least
     if (scratch.tokenRoom < tokenRoom) {
         scratch.tokens.reset(new uint32_t[tokenRoom]);   // not cleared: a block writes the tokens it reads
         scratch.tokenRoom = tokenRoom;

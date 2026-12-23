@@ -61,7 +61,7 @@ struct Scratch {
     // only the tokens it makes, so a fresh process faults in their pages alone (a vector zeroed them all).
     std::unique_ptr<uint32_t[]> tokens;
     size_t tokenRoom = 0;
-    uint32_t* Tokens() const { return tokens.get() + 1; }   // the first of a block (kTokenLead)
+    uint32_t* Tokens() const { return tokens.get(); }
     uint32_t base = 0;                  // table position of the next input's first byte
     std::unique_ptr<uint8_t[]> window;  // SparseDeflater's
 };

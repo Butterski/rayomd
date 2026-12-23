@@ -75,9 +75,7 @@ inline uint32_t LiteralToken(uint8_t literal) {
     return literal | kNoEntry << 9;
 }
 
-// What PutLiterals may touch of a block's room besides the tokens it makes: one before them, read and written
-// back, and those of a step after them.
-constexpr size_t kTokenLead = 1;
+// PutLiterals may write so many tokens past those it makes: the room of a block has as many more.
 constexpr size_t kTokenSlack = 8;
 
 // Sixteen literals at `in`, two a token, put at `token`.
@@ -96,21 +94,22 @@ inline void StoreLiterals(uint32_t* token, const uint8_t* in) {
 
 // The tokens of the literals in[from, to), two a token, put at `token`; returns where the next goes.
 // `size` is the input's, past which nothing is read. How many literals stand between two matches is as good
-// as random, so up to 16 of them, and none, take the same path.
+// as random, so up to 16 of them, and none, take the same path: an odd one is put first and alone, and written over
+// where there is none.
 inline uint32_t* PutLiterals(uint32_t* token, const uint8_t* in, size_t from, size_t to, size_t size) {
 #if RAYOMD_FLATE_SSE2
-    if (from + 16 <= size) {
+    if (from + 17 <= size) {
+        const size_t odd = (to - from) & 1;
+        *token = LiteralToken(in[from]);
+        token += odd;
+        from += odd;
+        uint32_t* const end = token + (to - from) / 2;
         do {
             StoreLiterals(token, in + from);
             from += 16;
             token += 8;
         } while (from < to && from + 16 <= size);
-    }
-    if (from >= to) {   // by up to 16: the tokens past the end are given up, half of the last where it is odd
-        const uint32_t odd = (uint32_t)(from - to) & 1;
-        token -= (from - to) / 2;
-        token[-1] = (token[-1] & (odd - 1)) | (LiteralToken((uint8_t)token[-1]) & (0u - odd));
-        return token;
+        if (from >= to) return end;
     }
 #endif
     (void)size;

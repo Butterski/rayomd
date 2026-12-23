@@ -215,7 +215,7 @@ inline size_t SharedStart(const uint8_t* earlier, const uint8_t* here) {
 // What a thread keeps from drawing to drawing.
 struct Work {
     RowBits bits;
-    std::unique_ptr<uint32_t[]> tokens;   // a block's, after kTokenLead; neither cleared
+    std::unique_ptr<uint32_t[]> tokens;   // a block's, never cleared
     size_t tokenRoom = 0;
     std::unique_ptr<uint32_t[]> places;   // where four pixels were last, by their hash
     std::unique_ptr<uint16_t[]> none;     // a row without a letter drawn before
@@ -235,7 +235,7 @@ public:
         for (std::vector<uint64_t>* bits : { &work_.bits.left, &work_.bits.above, &work_.bits.start }) bits->assign(words, 0);
         blockTokens_ = std::max(kBlockTokens, RowTokens());
         if (work_.tokenRoom < blockTokens_) {
-            work_.tokens.reset(new uint32_t[Flate::kTokenLead + blockTokens_]);
+            work_.tokens.reset(new uint32_t[blockTokens_]);
             work_.tokenRoom = blockTokens_;
         }
         if (work_.noneRoom < rowBytes) {
@@ -299,7 +299,7 @@ public:
     }
 
 private:
-    uint32_t* Tokens() const { return work_.tokens.get() + Flate::kTokenLead; }
+    uint32_t* Tokens() const { return work_.tokens.get(); }
     // More than a row makes: two bytes a token, at least, but for a few at its ends.
     size_t RowTokens() const { return rowBytes_ / 2 + 64 + Flate::kTokenSlack; }
 

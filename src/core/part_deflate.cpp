@@ -64,7 +64,7 @@ unsigned Prepare(size_t size, PartScratch& scratch) {
     while (bits < kMaxBits && (size_t(4) << bits) < size) bits++;
     if (!scratch.places) scratch.places.reset(new uint32_t[size_t(1) << kMaxBits]);
     std::memset(scratch.places.get(), 0, sizeof(uint32_t) << bits);
-    const size_t tokenRoom = kTokenLead + std::min(size, kPartBlock) / 2 + 2 + kTokenSlack;   // two bytes a token, at least
+    const size_t tokenRoom = std::min(size, kPartBlock) / 2 + 2 + kTokenSlack;   // two bytes a token, at least
     if (scratch.tokenRoom < tokenRoom) {
         scratch.tokens.reset(new uint32_t[tokenRoom]);
         scratch.tokenRoom = tokenRoom;
@@ -109,7 +109,7 @@ inline uint32_t Better(uint32_t a, uint32_t b) { return a > b ? a : b; }
 // 16 bytes, a predictor cannot learn. Branches ask whether there is a match, and whether it goes on.
 size_t Block(const PartScratch& scratch, unsigned bits, const uint8_t* in, size_t size, size_t at, BitWriter& writer, bool more = false) {
     const Places places{ scratch.places.get(), 64 - bits };
-    uint32_t* const tokens = scratch.tokens.get() + kTokenLead;
+    uint32_t* const tokens = scratch.tokens.get();
     uint32_t* token = tokens;
     const size_t start = at;
     const size_t limit = std::min(size, start + kPartBlock);
