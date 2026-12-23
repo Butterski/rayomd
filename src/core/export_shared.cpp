@@ -3,9 +3,10 @@
 #include "export_shared.h"
 
 #include "file_identifier.h"
+#include "helper_pool.h"
+#include "math_plain.h"
 #include "packed_parts.h"
 #include "part_deflate.h"
-#include "helper_pool.h"
 #include "rayomd_pdf_source.h"
 #include "xml_check.h"
 #include "../common/crc32.h"
@@ -86,13 +87,7 @@ std::string GreySvgColors(const std::string& svg) {
 
 // ---- text -------------------------------------------------------------------------------------
 std::string HeadingText(const Block& block) {
-    if (!block.hasMath) return block.text;
-    std::string visible;
-    visible.reserve(block.text.size());
-    ForEachMathTextSegment(block.text, [&](std::string_view segment, bool isMath) {
-        if (!isMath || segment[0] != kNoteMark) visible.append(segment.data(), segment.size());
-    });
-    return visible;
+    return block.hasMath ? PlainText(block.text) : block.text;
 }
 
 bool HasText(std::string_view text) {

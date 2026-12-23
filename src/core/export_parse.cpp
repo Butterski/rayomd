@@ -3,6 +3,7 @@
 #include "export_parse.h"
 
 #include "export_shared.h"
+#include "math_plain.h"
 #include "../common/path.h"
 #include "../common/process_end.h"
 
@@ -10,6 +11,16 @@
 #include <utility>
 
 namespace TinyPdf::Internal {
+namespace {
+
+// The entries' formulas as text a line can show, where the PDF's table has their TeX.
+void ShowFormulas(std::vector<ContentsEntry>& entries) {
+    for (ContentsEntry& entry : entries) {
+        if (entry.math) entry.text = PlainText(entry.heading);
+    }
+}
+
+} // namespace
 
 ExportParse::ExportParse(const PdfOptions& options, bool navigation)
     : options_(options), navigation_(navigation), dialect_(options.dialect, options.hideTags), symbols_(true) {}
@@ -53,6 +64,8 @@ BuildError ExportParse::Read(const std::string& markdown) {
     if (options_.pageBreakBeforeLevel > 0) BreakBeforeHeadings(blocks_, options_.pageBreakBeforeLevel);
     contents = PlaceContents(blocks_, options_.toc, options_.tocDepth);
     if (navigation_) nav = ListContents(blocks_, options_.tocDepth);
+    ShowFormulas(contents);
+    ShowFormulas(nav);
     if (options_.numberHeadings > 0) Number(NumberHeadings(blocks_, options_.numberHeadings));
     if (Cancelled()) return BuildError::Cancelled;
     ParsedFile file;
@@ -91,6 +104,7 @@ BuildError ExportParse::Read(const Book& source) {
     ParseBookFiles(source.chapters, options_.backlinks ? &texts : nullptr, titles, *bookOptions_, bookFiles_);
     if (Cancelled()) return BuildError::Cancelled;
     contents = bookFiles_.contents;
+    ShowFormulas(contents);
     if (navigation_ || options_.numberHeadings > 0) {
         std::vector<BookContentsFile> listed(count);
         for (size_t index = 0; index < count; index++) {
@@ -98,6 +112,7 @@ BuildError ExportParse::Read(const Book& source) {
             listed[index] = { chapter.part ? nullptr : &bookFiles_.blocks[index], &titles[index], std::max(0, chapter.depth) };
         }
         if (navigation_) nav = !contents.empty() ? contents : BookContents(listed, options_.tocDepth);
+        ShowFormulas(nav);
         if (options_.numberHeadings > 0) Number(NumberBookHeadings(listed, options_.numberHeadings));
     }
     contentsPage = options_.toc && !contents.empty();

@@ -1461,27 +1461,32 @@ void AppendStyleSheet(std::string& css, const Colors& c, const std::string& font
     };
     // A word wider than the line is cut, as the PDF cuts it; in table cells anywhere, so a table
     // of many columns fits the screen instead of running off it.
+    // Between blocks of text is half a line of it, around the others two thirds.
     Lit(css, "body { font-family: ");
     if (!fontFaces.empty()) Lit(css, "\"RayoTheme\", ");
     color("sans-serif; color: ", c.text, "; line-height: 1.35; overflow-wrap: break-word; }\n");
     color("h1, h2, h3, h4, h5, h6 { color: ", c.heading,
-          "; font-weight: bold; line-height: 1.2; margin: 1em 0 0.45em; page-break-after: avoid; break-after: avoid; }\n");
+          "; font-weight: bold; line-height: 1.2; margin: 1.1em 0 0.45em; page-break-after: avoid; break-after: avoid; }\n");
     css += "h1 { font-size: 2.26em; } h2 { font-size: 1.91em; } h3 { font-size: 1.57em; } h4 { font-size: 1.3em; } "
            "h5 { font-size: 1.13em; } h6 { font-size: 1.04em; }\n"
-           "p { margin: 0 0 0.45em; }\n"
-           ".c { text-align: center; } .r { text-align: right; }\n";
+           "@media (max-width: 40em) { h1 { font-size: 1.8em; } h2 { font-size: 1.55em; } h3 { font-size: 1.35em; } "
+           "h4 { font-size: 1.2em; } }\n"
+           "p, ul, ol { margin: 0 0 0.75em; } li + li { margin-top: 0.2em; }\n"
+           "li > ul, li > ol { margin: 0.2em 0 0; } li > p { margin: 0.5em 0; }\n"
+           "th { text-align: left; } .c { text-align: center; } .r { text-align: right; }\n"
+           "sup, sub { font-size: 0.7em; line-height: 0; }\n";
     // Links are underlined in text, where colour alone would not tell them (WCAG 1.4.1); the
     // navigation and tables of contents are lists of links only.
     color("a { color: ", c.link, "; }\nsection.toc a, nav a { text-decoration: none; }\n");
     // "monospace, monospace": a lone "monospace" makes web engines size code from 13 px, not the
     // text's 16 (code a fifth smaller than the PDF draws it).
     color("code { font-family: monospace, monospace; color: ", c.codeText, "; ");
-    color("background: ", c.codeFill, "; padding: 0 0.15em; }\n");
+    color("background: ", c.codeFill, "; padding: 0 0.15em; font-size: 0.9em; line-height: 1; }\n");
     color("pre.code, pre.math-source { font-family: monospace, monospace; background: ", c.codeTile,
-          "; padding: 0.5em 0.7em; white-space: pre-wrap; overflow-wrap: break-word; tab-size: 4; font-size: 0.83em; "
-          "line-height: 1.35; }\n");
+          "; margin: 1.2em 0; padding: 0.6em 0.8em; white-space: pre-wrap; overflow-wrap: break-word; tab-size: 4; "
+          "font-size: 0.83em; line-height: 1.35; }\n");
     color("pre.math-source { background: ", c.mathTile, "; }\n");
-    color("pre code { background: none; padding: 0; color: ", c.plainCode, "; }\n");
+    color("pre code { background: none; padding: 0; font-size: 1em; line-height: inherit; color: ", c.plainCode, "; }\n");
     for (int index = 1; index <= 9; index++) {
         Lit(css, ".t");
         css += static_cast<char>('0' + index);
@@ -1490,10 +1495,12 @@ void AppendStyleSheet(std::string& css, const Colors& c, const std::string& font
     Lit(css, ".li, .ld { display: block; }");
     color(" .li { background: ", c.inserted, "; }");
     color(" .ld { background: ", c.deleted, "; }\n");
-    color("blockquote, .alert { margin: 0.5em 0; padding: 0.3em 0.8em; border-left: 0.26em solid ", c.quoteBar, "; ");
+    color("blockquote, .alert { margin: 1em 0; padding: 0.6em 0.9em; border-left: 0.26em solid ", c.quoteBar, "; ");
     color("background: ", c.quoteFill, "; ");
     color("color: ", c.quoteText, "; }\n");
-    Lit(css, ".alert-title { font-weight: bold; margin: 0 0 0.3em; }\n");
+    css += "blockquote > :first-child, .alert > :first-child { margin-top: 0; } "
+           "blockquote > :last-child, .alert > :last-child, aside > :last-child { margin-bottom: 0; }\n"
+           ".alert-title { font-weight: bold; margin: 0 0 0.3em; }\n";
     for (int index = 1; index <= 7; index++) {
         const char digit = static_cast<char>('0' + index);
         Lit(css, ".a");
@@ -1503,19 +1510,19 @@ void AppendStyleSheet(std::string& css, const Colors& c, const std::string& font
         css += digit;
         color(" .alert-title { color: ", c.alertTitles[index], "; }\n");
     }
-    Lit(css, "table { border-collapse: collapse; margin: 0.5em 0; font-size: 0.83em; }\n");
+    Lit(css, "table { border-collapse: collapse; margin: 1.1em 0; font-size: 0.9em; }\n");
     color("th, td { border: 0.04em solid ", c.border,
-          "; padding: 0.25em 0.45em; vertical-align: top; overflow-wrap: anywhere; }\n");
+          "; padding: 0.3em 0.55em; vertical-align: top; overflow-wrap: anywhere; }\n");
     color("th { background: ", c.tableFill, "; font-weight: bold; }\n");
-    color("hr { border: none; border-top: 0.07em solid ", c.rule, "; margin: 0.45em 0 1.1em; }\n");
+    color("hr { border: none; border-top: 0.07em solid ", c.rule, "; margin: 1.5em 0; }\n");
     Lit(css, "ul.task { list-style: none; padding-left: 1.2em; }\n");
     color("mark { background: ", c.mark, "; color: inherit; }\n");
-    css += "img { max-width: 100%; }\n"
-           ".img { text-align: center; margin: 0.9em 0; } .img.l { text-align: left; } .img.r { text-align: right; }\n"
-           ".img img { margin: 0 0.25em; vertical-align: bottom; }\n"
-           "figure.diagram { margin: 0.9em 0; text-align: center; }\n"
-           "p.math { text-align: center; margin: 0.45em 0 0.8em; }\n"
-           "span.md { display: block; text-align: center; margin: 0.3em 0; }\n"
+    css += "img { max-width: 100%; } img:not([style]) { max-height: 95vh; }\n"
+           ".img { text-align: center; margin: 1em 0; } .img.l { text-align: left; } .img.r { text-align: right; }\n"
+           ".img img { vertical-align: bottom; } .img > * + * { margin-left: 0.5em; }\n"
+           "figure.diagram { margin: 1em 0; text-align: center; }\n"
+           "p.math { text-align: center; margin: 0.9em 0; }\n"
+           "span.md { display: block; text-align: center; margin: 0.6em 0; }\n"
            ".num { font-weight: bold; }\n";
     color("section.footnotes { font-size: 0.85em; border-top: 0.04em solid ", c.rule,
           "; margin-top: 1.5em; padding-top: 0.5em; }\n");
