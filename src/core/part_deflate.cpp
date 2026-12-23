@@ -12,10 +12,9 @@ namespace RayoMd::Flate {
 namespace {
 
 constexpr uint32_t kWindow = 32768;
-// A token may start only before a block's start + kBlockStart, so a block covers at most 65277 + 258 = 65535 input
+// A token starts only before a block's start + kPartBlock, so a block covers at most 65277 + 258 = 65535 input
 // bytes (one more where a match gives way to the next byte's, whose literal is before that) and a stored
 // one is a single stored block.
-constexpr size_t kBlockStart = 65277;
 // What a block reads past its limit: the longest match from the byte after its last position, and the
 // eight bytes a hash takes.
 constexpr size_t kBlockLookahead = 1 + kMaxMatch + 8;
@@ -56,7 +55,7 @@ unsigned Prepare(size_t size, PartScratch& scratch) {
     while (bits < kMaxBits && (size_t(4) << bits) < size) bits++;
     if (!scratch.places) scratch.places.reset(new uint16_t[size_t(2) << kMaxBits]);
     std::memset(scratch.places.get(), 0, sizeof(uint16_t) * (size_t(2) << bits));
-    const size_t tokenRoom = kTokenLead + std::min(size, kBlockStart) / 2 + 2 + kTokenSlack;   // two bytes a token, at least
+    const size_t tokenRoom = kTokenLead + std::min(size, kPartBlock) / 2 + 2 + kTokenSlack;   // two bytes a token, at least
     if (scratch.tokenRoom < tokenRoom) {
         scratch.tokens.reset(new uint32_t[tokenRoom]);
         scratch.tokenRoom = tokenRoom;
@@ -105,14 +104,14 @@ struct Places {
 };
 
 // The block of in[0, size) from `at`, `size` being the part's or, for a stream, as much of it as came, at
-// least kBlockStart + kBlockLookahead past `at`: the block then comes out as with the whole part. Returns
+// least kPartBlock + kBlockLookahead past `at`: the block then comes out as with the whole part. Returns
 // where the next one starts.
 size_t Block(const PartScratch& scratch, unsigned bits, const uint8_t* in, size_t size, size_t at, BitWriter& writer) {
     const Places places{ scratch.places.get(), 64 - bits, in, size };
     uint32_t* const tokens = scratch.tokens.get() + kTokenLead;
     uint32_t* token = tokens;
     const size_t start = at;
-    const size_t limit = std::min(size, start + kBlockStart);
+    const size_t limit = std::min(size, start + kPartBlock);
     size_t literals = at;   // where those since the last match start
     size_t misses = 0;      // the positions looked at since then
     while (at < limit) {
@@ -175,12 +174,12 @@ size_t DeflatePart(std::string_view input, uint8_t* out, PartScratch& scratch) {
 }
 
 size_t PartStream::Take(const uint8_t* in, size_t available) {
-    if (available >= at_ + kBlockStart + kBlockLookahead) {
+    if (available >= at_ + kPartBlock + kBlockLookahead) {
         // More came than sets the table's size, whatever the whole is.
         if (bits_ == 0) bits_ = Prepare(available, scratch_);
         Block(in, available);
     }
-    return at_ + kBlockStart + kBlockLookahead;
+    return at_ + kPartBlock + kBlockLookahead;
 }
 
 void PartStream::Finish(const uint8_t* in, size_t size) {

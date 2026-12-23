@@ -2251,6 +2251,18 @@ bool CheckCompression() {
             }
         }
     }
+    // What cannot be compressed, a few bytes past its last whole block: nothing is written past the room promised.
+    for (size_t size : { 2 * RayoMd::Flate::kPartBlock + 1, 2 * RayoMd::Flate::kPartBlock + 2, 3 * RayoMd::Flate::kPartBlock + 3 }) {
+        std::string noise(size, '\0');
+        for (char& c : noise) c = (char)next();
+        const size_t bound = RayoMd::Flate::PartBound(size);
+        std::string room(bound + 16, '\x5A');
+        RayoMd::Flate::DeflatePart(noise, reinterpret_cast<uint8_t*>(&room[0]), partScratch);
+        if (room.compare(bound, 16, std::string(16, '\x5A')) != 0) {
+            std::cerr << "a part of " << size << " bytes is written past its room" << std::endl;
+            return false;
+        }
+    }
     // Image planes written a piece at a time, up to 300,000 bytes, side by side, straight into the
     // segment buffers or copied, and compressed by helper threads meanwhile, are the bytes of each
     // plane compressed whole, however many helpers; an abandoned plane gets no stream, and an
