@@ -643,14 +643,15 @@ bool ForEachBookFile(size_t count, unsigned threads, const PdfOptions& options, 
 
 } // namespace
 
-void ParseBookFiles(const std::vector<BookChapter>& chapters, const std::vector<std::string>& texts,
+void ParseBookFiles(const std::vector<BookChapter>& chapters, const std::vector<std::string>* texts,
     const std::vector<std::string>& titles, const PdfOptions& options, BookFiles& files) {
+    const auto text = [&](size_t index) -> const std::string& { return texts != nullptr ? (*texts)[index] : chapters[index].markdown; };
     const size_t count = chapters.size();
     files.blocks.resize(count);
     files.footnotes.resize(count);
     std::vector<uint8_t> markers(count, 0);
     size_t bytes = 0;
-    for (size_t index = 0; index < count; index++) bytes += chapters[index].part ? 0 : texts[index].size();
+    for (size_t index = 0; index < count; index++) bytes += chapters[index].part ? 0 : text(index).size();
     unsigned threads = 1;
     if (bytes >= kParallelBookBytes && !EmbedsActive()) {
         threads = (unsigned)std::min<size_t>({ RayoMd::Thread::UsableCpus(), 6, count, bytes / kBookBytesPerThread });
@@ -658,7 +659,7 @@ void ParseBookFiles(const std::vector<BookChapter>& chapters, const std::vector<
     const bool parsed = ForEachBookFile(count, std::max(threads, 1u), options, [&](size_t index) {
         if (chapters[index].part) return;
         std::vector<Block>& blocks = files.blocks[index];
-        blocks = ParseMarkdown(texts[index], &files.footnotes[index]);
+        blocks = ParseMarkdown(text(index), &files.footnotes[index]);
         markers[index] = MarkContents(blocks);
         if (!titles[index].empty() && !BeginsWithTitle(blocks)) {
             Block title;

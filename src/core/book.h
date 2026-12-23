@@ -37,7 +37,8 @@ struct BookFiles {
 // the next file once `options.cancel` is set, the build then abandoned. From 256 KiB of text the
 // files are parsed on up to six threads (one a CPU the process may run on), each under this
 // thread's dialect and character references; the result is the same.
-void ParseBookFiles(const std::vector<BookChapter>& chapters, const std::vector<std::string>& texts,
+// `texts`: what to parse for each file, null for its Markdown as it is.
+void ParseBookFiles(const std::vector<BookChapter>& chapters, const std::vector<std::string>* texts,
     const std::vector<std::string>& titles, const PdfOptions& options, BookFiles& files);
 
 // The file of a book a link of file `from` names, std::string::npos for one outside it: `link`

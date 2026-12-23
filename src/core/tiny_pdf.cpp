@@ -13133,7 +13133,7 @@ RAYOMD_COLD static std::vector<std::string> ContentsOverlays(RendererType& rende
 // A book's files parsed (Internal::ParseBookFiles), and the entries of its table of contents.
 RAYOMD_COLD static std::vector<Internal::ContentsEntry> ParseBook(const BookSource& source, const PdfOptions& options,
     BookParse& parse) {
-    Internal::ParseBookFiles(source.book->chapters, source.texts, source.titles, options, parse.files);
+    Internal::ParseBookFiles(source.book->chapters, &source.texts, source.titles, options, parse.files);
     parse.contentsFirst = options.toc;
     parse.noteMarks.resize(source.book->chapters.size());
     return std::move(parse.files.contents);

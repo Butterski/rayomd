@@ -182,6 +182,8 @@ std::string PackageDate(const DocumentMetadata& front);
 // same source, the same identifier. Empty once `cancel` is set while the digest is made (an EPUB's
 // identifier hashes its whole source).
 std::string NameBasedUuid(std::string_view source, const std::atomic<bool>* cancel = nullptr);
+// That of `count` pieces as if they were one string.
+std::string NameBasedUuid(const std::string_view* pieces, size_t count, const std::atomic<bool>* cancel);
 
 // --embed-fonts: a theme's font files, at most this much in all (EPUB, DOCX and ODT).
 constexpr size_t kMaxFontBytes = size_t(32) << 20;

@@ -49,6 +49,8 @@ std::string Sha256HexPortable(std::string_view input);
 // cancelled: without the SHA extensions an EPUB's identifier, the digest of its 7 MB source, was
 // 60 % of its build's instructions, all of which a cancel waited for.
 bool Sha256Hex(std::string_view input, const std::atomic<bool>* cancel, std::string& hex);
+// The same of `count` pieces as if they were one string (a book's files).
+bool Sha256Hex(const std::string_view* pieces, size_t count, const std::atomic<bool>* cancel, std::string& hex);
 bool IsValidUtf8(std::string_view input);
 std::string BuildXmpMetadata(std::string_view source, std::string_view producerVersion);
 Result Inspect(std::string_view pdfBytes, bool recoverSource);

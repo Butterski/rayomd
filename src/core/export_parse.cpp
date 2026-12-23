@@ -79,16 +79,16 @@ BuildError ExportParse::Read(const Book& source) {
     bookOptions_->sourcePath = source.directory.empty() ? std::string() : source.directory + '/';
     bookOptions_->vaultRoot.clear();
     const size_t count = source.chapters.size();
-    std::vector<std::string> texts;
+    std::vector<std::string> texts;   // with backlinks only: the files' Markdown with theirs
     std::vector<std::string> titles;
-    texts.reserve(count);
     titles.reserve(count);
-    for (const BookChapter& chapter : source.chapters) {
-        texts.push_back(chapter.markdown);
-        titles.push_back(chapter.title);
+    for (const BookChapter& chapter : source.chapters) titles.push_back(chapter.title);
+    if (options_.backlinks) {
+        texts.reserve(count);
+        for (const BookChapter& chapter : source.chapters) texts.push_back(chapter.markdown);
+        AddBacklinks(source, texts);
     }
-    if (options_.backlinks) AddBacklinks(source, texts);
-    ParseBookFiles(source.chapters, texts, titles, *bookOptions_, bookFiles_);
+    ParseBookFiles(source.chapters, options_.backlinks ? &texts : nullptr, titles, *bookOptions_, bookFiles_);
     if (Cancelled()) return BuildError::Cancelled;
     contents = bookFiles_.contents;
     if (navigation_ || options_.numberHeadings > 0) {
