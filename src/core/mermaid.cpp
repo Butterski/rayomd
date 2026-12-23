@@ -548,8 +548,11 @@ void MergeStyle(Style& to, const Style& from) {
 // A paint value written as given: a colour name, #hex, rgb()/rgba()/hsl()/hsla() or none; the
 // SVG converter reads it. Only the characters those use, so it cannot leave its attribute.
 bool IsPaintValue(std::string_view value) {
-    if (value.empty() || value.size() > 64 || (value.size() >= 4 && EqualsNoCase(value.substr(0, 4), "url("))) return false;
-    for (char ch : value) {
+    if (value.empty() || value.size() > 64) return false;
+    for (size_t at = 0; at < value.size(); at++) {
+        const char ch = value[at];
+        // Anywhere: "var(--x,url(//host/a#b))" too, whose file an HTML page's reader would ask for.
+        if (ch == '(' && at >= 3 && EqualsNoCase(value.substr(at - 3, 3), "url")) return false;
         if (!(IsAlpha(ch) || IsDigit(ch) || ch == '#' || ch == '(' || ch == ')' || ch == ',' || ch == '.' ||
               ch == '%' || ch == ' ' || ch == '/' || ch == '-')) {
             return false;

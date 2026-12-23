@@ -140,6 +140,14 @@ bool CheckBody() {
     if (Occurrences(html, "<figure class=\"diagram\" role=\"img\" aria-label=\"graph TD; A[&quot;x &lt; y&quot;]--&gt;B\">\n<svg") != 2) {
         return Fail("a diagram as an <svg>");
     }
+    // A style's paint names nothing outside the page, wherever in the value it would.
+    if (!Page("```mermaid\ngraph TD; a-->b\nstyle a fill:var(--x,url(//host/a.svg#p)),stroke:URL(//host/b#p)\n"
+              "style b fill:hsl(1,2%,3%)\n```\n", html)) {
+        return false;
+    }
+    if (Has(html, "=\"var(") || Occurrences(html, "=\"URL(") != 0 || !Has(html, "fill=\"hsl(1,2%,3%)\"")) {
+        return Fail("a diagram's paint that names a file");
+    }
     TinyPdf::PdfOptions options;
     options.diagrams = false;
     options.highlightCode = false;
