@@ -5705,6 +5705,7 @@ RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& b
     // that moved do not fit a page together: the loop draws row 0 again, then that row.
     double headerHeight = 0.0;  // the header row's height; 0 when it was cut into slices
     size_t resumeRow = 0;       // the row to draw after a repeated header row, or 0
+    size_t repeatedFor = 0;     // the last row the header was repeated for: once, or no page would hold both
     for (size_t r = 0; r < rows.size(); r++) {
         if (BuildCancelled()) break;
         renderer.math.Clear();
@@ -5787,8 +5788,10 @@ RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& b
                 ? PageNoteLayout<RendererType>::RowNeed(renderer, cells, columns, rowHeight + 5.0) : 0.0;
             if (renderer.y - rowHeight - 5.0 - rowNotes < renderer.textBottom) {
                 renderer.NewPage();
-                if (headerHeight > 0.0 && headerHeight + rowHeight + 5.0 <= renderer.fullH - renderer.margin * 2.0) {
-                    resumeRow = r;
+                const double notes = rowNotes > 0.0 ? renderer.pageNotes->Need() : 0.0;
+                if (headerHeight > 0.0 && repeatedFor != r &&
+                    headerHeight + rowHeight + 5.0 + notes <= renderer.fullH - renderer.margin * 2.0) {
+                    resumeRow = repeatedFor = r;
                     r = static_cast<size_t>(-1);
                     continue;
                 }

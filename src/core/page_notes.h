@@ -83,6 +83,8 @@ public:
     bool LineEmpty() const { return line.empty(); }
     double Collect(double room);
     double Place(double room);
+    // What Collect returned, on a page that has begun since.
+    double Need() const;
 
     // The notes waiting at the foot of the page, in the order they are set.
     struct Notes {

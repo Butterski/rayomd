@@ -177,6 +177,36 @@ bool CheckBlocks() {
     return true;
 }
 
+bool CheckTallRow() {
+    // A row nearly as high as a page, with a reference: whatever of it, the repeated header and the note a page holds, the
+    // table ends, on a page more at most. A build that goes on is cancelled.
+    for (int words = 200; words <= 440; words += 8) {
+        std::string row;
+        for (int word = 0; word < words; word++) row += "word ";
+        const std::string document = "| Head | b | c |\n|---|---|---|\n| first | x | y |\n| " + row + " | x[^1] | y |\n| last | x | y |\n\n"
+            "[^1]: A note\n    of\n\n    some\n\n    lines.\n";
+        for (const std::string& text : { document, kUnicode + document }) {
+            std::atomic<bool> cancel{ false }, done{ false };
+            std::thread watch([&] {
+                for (int waited = 0; waited < 500 && !done; waited++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                cancel = !done;
+            });
+            TinyPdf::PdfOptions options = PageOptions();
+            options.cancel = &cancel;
+            std::string pdf;
+            const bool built = BuildPage(text, pdf, options);
+            done = true;
+            watch.join();
+            const size_t pages = CountOccurrences(pdf, "/Type /Page ");
+            if (!built || pages > 4 || InternalLinks(pdf).size() != 2) {
+                std::cerr << "page notes: a row of " << words << " words, its header and its note: " << pages << " pages" << std::endl;
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool CheckTallNote() {
     // A note taller than a page is set after the text, where the end section puts it without page
     // footnotes, and only it; the one beside it at the foot of the page.
@@ -350,7 +380,7 @@ bool CheckLongPage() {
 }
 
 bool CheckPageNotes() {
-    return CheckBasics() && CheckLastLine() && CheckLinesAndClusters() && CheckBlocks() && CheckTallNote() &&
+    return CheckBasics() && CheckLastLine() && CheckLinesAndClusters() && CheckBlocks() && CheckTallRow() && CheckTallNote() &&
         CheckTallNotesStop() && CheckBook() && CheckTagged() && CheckSourceMap() && CheckLongPage();
 }
 
