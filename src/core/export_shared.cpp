@@ -285,6 +285,14 @@ void AppendExternalUrl(XmlTail& w, std::string_view url) {
     w.Bytes(url.data() + kept, url.size() - kept);
 }
 
+size_t ExternalUrlSize(std::string_view url) {
+    std::string written;
+    AppendExternalUrl(written, url);
+    size_t size = written.size();
+    for (const char c : url) size -= c == '&' ? 4 : 0;
+    return size;
+}
+
 // ---- images -----------------------------------------------------------------------------------
 const char* ImageType(std::string_view bytes, const char*& extension, bool& stored) {
     stored = true;

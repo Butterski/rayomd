@@ -300,7 +300,9 @@ PDF only, ignored for DOCX (so one set of batch flags serves all formats): `--co
 | one image | 32 MiB (`kMaxImageBytes`) | alt text |
 | all images | 256 MiB | alt text |
 | media files | 50,000 | alt text |
-| link target | 2,048 bytes | text without a link |
+| link target | 2,048 characters, percent-encoded | text without a link |
+| page side | 22 inches, the most Word opens | that size |
+| columns of a table | 63, the most Word opens | the others in further tables |
 | output | 1 GiB of body and notes, counted as they are written | `OutputTooLarge` (`BuildError` 10, exit 20), writing stops there |
 | Office Math | 64 MiB a build | the formula's TeX as code |
 | diagrams | 64 MiB of SVG a build | the code |

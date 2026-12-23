@@ -39,6 +39,7 @@ constexpr size_t kBodyRoom = 6;
 // Word refuses hyperlink targets much longer than a browser's 2,083 characters: longer ones keep
 // their text without a link.
 constexpr size_t kMaxLinkBytes = 2048;
+constexpr double kMaxPagePoints = 1584;   // a page's side, 22 inches: Word opens no larger one
 constexpr int kQuoteIndent = 280;   // twips a quote moves its text right (the PDF's 14 points)
 constexpr int kListStep = 360;      // twips a list level moves right (18 points)
 constexpr double kEmuPerPoint = 12700.0;
@@ -104,7 +105,9 @@ struct RunProps {
 } // namespace
 
 Layout MakeLayout(const PdfOptions& options) {
-    const PdfPageSize page = ResolvePageSize(options.pageSize);
+    PdfPageSize page = ResolvePageSize(options.pageSize);
+    page.width = std::min(page.width, kMaxPagePoints);
+    page.height = std::min(page.height, kMaxPagePoints);
     const double margin = ResolveMarginPoints(options.margin, page);
     const auto twips = [](double points) { return static_cast<int>(RayoMd::ExactMath::LlRound(points * 20.0)); };
     Layout layout;
@@ -1787,7 +1790,9 @@ public:
             w.Lit("\">");
             return true;
         }
-        if (url[0] == '#' || url.size() > kMaxLinkBytes || !HasScheme(url) || !UsableAuthority(url)) return false;
+        if (url[0] == '#' || !HasScheme(url) || !UsableAuthority(url)) return false;
+        // What counts is the target as written, up to three bytes a byte.
+        if (url.size() > kMaxLinkBytes || (url.size() > kMaxLinkBytes / 3 && ExternalUrlSize(url) > kMaxLinkBytes)) return false;
         const uint32_t id = rels->Link(url);
         RAYOMD_SOURCE(NoteLink(url, kNone, id);)
         XmlTail w(*out);

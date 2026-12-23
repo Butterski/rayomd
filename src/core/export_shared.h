@@ -87,6 +87,8 @@ bool UsableAuthority(std::string_view url);
 // escape, a second '#').
 void AppendExternalUrl(XmlTail& out, std::string_view url);
 void AppendExternalUrl(std::string& out, std::string_view url);
+// How many characters the URL has as AppendExternalUrl writes it, an "&amp;" counted as the one it is.
+size_t ExternalUrlSize(std::string_view url);
 // What "#fragment" names in a file, by the PDF's rules (HeadingTargets::ReserveFragment): "^N" its
 // note N and "^rN" that note's first reference, "\x01N" entry N of the table of contents
 // (`contents`, whose heading `headingTarget` gives), a heading's slug or an HTML id (as written,
