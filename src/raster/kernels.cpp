@@ -612,6 +612,34 @@ RAYOMD_SSSE3 size_t RampMaskSsse3(uint8_t* dst, size_t dstStride, const uint8_t*
     return h;
 }
 
+// RampMaskSsse3 with two rows a step where they are 16 wide, as letters of a text's size are.
+RAYOMD_AVX2 size_t RampMaskAvx2(uint8_t* dst, size_t dstStride, const uint8_t* mask, size_t maskStride, size_t w, size_t h, uint8_t under,
+                                const uint8_t* ramp) {
+    size_t r = 0;
+    if (w == 16 && maskStride == 16) {
+        const __m256i below = _mm256_set1_epi8(static_cast<char>(under));
+        const __m256i low = _mm256_broadcastsi128_si256(_mm_loadu_si128(reinterpret_cast<const __m128i*>(ramp)));
+        const __m256i high = _mm256_broadcastsi128_si256(_mm_loadu_si128(reinterpret_cast<const __m128i*>(ramp + 16)));
+        for (; r + 2 <= h; r += 2) {
+            __m128i* const one = reinterpret_cast<__m128i*>(dst + r * dstStride);
+            __m128i* const two = reinterpret_cast<__m128i*>(dst + (r + 1) * dstStride);
+            const __m256i c = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(mask + 16 * r));
+            const __m256i less = _mm256_and_si256(_mm256_srli_epi16(c, 5), _mm256_set1_epi8(7));
+            const __m256i sum = _mm256_sub_epi8(_mm256_add_epi8(c, _mm256_set1_epi8(4)), less);
+            const __m256i steps = _mm256_and_si256(_mm256_srli_epi16(sum, 3), _mm256_set1_epi8(31));
+            const __m256i d = _mm256_inserti128_si256(_mm256_castsi128_si256(_mm_loadu_si128(one)), _mm_loadu_si128(two), 1);
+            const __m256i none = _mm256_cmpeq_epi8(steps, _mm256_setzero_si256());
+            if (_mm256_movemask_epi8(_mm256_or_si256(none, _mm256_cmpeq_epi8(d, below))) != -1) break;   // the rows one by one
+            const __m256i mixed = _mm256_blendv_epi8(_mm256_shuffle_epi8(low, steps), _mm256_shuffle_epi8(high, steps), _mm256_slli_epi16(steps, 3));
+            const __m256i out = _mm256_blendv_epi8(mixed, d, none);
+            _mm_storeu_si128(one, _mm256_castsi256_si128(out));
+            _mm_storeu_si128(two, _mm256_extracti128_si256(out, 1));
+        }
+        if (r == h) return h;
+    }
+    return r + RampMaskSsse3(dst + r * dstStride, dstStride, mask + r * maskStride, maskStride, w, h - r, under, ramp);
+}
+
 RAYOMD_AVX2 void BlendMaskAvx2(uint32_t* dst, size_t dstStride, const uint8_t* mask, size_t maskStride, size_t w,
                                size_t h, uint32_t color) {
     for (size_t r = 0; r < h; r++) BlendSolidAvx2(dst + r * dstStride, mask + r * maskStride, w, color);
@@ -629,7 +657,7 @@ const Kernels& ActiveKernels() {
 #if RAYOMD_RASTER_AVX2
     static const Kernels kernels =
         RayoMd::Cpu::HasAvx2()
-            ? Kernels{ AccumulateRowAvx2, CoverRowSse2, BlendSolidAvx2, BlendSpanAvx2, BilinearRowAvx2, BlendMaskAvx2, RampRowSsse3, RampMaskSsse3, "avx2" }
+            ? Kernels{ AccumulateRowAvx2, CoverRowSse2, BlendSolidAvx2, BlendSpanAvx2, BilinearRowAvx2, BlendMaskAvx2, RampRowSsse3, RampMaskAvx2, "avx2" }
             : Kernels{ AccumulateRowSse2, CoverRowSse2, BlendSolidSse2, BlendSpanSse2, BilinearRowSse2, BlendMaskSse2,
                        RayoMd::Cpu::HasSsse3() ? RampRowSsse3 : RampRow, RayoMd::Cpu::HasSsse3() ? RampMaskSsse3 : RampMask, "sse2" };
     return kernels;

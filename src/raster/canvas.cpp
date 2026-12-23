@@ -268,8 +268,18 @@ struct Canvas::Impl {
                 i += done;
                 if (done != 0) continue;
             }
+            // A border over another is one colour under one coverage for as long as it runs.
+            uint32_t lastStep = 0;
+            uint8_t lastUnder = 0, entry = 0;
             for (const size_t end = std::min(n, i + 16); i < end; i++) {
-                if (const uint32_t step = CoverageStep(c[i])) dst[i] = palette->Mixed(color, dst[i], step);
+                const uint32_t step = CoverageStep(c[i]);
+                if (step == 0) continue;
+                if (step != lastStep || dst[i] != lastUnder) {
+                    lastStep = step;
+                    lastUnder = dst[i];
+                    entry = palette->Mixed(color, lastUnder, step);
+                }
+                dst[i] = entry;
             }
         }
     }
