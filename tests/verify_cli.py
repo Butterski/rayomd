@@ -1002,6 +1002,16 @@ def verify_slides(binary: Path, root: Path) -> None:
     expect(folder / "marp.pdf", 2, 2)
     run(binary, "--export", str(folder / "marp.md"), str(folder / "pages.pdf"), "--no-slides")
     expect(folder / "pages.pdf", 1, 0)
+    # Pages of a Slidev deck: what makes slides of it is said, for no other document and no choice made.
+    hint = b"looks like a Slidev deck; --slides makes slides of it"
+    said = run(binary, "--export", str(folder / "slidev.md"), str(folder / "hinted.pdf"))
+    if hint not in said.stdout:
+        raise AssertionError(f"no hint for a Slidev deck: {said.stdout!r}")
+    (folder / "about.md").write_text("# On decks\n\n```md\n---\nlayout: center\n---\n\n::right::\n```\n\n---\n\nlayout: none\n", encoding="utf-8")
+    for name, options in (("slidev.md", ["--slides"]), ("slidev.md", ["--no-slides"]), ("about.md", []), ("marp.md", [])):
+        said = run(binary, "--export", str(folder / name), str(folder / "quiet.pdf"), *options)
+        if hint in said.stdout:
+            raise AssertionError(f"a hint for {name} {options}: {said.stdout!r}")
     run(binary, "--export", str(folder / "slidev.md"), str(folder / "slidev.pdf"), "--slides")
     expect(folder / "slidev.pdf", 3, 3)
     run(binary, "--export", str(folder / "slidev.md"), str(folder / "forced.pdf"), "--slides=marp")

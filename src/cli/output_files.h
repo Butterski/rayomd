@@ -263,6 +263,10 @@ inline int RunExport(const ExportJob& job, const TinyPdf::PdfOptions& options, W
     if (result.failedImages != 0) {
         warn(FailedImagesWarning(job.label, result.failedImages, options.enableUrlImages, options.allowUnsafeLocalImages));
     }
+    if (job.markdown != nullptr && (job.format == OutputFormat::Pdf || job.format == OutputFormat::Png) &&
+        options.slides == TinyPdf::SlideSyntax::Auto && !options.pdfua && LooksLikeSlidev(*job.markdown)) {
+        warn(SlidevNote(job.label));
+    }
     if (written) return 0;
 #if RAYOMD_FORMAT_HTML
     if (job.site) {
