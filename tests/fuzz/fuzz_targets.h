@@ -62,8 +62,8 @@ int Image(const uint8_t* data, size_t size);
 // A JPEG file through RayoMd::Raster::DecodeJpeg, whole and reduced.
 int Jpeg(const uint8_t* data, size_t size);
 // A photo as documents take it: its EXIF, the turn without loss, and reduced and turned as its last two bytes say
-// (they come after the picture, where a JPEG may have anything), by raster/jpeg.h and by TinyPdf::Internal::PhotoFitter.
-// What they make is a JPEG of the size it should have, upright.
+// (they come after the picture, where a JPEG may have anything), by raster/jpeg.h, in a DOCX, which holds a turned file, and in
+// a PDF; perhaps with a colour model's marker behind the picture. What they make is a JPEG of the size it should have, upright.
 int Photo(const uint8_t* data, size_t size);
 // A word in a font of any tables through TinyPdf::Internal::Shaper: a byte of flags, one for how many characters and how often
 // they are repeated, the characters (a byte each, an index into a list of telling ones), the sizes of GSUB and GPOS (16 bits

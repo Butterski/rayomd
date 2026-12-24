@@ -353,37 +353,50 @@ void CheckPhoto(const std::string& file, uint32_t width, uint32_t height, const 
 int Photo(const uint8_t* data, size_t size) {
     if (size < 2) return 0;
     const uint8_t first = data[size - 2], second = data[size - 1];
-    const std::string_view file(reinterpret_cast<const char*>(data), size);
+    std::string file(reinterpret_cast<const char*>(data), size);
+    // Behind the picture, a marker that says that its samples are RGB: the reader has settled that before.
+    if ((second & 128) != 0) {
+        const size_t end = file.rfind("\xFF\xD9");
+        file.insert(end == std::string::npos ? file.size() : end, std::string("\xFF\xEE\0\x0E" "Adobe\0\x64\0\0\0\0\0", 16));
+    }
+    const auto* const bytes = reinterpret_cast<const uint8_t*>(file.data());
     uint32_t width = 0, height = 0;
     uint8_t orientation = 1;
     if (!TinyPdf::Internal::ImagePixelSize(file, width, height, orientation)) return 0;
     if (orientation < 1 || orientation > 8) Fail("an orientation that is none");
 
     std::string out;
-    const int turn = 1 + (first & 7);
-    const bool sides = turn >= 5;
-    if (RayoMd::Raster::TurnPhoto(data, size, turn, {}, out)) CheckPhoto(out, sides ? height : width, sides ? width : height, "a turned photo");
     RayoMd::Raster::PhotoTarget target;
+    target.orientation = 1 + (first & 7);
+    const bool sides = target.orientation >= 5;
+    if (RayoMd::Raster::TurnPhoto(bytes, file.size(), target, out)) CheckPhoto(out, sides ? height : width, sides ? width : height, "a turned photo");
     target.width = static_cast<int>(1 + (sides ? height : width) * (first >> 3) / 32);
     target.height = static_cast<int>(1 + (sides ? width : height) * (second & 31) / 32);
-    target.orientation = turn;
-    if (static_cast<uint64_t>(target.width) * static_cast<uint64_t>(target.height) < (1u << 20) && RayoMd::Raster::ShrinkPhoto(data, size, target, out)) {
+    if (static_cast<uint64_t>(target.width) * static_cast<uint64_t>(target.height) < (1u << 20) &&
+        RayoMd::Raster::ShrinkPhoto(bytes, file.size(), target, out)) {
         CheckPhoto(out, static_cast<uint32_t>(target.width), static_cast<uint32_t>(target.height), "a reduced photo");
     }
 
+    // The photo in a document: in a DOCX, which turns the file, and a PDF, reduced on a page of a few points or as it is.
+    const std::string path = ScratchFile("photo.jpg");
+    std::FILE* const written = std::fopen(path.c_str(), "wb");
+    if (written == nullptr || std::fwrite(file.data(), 1, file.size(), written) != file.size() || std::fclose(written) != 0) Fail("a photo is not written");
     TinyPdf::PdfOptions options;
+    options.sourcePath = ScratchFile("doc.md");
     options.imageDpi = (second & 32) != 0 ? 96 : 0;
-    TinyPdf::Internal::PhotoFitter fitter(options);
-    fitter.SetRoom(4.0 + first, 4.0 + second);
-    TinyPdf::Internal::FittedPhoto photo;
-    if (fitter.Fit({}, file, nullptr, (second & 64) != 0, photo)) {
-        uint32_t wide = 0, high = 0;
-        if (!TinyPdf::Internal::ImagePixelSize(photo.bytes, wide, high) || wide > photo.width || high > photo.height ||
-            photo.width != (orientation >= 5 ? height : width)) {
-            Fail("the size of a fitted photo");
-        }
-        CheckPhoto(photo.bytes, wide, high, "a fitted photo");
+    const std::string markdown = "<img src=\"photo.jpg\" width=\"" + std::to_string(1 + first) + "\">\n\n![](photo.jpg)\n";
+    std::vector<TinyPdf::Internal::PackageEntry> entries;
+    if (!TinyPdf::Internal::BuildDocxEntries(markdown, options, entries).Ok()) Fail("a DOCX of a photo");
+    RayoMd::Raster::Image image;
+    const bool shown = RayoMd::Raster::DecodeJpeg(bytes, file.size(), image);
+    for (const TinyPdf::Internal::PackageEntry& entry : entries) {
+        const std::string_view name = entry.name;
+        if (name.size() < 4 || name.substr(name.size() - 4) != ".jpg" || entry.data == file) continue;
+        if (!RayoMd::Raster::DecodeJpeg(reinterpret_cast<const uint8_t*>(entry.data.data()), entry.data.size(), image)) Fail("a photo in a DOCX is not read");
+        if (!shown) Fail("a DOCX has a new photo of a file that is not read");
     }
+    std::string pdf;
+    if ((second & 64) != 0 && !TinyPdf::BuildPdf(markdown, options, pdf).Ok()) Fail("a PDF of a photo");
     return 0;
 }
 

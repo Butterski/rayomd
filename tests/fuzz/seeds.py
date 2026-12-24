@@ -127,7 +127,16 @@ def make_photos(cjpeg):
         (tmp / "color.ppm").write_bytes(b"P6 24 16 255\n" + bytes(v for y in range(16) for x in range(24) for v in (x * 10, y * 15, 90)))
         (tmp / "scans").write_text("0;\n1;\n2;\n")
         data = subprocess.run([cjpeg, "-scans", "scans", "-optimize", "color.ppm"], cwd=tmp, check=True, capture_output=True).stdout
+        (tmp / "wide.ppm").write_bytes(b"P6 32 16 255\n" + bytes(v for y in range(16) for x in range(32) for v in (x * 7, y * 15, 90)))
+        twelve = subprocess.run([cjpeg, "-sample", "2x2,2x2,2x2", "-scans", "scans", "-optimize", "wide.ppm"], cwd=tmp, check=True,
+                                capture_output=True).stdout
     write(SEEDS / "photo" / "scans.jpg", data + b"\x45\x6a")
+    # Twelve blocks an MCU, which a file of three scans may have and its turned one of a single scan not.
+    write(ROOT / "tests" / "fuzz" / "regressions" / "photo" / "twelve_blocks.jpg", twelve[:2] + exif(3, ">") + twelve[2:] + b"\x42\x40")
+    # RGB samples, says a marker behind a picture whose chroma has half the size.
+    adobe = b"\xff\xee\0\x0eAdobe\0\x64\0\0\0\0\0"
+    write(ROOT / "tests" / "fuzz" / "regressions" / "photo" / "adobe_after_scan.jpg", color[:2] + exif(6, "<") + color[2:-2] + adobe + b"\xff\xd9\x85\x6a")
+    write(SEEDS / "photo" / "adobe.jpg", color[:-2] + b"\xff\xd9\x45\xea")
     # Its last scan once more: the rows of the component are written already.
     last = data.rindex(b"\xff\xda")
     write(ROOT / "tests" / "fuzz" / "regressions" / "photo" / "component_twice.jpg", data[:-2] + data[last:] + b"\x45\x6a")
