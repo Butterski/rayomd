@@ -165,7 +165,7 @@ lay out its entries in the flow and link them to the headings; the builder adds 
 numbers and the dot leaders afterwards as a content stream of each table page's own,
 beside a theme's header and footer, so one layout pass suffices. A TOC entry finds its
 heading by the address of the heading's text, which `HeadingMark::text` keeps.
-Formulas in an entry are typeset as in the heading (`RenderContentsFormulas`; as text under PDF/UA),
+Formulas in an entry are typeset as in the heading (`RenderContentsFormulas`),
 the bookmarks and the title show them as text (`PlainHeading`, `math_plain.h`).
 `--number-headings[=N]` (`PdfOptions::numberHeadings`) numbers the headings of the top level as
 the table would list them (`NumberHeadings`, `NumberBookHeadings` in `contents.cpp`: a side table
@@ -301,7 +301,7 @@ sRGB output intent, XMP metadata that tells what the Info dictionary does
 and stays PDF 1.7 with an embedded source. Check changes with veraPDF
 (`verapdf -f 3b`). Without it the PDF bytes stay as they are.
 `PdfOptions::pdfua` (`--pdfua`) writes tagged PDF/UA-1: the fonts as with `pdfa`, formulas
-as their TeX source (`MathPool::Disable`: they have no structure tags yet), and a structure
+typeset, each a `Formula` with its words and MathML, and a structure
 tree (`src/core/tagged.h`) that the Unicode renderer fills as it
 paints. Every paint of that renderer goes through it: `PaintText` and `DrawImage` mark
 content of the open element, `DrawRect`, `DrawStrokeRect` and rules mark artifacts, and
@@ -309,6 +309,10 @@ every block opens its element. A new paint call in the Unicode renderer must do 
 or veraPDF fails with "content neither marked as Artifact nor tagged" (`verapdf -f ua1`),
 and Debug builds assert. Untagged documents keep their bytes: each hook tests `tags` first,
 and the tagged-only work is in `RAYOMD_COLD` functions and `tagged.cpp`.
+`PdfOptions::pdfua2` (`--pdfua=2`) makes it PDF/UA-2 and WTPDF 1.0: contract, limits and price in
+`docs/development/native_tagged_pdf.md`. A new kind of link into the document must set
+`InternalLink::target`, or it goes to the top of its page (core check 166). A new construct in
+`spoken_math.cpp` must not make two formulas sound alike (core check 165).
 `PdfOptions::sourceMap` (rayomd-gui keeps its editor and preview together with it) gets each
 top-level block's source lines and where it is laid out (`SourceBlock`: pages counted with a
 theme's cover, y down from the page's top edge). The parser stamps the lines at depth 0 only
@@ -841,6 +845,15 @@ Important image/link details:
   blocks and pages, and the tree's objects written into one buffer the PDF views
   (StructTreeRoot, elements, ParentTree, IDTree). Built at `-Os`; elements hold no
   heap memory of their own.
+
+  Also formulas (`BeginFormula`: words, MathML, one file for each TeX), and for PDF/UA-2 the element that each
+  heading, HTML id, note and first reference is, which links and bookmarks name (`StructTarget`, `ElementOf`).
+
+- `src/core/spoken_math.h` and `src/core/spoken_math.cpp`
+  A parsed formula in English words, the `/Alt` of a tagged PDF's formulas (`AppendSpokenMath`), and whether it has a
+  command the parser does not know (`HasUnknownCommand`), whose source is its `/Alt` instead. Two formulas that differ
+  must not be said alike: core check 165 (`tests/spoken_tests.inc`) compares the words of some ten thousand formulas
+  with their structure; give it a form for each new construct. Built at `-Os`; fuzz target `math`.
 
 - `src/core/rayomd_pdf_source.h` and `src/core/rayomd_pdf_source.cpp`
   Bounded reversible-profile metadata, SHA-256 integrity (SHA-NI where the CPU has it,
@@ -1575,10 +1588,11 @@ Important image/link details:
   from the right, from the algorithm and the fonts' tables to the places of letters on a page; `tests/epub_tests.inc` and `tests/docx_tests.inc` the EPUB and DOCX
   writers, `tests/deck_tests.inc` how a deck is read (syntaxes, directives, limits), `tests/slides_tests.inc`
   slides as PDF (places, sizes, colours, PDF/UA), `tests/right_slides_tests.inc` those with text from the right, `tests/pptx_tests.inc`, `tests/odt_tests.inc`,
-  `tests/html_export_tests.inc` and `tests/png_tests.inc` the writers of those formats, `tests/palette_tests.inc`
+  `tests/html_export_tests.inc` and `tests/png_tests.inc` the writers of those formats, `tests/spoken_tests.inc` formulas
+  in words, `tests/tagged_two_tests.inc` PDF/UA-2 (the element of every kind of link, `/Ref`, MathML files, late images), `tests/palette_tests.inc`
   drawings in a palette and in bands with their encoder, `tests/packed_parts_tests.inc` the parts deflated ahead.
-  DOCX, PPTX, ODT and HTML
-  are held to `tests/<format>_checks.h`, which the fuzz targets share.
+  DOCX, PPTX, ODT, HTML and tagged PDFs
+  are held to `tests/<format>_checks.h` (`tagged_checks.h`), which the fuzz targets share.
 
 - `tests/fuzz/`
   libFuzzer targets of the engine's untrusted-input entry points (`fuzz_targets.h`): Markdown
@@ -1590,7 +1604,7 @@ Important image/link details:
   and builds with its theme, TrueType and OpenType fonts loaded and subset as a theme's font,
   bare CFF, image decoding, JPEG files through PNG pages' decoder (`jpeg`), a word in a font of any tables (`shaping`),
   SVG through both hosts, Mermaid diagrams through `Mermaid::ToSvg`
-  and `ConvertSvg`, and `--serve --json`'s request lines (`serve_request`, `fuzz_serve.cpp`).
+  and `ConvertSvg`, formulas in words and as MathML (`math`), and `--serve --json`'s request lines (`serve_request`, `fuzz_serve.cpp`).
   `fuzz_internal.cpp` compiles `tiny_pdf.cpp` inside itself to reach its internal names (and reads fonts into memory instead of
   mapping them, so ASan sees overreads); each target runs on a 2 MiB stack. `-DRAYOMD_FUZZ=ON` with
   clang builds `rayomd-fuzz-<target>` (ASan, UBSan); `tests/fuzz/run.sh BUILD SECONDS` runs them on

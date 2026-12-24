@@ -265,8 +265,7 @@ footnotes, long pages and print output, from the follow-up report, are planned i
 - Code line numbers and highlighted lines from fence attributes (`{.numberLines}`,
   `{hl_lines="2-4"}`).
 - Captions, figure and table numbering, cross-references (pandoc-crossref syntax).
-- PDF/UA formulas as `Formula` elements with their TeX as alternate text (today `--pdfua`
-  shows the source); PDF/UA-2; PDF/A-2b.
+- PDF/A-2b; tagged slides; MathML as structure elements (`native_tagged_pdf.md`).
 - Emoji: per-glyph fallback to an installed emoji font, monochrome first.
 - A diagram renderer hook (`--diagram=dot:CMD`) for Graphviz, PlantUML, D2 or Kroki, named only
   on the command line, never by a document.

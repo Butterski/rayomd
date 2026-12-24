@@ -164,7 +164,7 @@ Options go after the output path, in any order. Style and margin are bare words:
 | Chapter per page | `--page-break-before=h1` (`h2`: sections too) |
 | Footnotes at the foot of the page | `--footnotes=page` (default: after the text) |
 | Archive | `--pdfa` (PDF/A-3b) |
-| Accessible, screen readers | `--pdfua` (tagged PDF/UA-1; formulas show as TeX source); `lang:` in the front matter sets the language |
+| Accessible, screen readers | `--pdfua` (tagged PDF/UA-1), or `--pdfua=2` where PDF/UA-2 is asked for (PDF 2.0; with `--pdfa` PDF/A-4); formulas are typeset with their words as alternate text and their MathML; `lang:` in the front matter sets the language |
 | Black-and-white printer | `--black-text` |
 | Smaller file | `--compress` |
 | Obsidian vault note | `--dialect=obsidian`, `--vault=DIR`, `--hide-tags` |

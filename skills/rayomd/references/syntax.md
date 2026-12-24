@@ -242,7 +242,7 @@ October
 | LaTeX packages, `\usepackage`, macros (`\newcommand`, `\def`), counters, `\label`/`\ref`, automatic equation numbers | Not supported. An unknown command prints as an upright word without its backslash (`\sgn` as "sgn"); an unknown environment as a centred matrix. |
 | A formula over the limits (16 KB, nesting 24, 64 rows × 24 columns) or too wide for the page at 50 % size | Its TeX source, as code. Over-wide display formulas are not broken into lines: split them with `aligned`. |
 | `\mathsf`, `\mathtt`, `\mathfrak` | The roman face. |
-| Math with `--pdfua` | The TeX source as text. |
+| A formula with an unknown command, with `--pdfua` | Typeset as without; its alternate text is its TeX source, and it has no MathML. |
 | Other Mermaid types: `sankey-beta`, `C4Context`, `block-beta`, `requirementDiagram`, `architecture-beta`, `flowchart-elk`, … | The source as a code block. So does a drawn type with a statement outside the subset (`@{ }` shapes, `id>text]`, `(((…)))`, `create`/`destroy`/`box` in sequence diagrams, concurrent states `--`, lollipop interfaces `()--`, word cardinalities in ER diagrams, gantt `until`) or over the limits (1,000 nodes, 2,000 edges, 64 participants, 1,000 gantt tasks). |
 | An SVG that needs scripts or HTML (an SVG exported from Mermaid) | Its alt text. Use a ```` ```mermaid ```` block instead. |
 | SVG radial gradients and patterns; markers, filters and masks | Approximated; not drawn. |

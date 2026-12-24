@@ -52,7 +52,7 @@ as you type and lets you write on the Word pages too; it lives in its own reposi
 
 | Format | For | What RayoMD writes | Checked with |
 |---|---|---|---|
-| **PDF**, the default | reading, printing, archiving | pages it lays out itself, with embedded font subsets, bookmarks and links; PDF/A-3b and tagged PDF/UA-1 on request | veraPDF (PDF/A, PDF/UA) |
+| **PDF**, the default | reading, printing, archiving | pages it lays out itself, with embedded font subsets, bookmarks and links; PDF/A and tagged PDF/UA on request | veraPDF (PDF/A, PDF/UA) |
 | **EPUB 3**: `.epub`, `--format=epub` | e-readers | chapters the reader reflows, a navigation document, pop-up footnotes, formulas and diagrams as SVG | EPUBCheck |
 | **DOCX**: `.docx`, `--format=docx` | editing in Word | a document in Word's named styles, with its lists, endnotes, table of contents and equations | the Open XML SDK's validator, LibreOffice |
 | **PPTX**: `.pptx`, `--format=pptx` | presenting, editing in PowerPoint | slides of text boxes, lists, tables, pictures and equations, with speaker notes | the Open XML SDK's validator, LibreOffice |
@@ -104,8 +104,8 @@ colours, headers and a cover.
 <td valign="top">
 
 ### Standards
-Tagged **PDF/UA-1** for screen readers and **PDF/A-3b** for archives, validated with
-veraPDF; EPUBs that **EPUBCheck** accepts, DOCXs the **Open XML SDK**'s validator passes.
+Tagged **PDF/UA-1** and **PDF/UA-2** for screen readers, formulas in words and MathML,
+and **PDF/A** for archives, validated with veraPDF; EPUBs that **EPUBCheck** accepts, DOCXs the **Open XML SDK**'s validator passes.
 
 </td>
 </tr>
@@ -974,13 +974,22 @@ printf '%s\n' '{"id":"1","input":"notes/a.md","output":"out/a.pdf","args":["--to
 - `--pdfua` writes tagged PDF/UA-1 for screen readers: headings, lists, tables with header
   scope, figures with their alt text, formulas, links and footnotes in reading order, decoration
   marked as artifacts; the language is the front matter's `lang`, else `en`.
+- `--pdfua=2` writes PDF/UA-2 and WTPDF 1.0 (accessibility and reuse) in a PDF 2.0 file instead, and
+  with `--pdfa` PDF/A-4. PDF/UA-1 is the older and more widely known standard: choose this one where
+  PDF/UA-2 is asked for.
 
-PDF/A and PDF/UA need a TrueType or OpenType font to embed; PDF/UA shows formulas as their TeX
-source. Together the file claims both, and every test document passes veraPDF. See
+A tagged formula is typeset, with its MathML attached and its words as alternate text: `$\sqrt{a+b}$` is
+"the square root of a plus b, end root". Outside English documents (`lang`) the text is a line of
+symbols, `√(a + b)`. No screen reader has been tested with the files yet; what was tested is in
+[`native_tagged_pdf.md`](docs/development/native_tagged_pdf.md).
+
+PDF/A and PDF/UA need a TrueType or OpenType font to embed. Together the file claims both, and every
+test document passes veraPDF. See
 [Archival and Accessible PDFs](https://github.com/Butterski/rayomd/wiki/Archival-and-Accessible-PDFs).
 
 ```sh
 rayomd --export policy.md policy.pdf --pdfa --pdfua --compress
+rayomd --export lecture.md lecture.pdf --pdfua=2
 ```
 
 ### Printing
@@ -1055,7 +1064,7 @@ breaks). Missing or unsupported images and malformed math degrade to readable fa
 failing the export. By format:
 
 - **PDF**: lines are not justified, nor Arabic letters stretched to fill them (kashida). Under `--pdfua` a theme's cover
-  page is tagged as decoration and an inline formula is text showing its TeX source.
+  page is tagged as decoration, and a formula with a command RayoMD does not know has its TeX as alternate text.
 - **EPUB**: fonts and pages are the reading system's; formulas and diagrams are SVG images, not
   MathML.
 - **DOCX**: Word lays the text out, so lines and pages break where Word breaks them, not where the
@@ -1083,7 +1092,7 @@ The complete matrix is in [Native Markdown Support](https://github.com/Butterski
 | One document or site of many files | [Books](https://github.com/Butterski/rayomd/wiki/Books) |
 | Decks in Marp's and Slidev's Markdown | [Slides](https://github.com/Butterski/rayomd/wiki/Slides) |
 | Fonts, colours, headers, cover pages | [Themes](https://github.com/Butterski/rayomd/wiki/Themes) |
-| PDF/A-3b and PDF/UA-1 | [Archival and Accessible PDFs](https://github.com/Butterski/rayomd/wiki/Archival-and-Accessible-PDFs) |
+| PDF/A and PDF/UA | [Archival and Accessible PDFs](https://github.com/Butterski/rayomd/wiki/Archival-and-Accessible-PDFs) |
 | Supported Markdown subset | [Native Markdown Support](https://github.com/Butterski/rayomd/wiki/Native-Markdown-Support) |
 | Exact source recovery and privacy | [Reversible PDFs](https://github.com/Butterski/rayomd/wiki/Reversible-PDFs) |
 | Embedding the exporter | [C++ API](https://github.com/Butterski/rayomd/wiki/C++-API) |
@@ -1094,6 +1103,7 @@ The complete matrix is in [Native Markdown Support](https://github.com/Butterski
 Engineering contracts stay beside the code:
 [`performance.md`](docs/development/performance.md),
 [`native_math.md`](docs/development/native_math.md),
+[`native_tagged_pdf.md`](docs/development/native_tagged_pdf.md),
 [`native_mermaid.md`](docs/development/native_mermaid.md),
 [`native_slides.md`](docs/development/native_slides.md),
 [`native_epub.md`](docs/development/native_epub.md),

@@ -11,7 +11,8 @@ ordinary export path remains unchanged and emits PDF 1.7. An export requested
 with `--embed-source` emits PDF 2.0 and uses the standard Associated Files
 relationship to identify the attachment as the document source. With `--pdfa`
 too it stays PDF 1.7, as PDF/A-3 (ISO 19005-3), which allows the attachment, is
-based on PDF 1.7; so does `--pdfua`, as PDF/UA-1 (ISO 14289-1) is.
+based on PDF 1.7; so does `--pdfua`, as PDF/UA-1 (ISO 14289-1) is. `--pdfua=2` is
+PDF 2.0, with `--pdfa` too (PDF/A-4f).
 
 The profile is deliberately narrow. RayoMD recovers only the classic-xref
 structure written by its own native exporter. It does not repair PDFs, parse

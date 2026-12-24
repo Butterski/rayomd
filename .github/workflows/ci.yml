@@ -46,6 +46,12 @@ jobs:
           curl -sSL -o /tmp/odftoolkit.zip https://github.com/tdf/odftoolkit/releases/download/v0.13.0/odftoolkit-0.13.0-bin.zip
           unzip -qj /tmp/odftoolkit.zip '*odfvalidator-0.13.0-jar-with-dependencies.jar' -d /tmp
           echo "ODF_VALIDATOR=java -jar /tmp/odfvalidator-0.13.0-jar-with-dependencies.jar" >> "$GITHUB_ENV"
+      - name: veraPDF
+        run: |
+          curl -sSL -o /tmp/verapdf.zip https://software.verapdf.org/releases/1.30/verapdf-greenfield-1.30.4-installer.zip
+          unzip -qj /tmp/verapdf.zip '*verapdf-izpack-installer-*.jar' -d /tmp
+          java -jar /tmp/verapdf-izpack-installer-1.30.4.jar .github/verapdf-install.xml
+          echo "VERAPDF=/tmp/verapdf/verapdf" >> "$GITHUB_ENV"
       - name: Verify CLI
         run: python3 -B tests/verify_cli.py --binary build/linux/rayomd
       - name: Core tests
