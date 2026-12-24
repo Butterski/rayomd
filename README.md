@@ -598,7 +598,19 @@ $$
   that could not be shown and names the flags that would admit them.
 - An EPUB stores PNG, JPEG, GIF, WebP and SVG files as they are, and an HTML page holds them in
   itself; a DOCX, PPTX or ODT stores PNG, JPEG and GIF as they are, and an SVG with a PNG that
-  RayoMD draws of it.
+  RayoMD draws of it. Only a photo that is turned or reduced is written anew:
+- A photo stands upright, as its EXIF says, in every format; up to 6.2.1 most phones' portrait photos lay on their side.
+- `--image-dpi` reduces the JPEG photos of a document to the pixels their places need, 150 an inch or `--image-dpi=N`
+  (96 to 600), for mail and for the screen. Nothing moves on the page. Ten photos of 12 megapixels took a
+  PDF from 43.5 to 2.3 MB; reducing them took 0.57 s on one core, and gave the bytes libjpeg-turbo writes at quality 85:
+
+  ```sh
+  rayomd --export visit.md visit.pdf --image-dpi          # also DOCX, PPTX, ODT, EPUB, HTML
+  rayomd --export visit.md visit.docx --image-dpi=220
+  ```
+
+  Without the option photos keep all their pixels. PNGs always do. `--dpi` is another thing: the size of PNG pages.
+  The details are in [`native_photos.md`](docs/development/native_photos.md).
 - In a PDF, a PNG with transparency is re-encoded once: from 32,768 pixels on it is kept in the
   user cache directory (`~/.cache/rayomd/images`, on Windows `%LOCALAPPDATA%\RayoMD\cache\images`;
   at most about 256 MB), so later exports of the same image skip the work. The PDF is the same
@@ -1079,6 +1091,8 @@ failing the export. By format:
 - **HTML**: one page embeds an image each time it is shown; a large book is better written as a
   folder.
 - **PNG**: interlaced PNGs and GIF and WebP pictures show their alt text, as in a PDF on Linux.
+- **Photos**: `--image-dpi` reduces JPEGs, not PNGs, nor CMYK files; one in a list or a table's cell gets the pixels the
+  text's whole width needs.
 
 The complete matrix is in [Native Markdown Support](https://github.com/Butterski/rayomd/wiki/Native-Markdown-Support).
 
@@ -1112,6 +1126,7 @@ Engineering contracts stay beside the code:
 [`native_odt.md`](docs/development/native_odt.md),
 [`native_html.md`](docs/development/native_html.md),
 [`native_png.md`](docs/development/native_png.md),
+[`native_photos.md`](docs/development/native_photos.md),
 [`reversible_pdf_profile.md`](docs/development/reversible_pdf_profile.md) and
 [`arbitrary_pdf_research_decision.md`](docs/development/arbitrary_pdf_research_decision.md).
 

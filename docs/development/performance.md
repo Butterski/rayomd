@@ -41,6 +41,30 @@ said; a fresh export is a new `rayomd --export` process, start to exit.
   (4.0: digit-pair numbers, one-lookup widths, formulas without a string per
   word, the static runtime).
 
+## Photos turned and reduced (2026-12-24)
+
+`--image-dpi` and upright photos ([native_photos.md](native_photos.md)), measured on ten photos of 12 megapixels, 43.4 MB, reduced to
+150 pixels an inch: g++ 13.3, Ryzen 5 PRO 4650GE.
+
+| | One core | Instructions, one photo |
+|---|---:|---:|
+| The decoder of PNG pages to RGB, means of it, encoded | 1.84 s | |
+| The same, decoded at half the size first | 1.40 s | 1,583 M |
+| The coefficients straight to the reduced picture | 0.57 s | 432 M, with the whole export |
+| Ghostscript 10.08, `/ebook`, on the PDF | 2.3 s | |
+
+- Of what is left more than half is the entropy decoder. A table of 11 bits that gives a coefficient whole, its zeros and its bits, and
+  a refill of eight bytes take the place of a code, its bits and their sign one after the other.
+- Turning a file of 2.9 MB without loss takes 627 M instructions, reducing it 400 M. A PDF, a PPTX and PNG pages turn the picture
+  where it is shown and read nothing but the file's head.
+- **All other documents** keep their bytes, 373 pairs of a document and options over the seven formats, and their time: warm builds take
+  -0.15 to +0.24 % instructions over eight documents as PDF, DOCX, HTML and EPUB. `rayomd` grew by 36,864 bytes.
+  Editions of one format had no JPEG decoder before, but PNG's: that of PDF grew from 1,793,280 to 1,846,528 bytes, that of DOCX from
+  1,211,552 to 1,256,608.
+- Lost: decoding at half the size first, as PNG pages do for small pictures, then the means: 0.1 to 2.5 dB worse and slower than the
+  coefficients. The turn's symbols kept from the count to the writing: up to four bytes for each coefficient of a file that may claim 2^28
+  pixels, to save reading the levels again.
+
 ## Text from the right (2026-12-23)
 
 Persian, Arabic, Hebrew and Urdu in PDFs, PNGs and slides ([native_rtl.md](native_rtl.md)), measured against 6.2.1: g++ 13.3, Docker,

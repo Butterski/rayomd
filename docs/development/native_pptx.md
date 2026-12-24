@@ -68,7 +68,7 @@ size, a weight, a colour. The insets of placeholders are their layout's.
 | code | a box on the code tile, round and framed as the theme has it, a paragraph a line, tokens in their colours, a diff's lines on `a:highlight`; a tab is a space |
 | quote, alert | a box on its fill with its bar, or with the theme's marks as shapes at both ends; lists in it are its paragraphs |
 | table | `a:tbl` with the layout's columns and rows; the borders, the head's fill and the stripes are a table style's, one for each width of line and look |
-| image, SVG, diagram | `p:pic` with its alt text and link; an SVG with the PNG drawn of it (`PictureStore`) |
+| image, SVG, diagram | `p:pic` with its alt text and link; an SVG with the PNG drawn of it (`PictureStore`); a photo its camera did not turn by the frame's `rot` and `flipH`, a reduced one ([native_photos.md](native_photos.md)) as a new file |
 | those, code, quotes, tables and display formulas inside of an item, a quote or a note | the same over the text box, in which a blank line as high keeps their room (`FlowInlay`) |
 | display formula | `mc:AlternateContent`: Office Math (`omml.cpp`) for PowerPoint 2010 and later, else a picture of it as large as the PDF draws it |
 | text or a table with inline formulas | the shape twice in `mc:AlternateContent`: with Office Math, and with the formulas as text, their letters in italics and their scripts raised and lowered runs (`AppendMathRuns`); a table's columns have room for either |

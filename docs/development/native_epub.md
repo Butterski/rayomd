@@ -149,7 +149,7 @@ properties that turn lists and quote bars; any other EPUB has the older physical
   `--allow-url-images`, under the same address filters and deadlines, and are always embedded,
   never left remote.
 - PNG, JPEG, GIF and WebP are copied as they are, their type taken from their magic bytes;
-  pixels are never decoded. An SVG file is copied as it is if it is XML an EPUB may hold
+  pixels are never decoded, but of photos that `--image-dpi` reduces ([native_photos.md](native_photos.md)). An SVG file is copied as it is if it is XML an EPUB may hold
   (`XmlWellFormed`: well-formed with namespaces, every prefix bound, qualified names of NCNames,
   namespace names without references or white space other than spaces, XML 1.0 in UTF-8, no
   DOCTYPE identifier but SVG 1.1's, names in ASCII, as expat, Firefox's XML parser, refuses many

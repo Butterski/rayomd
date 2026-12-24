@@ -1,0 +1,95 @@
+# Photos in documents
+
+RayoMD shows a JPEG as its camera meant it, upright, in every format, and with `--image-dpi` reduces it to the pixels
+its place on the page needs. Both work on the file's DCT coefficients: the full-size picture never exists, there is no
+colour conversion and no image library.
+
+This file is the engineering contract. Keep it accurate when the JPEG units, the options or the writers' pictures
+change.
+
+## Guarantees
+
+- **A photo is upright**: EXIF's orientation, 1 to 8, is applied in a PDF, DOCX, ODT, PPTX and on PNG pages, as readers
+  and browsers apply it to the files of an EPUB or an HTML page. `tests/verify_cli.py` holds the PNG page of each
+  orientation to that of the upright picture.
+- **Turning loses nothing** in a PDF, a PPTX and on PNG pages, where the file goes in byte for byte and a matrix or a frame
+  turns it, nor in a DOCX or an ODT where the mirrored edges are whole MCUs (8 or 16 pixels): the bytes are those of
+  `jpegtran -perfect -optimize`. With other edges the picture is encoded again at quality 95.
+- **Nothing moves**: a reduced photo stands where and as large as the whole one would. With and without `--image-dpi`
+  the operators of a PDF's pages are the same, but for the numbers of the images.
+- **A reduced photo is libjpeg-turbo's**: each pixel is the mean of the area it covers, and the encoder writes the bytes
+  that libjpeg-turbo writes for the same samples at quality 85 (4:2:0, integer DCT, optimal Huffman codes).
+- **The output depends on the input alone**: the arithmetic is integers, in C++, SSE2 or AVX2, and photos made on helper
+  threads or taken from the image cache are the same bytes.
+- **Other documents do not change**: without a turned JPEG and without the option every output is what it was.
+
+## Options
+
+`--image-dpi[=N]`, `PdfOptions::imageDpi`: 96 to 600 pixels an inch, alone 150; 0, the default, leaves the pixels alone.
+It applies to a PDF, DOCX, PPTX, ODT, EPUB and HTML, from both command lines, in batches, books, decks and `--serve`.
+PNG pages have the resolution of `--dpi`, and ignore it. The orientation has no option.
+
+## The size a photo needs
+
+`PhotoFitter` (`src/core/photo_fit.h`) works the size out as the writers place pictures: 96 pixels to the inch, or an
+`<img>`'s `width` and `height`, fitted to the room; then `N / 72` pixels a point, rounded up. The room is
+
+- a page's text, for a PDF, a DOCX and an ODT;
+- the same, but at least 552 points wide (46 em, the widest a page sets its text) for an EPUB and an HTML page;
+- the slide, for a picture of a deck; a background covers it (`kCoversRoom`), and one with a size of its own keeps its
+  pixels (`kKeepsPixels`), as it may reach past the slide.
+
+A photo that needs more than nine tenths of its pixels a side stays, as does one whose new file would be no smaller. A
+file shown at several sizes is written once for each; past sixteen, the others share the room's.
+
+## How it works
+
+1. **Orientation** (`image_info.cpp`): read in the walk over the segments that finds the frame's size, entry by entry
+   in EXIF's first directory. It follows no other offset.
+2. **PDF and PNG pages** (`ImageRegistry::AsShown` in `tiny_pdf.cpp`): the JPEG is an image of its own, and what the page
+   shows is a form XObject of 47 bytes around it, `q w 0 0 h 0 0 cm A B C D E F cm /ImN Do Q`, as an SVG's. The renderers do
+   not know. A reduced photo has one too, of the size it had: that keeps its place.
+3. **PPTX** (`AppendTurn`): the frame's `rot` and `flipH`; a background's crop turns with it.
+4. **DOCX and ODT**: the file is turned (`TurnPhoto`). LibreOffice misplaces an inline picture whose frame is turned by a
+   quarter.
+5. **The turn** (`TurnLevels` in `raster/jpeg_encode.cpp`): blocks change places, coefficients rows for columns, odd
+   frequencies along a mirrored side their sign. Read twice, to count the symbols and to write them.
+6. **Reducing** (`PlaneScaler` in `raster/plane_scale.h`): the inverse DCT and the mean over an output pixel are both
+   linear, so one small matrix a row of blocks and one a column take a block to the few pixels it touches. Chrominance
+   goes to half the size whatever its sampling was; mirrored sides are plans read backwards. The entropy decoder
+   (`DecodeLevels` in `raster/jpeg.cpp`) takes a coefficient, its zeros and its bits from one table of 11 bits.
+7. **What is kept** of a file that is written anew: the ICC profile, as phones write Display P3. Its EXIF goes, and with
+   it the place where the photo was taken; what phones append after the picture (gain maps, depth) goes too. A file that
+   goes in as it is keeps all of it.
+8. **Helpers** (`PhotoFitter::FitAhead`): the photos a document shows as blocks are reduced in their order on the
+   process's helper threads while it is laid out.
+
+Results of 32,768 pixels and more are kept in the image cache (`LoadCachedPicture`) by the SHA-256 of the file, the
+target's size and the quality. A change of the encoder's or the scaler's output needs another `photo 1` in `PhotoFitter::Make`.
+
+## Limits
+
+| Case | What happens |
+|---|---|
+| CMYK, arithmetic coding, 12 bits, lossless, more than 2^28 pixels, 512 MiB of coefficients | as before: not turned by a DOCX or an ODT, not reduced |
+| A photo in a list, a quote or a table's cell | reduced to the page's text width, not the narrower column's: some more pixels than N |
+| A sequential file that codes a component in two scans | not reduced, not turned in a DOCX or an ODT |
+| A new encoding of more than 2^26 pixels | not made |
+| Files that claim more than 64 pixels a byte | 2^26 pixels past that a build, then left as they are |
+| PNG, GIF, WebP | never reduced |
+| JPEGs inside an SVG | neither turned nor reduced |
+| A theme's logo in an EPUB or an HTML page | as the file is |
+
+A photo that cannot be reduced or turned is never lost: its file goes in as it did before.
+
+## Checking a change
+
+- Core check 167 (`tests/photo_tests.inc`): the encoder's and the turn's bytes against libjpeg-turbo 2.1.5's and
+  `jpegtran`'s, all orientations by their pixels with whole and with cut edges, sizes, the scaler's vector forms against
+  the C++ one, its means against the decoder's pixels for every sampling, progressive files and files of three
+  scans, and 3,000 damaged files.
+- `tests/verify_cli.py` (`verify_photos`): every orientation in every format, sizes, page operators, options, cache.
+- Fuzz target `photo`.
+- Speed: ten photos of 12 megapixels (43 MB, iPhone 11 to 13 Pro, Pixel 4a and 6) to 150 pixels an inch took 0.57 s on
+  one core of a Ryzen 5 PRO 4650GE (2026-12-24), about 57 ms each; Ghostscript's `/ebook` took 2.3 s for the same PDF. The
+  file goes from 43.5 to 2.3 MB.

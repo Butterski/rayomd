@@ -35,6 +35,8 @@ within the lists below and the output looks as intended.
 - Relative paths resolve from the Markdown file's folder and must stay inside it (unless
   `--allow-unsafe-local-images`). HTTP/HTTPS images load only with `--allow-url-images`, on
   Windows and the Linux `-curl` build.
+- A JPEG photo stands upright, as its EXIF says. With `--image-dpi[=N]` photos are reduced to the pixels their places need;
+  `<img src="photo.jpg" width="200">` then needs few.
 - A missing or unreadable image prints its alt text, so always write alt text.
 - Give an image a line of its own. Inside a sentence, list item or cell only HTML, EPUB, DOCX and ODT draw it,
   since 6.2.0; a PDF and slides print `image: ALT` there, as every format did before.

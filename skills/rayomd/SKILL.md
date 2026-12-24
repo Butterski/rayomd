@@ -171,6 +171,7 @@ Options go after the output path, in any order. Style and margin are bare words:
 | Code in one colour / Mermaid as code | `--no-highlight` / `--no-diagrams` |
 | Images outside the Markdown's folder | `--allow-unsafe-local-images` |
 | HTTP/HTTPS images | `--allow-url-images` (Windows, and the Linux `-curl` build) |
+| Smaller file with photos (JPEG), for mail | `--image-dpi`, or `--image-dpi=N` (96-600 pixels an inch as shown, alone 150); all formats but PNG |
 | Company look (font, colours, header, footer, cover) | `--theme=FILE` |
 | E-book that reflows (EPUB 3) | `--format=epub` and an output named `.epub` (see above); `--embed-fonts` embeds a theme's font files |
 | Word document to edit (DOCX) | `--format=docx` and an output named `.docx` (see above); `--embed-fonts` embeds a theme's TrueType faces |

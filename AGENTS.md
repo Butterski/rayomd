@@ -68,6 +68,12 @@ each finished long page's box bottom (cold `EndLongPage`, a margin below the cur
 is nullptr otherwise): its MediaBox, page number and footer band start there),
 standalone local images (PNG, JPEG, and SVG drawn as vectors), and HTTP/HTTPS
 images on Windows or curl-enabled Linux builds with fallback text.
+Photos stand upright in every format, as their EXIF says (contract: `docs/development/native_photos.md`): in a PDF and on
+PNG pages by a form around the file's own bytes (`ImageRegistry::AsShown`), in a PPTX by the frame (`AppendTurn`), in a DOCX
+and an ODT as a file turned without loss (`TurnPhoto`). `--image-dpi[=N]` (`PdfOptions::imageDpi`) reduces JPEGs to the
+pixels their places need (`PhotoFitter`), all but PNG pages; a picture's place is measured by the size it had
+(`PdfImage::shownWidth`, `Picture::width`), so nothing moves. Without a turned JPEG or the option no byte changes: keep new
+work on photos behind `PhotoFitter::Reduces` or an orientation.
 Inline HTML (`WriteHtmlTag` in `inline_markdown.cpp`, on `html.h`'s `ScanTag`): emphasis,
 code and link tags set counters in `RunWriter::html`, which only then (`html.active`) takes the
 out-of-line `FlushHtml`/`CloseHtml`; `<u>`/`<ins>` and `<mark>` are `InlineRun::decor`, which
@@ -1388,7 +1394,7 @@ Important image/link details:
   code a paragraph a line, tables, inline pictures, Word's notes, the TOC field); `omml.cpp`
   formulas as Office Math from the parser's node tree (only what LibreOffice reads too, no empty
   argument, arguments of operators in a row eight deep); `image_info.cpp` the pixel size of a PNG,
-  JPEG or GIF from its header. `docx.h` gives the entries (`BuildDocxEntries`) for the tests and
+  JPEG or GIF from its header, and a JPEG's EXIF orientation. `docx.h` gives the entries (`BuildDocxEntries`) for the tests and
   the fuzz target. What every table, box, alert or hairline has alike is in a style of `styles.xml`, which
   LibreOffice reads as Word does (borders, cell margins, `w:tblStylePr`); run `scripts/generate_packed_parts.py` after a
   change to one. Built at `-Os` (`omml.cpp` with the math units' `small_step_options`); checked
@@ -1417,6 +1423,18 @@ Important image/link details:
   DOCX's, PPTX's and ODT's pictures and the pages of PNG output, whose hosts (`ContentHost`) draw text and images.
   A page's upright boxes and rules go on whole pixels (`SnapBoxes`); a form's keep their places.
   Built at `-O2`.
+
+- `src/core/photo_fit.h` and `src/core/photo_fit.cpp`
+  Photos of one build (`PhotoFitter`): the size each needs, the image cache, what a build may spend on files that claim more
+  than they hold (`Admit`), sizes of one file (`TakeSize`), and the photos made ahead on the helper threads (`FitAhead`, a
+  `HelperJob`; the build takes them by key, plan and file size, so the output depends on none of it). The PDF's registry, `PictureStore` and
+  `epub_xhtml.cpp` each have one. Built at `-Os`; checked by `tests/photo_tests.inc` (core check 167).
+
+- `src/raster/plane_scale.h`, `src/raster/plane_scale.cpp`, `src/raster/jpeg_encode.h` and `src/raster/jpeg_encode.cpp`
+  Photos from their DCT coefficients: `PlaneScaler` takes a component's blocks to the pixels of the reduced picture (SSE2 and AVX2
+  held to `BlockReference`; `-O2`), `EncodeJpeg` writes libjpeg-turbo's bytes and `TurnLevels` jpegtran's (`-Os`).
+  `ShrinkPhoto` and `TurnPhoto` in `jpeg.cpp` read the file for them (`DecodeLevels`, a coefficient a table look-up). A change
+  of their output needs new goldens from libjpeg-turbo, never from RayoMD, and another `photo 1` in `PhotoFitter::Make`.
 
 - `src/core/form_raster.h` and `src/core/form_raster.cpp`
   The PNGs of SVG pictures (DOCX, PPTX, ODT): `FormRasterizer` draws a `ConvertSvg` form at two pixels a point
@@ -1588,7 +1606,8 @@ Important image/link details:
   from the right, from the algorithm and the fonts' tables to the places of letters on a page; `tests/epub_tests.inc` and `tests/docx_tests.inc` the EPUB and DOCX
   writers, `tests/deck_tests.inc` how a deck is read (syntaxes, directives, limits), `tests/slides_tests.inc`
   slides as PDF (places, sizes, colours, PDF/UA), `tests/right_slides_tests.inc` those with text from the right, `tests/pptx_tests.inc`, `tests/odt_tests.inc`,
-  `tests/html_export_tests.inc` and `tests/png_tests.inc` the writers of those formats, `tests/spoken_tests.inc` formulas
+  `tests/html_export_tests.inc` and `tests/png_tests.inc` the writers of those formats, `tests/photo_tests.inc` photos turned and
+  reduced (against libjpeg-turbo's bytes), `tests/spoken_tests.inc` formulas
   in words, `tests/tagged_two_tests.inc` PDF/UA-2 (the element of every kind of link, `/Ref`, MathML files, late images), `tests/palette_tests.inc`
   drawings in a palette and in bands with their encoder, `tests/packed_parts_tests.inc` the parts deflated ahead.
   DOCX, PPTX, ODT, HTML and tagged PDFs
@@ -1602,7 +1621,7 @@ Important image/link details:
   format that takes them (`buildbook`: files split at NUL bytes, every third in a subfolder, parts),
   `PdfSource::Inspect`, `ParseTheme`
   and builds with its theme, TrueType and OpenType fonts loaded and subset as a theme's font,
-  bare CFF, image decoding, JPEG files through PNG pages' decoder (`jpeg`), a word in a font of any tables (`shaping`),
+  bare CFF, image decoding, JPEG files through PNG pages' decoder (`jpeg`) and as a document's photos (`photo`), a word in a font of any tables (`shaping`),
   SVG through both hosts, Mermaid diagrams through `Mermaid::ToSvg`
   and `ConvertSvg`, formulas in words and as MathML (`math`), and `--serve --json`'s request lines (`serve_request`, `fuzz_serve.cpp`).
   `fuzz_internal.cpp` compiles `tiny_pdf.cpp` inside itself to reach its internal names (and reads fonts into memory instead of
@@ -1612,7 +1631,7 @@ Important image/link details:
   builds `rayomd-fuzz-replay`, the ctest entry that runs `tests/fuzz/regressions/<target>/` and
   `tests/fuzz/seeds/<target>/` through the same targets without libFuzzer (`buildepub`,
   `builddocx`, `buildodt`, `buildhtml` and `buildpng` also those of `buildpdf`, whose input they take, `jpeg`
-  those of `image`); a `.rep` regression
+  and `photo` those of `image`); a `.rep` regression
   describes a large input in a few lines (`replay_main.cpp`). Add each input a fuzzer finds there,
   minimized, with the fix. The seeds are synthetic (`seeds.py generate`: no third-party font data).
 
