@@ -17,6 +17,7 @@ namespace {
 
 constexpr uint8_t kFontBold = 3;
 constexpr uint8_t kFontBoldItalic = 4;
+constexpr uint16_t kThinSpace = 170;   // MathNode::a of \, (167) and less, in thousandths of an em
 
 // By rising character. Read by the compiler alone, which packs it (kWords): in the program it would be a pointer, a
 // relocation and padding a word.
@@ -91,7 +92,8 @@ std::string_view WordOf(uint32_t cp) {
     const uint16_t* const at = std::lower_bound(kWords.characters, end, cp);
     if (at == end || *at != cp) return {};
     const size_t index = static_cast<size_t>(at - kWords.characters);
-    return std::string_view(kWords.text + kWords.starts[index], static_cast<size_t>(kWords.starts[index + 1] - kWords.starts[index]));
+    const size_t start = kWords.starts[index];
+    return std::string_view(kWords.text + start, kWords.starts[index + 1] - start);
 }
 
 // The listener cannot look, so two formulas that differ must not be said alike. What comes before its operand
@@ -221,6 +223,16 @@ private:
     }
 
     void Item(const MathNode& n) {
+        // A number goes on from digit to digit of a row, over a thin space (10\,000), and into the digit that has its scripts
+        // (12^2), not into or out of anything else: 3\frac{1}{2} is not 31 over 2.
+        const bool within = (n.kind == MathNodeKind::Glyph && (n.flags & kAtomNegated) == 0) || n.kind == MathNodeKind::Style ||
+            (n.kind == MathNodeKind::Space && (n.flags & kSpaceAbsolute) == 0 && n.a <= kThinSpace);
+        if (!within && n.kind != MathNodeKind::Scripts) number_ = false;
+        Atom(n);
+        if (!within) number_ = false;
+    }
+
+    void Atom(const MathNode& n) {
         const bool glyph = n.kind == MathNodeKind::Glyph || n.kind == MathNodeKind::Composite;
         if ((n.flags & kAtomNegated) && !glyph) {
             Say("not");

@@ -67,12 +67,22 @@ bool Check() {
         { "\\underbrace{a+b}_{c}", "the brace under a plus b, end brace, labelled c, end label" },
         { "\\sin^2 x", "sine squared of x" },
         { "12.5 \\times 10^{-3}", "12.5 times 10 to the power minus 3, end power" },
+        // A number ends where its row does.
+        { "3\\frac{1}{2}", "3 1 over 2" },
+        { "\\binom{10}{3} 0.2^3 0.8^7", "10 choose 3 0.2 cubed 0.8 to the power 7" },
+        { "C_1 2^n + C_2 3^n", "capital C sub 1 2 to the power n plus capital C sub 2 3 to the power n" },
+        { "\\sqrt{2} 10", "the square root of 2 10" },
+        { "0.1\\overline{6}", "0.1 6 bar" },
+        { "1 \\quad 2", "1 2" },
+        { "10\\,000 \\cdot 12^2", "10000 multiplied by 12 squared" },
     };
     for (const auto& said : kSaid) {
         if (Words(said[0]) != said[1]) return Fail(std::string(said[0]) + ": " + Words(said[0]));
     }
     // Pairs that differ and were, or could be, said alike.
     static const char* const kPairs[][2] = {
+        { "3\\frac{1}{2}", "\\frac{31}{2}" }, { "\\frac{1}{2}3", "\\frac{1}{23}" }, { "1\\binom{0}{5}", "\\binom{10}{5}" },
+        { "x_1 2", "x_{12}" }, { "x^1 2", "x^{12}" }, { "\\not{1}2", "\\not{12}" }, { "\\hat{1}2", "\\hat{12}" },
         { "A\\overline{B}", "\\overline{AB}" }, { "a\\hat{b}", "\\widehat{ab}" },
         { "a\\vec{b}", "\\overrightarrow{ab}" }, { "x\\overline{ab}", "\\frac{\\bar{x}}{ab}" },
         { "a\\underline{b}", "\\underline{ab}" }, { "\\hat{x}_i", "\\hat{x_i}" },
@@ -108,7 +118,7 @@ bool Check() {
         Fail(std::string(pair[0]) + " and " + pair[1] + " are both: " + Words(pair[0]));
     }
     // Every formula of up to three levels of these forms: one that is said as another has its structure.
-    const std::vector<std::string> atoms = { "a", "B", "2", "\\alpha" };
+    const std::vector<std::string> atoms = { "a", "B", "2", "\\alpha", "22" };
     static const char* const kForms[] = {
         "\\hat{1}", "\\overline{1}", "\\underline{1}", "\\vec{1}", "\\overrightarrow{1}", "\\overbrace{1}", "\\sqrt{1}",
         "{1}^2", "{1}'", "\\left(1\\right)", "\\boxed{1}", "\\sum_{1}", "\\lim_{1}", "\\sin 1",
@@ -149,6 +159,9 @@ bool Check() {
         for (const std::string& part : level) {
             add(form, part, atoms[0]);
             add(form, atoms[1], part);
+            // A number beside each, to join with one it should not.
+            add(form, part, atoms[2]);
+            add(form, atoms[2], part);
         }
     }
     if (said.size() < 9000) return Fail("too few formulas compared: " + std::to_string(said.size()));
