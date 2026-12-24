@@ -39,6 +39,16 @@ namespace RayoMd::Raster {
 // the full-size block, the colour model applied after, so the planes take 4^shift times less memory.
 bool DecodeJpeg(const uint8_t* data, size_t size, Image& out, int shift = 0);
 
+// Threads that take part in one photo: Run has work(context) called on this one, and on others that are free, and returns once
+// each has come back.
+class PhotoCrew {
+public:
+    virtual void Run(void (*work)(void* context), void* context) = 0;
+
+protected:
+    ~PhotoCrew() = default;
+};
+
 // What ShrinkPhoto makes of a file.
 struct PhotoTarget {
     int width = 0;                                // upright; no side longer than the file's
@@ -46,8 +56,9 @@ struct PhotoTarget {
     int orientation = 1;                          // the file's, 1 to 8 as EXIF has it
     int quality = 85;                             // libjpeg's
     bool ownDivisors = false;                     // nor finer than the file's divisors, for a picture of all its pixels
-    std::string_view segments;                    // marker segments to keep, whole: its ICC profile
+    bool keepProfile = false;                     // the file's ICC profile
     size_t coefficientBytes = size_t(1) << 28;    // the most a progressive or a turned file's coefficients may take
+    PhotoCrew* crew = nullptr;                    // for a file whose restart markers say where its rows begin, as phones write them
     const std::atomic<bool>* cancel = nullptr;    // asked once a row of MCUs: set, there is no photo
 };
 // A photo reduced to `target` and upright, as a new JPEG file in `out`: each pixel the mean of the area it covers,
@@ -57,7 +68,7 @@ struct PhotoTarget {
 // that codes a component twice, a progressive one that visits its coefficients more than 8 times (libjpeg's script:
 // about 4), and what EncodeJpeg refuses.
 bool ShrinkPhoto(const uint8_t* data, size_t size, const PhotoTarget& target, std::string& out);
-// The file upright without loss (TurnLevels in jpeg_encode.h), `target`'s segments alone kept of its metadata; its size
+// The file upright without loss (TurnLevels in jpeg_encode.h), with `target`'s keepProfile alone of its metadata; its size
 // and quality are not read. False for what ShrinkPhoto refuses, a file cut short, RGB samples, and what TurnLevels
 // refuses.
 bool TurnPhoto(const uint8_t* data, size_t size, const PhotoTarget& target, std::string& out);

@@ -384,6 +384,13 @@ int Photo(const uint8_t* data, size_t size) {
     if (static_cast<uint64_t>(target.width) * static_cast<uint64_t>(target.height) < (1u << 20) &&
         RayoMd::Raster::ShrinkPhoto(bytes, file.size(), target, out)) {
         CheckPhoto(out, static_cast<uint32_t>(target.width), static_cast<uint32_t>(target.height), "a reduced photo");
+        // Its rows in parts, where it has restart markers.
+        struct Alone final : RayoMd::Raster::PhotoCrew {
+            void Run(void (*work)(void*), void* context) override { work(context); }
+        } crew;
+        target.crew = &crew;
+        std::string parts;
+        if (!RayoMd::Raster::ShrinkPhoto(bytes, file.size(), target, parts) || parts != out) Fail("a photo read in parts is another one");
     }
 
     // The photo in a document: in a DOCX, which turns the file, and a PDF, reduced on a page of a few points or as it is.

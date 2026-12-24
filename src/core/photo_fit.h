@@ -7,6 +7,7 @@
 // picture itself (a DOCX, an ODT). The pixels are raster/jpeg.h's work. Contract: native_photos.md. Built at -Os.
 
 #include "rayomd/tiny_pdf.h"
+#include "image_source.h"
 #include "markdown_parser.h"
 
 #include <cstdint>
@@ -14,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace TinyPdf::Internal {
@@ -34,9 +36,6 @@ struct FittedPhoto {
     uint32_t height = 0;
 };
 
-class LocalImagePolicy;
-struct ResolvedImage;
-
 // The photos of one build. What it makes of a file depends on the file, its place and the photos before it in the
 // document, never on what a cache holds: every photo is charged before a cache is asked.
 class PhotoFitter {
@@ -46,9 +45,11 @@ public:
     public:
         // Its bytes; false where it cannot be read. Asked at most once a Reduce.
         virtual bool Read(std::string& bytes) = 0;
-        // The bytes of the reduced photo `key` where the writer has it already, of this build or in the process's cache; 0 for
-        // none.
-        virtual size_t Has(const std::string& key) = 0;
+        // Where its first bytes can be had without the rest (KeepResolvedImage).
+        virtual const ResolvedImage* Source() const { return nullptr; }
+        // Whether the writer has the reduced photo `key` already, of this build or, with its size in `keptBytes`, in the
+        // process's cache.
+        virtual bool Has(const std::string& key, size_t& keptBytes) = 0;
 
     protected:
         ~File() = default;
@@ -87,9 +88,9 @@ public:
     // The file `bytes` of `key`, which `source` shows (null: a logo), upright, once a document: without loss, or encoded again
     // with its own divisors. False where it is upright, is no photo or stays as it is.
     bool Turn(const std::string& key, const ImageSource* source, std::string_view bytes, FittedPhoto& photo);
-    // Photos that stay as their files are, which a reader is told: on their side in an output that turns files, or whole past
-    // the pixels a build may decode. Leave: that of the file `key`, whose `bytes` are, once.
-    uint32_t left = 0;
+    // How many photos stay as their files are, which a reader is told: on their side in an output that turns files, or whole
+    // past the pixels a build may decode. Leave: that of the file `key`, whose `bytes` are, once.
+    uint32_t asTheyAre = 0;
     void Leave(const std::string& key, std::string_view bytes);
 
     // Makes the local photos that `blocks` show ahead on the process's helper threads, in their order, for the Reduce and,
@@ -106,7 +107,8 @@ public:
 private:
     struct Facts;   // of a file
     struct Ahead;   // FitAhead's job
-    Facts Look(std::string_view bytes) const;
+    static Facts Look(std::string_view bytes);
+    static bool LookAtHead(const ResolvedImage& image, const PdfOptions& options, Facts& facts);
     bool Target(const Facts& facts, const ImageSource* source, uint32_t& width, uint32_t& height) const;
     static uint64_t Cost(const Facts& facts, bool again);
     bool Charge(Facts& facts);
@@ -120,13 +122,31 @@ private:
     double roomHeight_ = 0;
     uint64_t pixels_;   // left to decode
     std::vector<Facts> facts_;
-    // The facts of each file, by its key; and by its key with a size, what was charged.
-    std::unordered_map<std::string, uint32_t> known_;
+    std::unordered_map<std::string, uint32_t> known_;   // where in facts_ a file's are, by its key
+    std::unordered_set<std::string> charged_;           // the keys with a size of what was charged
     std::unique_ptr<Ahead> ahead_;
     const std::vector<Block>* blocks_ = nullptr;   // to make photos ahead of, until StartAhead
     LocalImagePolicy* policy_ = nullptr;
     Known has_ = nullptr;
     bool turns_ = false;
+};
+
+// The file of a picture that a document names.
+class ResolvedPhotoFile : public PhotoFitter::File {
+public:
+    ResolvedPhotoFile(const PdfOptions& options, UrlFetchBudget& budget, ResolvedImage& image, const std::string& src)
+        : options_(options), budget_(budget), image_(image), src_(src) {}
+    bool Read(std::string& bytes) override { return ReadResolvedImage(image_, options_, budget_, src_, bytes); }
+    const ResolvedImage* Source() const override { return &image_; }
+
+protected:
+    ~ResolvedPhotoFile() = default;
+
+private:
+    const PdfOptions& options_;
+    UrlFetchBudget& budget_;
+    ResolvedImage& image_;
+    const std::string& src_;
 };
 
 struct PhotoFitter::Facts {
@@ -137,7 +157,12 @@ struct PhotoFitter::Facts {
     uint8_t orientation = 0;   // 0: no photo
     bool whole = false;        // the document has the file as it is: it takes no second one
     bool decoded = false;      // once at least
-    bool left = false;         // counted (PhotoFitter::left)
+    bool counted = false;      // in PhotoFitter::asTheyAre
+
+    // Whether a file is still the one that was looked at.
+    bool SameAs(const Facts& now) const {
+        return now.width == width && now.height == height && now.orientation == orientation && now.bytes == bytes;
+    }
 };
 
 } // namespace TinyPdf::Internal

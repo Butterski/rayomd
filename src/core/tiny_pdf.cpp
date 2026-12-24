@@ -3162,22 +3162,25 @@ static void ReadOrientation(std::string_view bytes, PdfImage& image) {
     image.shownHeight = (int)(image.orientation >= 5 ? width : height);
 }
 
-static bool ParseJpegImage(const std::vector<uint8_t>& bytes, PdfImage& image) {
-    if (bytes.size() < 4 || bytes[0] != 0xff || bytes[1] != 0xd8) return false;
+// What the header of a JPEG that goes into a PDF as it is tells of it; its bytes become image.stream.
+static bool ReadJpegHeader(std::string_view text, PdfImage& image) {
+    const auto* const bytes = reinterpret_cast<const uint8_t*>(text.data());
+    const size_t size = text.size();
+    if (size < 4 || bytes[0] != 0xff || bytes[1] != 0xd8) return false;
 
     size_t i = 2;
-    while (i + 3 < bytes.size()) {
-        while (i < bytes.size() && bytes[i] != 0xff) i++;
-        while (i < bytes.size() && bytes[i] == 0xff) i++;
-        if (i >= bytes.size()) break;
+    while (i + 3 < size) {
+        while (i < size && bytes[i] != 0xff) i++;
+        while (i < size && bytes[i] == 0xff) i++;
+        if (i >= size) break;
 
         uint8_t marker = bytes[i++];
         if (marker == 0xd9 || marker == 0xda) break;
         if (marker == 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
-        if (i + 2 > bytes.size()) return false;
+        if (i + 2 > size) return false;
 
         uint16_t length = (uint16_t)((bytes[i] << 8) | bytes[i + 1]);
-        if (length < 2 || i + length > bytes.size()) return false;
+        if (length < 2 || i + length > size) return false;
 
         bool sof = (marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc);
         if (sof) {
@@ -3195,8 +3198,7 @@ static bool ParseJpegImage(const std::vector<uint8_t>& bytes, PdfImage& image) {
             image.height = height;
             image.bitsPerComponent = 8;
             image.filter = "/DCTDecode";
-            ReadOrientation({ (const char*)bytes.data(), bytes.size() }, image);
-            image.stream.assign((const char*)bytes.data(), bytes.size());
+            ReadOrientation(text, image);
             return true;
         }
 
@@ -3204,6 +3206,13 @@ static bool ParseJpegImage(const std::vector<uint8_t>& bytes, PdfImage& image) {
     }
 
     return false;
+}
+
+static bool ParseJpegImage(const std::vector<uint8_t>& bytes, PdfImage& image) {
+    const std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    if (!ReadJpegHeader(text, image)) return false;
+    image.stream.assign(text);
+    return true;
 }
 
 struct PngInfo {
@@ -3890,9 +3899,9 @@ RAYOMD_COLD static bool IsDrawable(std::string_view bytes) {
 #ifdef _WIN32
     return bytes[0] == '\xFF' || (bytes[0] == '\x89' && bytes.size() > 28 && bytes[28] == 0);   // not interlaced
 #else
-    const std::vector<uint8_t> file(bytes.begin(), bytes.end());
     PdfImage parsed;
-    if (ParseJpegImage(file, parsed)) return true;
+    if (ReadJpegHeader(bytes, parsed)) return true;
+    const std::vector<uint8_t> file(bytes.begin(), bytes.end());
     PngInfo png;
     size_t rowBytes = 0;
     size_t bpp = 0;
@@ -3992,7 +4001,7 @@ public:
         return resolved;
     }
     uint32_t FailedImages() const { return failures.Count(); }
-    uint32_t PhotosLeft() const { return photos ? photos->left : 0; }
+    uint32_t PhotosLeft() const { return photos ? photos->asTheyAre : 0; }
     // Whether an image can be shown, for a row of PDF pages (Internal::PageRowHost).
     // `pages`, if any, gets the number of pages of the file it is one of.
     RAYOMD_COLD bool CanShow(const std::string& src, const Internal::ImageSource& image, uint32_t* pages) {
@@ -4239,8 +4248,7 @@ private:
             budget.refused = false;
             bool loaded = false;
             if (!photoBytes.empty()) {
-                bytes.assign(photoBytes.begin(), photoBytes.end());
-                loaded = true;
+                loaded = KeepPhoto(key, stamp, photoBytes, bytes, sharedImage);
             } else if (unread) {
                 loaded = false;
             } else if (isUrl) {
@@ -4255,7 +4263,7 @@ private:
                 loaded = ReadLocalImageFile(localPathUtf8, bytes, !options.allowUnsafeLocalImages) &&
                     bytes.size() <= kMaxImageBytes;
             }
-            if (!loaded || !Decode(key, stamp, bytes, sharedImage)) {
+            if (!loaded || (!sharedImage && !Decode(key, stamp, bytes, sharedImage))) {
                 // A cancelled read or decode tells nothing, nor one the budget refused. The fetch
                 // reads the caller's flag, which a page note's measuring replaces in BuildCancelled.
                 if (BuildCancelled() || (options.cancel != nullptr && options.cancel->load(std::memory_order_relaxed)) ||
@@ -4287,35 +4295,45 @@ private:
     }
 
     // The file of a picture in a document for PhotoFitter.
-    class PhotoFile final : public Internal::PhotoFitter::File {
+    class PhotoFile final : public Internal::ResolvedPhotoFile {
     public:
         PhotoFile(ImageRegistry& owner, const std::string& src, Internal::ResolvedImage& file, void* openedFile, const RayoMd::File::Stamp& fileStamp)
-            : registry(owner), source(src), image(file), opened(openedFile), stamp(fileStamp) {}
-        bool Read(std::string& bytes) override {
+            : ResolvedPhotoFile(owner.options, owner.urlBudget, file, src), registry(owner), opened(openedFile), stamp(fileStamp) {}
 #ifdef _WIN32
-            if (opened != nullptr) {
-                std::vector<uint8_t> read;
-                if (!ReadLocalImageHandle(*static_cast<WinLocalImageFile*>(opened), read)) return false;
-                bytes.assign(read.begin(), read.end());
-                return true;
-            }
-#endif
-            return Internal::ReadResolvedImage(image, registry.options, registry.urlBudget, source, bytes);
+        bool Read(std::string& bytes) override {
+            if (opened == nullptr) return ResolvedPhotoFile::Read(bytes);
+            std::vector<uint8_t> read;
+            if (!ReadLocalImageHandle(*static_cast<WinLocalImageFile*>(opened), read)) return false;
+            bytes.assign(read.begin(), read.end());
+            return true;
         }
-        size_t Has(const std::string& key) override {
-            if (registry.indexByKey.count(key) != 0) return 1;
+#endif
+        bool Has(const std::string& key, size_t& keptBytes) override {
+            if (registry.indexByKey.count(key) != 0) return true;
             kept = LoadDecodedImageFromCache(key, stamp);
-            return kept != nullptr ? kept->stream.size() : 0;
+            if (kept != nullptr) keptBytes = kept->stream.size();
+            return kept != nullptr;
         }
         SharedPdfImage kept;   // the process's, of the key Has was asked for
 
     private:
         ImageRegistry& registry;
-        const std::string& source;
-        Internal::ResolvedImage& image;
         [[maybe_unused]] void* const opened;   // Windows: the policy's WinLocalImageFile
         const RayoMd::File::Stamp& stamp;
     };
+    // The file `text` that is not reduced: a JPEG as `shared`, which takes its bytes; any other in `bytes`, for Decode.
+    RAYOMD_COLD bool KeepPhoto(const std::string& key, const RayoMd::File::Stamp& stamp, std::string& text, std::vector<uint8_t>& bytes,
+        SharedPdfImage& shared) {
+        PdfImage image;
+        if (!ReadJpegHeader(text, image)) {
+            bytes.assign(text.begin(), text.end());
+            return true;
+        }
+        image.stream = std::move(text);
+        std::string keyStorage;
+        shared = StoreDecodedImageInCache(CacheKey(key, keyStorage), stamp, std::move(image));
+        return true;
+    }
 
     // --image-dpi: `reduced` and its key for a photo that is reduced, unless the build has it already; else the key stays,
     // and `bytes` has the file if it was read. A URL is fetched once, so its photo has one size, the room's. False for a
@@ -4331,7 +4349,8 @@ private:
             reduced = std::move(file.kept);
         } else if (outcome == Internal::PhotoFitter::Outcome::Reduced) {
             PdfImage made;
-            if (!DecodeImageBytes(std::vector<uint8_t>(photo.bytes.begin(), photo.bytes.end()), made)) return false;
+            if (!ReadJpegHeader(photo.bytes, made)) return false;
+            made.stream = std::move(photo.bytes);
             made.shownWidth = (int)photo.width;
             made.shownHeight = (int)photo.height;
             reduced = StoreDecodedImageInCache(key, stamp, std::move(made));
@@ -4488,7 +4507,7 @@ private:
                 ReadOrientation(head, image);
                 return Internal::ImagePixelSize(head, width, height) ? HeadTells::All : HeadTells::More;
             }
-            return ParseJpegImage(std::vector<uint8_t>(head.begin(), head.end()), image) ? HeadTells::All : HeadTells::More;
+            return ReadJpegHeader(head, image) ? HeadTells::All : HeadTells::More;
         });
         if (file == nullptr) return false;
         if (sized) {
@@ -4496,7 +4515,6 @@ private:
             shared = StoreDecodedImageInCache(RawKey(key), stamp, std::move(image));
             return true;
         }
-        std::string().swap(image.stream);
         image.file = std::move(file);
         shared = std::make_shared<const PdfImage>(std::move(image));
         return true;
@@ -6652,23 +6670,6 @@ static double AlignShift(double width, double used, uint8_t align) {
     return room <= 0.0 ? 0.0 : align == 2 ? room * 0.5 : align == 3 ? room : 0.0;
 }
 
-// An <img>'s width and height attributes (ImageSource::widthHint, heightHint), before the image
-// is fitted to the page: both set the size, one alone keeps the aspect ratio.
-static void ApplySizeHints(const Internal::ImageSource& source, double maxW, double& w, double& h) {
-    const double wantW = source.widthPercent ? source.widthHint * maxW : source.widthHint;
-    const double wantH = source.heightHint;
-    if (wantW > 0.0 && wantH > 0.0) {
-        w = wantW;
-        h = wantH;
-    } else if (wantW > 0.0) {
-        h *= wantW / w;
-        w = wantW;
-    } else if (wantH > 0.0) {
-        w *= wantH / h;
-        h = wantH;
-    }
-}
-
 // An item that begins with a named figure or formula, which is its first child: its marker, on a line of its own, stands on
 // the page of that.
 template <typename RendererType>
@@ -6692,10 +6693,7 @@ static bool FitImage(RendererType& renderer, const Internal::ImageSource& source
     w = (double)image.width * 72.0 / 96.0;
     h = (double)image.height * 72.0 / 96.0;
     if (w <= 0.0 || h <= 0.0) return false;
-    ApplySizeHints(source, renderer.textW, w, h);
-    const double scale = std::min(1.0, std::min(renderer.textW / w, maxH / h));
-    w *= scale;
-    h *= scale;
+    Internal::PlacePicture(source, renderer.textW, maxH, false, w, h);
     return true;
 }
 

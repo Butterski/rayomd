@@ -360,7 +360,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/dialect_rewrite.cpp src/core/print_colors.cpp src/core/png_filter.cpp src/common/crc32.cpp
         src/core/xml_check.cpp src/raster/kernels.cpp src/core/form_raster.cpp src/core/png_codec.cpp src/raster/raster.cpp
         src/raster/canvas.cpp src/raster/display_list.cpp src/raster/palette.cpp src/common/base64.cpp src/core/content_painter.cpp src/core/page_text.cpp
-        src/core/page_raster.cpp src/core/page_png.cpp src/core/indexed_png.cpp src/raster/glyph_masks.cpp src/raster/jpeg.cpp src/raster/jpeg_kernels.cpp src/raster/plane_scale.cpp src/core/table_columns.cpp
+        src/core/page_raster.cpp src/core/page_png.cpp src/core/indexed_png.cpp src/raster/glyph_masks.cpp src/raster/jpeg.cpp src/raster/jpeg_bits.cpp src/raster/jpeg_kernels.cpp src/raster/plane_scale.cpp src/core/table_columns.cpp
         src/core/table_words.cpp src/core/text_way.cpp src/core/pdf_operators.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-O2>")
     # The command lines' terminate handler rethrows the exception it reports.
@@ -535,6 +535,7 @@ set(RAYOMD_PHOTO_SOURCES
     src/core/image_info.cpp
     src/common/large_room.cpp
     src/raster/jpeg.cpp
+    src/raster/jpeg_bits.cpp
     src/raster/jpeg_kernels.cpp
     src/raster/jpeg_encode.cpp
     src/raster/plane_scale.cpp)
@@ -586,6 +587,7 @@ set(RAYOMD_PNG_SOURCES
     src/core/page_png.cpp
     src/core/page_text.cpp
     src/raster/jpeg.cpp
+    src/raster/jpeg_bits.cpp
     src/raster/jpeg_kernels.cpp)
 set(RAYOMD_ODT_SOURCES
     src/core/odt.cpp

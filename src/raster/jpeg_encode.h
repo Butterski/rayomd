@@ -3,10 +3,11 @@
 // quality tables and integer DCT (jfdctint.c), and Huffman codes made for the picture (T.81 annex K.2).
 // The entropy-coded bytes are libjpeg-turbo's for the same samples ("cjpeg -dct int -optimize"), and for a
 // turned file jpegtran's ("-perfect -optimize"): the tests hold them to its output. The DCT is SSE2 on
-// x86-64 and C++ elsewhere, integers in both. Built at -Os.
+// x86-64 and C++ elsewhere, integers in both, and held to the C++ form's levels. Built at -Os.
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -23,10 +24,21 @@ constexpr uint64_t kMaxEncodedPixels = uint64_t(1) << 26;
 bool EncodeJpeg(const uint8_t* const planes[3], int width, int height, int quality, std::string_view segments, std::string& out,
     const std::atomic<bool>* cancel = nullptr, const uint16_t (*least)[64] = nullptr);
 
-// A component's quantized coefficients as its file has them: blocksW x blocksH blocks of whole MCUs, each of 64
-// in natural order, and the 64 divisors.
+// Divisors, 1 to 255 in natural order, as Levels divides by them.
+struct LevelDivisors {
+    explicit LevelDivisors(const uint8_t* divisors);
+    uint16_t whole[64], more[64], inverse[64], scale[64];
+};
+// The levels of 8 x 8 samples in natural order: the DCT over the divisors, rounded to the nearest. Says which are not 0, a bit each.
+uint64_t Levels(const uint8_t* samples, size_t stride, const LevelDivisors& divisors, int16_t* levels);
+void LevelsReference(const uint8_t* samples, size_t stride, const LevelDivisors& divisors, int16_t* levels);
+
+// A component's quantized coefficients as its file has them: blocksW x blocksH blocks of whole MCUs, each of 64 in zigzag
+// order, of which those are read that `places` has a bit for, and the DC in `dcs`; and the 64 divisors in natural order.
 struct LevelPlane {
     const int16_t* levels;
+    const uint64_t* places;
+    const int16_t* dcs;
     const uint16_t* quant;
     int h;   // sampling factors
     int v;

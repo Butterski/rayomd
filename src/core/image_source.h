@@ -202,4 +202,9 @@ std::shared_ptr<const RayoMd::File::KeptFile> KeepResolvedImage(const ResolvedIm
     return nullptr;
 }
 
+struct ImageSource;
+// The size in points at which `source` shows a picture of `w` x `h`: an <img>'s width and height, of which one alone keeps the
+// shape and a share is one of `roomW`; then no larger than the room, or with `covers` no larger than covers it.
+void PlacePicture(const ImageSource& source, double roomW, double roomH, bool covers, double& w, double& h);
+
 } // namespace TinyPdf::Internal

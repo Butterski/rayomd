@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "jpeg_encode.h"
 
+#include "jpeg_bits.h"
+#include "jpeg_kernels.h"
+#include "../common/compiler.h"
+#include "../common/large_room.h"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
@@ -14,12 +19,6 @@
 namespace RayoMd::Raster {
 namespace {
 
-// The natural place of each zigzag place (T.81 figure 5).
-constexpr uint8_t kNatural[64] = {
-    0,  1,  8,  16, 9,  2,  3,  10, 17, 24, 32, 25, 18, 11, 4,  5,
-    12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6,  7,  14, 21, 28,
-    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51,
-    58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63};
 // T.81 tables K.1 and K.2, which libjpeg scales by its quality.
 constexpr uint8_t kLuminance[64] = {
     16, 11, 10, 16, 24,  40,  51,  61,  12, 12, 14, 19, 26,  58,  60,  55,
@@ -39,16 +38,10 @@ constexpr int kPassBits = 2;
 constexpr int k0_298 = 2446, k0_390 = 3196, k0_541 = 4433, k0_765 = 6270, k0_899 = 7373, k1_175 = 9633, k1_501 = 12299,
     k1_847 = 15137, k1_961 = 16069, k2_053 = 16819, k2_562 = 20995, k3_072 = 25172;
 
-// A quality's divisors, eight times the table's, and the inverses that divide by them.
-struct Divisors {
-    int32_t whole[64];
-    float inverse[64];
-};
-
 #if RAYOMD_ENCODE_SSE2
 inline void Transpose(__m128i (&r)[8]) {
     __m128i a[8], b[8];
-    const auto step = [](const __m128i* in, __m128i* out) {
+    const auto step = [](const __m128i* in, __m128i* out) RAYOMD_HOT_LAMBDA {
         for (int i = 0; i < 4; i++) {
             out[i * 2] = _mm_unpacklo_epi16(in[i], in[i + 4]);
             out[i * 2 + 1] = _mm_unpackhi_epi16(in[i], in[i + 4]);
@@ -110,8 +103,9 @@ inline void DctPass(__m128i (&r)[8]) {
     r[5] = odd(t5, t6, Factors(k2_053 - k2_562, -k2_562), z4Low, z4High);
     r[3] = odd(t5, t6, Factors(-k2_562, k3_072 - k2_562), z3Low, z3High);
 }
-#else
-void DctPass(int* d, int step, bool rows) {
+#endif
+
+void DctPassReference(int* d, int step, bool rows) {
     const int shift = rows ? kFactorBits - kPassBits : kFactorBits + kPassBits;
     const int round = 1 << (shift - 1);
     const int t0 = d[0] + d[7 * step], t7 = d[0] - d[7 * step], t1 = d[step] + d[6 * step], t6 = d[step] - d[6 * step];
@@ -131,120 +125,89 @@ void DctPass(int* d, int step, bool rows) {
     d[3 * step] = (t6 * k3_072 + z2 + z3 + round) >> shift;
     d[step] = (t7 * k1_501 + z1 + z4 + round) >> shift;
 }
-#endif
-
-// The levels of 8 x 8 samples in natural order: the DCT over the divisors, rounded to the nearest.
-void Levels(const uint8_t* samples, size_t stride, const Divisors& divisors, int16_t* levels) {
-#if RAYOMD_ENCODE_SSE2
-    const __m128i zero = _mm_setzero_si128();
-    const __m128i middle = _mm_set1_epi16(128);
-    __m128i r[8];
-    for (size_t y = 0; y < 8; y++) {
-        r[y] = _mm_sub_epi16(_mm_unpacklo_epi8(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(samples + y * stride)), zero), middle);
-    }
-    Transpose(r);
-    DctPass<true>(r);
-    Transpose(r);
-    DctPass<false>(r);
-    // (n + d / 2) / d in whole numbers: for n below 2^16 half a unit more, times the inverse, never crosses one.
-    const __m128 half = _mm_set1_ps(0.5f);
-    const auto divide = [&](__m128i size, size_t at) {
-        const __m128i whole = _mm_loadu_si128(reinterpret_cast<const __m128i*>(divisors.whole + at));
-        const __m128 sum = _mm_cvtepi32_ps(_mm_add_epi32(size, _mm_srli_epi32(whole, 1)));
-        return _mm_cvttps_epi32(_mm_mul_ps(_mm_add_ps(sum, half), _mm_loadu_ps(divisors.inverse + at)));
-    };
-    for (size_t y = 0; y < 8; y++) {
-        const __m128i sign = _mm_srai_epi16(r[y], 15);
-        const __m128i size = _mm_sub_epi16(_mm_xor_si128(r[y], sign), sign);
-        const __m128i level = _mm_packs_epi32(divide(_mm_unpacklo_epi16(size, zero), y * 8), divide(_mm_unpackhi_epi16(size, zero), y * 8 + 4));
-        _mm_storeu_si128(reinterpret_cast<__m128i*>(levels + y * 8), _mm_sub_epi16(_mm_xor_si128(level, sign), sign));
-    }
-#else
-    int d[64];
-    for (size_t i = 0; i < 64; i++) d[i] = samples[i / 8 * stride + i % 8] - 128;
-    for (int y = 0; y < 8; y++) DctPass(d + y * 8, 1, true);
-    for (int x = 0; x < 8; x++) DctPass(d + x, 8, false);
-    for (int i = 0; i < 64; i++) {
-        const int size = d[i] < 0 ? -d[i] : d[i];
-        const int level = (size + divisors.whole[i] / 2) / divisors.whole[i];
-        levels[i] = static_cast<int16_t>(d[i] < 0 ? -level : level);
-    }
-#endif
-}
-
 // ---- entropy coding -----------------------------------------------------------------------------
 
 inline bool Set(const std::atomic<bool>* cancel) { return cancel != nullptr && cancel->load(std::memory_order_relaxed); }
 
-// Which of a block's levels are not 0, a bit each.
-uint64_t NonZero(const int16_t* levels) {
-    uint64_t mask = 0;
-#if RAYOMD_ENCODE_SSE2
-    for (int i = 0; i < 4; i++) {
-        const __m128i* const p = reinterpret_cast<const __m128i*>(levels + i * 16);
-        const __m128i none = _mm_cmpeq_epi8(_mm_packs_epi16(_mm_loadu_si128(p), _mm_loadu_si128(p + 1)), _mm_setzero_si128());
-        mask |= static_cast<uint64_t>(~_mm_movemask_epi8(none) & 0xFFFF) << (i * 16);
-    }
-#else
-    for (int i = 0; i < 64; i++) mask |= static_cast<uint64_t>(levels[i] != 0) << i;
-#endif
-    return mask;
-}
-
 // The bits a value takes, 0 for 0 (T.81's category).
-int BitsOf(int value) {
-    const unsigned size = static_cast<unsigned>(value < 0 ? -value : value);
+RAYOMD_HOT_INLINE uint32_t BitsOf(uint32_t size) {
 #if defined(__GNUC__) || defined(__clang__)
-    return size == 0 ? 0 : 32 - __builtin_clz(size);
+    return 31 - static_cast<uint32_t>(__builtin_clz(size * 2 + 1));
 #else
-    int bits = 0;
-    for (unsigned left = size; left != 0; left >>= 1) bits++;
+    uint32_t bits = 0;
+    for (; size != 0; size >>= 1) bits++;
     return bits;
 #endif
 }
 
-unsigned LowestBit(uint64_t mask) {
-#if defined(__GNUC__) || defined(__clang__)
-    return static_cast<unsigned>(__builtin_ctzll(mask));
-#else
-    unsigned at = 0;
-    for (; (mask & 1) == 0; mask >>= 1) at++;
-    return at;
-#endif
-}
-
-// The Huffman tables: DC of luminance and chrominance, then AC.
+// The Huffman tables: DC of luminance and chrominance, then AC. A symbol's index has its table << 8.
 constexpr int kTables = 4;
 
-// The extra bits a symbol of `table` announces.
-constexpr int ExtraBits(int table, int symbol) { return table < 2 ? symbol : symbol & 15; }
+// The symbols of a picture's blocks in the order of its scan, with their extra bits, and how often each comes.
+class Symbols {
+public:
+    explicit Symbols(size_t room) : all_(room), at_(all_.data()) {}
 
-// A block of `component` as symbols: put(table, symbol, the value of its extra bits). `dc` holds the DC of the
-// component's last block. Of the levels only the DC and those in `mask` are read.
-template <typename Put>
-inline void CodeBlock(const int16_t* zigzag, uint64_t mask, int component, int (&dc)[3], const Put& put) {
-    const int kind = component != 0;
-    const auto coded = [](int value) { return value < 0 ? value - 1 : value; };
-    const int difference = zigzag[0] - dc[component];
-    dc[component] = zigzag[0];
-    put(kind, BitsOf(difference), coded(difference));
-    int last = 0;
-    for (mask &= ~uint64_t(1); mask != 0; mask &= mask - 1) {
-        const int at = static_cast<int>(LowestBit(mask));
-        int run = at - last - 1;
-        for (; run > 15; run -= 16) put(2 + kind, 0xF0, 0);
-        put(2 + kind, run << 4 | BitsOf(zigzag[at]), coded(zigzag[at]));
-        last = at;
+    // Room for so many more, which Block does not look for: it takes one for each coefficient and at most kMostEmpty others.
+    static constexpr size_t kMostEmpty = 5;   // the DC, three runs of 16 zeros and the end
+    void Room(size_t more) {
+        const size_t count = static_cast<size_t>(at_ - all_.data());
+        if (all_.size() - count >= more) return;
+        all_.resize(std::max(count + more, all_.size() * 2));
+        at_ = all_.data() + count;
     }
-    if (last != 63) put(2 + kind, 0, 0);
-}
+    // A block of `component`: its DC, and of its levels in zigzag order those that `places` has a bit for, which are not 0.
+    RAYOMD_HOT_INLINE void Block(int component, int dc, const int16_t* zigzag, uint64_t places) {
+        uint32_t* at = at_;
+        const auto put = [&](uint32_t index, uint32_t extra) RAYOMD_HOT_LAMBDA {
+            counts[index]++;
+            *at++ = index << 16 | extra;
+        };
+        // A value's bits, and what stands for it in them: a negative one less 1.
+        const auto split = [](int value, uint32_t& size, uint32_t& extra) RAYOMD_HOT_LAMBDA {
+            const int negative = value >> 31;
+            size = static_cast<uint32_t>((value ^ negative) - negative);
+            const uint32_t bits = BitsOf(size);
+            extra = static_cast<uint32_t>(value + negative) & ((1u << bits) - 1);
+            return bits;
+        };
+        const uint32_t kind = component != 0;
+        uint32_t size = 0, extra = 0;
+        const uint32_t dcBits = split(dc - dcs_[component], size, extra);
+        dcs_[component] = dc;
+        put(kind << 8 | dcBits, extra);
+        const uint32_t table = (2 + kind) << 8;
+        uint32_t largest = 0;
+        int next = 1;
+        for (; places != 0; places &= places - 1) {
+            const int place = LowestBit(places);
+            for (; place - next > 15; next += 16) put(table | 0xF0, 0);
+            const uint32_t bits = split(zigzag[place], size, extra);
+            largest |= size;
+            put(table | static_cast<uint32_t>(place - next) << 4 | (bits & 15), extra);
+            next = place + 1;
+        }
+        if (next != 64) put(table, 0);
+        largest_ |= largest;
+        at_ = at;
+    }
+    // A block past the picture's edge, which fills up its MCU: flat, at the last block's DC, as libjpeg writes them.
+    void Filler(int component) { Block(component, dcs_[component], nullptr, 0); }
 
-// A block past the picture's edge, which fills up its MCU: flat, at the last block's DC, as libjpeg writes them.
-template <typename Put>
-inline void CodeFiller(int component, int (&dc)[3], const Put& put) {
-    const int16_t flat[64] = { static_cast<int16_t>(dc[component]) };
-    CodeBlock(flat, 1, component, dc, put);
-}
+    // Whether an AC coefficient has no code in a baseline file, as 8-bit samples do not come to it.
+    bool Beyond() const { return largest_ > 1023; }
+    // The symbols, each its index << 16 and its extra bits.
+    const uint32_t* begin() const { return all_.data(); }
+    const uint32_t* end() const { return at_; }
+
+    uint32_t counts[kTables * 256] = {};
+
+private:
+    std::vector<uint32_t, Memory::LargeRoomAllocator<uint32_t>> all_;
+    uint32_t* at_;
+    int dcs_[3] = {};
+    uint32_t largest_ = 0;   // of the AC coefficients, ORed
+};
 
 struct HuffmanCode {
     uint8_t counts[17] = {};   // codes of each length
@@ -254,10 +217,8 @@ struct HuffmanCode {
     uint8_t length[256] = {};
 };
 
-using Counts = uint32_t[kTables][256];
-
 // The best code of at most 16 bits for the symbols `counted`, ties broken as jpeg_gen_optimal_table does.
-void MakeCode(const uint32_t (&counted)[256], HuffmanCode& code) {
+void MakeCode(const uint32_t* counted, HuffmanCode& code) {
     constexpr int kSymbols = 257;   // one more, so that no code is all ones
     constexpr int kLongest = 64;
     int64_t frequency[kSymbols];
@@ -318,23 +279,22 @@ void MakeCode(const uint32_t (&counted)[256], HuffmanCode& code) {
 class BitWriter {
 public:
     explicit BitWriter(char* at) : at_(at) {}
-    // At most 27 bits: a code and its extra ones.
-    void Put(uint32_t value, int count) {
-        bits_ = bits_ << count | value;
-        count_ += count;
-        if (count_ < 32) return;
-        count_ -= 32;
-        const uint32_t word = static_cast<uint32_t>(bits_ >> count_);
-        for (int shift = 24; shift >= 0; shift -= 8) Byte(static_cast<uint8_t>(word >> shift));
+    // At most 32 bits: a code and its extra ones.
+    RAYOMD_HOT_INLINE void Put(uint32_t value, int count) {
+        free_ -= count;
+        if (free_ >= 0) {
+            bits_ = bits_ << count | value;
+            return;
+        }
+        Eight(bits_ << (count + free_) | value >> -free_);
+        free_ += 64;
+        bits_ = value;   // those written are shifted out before the next eight bytes
     }
     // What is left, filled up with ones; the byte after the last.
     char* Finish() {
-        const int fill = (8 - count_ % 8) % 8;
+        const int count = 64 - free_, fill = (8 - count % 8) % 8;
         bits_ = bits_ << fill | ((1u << fill) - 1);
-        for (count_ += fill; count_ > 0;) {
-            count_ -= 8;
-            Byte(static_cast<uint8_t>(bits_ >> count_));
-        }
+        for (int left = count + fill; left > 0; left -= 8) Byte(static_cast<uint8_t>(bits_ >> (left - 8)));
         return at_;
     }
 
@@ -343,9 +303,21 @@ private:
         *at_++ = static_cast<char>(byte);
         if (byte == 0xFF) *at_++ = 0;
     }
+    void Eight(uint64_t eight) {
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+        constexpr uint64_t kOnes = 0x0101010101010101u;
+        if (((~eight - kOnes) & eight & kOnes << 7) == 0) {   // no 0xFF
+            const uint64_t bytes = __builtin_bswap64(eight);
+            std::memcpy(at_, &bytes, sizeof(bytes));
+            at_ += 8;
+            return;
+        }
+#endif
+        for (int shift = 56; shift >= 0; shift -= 8) Byte(static_cast<uint8_t>(eight >> shift));
+    }
     char* at_;
     uint64_t bits_ = 0;
-    int count_ = 0;
+    int free_ = 64;   // of bits_
 };
 
 struct Frame {
@@ -357,9 +329,8 @@ struct Frame {
     std::string_view segments;
 };
 
-// The file of `frame`, whose symbols `counts` has: `write(put)` gives them again, in order, to put(table, symbol, value).
-template <typename Write>
-void WriteFile(const Frame& frame, const Counts& counts, std::string& out, const Write& write) {
+// The file of `frame` with the scan of `symbols`.
+void WriteFile(const Frame& frame, const Symbols& symbols, std::string& out) {
     const auto segment = [&out](uint8_t marker, std::string_view body) {
         const size_t length = body.size() + 2;
         for (const size_t byte : { size_t(0xFF), size_t(marker), length >> 8, length & 0xFF }) out += static_cast<char>(byte);
@@ -373,7 +344,7 @@ void WriteFile(const Frame& frame, const Counts& counts, std::string& out, const
     const int kinds = frame.components == 1 ? 1 : 2;
     for (int kind = 0; kind < kinds; kind++) {
         uint8_t body[65] = { byte(kind) };
-        for (int i = 0; i < 64; i++) body[i + 1] = frame.divisors[kind][kNatural[i]];
+        for (int i = 0; i < 64; i++) body[i + 1] = frame.divisors[kind][kNaturalPlaces[i]];
         segment(0xDB, text(body, sizeof(body)));
     }
     uint8_t header[15] = { 8, byte(frame.height >> 8), byte(frame.height), byte(frame.width >> 8), byte(frame.width), byte(frame.components) };
@@ -386,14 +357,23 @@ void WriteFile(const Frame& frame, const Counts& counts, std::string& out, const
     }
     scan[2 + frame.components * 2] = 63;   // all of the spectrum, from 0
     segment(0xC0, text(header, static_cast<size_t>(6 + frame.components * 3)));
-    HuffmanCode codes[kTables];
+    // A code with room for its extra bits, and how many bits both take.
+    struct Code {
+        uint32_t bits;
+        int count;
+    };
+    Code codes[kTables * 256];
     uint64_t bits = 0;
     for (int table = 0; table < kTables; table++) {
         if (table % 2 >= kinds) continue;
-        HuffmanCode& code = codes[table];
-        MakeCode(counts[table], code);
+        HuffmanCode code;
+        const uint32_t* const counts = symbols.counts + table * 256;
+        MakeCode(counts, code);
         for (int symbol = 0; symbol < 256; symbol++) {
-            bits += static_cast<uint64_t>(counts[table][symbol]) * static_cast<uint64_t>(code.length[symbol] + ExtraBits(table, symbol));
+            const int extra = table < 2 ? std::min(symbol, 15) : symbol & 15;
+            Code& full = codes[table * 256 + symbol];
+            full = { static_cast<uint32_t>(code.bits[symbol]) << extra, code.length[symbol] + extra };
+            bits += static_cast<uint64_t>(counts[symbol]) * static_cast<uint64_t>(full.count);
         }
         uint8_t body[17 + 256] = { byte((table & 2) << 3 | (table & 1)) };
         std::copy(code.counts + 1, code.counts + 17, body + 1);
@@ -404,16 +384,79 @@ void WriteFile(const Frame& frame, const Counts& counts, std::string& out, const
     const size_t head = out.size();
     out.resize(head + static_cast<size_t>(bits / 4) + 16);   // each byte may be 0xFF
     BitWriter writer(&out[head]);
-    write([&](int table, int symbol, int value) {
-        const int extra = ExtraBits(table, symbol);
-        writer.Put(static_cast<uint32_t>(codes[table].bits[symbol]) << extra | (static_cast<uint32_t>(value) & ((1u << extra) - 1)),
-            codes[table].length[symbol] + extra);
-    });
+    for (const uint32_t symbol : symbols) {
+        const Code& code = codes[symbol >> 16];
+        writer.Put(code.bits | (symbol & 0xFFFF), code.count);
+    }
     out.resize(static_cast<size_t>(writer.Finish() - out.data()));
     out += "\xFF\xD9";
 }
 
 } // namespace
+
+LevelDivisors::LevelDivisors(const uint8_t* divisors) {
+    for (int i = 0; i < 64; i++) {
+        // n / d as two products of 16 bits' upper halves, exact for all n of 16 bits (libjpeg-turbo's compute_reciprocal): d is
+        // eight times the divisor, as the DCT is, and half of it added rounds.
+        const uint32_t d = static_cast<uint32_t>(divisors[i]) * 8;
+        uint32_t shift = 15 + BitsOf(d);
+        uint32_t reciprocal = (1u << shift) / d, add = d / 2;
+        const uint32_t rest = (1u << shift) % d;
+        if (rest == 0) {
+            reciprocal >>= 1;
+            shift--;
+        } else if (rest <= d / 2) {
+            add++;
+        } else {
+            reciprocal++;
+        }
+        whole[i] = static_cast<uint16_t>(d);
+        more[i] = static_cast<uint16_t>(add);
+        inverse[i] = static_cast<uint16_t>(reciprocal);
+        scale[i] = static_cast<uint16_t>(1u << (32 - shift));
+    }
+}
+
+void LevelsReference(const uint8_t* samples, size_t stride, const LevelDivisors& divisors, int16_t* levels) {
+    int d[64];
+    for (size_t i = 0; i < 64; i++) d[i] = samples[i / 8 * stride + i % 8] - 128;
+    for (int y = 0; y < 8; y++) DctPassReference(d + y * 8, 1, true);
+    for (int x = 0; x < 8; x++) DctPassReference(d + x, 8, false);
+    for (int i = 0; i < 64; i++) {
+        const int size = d[i] < 0 ? -d[i] : d[i];
+        const int level = (size + divisors.whole[i] / 2) / divisors.whole[i];
+        levels[i] = static_cast<int16_t>(d[i] < 0 ? -level : level);
+    }
+}
+
+uint64_t Levels(const uint8_t* samples, size_t stride, const LevelDivisors& divisors, int16_t* levels) {
+    uint64_t places = 0;
+#if RAYOMD_ENCODE_SSE2
+    const __m128i zero = _mm_setzero_si128();
+    const __m128i middle = _mm_set1_epi16(128);
+    __m128i r[8];
+    for (size_t y = 0; y < 8; y++) {
+        r[y] = _mm_sub_epi16(_mm_unpacklo_epi8(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(samples + y * stride)), zero), middle);
+    }
+    Transpose(r);
+    DctPass<true>(r);
+    Transpose(r);
+    DctPass<false>(r);
+    for (size_t y = 0; y < 8; y++) {
+        const auto row = [y](const uint16_t* of) { return _mm_loadu_si128(reinterpret_cast<const __m128i*>(of + y * 8)); };
+        const __m128i sign = _mm_srai_epi16(r[y], 15);
+        const __m128i size = _mm_add_epi16(_mm_sub_epi16(_mm_xor_si128(r[y], sign), sign), row(divisors.more));
+        const __m128i level = _mm_mulhi_epu16(_mm_mulhi_epu16(size, row(divisors.inverse)), row(divisors.scale));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(levels + y * 8), _mm_sub_epi16(_mm_xor_si128(level, sign), sign));
+        const __m128i none = _mm_cmpeq_epi16(level, zero);
+        places |= static_cast<uint64_t>(~_mm_movemask_epi8(_mm_packs_epi16(none, none)) & 0xFF) << (y * 8);
+    }
+#else
+    LevelsReference(samples, stride, divisors, levels);
+    for (int i = 0; i < 64; i++) places |= static_cast<uint64_t>(levels[i] != 0) << i;
+#endif
+    return places;
+}
 
 bool EncodeJpeg(const uint8_t* const planes[3], int width, int height, int quality, std::string_view segments, std::string& out,
     const std::atomic<bool>* cancel, const uint16_t (*least)[64]) {
@@ -423,7 +466,6 @@ bool EncodeJpeg(const uint8_t* const planes[3], int width, int height, int quali
         return false;
     }
     uint8_t tables[2][64];
-    Divisors divisors[2];
     quality = std::clamp(quality, 1, 100);
     const int scale = quality < 50 ? 5000 / quality : 200 - quality * 2;
     for (int kind = 0; kind < 2; kind++) {
@@ -431,23 +473,15 @@ bool EncodeJpeg(const uint8_t* const planes[3], int width, int height, int quali
             int divisor = std::clamp(((kind != 0 ? kChrominance : kLuminance)[i] * scale + 50) / 100, 1, 255);
             if (least != nullptr) divisor = std::clamp<int>(least[kind][i], divisor, 255);
             tables[kind][i] = static_cast<uint8_t>(divisor);
-            divisors[kind].whole[i] = divisor * 8;
-            divisors[kind].inverse[i] = 1.0f / static_cast<float>(divisor * 8);
         }
     }
-    struct Token {
-        int16_t value;
-        uint8_t symbol;
-        uint8_t table;
-    };
-    std::vector<Token> tokens;
-    tokens.reserve(static_cast<size_t>(width) * static_cast<size_t>(height) / 5 + 1024);
-    Counts counts = {};
-    int dc[3] = {};
-    const auto put = [&](int table, int symbol, int value) {
-        counts[table][symbol]++;
-        tokens.push_back({ static_cast<int16_t>(value), static_cast<uint8_t>(symbol), static_cast<uint8_t>(table) });
-    };
+    const LevelDivisors divisors[2] = { LevelDivisors(tables[0]), LevelDivisors(tables[1]) };
+    uint8_t zigzagOf[64];
+    for (int i = 0; i < 64; i++) zigzagOf[kNaturalPlaces[i]] = static_cast<uint8_t>(i);
+    const bool grey = planes[1] == nullptr;
+    const int blocksW = (width + 7) / 8, blocksH = (height + 7) / 8;
+    Symbols symbols(static_cast<size_t>(width) * static_cast<size_t>(height) / 3);
+    const size_t mostOfRow = static_cast<size_t>(blocksW + 1) * 3 * (63 + Symbols::kMostEmpty);   // of MCUs
     // A block inside the picture; the last ones of a side repeat its edge.
     const auto block = [&](int component, int bx, int by) {
         const int w = component != 0 ? (width + 1) / 2 : width, h = component != 0 ? (height + 1) / 2 : height;
@@ -465,23 +499,27 @@ bool EncodeJpeg(const uint8_t* const planes[3], int width, int height, int quali
             stride = 8;
         }
         int16_t levels[64], zigzag[64];
-        Levels(samples, stride, divisors[component != 0], levels);
-        for (int i = 0; i < 64; i++) zigzag[i] = levels[kNatural[i]];
-        CodeBlock(zigzag, NonZero(zigzag), component, dc, put);
+        uint64_t places = 0;
+        for (uint64_t rest = Levels(samples, stride, divisors[component != 0], levels) & ~uint64_t(1); rest != 0; rest &= rest - 1) {
+            const int at = LowestBit(rest), to = zigzagOf[at];
+            zigzag[to] = levels[at];
+            places |= uint64_t(1) << to;
+        }
+        symbols.Block(component, levels[0], zigzag, places);
     };
-    const bool grey = planes[1] == nullptr;
-    const int blocksW = (width + 7) / 8, blocksH = (height + 7) / 8;
     if (grey) {
         for (int y = 0; y < blocksH && !Set(cancel); y++) {
+            symbols.Room(mostOfRow);
             for (int x = 0; x < blocksW; x++) block(0, x, y);
         }
     } else {
         for (int my = 0; my < (blocksH + 1) / 2 && !Set(cancel); my++) {
+            symbols.Room(mostOfRow);
             for (int mx = 0; mx < (blocksW + 1) / 2; mx++) {
                 for (int n = 0; n < 4; n++) {
                     const int x = mx * 2 + n % 2, y = my * 2 + n / 2;
                     if (x < blocksW && y < blocksH) block(0, x, y);
-                    else CodeFiller(0, dc, put);
+                    else symbols.Filler(0);
                 }
                 block(1, mx, my);
                 block(2, mx, my);
@@ -491,9 +529,7 @@ bool EncodeJpeg(const uint8_t* const planes[3], int width, int height, int quali
     if (Set(cancel)) return false;
     static constexpr uint8_t kGreyFactors[1] = { 0x11 }, kColourFactors[3] = { 0x22, 0x11, 0x11 };
     const Frame frame = { width, height, grey ? 1 : 3, grey ? kGreyFactors : kColourFactors, tables, segments };
-    WriteFile(frame, counts, out, [&tokens](const auto& code) {
-        for (const Token& token : tokens) code(token.table, token.symbol, token.value);
-    });
+    WriteFile(frame, symbols, out);
     return true;
 }
 
@@ -517,13 +553,13 @@ bool TurnLevels(const LevelPlane* planes, int components, int width, int height,
     if ((mirrorX && width % (8 * h) != 0) || (mirrorY && height % (8 * v) != 0)) return false;
     if (components == 3 && std::memcmp(planes[1].quant, planes[2].quant, 64 * sizeof(uint16_t)) != 0) return false;
 
-    // For each place of the file's blocks the zigzag place its level goes to, and whether its sign changes.
+    // For each zigzag place of the file's blocks the one its level goes to, and whether its sign changes.
     uint8_t to[64];
     int sign[64];
     for (int i = 0; i < 64; i++) {
-        const int at = turned ? kNatural[i] % 8 * 8 + kNatural[i] / 8 : kNatural[i];
-        to[at] = static_cast<uint8_t>(i);
-        sign[at] = (mirrorX && at % 2 != 0) != (mirrorY && at / 8 % 2 != 0) ? -1 : 1;
+        const int at = kNaturalPlaces[i], x = at % 8, y = at / 8;
+        to[i] = static_cast<uint8_t>(turned ? std::find(kNaturalPlaces, kNaturalPlaces + 64, x * 8 + y) - kNaturalPlaces : i);
+        sign[i] = (mirrorX && x % 2 != 0) != (mirrorY && y % 2 != 0) ? -1 : 1;
     }
     uint8_t divisors[2][64];
     for (int kind = 0; kind < (grey ? 1 : 2); kind++) {
@@ -537,51 +573,63 @@ bool TurnLevels(const LevelPlane* planes, int components, int width, int height,
     for (int c = 0; c < components; c++) {
         factors[c] = static_cast<uint8_t>(grey ? 0x11 : turned ? planes[c].v << 4 | planes[c].h : planes[c].h << 4 | planes[c].v);
     }
-    bool beyond = false;   // a level that 8-bit samples do not come to, which has no baseline code
-    // Read twice, to count and to write: the levels are in memory already, and their symbols would take as much again.
-    const auto blocks = [&](const auto& put) {
-        int dc[3] = {};
-        for (int my = 0; my < (turned ? mcusX : mcusY) && !Set(cancel); my++) {
-            for (int mx = 0; mx < (turned ? mcusY : mcusX); mx++) {
-                for (int c = 0; c < components; c++) {
-                    const LevelPlane& plane = planes[c];
-                    const int across = factors[c] >> 4, down = factors[c] & 15;
-                    // The blocks of the file that hold some of the picture.
-                    const int blocksW = grey ? mcusX : (width * plane.h + 8 * h - 1) / (8 * h);
-                    const int blocksH = grey ? mcusY : (height * plane.v + 8 * v - 1) / (8 * v);
-                    for (int n = 0; n < across * down; n++) {
-                        const int x = mx * across + n % across, y = my * down + n / across;
-                        int bx = turned ? y : x, by = turned ? x : y;
-                        if (bx >= blocksW || by >= blocksH) {
-                            CodeFiller(c, dc, put);
-                            continue;
-                        }
-                        if (mirrorX) bx = blocksW - 1 - bx;
-                        if (mirrorY) by = blocksH - 1 - by;
-                        const size_t block = static_cast<size_t>(by) * static_cast<size_t>(plane.blocksW) + static_cast<size_t>(bx);
-                        const int16_t* const in = plane.levels + block * 64;
-                        int16_t zigzag[64];
-                        zigzag[0] = in[0];
-                        uint64_t mask = 0;
-                        for (uint64_t left = NonZero(in); left != 0; left &= left - 1) {
-                            const unsigned at = LowestBit(left);
-                            const int level = in[at] * sign[at];
-                            beyond = beyond || level < (at == 0 ? -1024 : -1023) || level > 1023;
-                            zigzag[to[at]] = static_cast<int16_t>(level);
-                            mask |= uint64_t(1) << to[at];
-                        }
-                        CodeBlock(zigzag, mask, c, dc, put);
+    // Where the upright picture's block (x, y) is among the file's: at first + x * across + y * down.
+    struct Way {
+        std::ptrdiff_t first, across, down;
+        int wide, high;   // the blocks that hold some of the picture
+        int h, v;
+    } ways[3];
+    for (int c = 0; c < components; c++) {
+        const LevelPlane& plane = planes[c];
+        const int blocksW = grey ? mcusX : (width * plane.h + 8 * h - 1) / (8 * h);
+        const int blocksH = grey ? mcusY : (height * plane.v + 8 * v - 1) / (8 * v);
+        const std::ptrdiff_t right = mirrorX ? -1 : 1, below = mirrorY ? -plane.blocksW : plane.blocksW;
+        ways[c] = { (mirrorX ? blocksW - 1 : 0) + static_cast<std::ptrdiff_t>(mirrorY ? blocksH - 1 : 0) * plane.blocksW, turned ? below : right, turned ? right : below,
+            turned ? blocksH : blocksW, turned ? blocksW : blocksH, factors[c] >> 4, factors[c] & 15 };
+    }
+    size_t most = 0;
+    for (int c = 0; c < components; c++) {
+        const size_t blocks = static_cast<size_t>(planes[c].blocksW) * static_cast<size_t>(planes[c].blocksH);
+        most += blocks * Symbols::kMostEmpty;
+        for (size_t block = 0; block < blocks; block++) most += static_cast<size_t>(CountBits(planes[c].places[block]));
+    }
+    Symbols symbols(most);
+    constexpr int kBlocksAhead = 8;
+    bool beyond = false;
+    for (int my = 0; my < (turned ? mcusX : mcusY) && !Set(cancel); my++) {
+        for (int mx = 0; mx < (turned ? mcusY : mcusX); mx++) {
+            for (int c = 0; c < components; c++) {
+                const Way& way = ways[c];
+                for (int n = 0; n < way.h * way.v; n++) {
+                    const int x = mx * way.h + n % way.h, y = my * way.v + n / way.h;
+                    if (x >= way.wide || y >= way.high) {
+                        symbols.Filler(c);
+                        continue;
                     }
+                    const std::ptrdiff_t block = way.first + x * way.across + y * way.down;
+                    const int16_t* const in = planes[c].levels + block * 64;
+#if defined(__GNUC__) || defined(__clang__)
+                    // Column by column the blocks are far from each other.
+                    if (turned) __builtin_prefetch(in + way.across * 64 * kBlocksAhead);
+#endif
+                    int16_t zigzag[64];
+                    uint64_t there = 0;
+                    for (uint64_t left = planes[c].places[block]; left != 0; left &= left - 1) {
+                        const int at = LowestBit(left);
+                        zigzag[to[at]] = static_cast<int16_t>(in[at] * sign[at]);
+                        there |= uint64_t(1) << to[at];
+                    }
+                    const int dc = planes[c].dcs[block];
+                    beyond = beyond || dc < -1024 || dc > 1023;
+                    symbols.Block(c, dc, zigzag, there);
                 }
             }
         }
-    };
-    Counts counts = {};
-    blocks([&counts](int table, int symbol, int) { counts[table][symbol & 0xFF]++; });   // a level beyond has no symbol
-    if (beyond || Set(cancel)) return false;
+    }
+    if (beyond || symbols.Beyond() || Set(cancel)) return false;
     const Frame frame = { turned ? height : width, turned ? width : height, components, factors, divisors, segments };
-    WriteFile(frame, counts, out, blocks);
-    return !Set(cancel);   // else it may lack rows
+    WriteFile(frame, symbols, out);
+    return true;
 }
 
 } // namespace RayoMd::Raster

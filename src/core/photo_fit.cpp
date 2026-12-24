@@ -40,24 +40,26 @@ constexpr size_t kHelperCoefficientBytes = size_t(96) << 20;
 constexpr size_t kMaxAhead = 2048;
 constexpr size_t kMaxAheadBytes = size_t(48) << 20;
 
-// The segments of a JPEG's ICC profile, whole and in order: iPhones write Display P3.
-std::string ProfileSegments(std::string_view bytes) {
-    std::string segments;
-    const auto at = [&](size_t i) { return static_cast<uint8_t>(bytes[i]); };
-    for (size_t i = 2; i + 4 <= bytes.size() && at(i) == 0xFF;) {
-        const uint8_t marker = at(i + 1);
-        if (marker == 0xFF) {
-            i++;
-            continue;
-        }
-        const size_t length = size_t(2) + (static_cast<size_t>(at(i + 2)) << 8 | at(i + 3));
-        if (marker == 0xDA || marker == 0xD9 || length < 4 || length > bytes.size() - i) break;
-        const std::string_view segment = bytes.substr(i, length);
-        if (marker == 0xE2 && segment.substr(4, 12) == std::string_view("ICC_PROFILE\0", 12)) segments += segment;
-        i += length;
+// The process's helper threads that nothing else keeps busy, for one photo: those a document has several of are made side by side
+// first (PhotoFitter::Ahead).
+class HelperCrew final : public RayoMd::Raster::PhotoCrew, public HelperJob {
+public:
+    void Run(void (*work)(void*), void* context) override {
+        work_ = work;
+        context_ = context;
+        const unsigned helpers = std::min(kMaxHelpers, RayoMd::Thread::SpareCpus());
+        if (helpers != 0) RequestHelpers(*this, helpers);
+        work(context);
+        if (helpers != 0) LeaveHelpers(*this);
     }
-    return segments;
-}
+    void Work() override { work_(context_); }
+
+private:
+    void (*work_)(void*) = nullptr;
+    void* context_ = nullptr;
+};
+// Smaller ones are read before a thread is awake.
+constexpr uint64_t kLeastCrewPixels = uint64_t(1) << 20;
 
 } // namespace
 
@@ -81,24 +83,16 @@ std::string PhotoFitter::SizeKey(const ImageSource& source) const {
     return key;
 }
 
-// The share of its pixels a side of the picture needs, 1 for all of them: its size as FitPicture and the PDF's
-// FitImage work it out.
+// The share of its pixels a side of the picture needs, 1 for all of them.
 double PhotoFitter::Share(const ImageSource* source, double width, double height) const {
     if (source != nullptr && source->heightHint == kKeepsPixels) return 1.0;
-    double w = width * 0.75, h = height * 0.75;
-    const double wantW = source == nullptr ? 0.0 : source->widthPercent ? source->widthHint * roomWidth_ : source->widthHint;
-    const double wantH = source == nullptr ? 0.0 : source->heightHint;
-    if (wantW > 0.0) w = wantW;
-    if (wantH > 0.0) h = wantH;
-    if (wantW > 0.0 && !(wantH > 0.0)) h = height * w / width;
-    if (wantH > 0.0 && !(wantW > 0.0)) w = width * h / height;
-    const double across = roomWidth_ / w, down = roomHeight_ / h;
     const bool covers = source != nullptr && source->heightHint == kCoversRoom;
-    const double scale = std::min(1.0, covers ? std::max(across, down) : std::min(across, down));
-    return std::max(w * scale / width, h * scale / height) * options_.imageDpi / 72.0;
+    double w = width * 0.75, h = height * 0.75;
+    PlacePicture(source != nullptr ? *source : ImageSource(), roomWidth_, roomHeight_, covers, w, h);
+    return std::max(w / width, h / height) * options_.imageDpi / 72.0;
 }
 
-PhotoFitter::Facts PhotoFitter::Look(std::string_view bytes) const {
+PhotoFitter::Facts PhotoFitter::Look(std::string_view bytes) {
     Facts facts;
     uint8_t orientation = 1;
     if (bytes.substr(0, 3) != "\xFF\xD8\xFF" || !ImagePixelSize(bytes, facts.width, facts.height, orientation)) return Facts();
@@ -106,6 +100,17 @@ PhotoFitter::Facts PhotoFitter::Look(std::string_view bytes) const {
     facts.orientation = orientation;
     facts.bytes = bytes.size();
     return facts;
+}
+
+// The facts of a local file by its first bytes; false where it has to be read whole, a small one or one whose header comes late.
+bool PhotoFitter::LookAtHead(const ResolvedImage& image, const PdfOptions& options, Facts& facts) {
+    const auto file = KeepResolvedImage(image, options, [&facts](std::string_view head) {
+        facts = Look(head);
+        return facts.orientation != 0 || head.substr(0, 3) != "\xFF\xD8\xFF" ? HeadTells::All : HeadTells::More;
+    });
+    if (file == nullptr) return false;
+    facts.bytes = file->identity.size;
+    return true;
 }
 
 // The place of the facts of the file `key`, whose `bytes` are looked at the first time.
@@ -159,7 +164,6 @@ bool PhotoFitter::Make(std::string_view bytes, const Facts& facts, uint32_t widt
         std::string kind;
         if (LoadCachedPicture(options_.imageCacheDirectory, digest, kMaxKeptPhotoBytes, out, kind)) return true;
     }
-    const std::string profile = ProfileSegments(bytes);
     const auto* const data = reinterpret_cast<const uint8_t*>(bytes.data());
     RayoMd::Raster::PhotoTarget target;
     target.width = static_cast<int>(reduce ? width : facts.width);
@@ -167,9 +171,11 @@ bool PhotoFitter::Make(std::string_view bytes, const Facts& facts, uint32_t widt
     target.orientation = facts.orientation;
     target.quality = reduce ? kReducedQuality : kTurnedQuality;
     target.ownDivisors = !reduce;
-    target.segments = profile;
+    target.keepProfile = true;
     target.coefficientBytes = coefficientBytes;
     target.cancel = options_.cancel;
+    HelperCrew crew;
+    if (static_cast<uint64_t>(facts.width) * facts.height >= kLeastCrewPixels) target.crew = &crew;
     if (reduce) {
         if (!RayoMd::Raster::ShrinkPhoto(data, bytes.size(), target, out) || out.size() >= bytes.size()) return false;
     } else if (!RayoMd::Raster::TurnPhoto(data, bytes.size(), target, out) && !RayoMd::Raster::ShrinkPhoto(data, bytes.size(), target, out)) {
@@ -224,10 +230,12 @@ struct PhotoFitter::Ahead final : public HelperJob {
         Item& item = *items[next++];
         item.state = kWorking;
         hold.unlock();
+        const PdfOptions& options = fitter.options_;
         UrlFetchBudget none;
         std::string bytes;
-        const bool read = ReadResolvedImage(item.image, fitter.options_, none, item.source->src, bytes);
-        const Facts facts = read ? fitter.Look(bytes) : Facts();
+        Facts facts;
+        const auto read = [&] { return ReadResolvedImage(item.image, options, none, item.source->src, bytes); };
+        if (!LookAtHead(item.image, options, facts) && read()) facts = Look(bytes);
         const bool reduce = fitter.Reduces() && fitter.Target(facts, item.source, item.width, item.height);
         bool make = reduce ? known == nullptr || !known(item.image, Sized(item.key.substr(0, item.fileKey), item.width, item.height))
                            : fitter.turns_ && facts.orientation > 1 && MayTurn(facts);
@@ -242,6 +250,7 @@ struct PhotoFitter::Ahead final : public HelperJob {
         if (make) pixels -= cost;
         item.decoded = make;
         hold.unlock();
+        make = make && (!bytes.empty() || (read() && facts.SameAs(Look(bytes))));
         if (!make || !fitter.Make(bytes, facts, item.width, item.height, kHelperCoefficientBytes, item.photo)) item.photo.clear();
         item.fileSize = bytes.size();
         hold.lock();
@@ -351,8 +360,16 @@ void PhotoFitter::StartAhead() {
 
 PhotoFitter::Outcome PhotoFitter::Reduce(std::string& key, const ImageSource* source, File& file, std::string& bytes, FittedPhoto& photo) {
     bytes.clear();
-    if (known_.count(key) == 0 && !file.Read(bytes)) return Outcome::Unread;
-    Facts& facts = facts_[Look(key, bytes)];
+    if (known_.count(key) == 0) {
+        Facts facts;
+        if (file.Source() == nullptr || !LookAtHead(*file.Source(), options_, facts)) {
+            if (!file.Read(bytes)) return Outcome::Unread;
+            facts = Look(bytes);
+        }
+        known_.emplace(key, static_cast<uint32_t>(facts_.size()));
+        facts_.push_back(facts);
+    }
+    Facts& facts = facts_[known_.find(key)->second];
     uint32_t width = 0, height = 0;
     if (facts.whole || !Target(facts, source, width, height)) {
         facts.whole = true;
@@ -360,7 +377,7 @@ PhotoFitter::Outcome PhotoFitter::Reduce(std::string& key, const ImageSource* so
     }
     std::string sized = Ahead::Sized(key, width, height);
     // Charged once a size, whatever a cache has of it.
-    const bool first = known_.try_emplace(sized, 0).second;
+    const bool first = charged_.insert(sized).second;
     if (first && facts.taken >= facts.bytes) {
         facts.whole = true;   // its photos take what it does itself: it serves all places from here on
         return Outcome::Whole;
@@ -370,14 +387,15 @@ PhotoFitter::Outcome PhotoFitter::Reduce(std::string& key, const ImageSource* so
         facts.whole = true;
         return Outcome::Whole;
     }
-    if (const size_t size = file.Has(sized)) {
-        if (first) facts.taken += size;
+    if (size_t kept = 0; file.Has(sized, kept)) {
+        if (first) facts.taken += kept;
         key = std::move(sized);
         return Outcome::Known;
     }
     if (bytes.empty() && !file.Read(bytes)) return Outcome::Unread;
-    if (!(ahead_ && ahead_->Take(key, source, bytes.size(), width, height, photo.bytes)) &&
-        !Make(bytes, facts, width, height, kCoefficientBytes, photo.bytes)) {
+    // Not one that was written over since it was looked at.
+    if (!facts.SameAs(Look(bytes)) || (!(ahead_ && ahead_->Take(key, source, bytes.size(), width, height, photo.bytes)) &&
+        !Make(bytes, facts, width, height, kCoefficientBytes, photo.bytes))) {
         facts.whole = true;
         return Outcome::Whole;
     }
@@ -390,8 +408,8 @@ PhotoFitter::Outcome PhotoFitter::Reduce(std::string& key, const ImageSource* so
 
 void PhotoFitter::Leave(const std::string& key, std::string_view bytes) {
     Facts& facts = facts_[Look(key, bytes)];
-    if (!facts.left) left++;
-    facts.left = true;
+    if (!facts.counted) asTheyAre++;
+    facts.counted = true;
 }
 
 bool PhotoFitter::Turn(const std::string& key, const ImageSource* source, std::string_view bytes, FittedPhoto& photo) {

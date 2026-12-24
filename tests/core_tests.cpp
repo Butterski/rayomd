@@ -75,6 +75,7 @@
 #include "../src/core/png_codec.h"
 #include "../src/raster/glyph_masks.h"
 #include "../src/raster/jpeg.h"
+#include "../src/raster/jpeg_bits.h"
 #include "../src/raster/jpeg_encode.h"
 #include "../src/raster/jpeg_kernels.h"
 #include "../src/raster/plane_scale.h"

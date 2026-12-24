@@ -49,7 +49,7 @@ struct Picture {
 void AppendTurn(std::string& out, uint8_t orientation);
 
 // The size in points of `picture` as `source` shows it, the PDF's: 96 pixels to the inch (an SVG's
-// own size), an <img>'s width and height (ApplySizeHints), then fitted to `maxWidth` and `maxHeight`.
+// own size), placed as every picture (PlacePicture).
 void FitPicture(const Picture& picture, const ImageSource& source, double maxWidth, double maxHeight, double& width,
     double& height);
 
@@ -108,7 +108,8 @@ private:
     FormRasterizer& Raster();
     bool DiagramSvg(std::string_view source, const PdfTheme::Palette* colors, std::string& svg);
     void DrawAhead(const std::vector<std::pair<const Block*, const PdfTheme::Palette*>>& diagrams);
-    uint32_t New(size_t size, const char* extension, const char* type, uint32_t width, uint32_t height);
+    // Of `size` bytes, of which `charge` count for kMaxAllImageBytes.
+    uint32_t New(size_t size, size_t charge, const char* extension, const char* type, uint32_t width, uint32_t height);
     uint32_t Resolve(const ImageSource& source, std::string_view folder);
     // Of the source `src`, `bytes` its file where that was read already.
     uint32_t Read(ResolvedImage& image, const std::string& src, std::string&& bytes, const ImageSource* source);

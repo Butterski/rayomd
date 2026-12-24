@@ -955,7 +955,7 @@ public:
             // has one size, the room's.
             PhotoFile photoFile(*this, resolved, source.src);
             outcome = photos.Reduce(resolved.key, resolved.url ? nullptr : &source, photoFile, data, photo);
-            b.photosLeft = photos.left;
+            b.photosLeft = photos.asTheyAre;
         }
         if (allowed && failedKeys.count(resolved.key) == 0) {
             const auto added = imageNames.find(resolved.key);
@@ -983,17 +983,14 @@ public:
         return name;
     }
 
-    // A picture's file for PhotoFitter.
-    class PhotoFile final : public PhotoFitter::File {
+    class PhotoFile final : public ResolvedPhotoFile {
     public:
-        PhotoFile(Impl& writer, ResolvedImage& image, const std::string& src) : writer_(writer), image_(image), src_(src) {}
-        bool Read(std::string& bytes) override { return ReadResolvedImage(image_, writer_.options, writer_.urlBudget, src_, bytes); }
-        size_t Has(const std::string& key) override { return writer_.imageNames.count(key); }
+        PhotoFile(Impl& writer, ResolvedImage& image, const std::string& src)
+            : ResolvedPhotoFile(writer.options, writer.urlBudget, image, src), writer_(writer) {}
+        bool Has(const std::string& key, size_t&) override { return writer_.imageNames.count(key) != 0; }
 
     private:
         Impl& writer_;
-        ResolvedImage& image_;
-        const std::string& src_;
     };
 
     // An image block: its images side by side, one of a row that cannot be shown as its alt text

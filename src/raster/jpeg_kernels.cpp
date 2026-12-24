@@ -87,6 +87,25 @@ inline void Transpose(__m128i (&rows)[8]) {
 
 } // namespace
 
+void DequantizeReference(int16_t* levels, const uint16_t* divisors) {
+    for (int i = 0; i < 64; i++) levels[i] = Saturate16(levels[i] * static_cast<int32_t>(divisors[i]));
+}
+
+void Dequantize(int16_t* levels, const uint16_t* divisors) {
+#if RAYOMD_JPEG_SSE2
+    for (int i = 0; i < 64; i += 8) {
+        __m128i* const row = reinterpret_cast<__m128i*>(levels + i);
+        const __m128i level = _mm_loadu_si128(row), divisor = _mm_loadu_si128(reinterpret_cast<const __m128i*>(divisors + i));
+        const __m128i low = _mm_mullo_epi16(level, divisor);
+        // A divisor of 2^15 and more is less by 2^16 as a signed number.
+        const __m128i high = _mm_add_epi16(_mm_mulhi_epi16(level, divisor), _mm_and_si128(level, _mm_srai_epi16(divisor, 15)));
+        _mm_storeu_si128(row, _mm_packs_epi32(_mm_unpacklo_epi16(low, high), _mm_unpackhi_epi16(low, high)));
+    }
+#else
+    DequantizeReference(levels, divisors);
+#endif
+}
+
 void IdctBlockReference(const int16_t* coefficients, uint8_t* out, size_t stride) {
     int16_t workspace[64];
     int32_t pass[8];
@@ -119,6 +138,44 @@ void IdctBlock(const int16_t* coefficients, uint8_t* out, size_t stride) {
 #else
     IdctBlockReference(coefficients, out, stride);
 #endif
+}
+
+// The rows from `top` to `bottom`, from column `left` on.
+static void TransposeRows(const uint8_t* in, size_t width, size_t height, size_t left, size_t top, size_t bottom, uint8_t* out) {
+    for (size_t y = top; y < bottom; y++) {
+        for (size_t x = left; x < width; x++) out[x * height + y] = in[y * width + x];
+    }
+}
+
+void TransposePlaneReference(const uint8_t* in, size_t width, size_t height, uint8_t* out) {
+    TransposeRows(in, width, height, 0, 0, height, out);
+}
+
+void TransposePlane(const uint8_t* in, size_t width, size_t height, uint8_t* out) {
+    size_t y = 0;
+#if RAYOMD_JPEG_SSE2
+    for (; y + 16 <= height; y += 16) {
+        size_t x = 0;
+        for (; x + 16 <= width; x += 16) {
+            // Row i with row i + 8, four times over, puts byte (x, y) at (y, x).
+            __m128i a[16], b[16];
+            for (size_t i = 0; i < 16; i++) a[i] = _mm_loadu_si128(reinterpret_cast<const __m128i*>(in + (y + i) * width + x));
+            for (int round = 0; round < 2; round++) {
+                for (int i = 0; i < 8; i++) {
+                    b[i * 2] = _mm_unpacklo_epi8(a[i], a[i + 8]);
+                    b[i * 2 + 1] = _mm_unpackhi_epi8(a[i], a[i + 8]);
+                }
+                for (int i = 0; i < 8; i++) {
+                    a[i * 2] = _mm_unpacklo_epi8(b[i], b[i + 8]);
+                    a[i * 2 + 1] = _mm_unpackhi_epi8(b[i], b[i + 8]);
+                }
+            }
+            for (size_t i = 0; i < 16; i++) _mm_storeu_si128(reinterpret_cast<__m128i*>(out + (x + i) * height + y), a[i]);
+        }
+        TransposeRows(in, width, height, x, y, y + 16, out);
+    }
+#endif
+    TransposeRows(in, width, height, 0, y, height, out);
 }
 
 void YccRowReference(const uint8_t* const* planes, uint32_t* pixels, size_t n) {

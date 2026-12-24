@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Needs <filesystem>, <fstream>, epub_tests::TempFolder, png_tests (Random, ReadSeed, DecodeSeed), rayomd/tiny_pdf.h, ../src/common/crc32.h, ../src/core/image_info.h, ../src/core/photo_fit.h,
-// ../src/raster/jpeg.h, ../src/raster/jpeg_encode.h, ../src/raster/plane_scale.h.
+// ../src/raster/jpeg.h, ../src/raster/jpeg_bits.h, ../src/raster/jpeg_encode.h, ../src/raster/jpeg_kernels.h, ../src/raster/plane_scale.h.
 // Photos in documents (docs/development/native_photos.md): EXIF's orientation, the encoder and the turn against
 // libjpeg-turbo's bytes, the scaler against means of the decoder's pixels and its vector forms against the C++ one,
 // the size a photo is reduced to, and files that are damaged or claim much.
@@ -47,7 +47,7 @@ bool Reduce(PhotoFitter& fitter, const std::string& bytes, const ImageSource* so
             read = held;
             return true;
         }
-        size_t Has(const std::string&) override { return 0; }
+        bool Has(const std::string&, size_t&) override { return false; }
         const std::string& held;
     };
     static int files = 0;
@@ -240,7 +240,7 @@ bool CheckSizes() {
             bytes = *file;
             return true;
         }
-        size_t Has(const std::string&) override { return 0; }
+        bool Has(const std::string&, size_t&) override { return false; }
         const std::string* file = nullptr;
         int reads = 0;
     };
@@ -258,6 +258,36 @@ bool CheckSizes() {
     if (outcome(100) != Outcome::Reduced || outcome(200) != Outcome::Reduced || outcome(0) != Outcome::Whole || outcome(100) != Outcome::Whole || counted.reads != 2) {
         return Fail("a photo at two sizes and whole");
     }
+#ifndef _WIN32
+    // Of a picture that stays whole no more is read than its first bytes.
+    const std::filesystem::path path = epub_tests::TempFolder() / "large.jpg";
+    std::ofstream(path, std::ios::binary) << Samples(400, 300).File(90) << std::string(50000, 'x');
+    TinyPdf::Internal::UrlFetchBudget budget;
+    TinyPdf::Internal::ResolvedImage image;
+    const std::string name = path.string();
+    image.key = image.pathUtf8 = name;
+    TinyPdf::PdfOptions open = options;
+    open.allowUnsafeLocalImages = true;
+    struct OnDisk final : TinyPdf::Internal::ResolvedPhotoFile {
+        using ResolvedPhotoFile::ResolvedPhotoFile;
+        bool Read(std::string& bytes) override {
+            reads++;
+            return ResolvedPhotoFile::Read(bytes);
+        }
+        bool Has(const std::string&, size_t&) override { return false; }
+        int reads = 0;
+    } onDisk(open, budget, image, name);
+    for (const float width : { 0.0f, 50.0f }) {
+        source.widthHint = width;
+        std::string key = image.key, bytes;
+        FittedPhoto photo;
+        const Outcome wanted = width == 0.0f ? Outcome::Whole : Outcome::Reduced;
+        PhotoFitter another(open);
+        if (another.Reduce(key, &source, onDisk, bytes, photo) != wanted || onDisk.reads != int(width != 0.0f)) return Fail("how often a file is read");
+    }
+    std::error_code ignored;
+    std::filesystem::remove_all(path.parent_path(), ignored);
+#endif
     source.heightHint = TinyPdf::Internal::kKeepsPixels;
     FittedPhoto photo;
     if (Reduce(fitter, file, &source, photo)) return Fail("a background that keeps its pixels");
@@ -281,28 +311,85 @@ bool CheckVectors() {
     };
     for (int round = 0; round < 600; round++) {
         PlaneScaler vector, sse2, reference;
+        PlaneScaler* const scalers[3] = { &vector, &sse2, &reference };
         const PlaneScaler::Side x = side(), y = side();
         uint16_t divisors[64];
         for (uint16_t& divisor : divisors) divisor = uint16_t(1 + random(round % 7 == 0 ? 32767 : 60));
-        for (PlaneScaler* const scaler : { &vector, &sse2, &reference }) {
+        for (PlaneScaler* const scaler : scalers) {
             if (!scaler->Start(x, y) || !scaler->SetDivisors(divisors)) return Fail("a scaler does not start");
         }
-        sse2.AvoidAvx2();
-        for (int by = 0; by < y.blocks; by++) {
-            for (PlaneScaler* const scaler : { &vector, &sse2, &reference }) scaler->RowsDone(by);
-            for (int bx = 0; bx < x.blocks; bx++) {
-                int16_t block[64] = {};
-                const int rows = 1 << random(4);
-                for (int i = 0; i < rows * 8; i++) {
-                    if (random(3) == 0) block[i] = round % 5 == 0 ? int16_t(random()) : int16_t(int(random(41)) - 20);
+        sse2.Use(PlaneScaler::Form::Sse2);   // where there is one
+        if (!reference.Use(PlaneScaler::Form::Reference)) return Fail("a scaler without its reference");
+        // Parts of some rows of MCUs, for the reference of all; the rows of an MCU one block of each in turn.
+        const int together = 1 + int(random(4));
+        PlaneScaler::Part parts[3];
+        parts[2].Begin(reference, 0, y.blocks, together);
+        for (int from = 0, to = 0; from < y.blocks; from = to) {
+            to = std::min(y.blocks, from + together * (1 + int(random(5))));
+            for (int i = 0; i < 2; i++) parts[i].Begin(*scalers[i], from, to, together);
+            for (int by = from; by < to; by += together) {
+                for (int i = 0; i < 3; i++) scalers[i]->RowsDone(parts[i], by);
+                for (int bx = 0; bx < x.blocks; bx++) {
+                    for (int row = by; row < std::min(to, by + together); row++) {
+                        int16_t block[64] = {};
+                        for (int16_t& level : block) {
+                            if (random(3) == 0) level = round % 5 == 0 ? int16_t(random()) : int16_t(int(random(41)) - 20);
+                        }
+                        for (int i = 0; i < 3; i++) scalers[i]->Block(parts[i], block, bx, row);
+                    }
                 }
-                vector.Block(block, bx, by, rows);
-                sse2.Block(block, bx, by, rows);
-                reference.BlockReference(block, bx, by, rows);
             }
+            for (int i = 0; i < 2; i++) scalers[i]->RowsDone(parts[i], to);
         }
-        for (PlaneScaler* const scaler : { &vector, &sse2, &reference }) scaler->Finish();
+        reference.RowsDone(parts[2], y.blocks);
+        for (PlaneScaler* const scaler : scalers) scaler->Finish();
         if (vector.plane != reference.plane || sse2.plane != reference.plane) return Fail("a vector form of the scaler differs from its reference");
+    }
+    return true;
+}
+
+// The decoder's and the encoder's other vector forms against their references.
+bool CheckKernels() {
+    namespace Raster = RayoMd::Raster;
+    Random random;
+    std::vector<uint8_t> bytes(4000), one(4096), two(4096);
+    for (int round = 0; round < 400; round++) {
+        for (uint8_t& byte : bytes) byte = uint8_t(round % 3 == 0 || random(150) != 0 ? random() : 0xFF);
+        const size_t from = random(40), count = random(300);
+        const size_t plain = Raster::CopyPlain(bytes.data() + from, count, one.data());
+        if (plain != Raster::CopyPlainReference(bytes.data() + from, count, two.data()) || !std::equal(one.begin(), one.begin() + std::ptrdiff_t(plain), two.begin())) return Fail("bytes before the first 0xFF");
+        const size_t width = 1 + random(60), height = 1 + random(60);
+        Raster::TransposePlane(bytes.data(), width, height, one.data());
+        Raster::TransposePlaneReference(bytes.data(), width, height, two.data());
+        if (!std::equal(one.begin(), one.begin() + std::ptrdiff_t(width * height), two.begin())) return Fail("the rows of a plane as its columns");
+        int16_t levels[64], reference[64];
+        uint16_t divisors[64];
+        uint8_t small[64];
+        for (int i = 0; i < 64; i++) {
+            levels[i] = reference[i] = int16_t(random());
+            divisors[i] = uint16_t(round % 2 != 0 ? random() : random(256));
+            small[i] = uint8_t(round < 255 ? round + 1 : 1 + random(255));
+        }
+        Raster::Dequantize(levels, divisors);
+        Raster::DequantizeReference(reference, divisors);
+        if (!std::equal(levels, levels + 64, reference)) return Fail("levels times their divisors");
+        const Raster::LevelDivisors by(small);
+        const uint64_t places = Raster::Levels(bytes.data(), width, by, levels);
+        Raster::LevelsReference(bytes.data(), width, by, reference);
+        if (!std::equal(levels, levels + 64, reference)) return Fail("the levels of a block of samples");
+        for (int i = 0; i < 64; i++) {
+            if ((places >> i & 1) != uint64_t(levels[i] != 0)) return Fail("which levels are not 0");
+        }
+    }
+    // The division alone, for all a DCT of 8 bits comes to.
+    for (int divisor = 1; divisor < 256; divisor++) {
+        uint8_t all[64];
+        std::fill(all, all + 64, uint8_t(divisor));
+        const Raster::LevelDivisors by(all);
+        for (uint32_t n = 0; n < 32768; n++) {
+            const uint32_t level = ((n + by.more[0]) * by.inverse[0] >> 16) * by.scale[0] >> 16;
+            if (level != (n + uint32_t(divisor) * 4) / (uint32_t(divisor) * 8)) return Fail("a division by " + std::to_string(divisor * 8));
+        }
     }
     return true;
 }
@@ -388,6 +475,55 @@ bool CheckShrink() {
     std::string rgb = png_tests::ReadSeed("color444.jpg");
     rgb.insert(2, std::string("\xFF\xEE\0\x0E" "Adobe\0\x64\0\0\0\0\0", 16));
     if (!CheckMeans(rgb, 24, 16, 12.0) || Turn(rgb, 3, out)) return Fail("a file of RGB samples");
+    return true;
+}
+
+// A photo with blocks full to their last place, long codes and values, and the same coefficients in a progressive file, whose scans
+// refine them: the same pixels, reduced and turned files.
+bool CheckDense() {
+    const std::string dense = png_tests::ReadSeed("dense.jpg"), progressive = png_tests::ReadSeed("dense_progressive.jpg");
+    std::string out, other;
+    if (!Turn(dense, 5, out) || ScanCrc(out) != 0xAD1410F8u) return Fail("a dense photo turned is not jpegtran's");
+    if (!Turn(progressive, 5, other) || other != out) return Fail("a progressive photo turned is another picture");
+    for (const int shift : { 0, 1, 3 }) {
+        RayoMd::Raster::Image one, two;
+        if (!RayoMd::Raster::DecodeJpeg(Bytes(dense), dense.size(), one, shift) || !RayoMd::Raster::DecodeJpeg(Bytes(progressive), progressive.size(), two, shift) || one.pixels != two.pixels) return Fail("the pixels of a progressive photo");
+    }
+    for (int orientation = 1; orientation <= 8; orientation++) {
+        const bool turned = orientation >= 5;
+        if (!Shrink(dense, turned ? 19 : 31, turned ? 31 : 19, orientation, out) || !Shrink(progressive, turned ? 19 : 31, turned ? 31 : 19, orientation, other) || other != out) return Fail("a progressive photo reduced");
+    }
+    // Restart markers behind each row of MCUs, which four threads read; and one of the wrong number.
+    struct Crew final : RayoMd::Raster::PhotoCrew {
+        void Run(void (*work)(void*), void* context) override {
+            runs++;
+            std::thread others[3];
+            for (std::thread& other : others) other = std::thread(work, context);
+            work(context);
+            for (std::thread& other : others) other.join();
+        }
+        int runs = 0;
+    } crew;
+    std::string restart = png_tests::ReadSeed("dense_restart.jpg");
+    for (int orientation = 1; orientation <= 8; orientation++) {
+        for (const int across : { 1, 5, 29, 56 }) {
+            PhotoTarget target;
+            target.width = target.height = across;
+            target.orientation = orientation;
+            if (!RayoMd::Raster::ShrinkPhoto(Bytes(dense), dense.size(), target, out)) return Fail("a dense photo reduced");
+            target.crew = &crew;
+            if (!RayoMd::Raster::ShrinkPhoto(Bytes(restart), restart.size(), target, other) || other != out) return Fail("a photo reduced on four threads");
+        }
+    }
+    PhotoTarget target;
+    target.orientation = 5;
+    target.crew = &crew;
+    if (!Turn(dense, 5, out) || !RayoMd::Raster::TurnPhoto(Bytes(restart), restart.size(), target, other) || other != out || crew.runs != 33) return Fail("a photo turned on four threads");
+    const size_t marker = restart.find("\xFF\xD1");
+    if (marker == std::string::npos) return Fail("a photo without restart markers");
+    restart[marker + 1] = '\xD2';
+    if (RayoMd::Raster::TurnPhoto(Bytes(restart), restart.size(), target, other) || crew.runs != 33) return Fail("a restart marker of the wrong number");
+    if (!Upright(dense, dense, 1, 0, 0) || !CheckMeans(dense, 30, 20, 9.0)) return Fail("the means of a dense photo");
     return true;
 }
 
@@ -624,7 +760,7 @@ bool CheckAlbum() {
 }
 
 bool CheckPhotos() {
-    return CheckEncoder() && CheckTurns() && CheckOrientations() && CheckSizes() && CheckVectors() && CheckShrink() && CheckHostile() && CheckBuilds() && CheckPairs() && CheckAlbum();
+    return CheckEncoder() && CheckTurns() && CheckOrientations() && CheckSizes() && CheckVectors() && CheckKernels() && CheckShrink() && CheckDense() && CheckHostile() && CheckBuilds() && CheckPairs() && CheckAlbum();
 }
 
 } // namespace photo_tests

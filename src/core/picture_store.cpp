@@ -29,23 +29,10 @@ constexpr double kPixelsPerPoint = 2.0;
 
 void FitPicture(const Picture& picture, const ImageSource& source, double maxWidth, double maxHeight, double& width,
     double& height) {
-    double w = picture.pointWidth > 0.0 ? picture.pointWidth : picture.width * 0.75;
-    double h = picture.pointWidth > 0.0 ? picture.pointHeight : picture.height * 0.75;
-    const double wantW = source.widthPercent ? source.widthHint * maxWidth : source.widthHint;
-    const double wantH = source.heightHint;
-    if (wantW > 0.0 && wantH > 0.0) {
-        w = wantW;
-        h = wantH;
-    } else if (wantW > 0.0) {
-        h *= wantW / w;
-        w = wantW;
-    } else if (wantH > 0.0) {
-        w *= wantH / h;
-        h = wantH;
-    }
-    const double scale = std::min(1.0, std::min(maxWidth / w, maxHeight / h));
-    width = w * scale;
-    height = h * scale;
+    const bool sized = picture.pointWidth > 0.0;
+    width = sized ? picture.pointWidth : picture.width * 0.75;
+    height = sized ? picture.pointHeight : picture.height * 0.75;
+    PlacePicture(source, maxWidth, maxHeight, false, width, height);
 }
 
 void AppendTurn(std::string& out, uint8_t orientation) {
@@ -81,16 +68,14 @@ uint32_t PictureStore::Show(const ImageSource& source, std::string_view folder) 
     return picture;
 }
 
-class PictureStore::PhotoFile final : public PhotoFitter::File {
+class PictureStore::PhotoFile final : public ResolvedPhotoFile {
 public:
-    PhotoFile(PictureStore& store, ResolvedImage& image, const std::string& src) : store_(store), image_(image), src_(src) {}
-    bool Read(std::string& bytes) override { return ReadResolvedImage(image_, store_.options_, store_.urlBudget_, src_, bytes); }
-    size_t Has(const std::string& key) override { return store_.byKey_.count(key); }
+    PhotoFile(PictureStore& store, ResolvedImage& image, const std::string& src)
+        : ResolvedPhotoFile(store.options_, store.urlBudget_, image, src), store_(store) {}
+    bool Has(const std::string& key, size_t&) override { return store_.byKey_.count(key) != 0; }
 
 private:
     PictureStore& store_;
-    ResolvedImage& image_;
-    const std::string& src_;
 };
 
 // A file is read once a build however its path is spelled, as in the EPUB.
@@ -147,7 +132,7 @@ uint32_t PictureStore::Read(ResolvedImage& image, const std::string& src, std::s
         });
         if (file != nullptr && charged_ + file->identity.size <= kMaxAllImageBytes && Room(1)) {
             if (orientation >= 5) std::swap(width, height);
-            const uint32_t index = New(file->identity.size, extension, type, width, height);
+            const uint32_t index = New(file->identity.size, file->identity.size, extension, type, width, height);
             all[index].orientation = orientation;
             all[index].file = std::move(file);
             return index;
@@ -157,9 +142,9 @@ uint32_t PictureStore::Read(ResolvedImage& image, const std::string& src, std::s
     return Cancelled() ? kNoPicture : AddBytes(std::move(bytes), image.key, source);
 }
 
-uint32_t PictureStore::New(size_t size, const char* extension, const char* type, uint32_t width, uint32_t height) {
+uint32_t PictureStore::New(size_t size, size_t charge, const char* extension, const char* type, uint32_t width, uint32_t height) {
     bytes_ += size;
-    charged_ += size;
+    charged_ += charge;
     all.emplace_back();
     Picture& picture = all.back();
     picture.extension = extension;
@@ -171,9 +156,7 @@ uint32_t PictureStore::New(size_t size, const char* extension, const char* type,
 
 uint32_t PictureStore::AddPhoto(FittedPhoto&& photo, size_t size) {
     if (charged_ + size > kMaxAllImageBytes || !Room(1)) return kNoPicture;
-    const size_t charged = charged_ + size;
-    const uint32_t index = New(photo.bytes.size(), "jpg", "image/jpeg", photo.width, photo.height);
-    charged_ = charged;
+    const uint32_t index = New(photo.bytes.size(), size, "jpg", "image/jpeg", photo.width, photo.height);
     all[index].data = std::move(photo.bytes);
     return index;
 }
@@ -191,7 +174,7 @@ uint32_t PictureStore::AddBytes(std::string&& bytes, const std::string& key, con
     uint32_t width = 0, height = 0;
     uint8_t orientation = 1;
     if (type == nullptr || std::strcmp(extension, "webp") == 0 || !ImagePixelSize(bytes, width, height, orientation) ||
-        charged_ + bytes.size() > kMaxAllImageBytes || !Room(1)) {
+        charged_ + size > kMaxAllImageBytes || !Room(1)) {
         return kNoPicture;
     }
     if (!turnsFrames && orientation > 1) {   // a file that cannot be turned stands as it is
@@ -199,7 +182,7 @@ uint32_t PictureStore::AddBytes(std::string&& bytes, const std::string& key, con
         orientation = 1;
     }
     if (orientation >= 5) std::swap(width, height);
-    const uint32_t index = New(bytes.size(), extension, type, width, height);
+    const uint32_t index = New(size, size, extension, type, width, height);
     all[index].orientation = orientation;
     all[index].data = std::move(bytes);
     return index;
@@ -221,10 +204,10 @@ uint32_t PictureStore::AddSvg(std::string&& svg, bool wellFormed) {
     if (charged_ + svg.size() + png->size() > kMaxAllImageBytes || !Room(2)) return kNoPicture;
     uint32_t vector = kNoPicture;
     if (!svg.empty()) {
-        vector = New(svg.size(), "svg", "image/svg+xml", 0, 0);
+        vector = New(svg.size(), svg.size(), "svg", "image/svg+xml", 0, 0);
         all[vector].data = std::move(svg);
     }
-    const uint32_t index = New(png->size(), "png", "image/png", width, height);
+    const uint32_t index = New(png->size(), png->size(), "png", "image/png", width, height);
     Picture& drawn = all[index];
     drawn.held = std::move(png);
     drawn.svg = vector;

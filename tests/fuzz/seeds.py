@@ -25,6 +25,7 @@ import json
 import pathlib
 import re
 import shutil
+import random
 import struct
 import subprocess
 import sys
@@ -93,6 +94,10 @@ def make_jpegs(cjpeg):
         color = b"P6 %d %d 255\n" % (w, h) + bytes(v for y in range(h) for x in range(w) for v in (x * 10, y * 15, 90))
         (tmp / "gray.pgm").write_bytes(gray)
         (tmp / "color.ppm").write_bytes(color)
+        # Noise at the best quality: blocks full to the last coefficient, long codes, and scans that refine them.
+        noise = random.Random(5)
+        (tmp / "dense.ppm").write_bytes(b"P6 88 56 255\n" + bytes(min(255, max(0, int(110 + 40 * (x // 9 % 2) + noise.gauss(0, 30 if x > 44 else 3))))
+                                                                 for y in range(56) for x in range(88) for _ in range(3)))
         jobs = {
             "gray.jpg": ["-quality", "50", "gray.pgm"],
             "color.jpg": ["-quality", "60", "color.ppm"],
@@ -101,6 +106,9 @@ def make_jpegs(cjpeg):
             "color410.jpg": ["-sample", "4x2", "-optimize", "color.ppm"],
             "progressive.jpg": ["-progressive", "color.ppm"],
             "restart.jpg": ["-restart", "1B", "color.ppm"],
+            "dense.jpg": ["-quality", "100", "-sample", "2x2", "dense.ppm"],
+            "dense_restart.jpg": ["-quality", "100", "-sample", "2x2", "-restart", "1", "dense.ppm"],
+            "dense_progressive.jpg": ["-quality", "100", "-sample", "2x2", "-progressive", "dense.ppm"],
         }
         for name, args in jobs.items():
             data = subprocess.run([cjpeg] + args, cwd=tmp, check=True, capture_output=True).stdout
@@ -131,6 +139,8 @@ def make_photos(cjpeg):
         twelve = subprocess.run([cjpeg, "-sample", "2x2,2x2,2x2", "-scans", "scans", "-optimize", "wide.ppm"], cwd=tmp, check=True,
                                 capture_output=True).stdout
     write(SEEDS / "photo" / "scans.jpg", data + b"\x45\x6a")
+    restart = (SEEDS / "image" / "dense_restart.jpg").read_bytes()
+    write(SEEDS / "photo" / "rows.jpg", restart + b"\x5d\x12")
     # Twelve blocks an MCU, which a file of three scans may have and its turned one of a single scan not.
     write(ROOT / "tests" / "fuzz" / "regressions" / "photo" / "twelve_blocks.jpg", twelve[:2] + exif(3, ">") + twelve[2:] + b"\x42\x40")
     # RGB samples, says a marker behind a picture whose chroma has half the size.

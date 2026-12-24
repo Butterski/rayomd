@@ -2,8 +2,9 @@
 // One component of a JPEG reduced straight from its DCT coefficients, for photos in documents (jpeg.h,
 // ShrinkPhoto). The inverse transform is linear, and so is the mean over the area of an output cell: together
 // they are one small matrix for each row of blocks and one for each column, so a block goes to the few cells it
-// touches without its samples ever existing. The cells are exact area means of what the file decodes to, but for
-// the clamping of single samples.
+// touches without its samples ever existing. Down the picture first: what a column of blocks adds to a row of cells
+// is summed as frequencies, which go along the row once all of them are there. The cells are exact area means of what
+// the file decodes to, but for the clamping of single samples.
 //
 // Integers of 16 bits times weights of 15, in SSE2 or AVX2 on x86-64 and in C++ elsewhere: the same bytes on
 // every CPU. The C++ form is the reference: the tests hold the vector ones to its bytes. Built at -O2.
@@ -11,6 +12,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <mutex>
 #include <vector>
 
 namespace RayoMd::Raster {
@@ -29,19 +32,43 @@ public:
         bool mirrored = false;
     };
 
+    // Where a block's coefficient of natural place `at` is for Block: two rows side by side, column by column, as
+    // the vector forms multiply them.
+    static constexpr int Place(int at) { return at / 16 * 16 + at % 8 * 2 + at / 8 % 2; }
+
+    // The sums of some rows of blocks that follow each other, one thread's. Other threads may have other rows.
+    class Part {
+    public:
+        // Rows `from` to `to`, those of `together` in any order.
+        void Begin(const PlaneScaler& scaler, int from, int to, int together);
+
+    private:
+        friend class PlaneScaler;
+        int16_t* Line(int row, size_t stride) { return lines_.data() + static_cast<size_t>(row - firstRow_) * stride; }
+
+        int from_ = 0, to_ = 0;
+        int firstRow_ = 0;             // the first row of cells that is not done yet
+        int openRows_ = 0;             // how many rows lines_ has room for
+        std::vector<int16_t> lines_;   // of those from firstRow_ on: eight frequencies a column of blocks
+        std::vector<int32_t> cells_;   // of the row being written
+    };
+
     // Before the first block; false for a side of nothing.
     bool Start(const Side& x, const Side& y);
     // The divisors of the component, in natural order; false for one past 32,767.
     bool SetDivisors(const uint16_t* divisors);
-    // The quantized coefficients of the block at column `bx` and row `by`, each block once and none of a row
-    // that RowsDone said was done. `rows`: only so many rows of them, 1 to 8, hold anything but zeros.
-    void Block(const int16_t* levels, int bx, int by, int rows);
-    void BlockReference(const int16_t* levels, int bx, int by, int rows);
-    // After Start: Block takes the SSE2 form on a CPU with AVX2 too, for the tests.
-    void AvoidAvx2() { avx2_ = false; }
-    // Every block above row `by` has come: the cells that end there are written.
-    void RowsDone(int by);
-    void Finish() { RowsDone(y_.blocks); }
+    // The quantized coefficients of the block at column `bx` and row `by` of `part`, each where Place says; each block once and
+    // none of a row that RowsDone said was done. A product with its divisor past 16 bits, which no picture has, wraps.
+    void Block(Part& part, const int16_t* levels, int bx, int by) const;
+    // Every block of `part` above row `by` has come: the cells that end there are written, or where another part has some of
+    // them, kept until Finish.
+    void RowsDone(Part& part, int by);
+    // All parts are done.
+    void Finish();
+
+    enum class Form : uint8_t { Reference, Sse2, Avx2 };
+    // After Start: another form than the CPU's best, for the tests; false where it is not to be had.
+    bool Use(Form form);
 
     int width = 0;
     int height = 0;
@@ -55,10 +82,19 @@ private:
         int count = 0;
         size_t weights = 0;
     };
-    static bool Plan(const Side& side, bool groups, std::vector<Span>& spans, std::vector<int16_t>& weights, int& cells);
-    void BlockAvx2(const int16_t* levels, int bx, int by, int rows);
-    void BlockSse2(const int16_t* levels, int bx, int by, int rows);
-    int32_t* Sums(int row, int column) { return sums_.data() + static_cast<size_t>(row - firstRow_) * stride_ + column; }
+    static bool Plan(const Side& side, std::vector<Span>& spans, std::vector<int16_t>& weights, int& cells);
+    static Form Best();
+    void GroupColumns();
+    // Block's work: a row of cells after the other from `line` on.
+    void DownReference(const int16_t* levels, const int16_t* weights, int count, int16_t* line) const;
+    void DownSse2(const int16_t* levels, const int16_t* weights, int count, int16_t* line) const;
+    void DownAvx2(const int16_t* levels, const int16_t* weights, int count, int16_t* line) const;
+    // The sums of a row of cells from its frequencies.
+    void AlongReference(const int16_t* line, int32_t* cells) const;
+    void AlongSse2(const int16_t* line, int32_t* cells) const;
+    void AlongAvx2(const int16_t* line, int32_t* cells) const;
+    void WriteRow(int row, const int16_t* line, std::vector<int32_t>& cells);
+    int LastRow(int by) const { return rows_[static_cast<size_t>(by)].first + rows_[static_cast<size_t>(by)].count; }
 
     Side x_;
     Side y_;
@@ -67,11 +103,10 @@ private:
     std::vector<int16_t> columnWeights_;
     std::vector<int16_t> rowWeights_;
     int16_t divisors_[64] = {};
-    std::vector<int32_t> sums_;   // the cells of the rows not done yet, from firstRow_ on
-    size_t stride_ = 0;
-    int firstRow_ = 0;
-    int openRows_ = 0;            // how many rows sums_ has room for
-    bool avx2_ = false;
+    size_t stride_ = 0;            // of a row's frequencies
+    std::mutex lock_;
+    std::map<int, std::vector<int16_t>> shared_;   // the rows of which several parts have some, their sums so far
+    Form form_ = Form::Reference;
 };
 
 } // namespace RayoMd::Raster

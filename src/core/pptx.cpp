@@ -800,7 +800,7 @@ BuildResult BuildPptxEntries(const std::string& markdown, const PdfOptions& opti
     // The layout's: images it could not show, for which the slides have their text; or the writer's.
     result.failedImages = std::max(result.failedImages, writer.pictures.failures.Count());
     if (!first.empty()) *own->failedImage = std::move(first);
-    result.photosLeft = writer.pictures.photos.left;
+    result.photosLeft = writer.pictures.photos.asTheyAre;
     result.missingCharacters = 0;   // the fonts of the reader show the text
     return result;
 }
