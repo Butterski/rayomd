@@ -107,7 +107,7 @@ constexpr const char kHelpSource[] = RAYOMD_HELP_TITLE " " RAYOMD_VERSION ", Mar
         "  --theme=FILE\tFonts, colours, header, footer and cover\n"
         "\t(Themes, below)\n"
         "\n"
-        "Images:\n"
+        "Images (in a PDF also a.pdf, a.pdf#page=3, a.pdf#pages=2-9):\n"
         "  --allow-url-images\tFetch http and https images\n"
         "  --allow-unsafe-local-images\tLocal images outside the input's folder\n"
         "  --fast-images\tPNGs with transparency re-encoded faster,\n"

@@ -66,7 +66,8 @@ bottom limit `textBottom` starts a margin above the page's bottom (`margin + (pa
 so `margin` bit for bit on fixed sizes, where `fitH` and `fullH` are `pageH`). `NewPage` notes
 each finished long page's box bottom (cold `EndLongPage`, a margin below the cursor; `PageBottoms`
 is nullptr otherwise): its MediaBox, page number and footer band start there),
-standalone local images (PNG, JPEG, and SVG drawn as vectors), and HTTP/HTTPS
+standalone local images (PNG, JPEG, SVG drawn as vectors, and pages of PDF files, `a.pdf#page=3`,
+`a.pdf#pages=2-9`, `docs/development/pdf_pages.md`), and HTTP/HTTPS
 images on Windows or curl-enabled Linux builds with fallback text.
 Photos stand upright in every format, as their EXIF says (contract: `docs/development/native_photos.md`): in a PDF and on
 PNG pages by a form around the file's own bytes (`ImageRegistry::AsShown`), in a PPTX by the frame (`AppendTurn`), in a DOCX
@@ -808,6 +809,17 @@ Important image/link details:
   tests hold the vector scans to (`CheckRewriteScans`) and the scan of streams under 64 bytes.
   Built at `-O2`. README.md: 3.9 % more instructions with the flag (18.8 % in 5.2.1).
 
+- `src/core/pdf_page.h` and `src/core/pdf_page.cpp`
+  Pages of PDF files as images (contract: `docs/development/pdf_pages.md`), only in a PDF. `PdfFile` is an open file,
+  `PdfFile::Look` walks all a page names without writing it (size, hidden layers, limits, what `--pdfa` and `--pdfua`
+  refuse: `PdfPageRule`), `PdfPageCopies` writes it through a `PdfObjectSink` as a form XObject over the unit square.
+  One class does both, `PdfPageCopier`, so what was looked at is what is written. Two things decide what can reach a copy:
+  `kPaintingKeys`, all the keys painting needs, and `Belongs`, whether a value is what its place holds (`Role`), also where
+  the page chose the names. An object is known by its number and its role (`NumberOf`). Never copy by another way, and
+  add a key only with its entry in `CheckKept` of the tests. In `tiny_pdf.cpp`: `ImageRegistry::ResolvePdfPage` (`#page=`),
+  `ShowPdfPage` (a file is read once a build, `pdfFiles`; nothing is kept between builds), the page on
+  `PdfImage::svg` (`PdfPageForm`), `AddPdfPages` before `AddSvgForms`; `ShowPdfPages` turns `#pages=` into a row of images
+  (`ShowPagesAsRow`) where the block could not be shown as it is, so no other image pays for it. Built at `-Os`.
 - `src/core/pdf_read/`
   The object layer that reads those files: values and syntax, cross-reference tables and streams, object streams,
   `/Prev` chains, repair of damaged files, filters, the page tree. It is RayoPDF's (`../rayopdf`, Apache-2.0, the same
@@ -1636,7 +1648,7 @@ Important image/link details:
   and as an EPUB (`buildepub`), a DOCX (`builddocx`), an ODT (`buildodt`), an HTML page (`buildhtml`),
   PNG pages (`buildpng`) and slides, PDF and PPTX (`builddeck`), books of up to eight files through every
   format that takes them (`buildbook`: files split at NUL bytes, every third in a subfolder, parts),
-  `PdfSource::Inspect`, `ParseTheme`
+  `PdfSource::Inspect`, pages of PDF files copied and opened again (`pdfpage`), `ParseTheme`
   and builds with its theme, TrueType and OpenType fonts loaded and subset as a theme's font,
   bare CFF, image decoding, JPEG files through PNG pages' decoder (`jpeg`) and as a document's photos (`photo`), a word in a font of any tables (`shaping`),
   SVG through both hosts, Mermaid diagrams through `Mermaid::ToSvg`

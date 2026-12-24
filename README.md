@@ -91,7 +91,7 @@ in an EPUB, Word's own equations in a DOCX. No LaTeX.
 
 ### Code, diagrams and images
 Code coloured as on GitHub in **29 languages**; **15 Mermaid** diagram types drawn natively; PNG,
-JPEG and SVG as vectors.
+JPEG, SVG as vectors and pages of other PDF files.
 
 </td>
 <td valign="top">
@@ -374,15 +374,15 @@ says otherwise. What each format makes of them:
 | [Persian, Arabic, Hebrew, Urdu](#persian-arabic-hebrew-and-urdu) | from the right, joined and ordered | from the right | from the right | ordered by Word, paragraphs from the left | ordered by LibreOffice, paragraphs from the left |
 | [Diagrams](#diagrams) | vector graphics | SVG images | inline SVG | SVG pictures, with a PNG | SVG pictures, with a PNG |
 | Math | typeset, fonts embedded | inline SVG | inline SVG | Word equations | LibreOffice Math formulas |
-| [Images](#images) | PNG, JPEG, SVG | PNG, JPEG, GIF, WebP, SVG | PNG, JPEG, GIF, WebP, SVG | PNG, JPEG, GIF, SVG | PNG, JPEG, GIF, SVG |
+| [Images](#images) | PNG, JPEG, SVG, pages of PDF files | PNG, JPEG, GIF, WebP, SVG | PNG, JPEG, GIF, WebP, SVG | PNG, JPEG, GIF, SVG | PNG, JPEG, GIF, SVG |
 | [Page layout](#page-layout): size, margins, page numbers | ✓ | the reader's | the browser's | ✓ | ✓ |
 | [Tables of contents](#tables-of-contents) | dot leaders, page numbers | a list of links | a list of links | Word's own table | links, page numbers |
 | [Themes](#themes) | all of it | colours, cover, fonts with `--embed-fonts` | colours, cover, fonts with `--embed-fonts` | fonts, colours, header and footer, cover | fonts, colours, header and footer, cover |
 | [Books](#books), [batches](#batch-conversion), `--serve`, [`--black-text`](#printing) | ✓ | ✓ | ✓, a book also as a folder | ✓ | ✓ |
 | [`--compress`, `--pdfa`, `--pdfua`](#compression-archiving-and-accessibility-pdf), [`--embed-source`](#reversible-pdfs) | ✓ | – | – | – | – |
 
-[PNG images](#png-images) show what the PDF's pages show. [Slides](#slides-pdf-pptx-png) are
-a PDF, a PPTX or PNG images.
+[PNG images](#png-images) show what the PDF's pages show, except for [pages of PDF files](#images): those
+show their alt text. [Slides](#slides-pdf-pptx-png) are a PDF, a PPTX or PNG images.
 
 ### Markdown
 
@@ -590,12 +590,19 @@ $$
 ```markdown
 ![Revenue by quarter](charts/revenue.svg)
 ![Team photo](photos/team.jpg)
+![Annex A](annex.pdf#pages=2-9)
 ```
 
 - PNG and JPEG, sized to the page; a missing or unreadable image shows its alt text. An image
   inside a sentence, a list item or a table cell stands there in HTML, EPUB, DOCX and ODT; a PDF,
   its PNG pages and slides read `image: alt`. A warning on standard error counts the images
   that could not be shown and names the flags that would admit them.
+- A page of a PDF file is an image too, in a PDF: `annex.pdf` is its first page, `annex.pdf#page=3` its third,
+  and `annex.pdf#pages=2-9` or `annex.pdf#pages=2-` all those pages, each as large as the text allows (up to
+  1,000 an image; on slides one page an image). A page is copied, not rasterized: its text stays text and its drawings
+  stay sharp, while its scripts, links and attachments stay out. The other formats show the alt text, PNG pages too; so
+  does a PDF for an encrypted file, for a page with a layer that may be hidden, and with `--pdfa` or `--pdfua` for a
+  file that does not say it is PDF/A. Details: [`pdf_pages.md`](docs/development/pdf_pages.md).
 - An EPUB stores PNG, JPEG, GIF, WebP and SVG files as they are, and an HTML page holds them in
   itself; a DOCX, PPTX or ODT stores PNG, JPEG and GIF as they are, and an SVG with a PNG that
   RayoMD draws of it. Only a photo that is turned or reduced is written anew:
@@ -1077,6 +1084,7 @@ failing the export. By format:
 
 - **PDF**: lines are not justified, nor Arabic letters stretched to fill them (kashida). Under `--pdfua` a theme's cover
   page is tagged as decoration, and a formula with a command RayoMD does not know has its TeX as alternate text.
+  Pages copied from PDF files lose their links, and encrypted files are not read.
 - **EPUB**: fonts and pages are the reading system's; formulas and diagrams are SVG images, not
   MathML.
 - **DOCX**: Word lays the text out, so lines and pages break where Word breaks them, not where the
@@ -1090,7 +1098,8 @@ failing the export. By format:
   or wider. `\hline` and column rules inside of a formula's array are left out.
 - **HTML**: one page embeds an image each time it is shown; a large book is better written as a
   folder.
-- **PNG**: interlaced PNGs and GIF and WebP pictures show their alt text, as in a PDF on Linux.
+- **PNG**: interlaced PNGs and GIF and WebP pictures show their alt text, as in a PDF on Linux; pages of
+  PDF files do too, which a PDF shows.
 - **Photos**: `--image-dpi` reduces JPEGs, not PNGs, nor CMYK files; one in a list or a table's cell gets the pixels the
   text's whole width needs.
 
@@ -1127,6 +1136,7 @@ Engineering contracts stay beside the code:
 [`native_html.md`](docs/development/native_html.md),
 [`native_png.md`](docs/development/native_png.md),
 [`native_photos.md`](docs/development/native_photos.md),
+[`pdf_pages.md`](docs/development/pdf_pages.md),
 [`reversible_pdf_profile.md`](docs/development/reversible_pdf_profile.md) and
 [`arbitrary_pdf_research_decision.md`](docs/development/arbitrary_pdf_research_decision.md).
 

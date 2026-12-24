@@ -259,7 +259,7 @@ Check `status` is `"ok"` and `pages` is plausible, then:
   again. Or replace emoji and symbols no font has.
 - `failed_images` > 0: images shown as their alt text. A relative path resolves from the
   Markdown file's folder and must stay inside it unless `--allow-unsafe-local-images`; check
-  the path and the file's format (PNG, JPEG, SVG). URL images need `--allow-url-images` and a
+  the path and the file's format (PNG, JPEG, SVG; in a PDF also pages of a PDF file). URL images need `--allow-url-images` and a
   build that loads them (Windows, or the Linux `-curl` asset); otherwise download the image
   next to the Markdown and link the local file.
 - `status` `"error"`: `error` says why; fix the input or the flags.

@@ -39,6 +39,7 @@
 #include "page_numbers.h"
 #include "page_scene.h"
 #include "file_identifier.h"
+#include "pdf_page.h"
 #include "pdfa.h"
 #include "png_filter.h"
 #include "print_colors.h"
@@ -2575,6 +2576,14 @@ public:
         return (int)objects.size();
     }
 
+    // Fills in a reserved object, for the copies of PDF pages: `head` and the data after it, a stream's or none.
+    RAYOMD_COLD void Fill(int id, std::string&& head, std::string_view data, bool stream) {
+        Object& object = objects[(size_t)id - 1];
+        object.head.swap(head);
+        object.view = data;
+        object.stream = stream;
+    }
+
     // A stream object whose payload becomes a piece of `output`, the buffer BuildInto is given the bytes of. Added
     // in the order of the objects.
     RAYOMD_COLD int AddStreamApart(const std::string& dict, RayoMd::File::Pieces& output, RayoMd::File::Pieces::Piece&& payload) {
@@ -3966,6 +3975,16 @@ public:
         return resolved;
     }
     uint32_t FailedImages() const { return failed; }
+    // Whether an image can be shown, for a row of PDF pages (Internal::PageRowHost).
+    RAYOMD_COLD bool CanShow(const std::string& src, const Internal::ImageSource& image, uint32_t& pages) {
+        int index = -1;
+        if (BuildCancelled() || ++rowPages > Internal::kMaxPdfPagesInRows || !Resolve(src, image.alt, index, image)) return false;
+        const Internal::SvgForm* const form = images[(size_t)index]->svg.get();
+        if (form != nullptr && form->pdfPage) {
+            pages = static_cast<uint32_t>(static_cast<const Internal::PdfPageForm*>(form)->file->PageCount());
+        }
+        return true;
+    }
     // Images looked at ahead of their place, which are counted there.
     void ForgetFailures(uint32_t count) { failed = count; }
     // What a layout that is thrown away (the measuring of page footnotes, SetNotesAside) changed:
@@ -4104,7 +4123,29 @@ public:
     }
 
 private:
+    // "annex.pdf#page=3": its file, resolved as any image's is, while `pdfPage` tells which page of it is asked for.
+    // "#pages=" names no one image (ShowPdfPages). False for a source that names no page; else `shown` tells the rest.
+    RAYOMD_COLD bool ResolvePdfPage(const std::string& src, const std::string& alt, int& index, uint32_t base,
+        const Internal::ImageSource& image, bool& shown) {
+        Internal::PdfPageRange range;
+        if (!Internal::ReadPdfPageRange(src, range)) return false;
+        pdfPage = range.first;
+        shown = !range.several && ResolveSource(src.substr(0, range.pathLength), alt, index, base, image);
+        pdfPage = 0;
+        return true;
+    }
+
+    RAYOMD_COLD void AppendPdfPage(std::string& key) const {
+        key += "#page=";
+        AppendSize(key, pdfPage);
+    }
+
     bool ResolveSource(const std::string& src, const std::string& alt, int& index, uint32_t base, const Internal::ImageSource& image) {
+        bool shown = false;
+        // One fragment: a name may have a '#' of its own, and a million of them would nest as deep.
+        if (pdfPage == 0 && memchr(src.data(), '#', src.size()) != nullptr && ResolvePdfPage(src, alt, index, base, image, shown)) {
+            return shown;
+        }
         RayoMd::Profiling::ScopedPhase profile(RayoMd::Profiling::Phase::Image);
         // Reuse raw sources only after this registry has accepted them through
         // its immutable policy; cross-build caches stay canonical-keyed. A source that failed
@@ -4113,7 +4154,8 @@ private:
         if (base != 0) EmbeddedSourceKey(sourceKey, base);
         if (!chapterFolder.empty() && !IsHttpUrl(src)) sourceKey += chapterFolder;
         sourceKey += src;
-        if (photos) sourceKey += photos->SizeKey(image);
+        if (pdfPage != 0) AppendPdfPage(sourceKey);
+        else if (photos) sourceKey += photos->SizeKey(image);
         auto source = indexByKey.find(sourceKey);
         if (source != indexByKey.end()) {
             index = source->second;
@@ -4147,7 +4189,9 @@ private:
         SharedPdfImage sharedImage;
         std::string photoBytes;   // the file, where it was read to tell whether it is a photo to reduce
         bool unread = false;      // it could not be
-        if (photos) {
+        if (pdfPage != 0) {
+            AppendPdfPage(key);
+        } else if (photos) {
             Internal::ResolvedImage file;
             file.url = isUrl;
             file.pathUtf8 = localPathUtf8;
@@ -4169,6 +4213,7 @@ private:
         if (!sharedImage) sharedImage = LoadDecodedImageFromCache(CacheKey(key, keyStorage), stamp);
         if (sharedImage && !budget.Take(sharedImage->decodedPixels)) return false;
         if (!sharedImage && IsKnownFailure(FailureKey(key), stamp)) return FailSource(std::move(sourceKey));
+        if (pdfFiles.HasAny() && ShowPdfPage(key, nullptr, sharedImage) && !sharedImage) return FailSource(std::move(sourceKey));
         if (!sharedImage && !TakeConvertedSvg(key, stamp, sharedImage) &&
             !(bytesOf != ImageBytes::Drawable && LeaveUnread(key, stamp, isUrl, localPathUtf8, sharedImage))) {
             std::vector<uint8_t> bytes;
@@ -4326,6 +4371,7 @@ private:
         SharedPdfImage& shared) {
         PdfImage image;
         const std::string_view view(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        if (pdfPage != 0 || Internal::LooksLikePdf(view)) return ShowPdfPage(key, &view, shared) && shared;
         if (Internal::LooksLikeSvg(view)) return ConvertSvgFile(key, stamp, view, shared);
         if (bytesOf != ImageBytes::Decoded ? !KeepBytes(view, image)
                                            : !DecodeImageBytes(bytes, image, options.imageCacheDirectory, options.fastImages, &budget)) {
@@ -4333,6 +4379,29 @@ private:
         }
         std::string keyStorage;
         shared = StoreDecodedImageInCache(CacheKey(key, keyStorage), stamp, std::move(image));
+        return true;
+    }
+
+    // Page `pdfPage`, else the first, of the PDF file that `key` names, as an image of the size it has, copied into the document
+    // when that is written (AddPdfPages); null when it cannot be shown. A file is read and opened once a build, however many of
+    // its pages the document shows, and not kept between builds. False when it is not open and `bytes` are not given or no PDF.
+    RAYOMD_COLD bool ShowPdfPage(const std::string& key, const std::string_view* bytes, SharedPdfImage& shared) {
+        // Before what AppendPdfPage put after it.
+        const std::string file = key.substr(0, pdfPage != 0 ? key.rfind('#') : key.size());
+        if (!pdfFiles.Has(file)) {
+            if (bytes == nullptr || bytesOf != ImageBytes::Decoded || !Internal::LooksLikePdf(*bytes)) return false;
+            pdfFiles.Open(file, *bytes);
+        }
+        const std::shared_ptr<const Internal::PdfPageForm> form = pdfFiles.Show(file, pdfPage != 0 ? static_cast<int>(pdfPage) - 1 : 0);
+        if (form == nullptr) {
+            budget.refused = options.pdfa || options.pdfua;    // by their rules: other documents may show it
+            return true;
+        }
+        const auto image = std::make_shared<PdfImage>();
+        image->width = std::max(1, static_cast<int>(form->width * 96.0 / 72.0 + 0.5));
+        image->height = std::max(1, static_cast<int>(form->height * 96.0 / 72.0 + 0.5));
+        image->svg = form;
+        shared = image;
         return true;
     }
 
@@ -4438,6 +4507,11 @@ private:
     LocalImagePolicy localPolicy;
     const bool embedImages;   // the build embeds notes (Internal::EmbedsActive), whose images resolve from their folders
     const ImageBytes bytesOf;
+    uint32_t pdfPage = 0;   // the page of a PDF file asked for, from 1; 0 for none (ResolvePdfPage)
+    // Those whose pages the document shows, by the key of an image.
+    Internal::PdfFiles pdfFiles{ options.pdfua ? Internal::PdfPageRule::ArchiveTagged
+        : options.pdfa ? Internal::PdfPageRule::Archive : Internal::PdfPageRule::Any, BuildCancelled };
+    uint32_t rowPages = 0;  // asked for by images that name several (CanShow)
     std::vector<SharedPdfImage> images;
     std::unordered_map<std::string, int> indexByKey;
     std::string chapterFolder;   // a book's file's folder and a NUL, before its sources' keys (SetChapter)
@@ -4857,6 +4931,22 @@ RAYOMD_COLD static void AppendFraction8(std::string& out, double value) {
     out.append(fraction, 8);
 }
 
+// The form XObjects of the PDF pages the document shows.
+RAYOMD_COLD static void AddPdfPages(PdfObjects& pdf, const std::vector<SharedPdfImage>& images, bool compress, std::vector<int>& ids) {
+    struct Objects final : Internal::PdfObjectSink {
+        explicit Objects(PdfObjects& target) : pdf(target) {}
+        int Reserve() override { return pdf.Reserve(); }
+        void Object(int id, std::string&& text) override { pdf.Fill(id, std::move(text), {}, false); }
+        void Stream(int id, std::string&& head, std::string_view data) override { pdf.Fill(id, std::move(head), data, true); }
+        PdfObjects& pdf;
+    } objects(pdf);
+    Internal::PdfPageCopies copies(objects, compress);
+    for (size_t index = 0; index < images.size(); index++) {
+        const Internal::SvgForm* const form = images[index]->svg.get();
+        if (form != nullptr && form->pdfPage) ids[index] = copies.Add(*static_cast<const Internal::PdfPageForm*>(form));
+    }
+}
+
 // The form XObjects of SVG images (AddImageObjects), each over the unit square as an image is, so
 // that pages draw both alike. A form's text names the document's fonts, /F1 `regularFont` and /F2
 // `boldFont` (0 for none), a deck's also `otherFonts` (" /F6 12 0 R"), and its images those of the document by their ids.
@@ -4864,7 +4954,7 @@ RAYOMD_COLD static void AddSvgForms(PdfObjects& pdf, const std::vector<SharedPdf
     int boldFont, bool compress, const std::string& otherFonts, std::vector<int>& ids) {
     for (size_t index = 0; index < images.size(); index++) {
         const Internal::SvgForm* form = images[index]->svg.get();
-        if (form == nullptr) continue;
+        if (form == nullptr || form->pdfPage) continue;
         std::string dict = "/Type /XObject /Subtype /Form /BBox [0 0 ";
         AppendF(dict, form->width);
         dict += " ";
@@ -4950,7 +5040,10 @@ static std::vector<int> AddImageObjects(PdfObjects& pdf, const std::vector<Share
         }
         ids[index] = add(images[index], image.stream, BuildImageStreamDict(image, smaskId));
     }
-    if (forms) AddSvgForms(pdf, images, regularFont, boldFont, compress, otherFonts, ids);
+    if (forms) {
+        AddPdfPages(pdf, images, compress, ids);
+        AddSvgForms(pdf, images, regularFont, boldFont, compress, otherFonts, ids);
+    }
     return ids;
 }
 
@@ -6484,6 +6577,27 @@ static bool FitImage(RendererType& renderer, const Internal::ImageSource& source
     return true;
 }
 
+// Shows an image that names several pages of a PDF file, "annex.pdf#pages=2-9", as a row of them (ShowPagesAsRow). Called once
+// the block could not be shown as it is, which the registry counted; false, all as it was, when it cannot be shown so either.
+template <typename RendererType>
+RAYOMD_COLD static bool ShowPdfPages(RendererType& renderer, const Block& block) {
+    ImageRegistry* const images = renderer.images;
+    if (images == nullptr) return false;
+    const ImageRegistry::Snapshot before = images->Save();
+    const Internal::PageRowHost host{ &renderer, renderer.HasWinAnsiText(),
+        [](void* self, const std::string& src, const Internal::ImageSource& image, uint32_t& pages) {
+            return static_cast<RendererType*>(self)->images->CanShow(src, image, pages);
+        },
+        [](void* self, const Block& row) {
+            ImageRegistry& shown = *static_cast<RendererType*>(self)->images;
+            shown.ForgetFailures(shown.FailedImages() - 1);
+            static_cast<RendererType*>(self)->RenderImageRow(row);
+        } };
+    if (Internal::ShowPagesAsRow(block, host)) return true;
+    images->Restore(before);    // without the pages that are there
+    return false;
+}
+
 // Where an image `w` wide stands in a text width `maxW` wide from `margin`: centred, as images
 // always are without an HTML alignment, at the margin for align 1, or against the right edge.
 static double ImageLeft(uint8_t align, double margin, double maxW, double w) {
@@ -7730,6 +7844,8 @@ private:
     friend double HeadingKeep(RendererType&, const Block&, const Block*, const Block*);
     template <typename RendererType>
     friend bool FitImage(RendererType&, const Internal::ImageSource&, const std::string&, double, int&, double&, double&);
+    template <typename RendererType>
+    friend bool ShowPdfPages(RendererType&, const Block&);
     template <typename RendererType>
     friend void NewPageInQuote(void*);
     template <typename RendererType>
@@ -9907,6 +10023,7 @@ private:
     // An image that cannot be shown: its alt text, or else its source, as a paragraph. The
     // text of a linked image is a link.
     void RenderImageFallback(const Block& block) {
+        if (ShowPdfPages(*this, block)) return;
         const Internal::ImageSource& image = *block.image;
         std::string fallback = block.text.empty() ? image.src : block.text;
         if (fallback.empty()) fallback = "image";
@@ -9932,6 +10049,7 @@ private:
     }
 
     static const std::string& ImagePath(const std::string& source, std::string&) { return source; }
+    static bool HasWinAnsiText() { return false; }
     RAYOMD_COLD double FormulaHeight(const std::string& tex) {
         MathFormula formula;
         if (!LayoutMathToFit(tex, bodySize, true, false, textW, fitH - pageMargin * 2.0 - kDisplayMathAbove - 3.0,
@@ -10036,6 +10154,7 @@ private:
             shown = add(block.image->row[item], block.image->row[item].alt);
         }
         if (!shown) {
+            if (ShowPdfPages(*this, block)) return;
             const std::string text = ImageRowText(block);
             if (rtl != nullptr) TurnFor(text);
             const uint8_t align = AlignOf(block.align);
@@ -12245,6 +12364,8 @@ private:
     template <typename RendererType>
     friend bool FitImage(RendererType&, const Internal::ImageSource&, const std::string&, double, int&, double&, double&);
     template <typename RendererType>
+    friend bool ShowPdfPages(RendererType&, const Block&);
+    template <typename RendererType>
     friend void NewPageInQuote(void*);
     template <typename RendererType>
     friend struct LeadRoom;
@@ -13432,6 +13553,7 @@ private:
     // An image that cannot be shown: its alt text, or else its source, as a paragraph. The
     // text of a linked image is a link.
     void RenderImageFallback(const Block& block) {
+        if (ShowPdfPages(*this, block)) return;
         const Internal::ImageSource& image = *block.image;
         std::string fallback = block.text.empty() ? image.src : block.text;
         if (fallback.empty()) fallback = "image";
@@ -13454,6 +13576,7 @@ private:
     }
 
     // Paths, URLs and diagrams are UTF-8; transcoded Latin text goes back first, into `utf8`.
+    bool HasWinAnsiText() const { return winAnsiText; }
     const std::string& ImagePath(const std::string& source, std::string& utf8) const {
         if (!winAnsiText || IsAllAscii(source)) return source;
         utf8 = RayoMd::Text::WinAnsiToUtf8(source);
@@ -13557,6 +13680,7 @@ private:
             shown = add(block.image->row[item], block.image->row[item].alt);
         }
         if (!shown) {
+            if (ShowPdfPages(*this, block)) return;
             const std::string text = ImageRowText(block);
             if (block.align >= 2) RenderAlignedParagraph(text, block.align);
             else RenderParagraph(text);

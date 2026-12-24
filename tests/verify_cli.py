@@ -1091,6 +1091,61 @@ def verify_pictures_written(binary: Path, root: Path, formats: set[str]) -> None
                 raise AssertionError(f"an output that may not be written said {refused.stdout!r}")
 
 
+def verify_pdf_pages(binary: Path, root: Path, formats: set[str]) -> None:
+    """Pages of a PDF file as images. In a PDF their painting is copied, not their scripts, actions, data in other files or
+    ways back into the document; a page that is not there, and with --pdfa one of a file that is no PDF/A, is alt text with
+    a warning. In every other format all of them are."""
+    folder = root / "pdf-pages"
+    folder.mkdir()
+    painted = b"BT /A 20 Tf 20 40 Td (painted text) Tj ET"
+    objects = [
+        b"<</Type/Catalog/Pages 2 0 R/OpenAction 9 0 R/Names<</JavaScript<</Names[(a) 9 0 R]>>>>>>",
+        b"<</Type/Pages/Kids[3 0 R 3 0 R 3 0 R]/Count 3>>",
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/AA<</O 9 0 R>>/Annots[8 0 R]/Contents 4 0 R/Resources"
+        b"<</Font<</A 5 0 R>>/XObject<</X 6 0 R/Y 7 0 R/P 3 0 R>>/ExtGState<</G<</Up 9 0 R>>>>>>>>",
+        b"<</Length %d>>\nstream\n%s\nendstream" % (len(painted), painted),
+        b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+        b"<</Type/XObject/Subtype/Form/BBox[0 0 9 9]/AA<</O 9 0 R>>/Resources<</XObject<</X 6 0 R>>>>/Length 5>>\n"
+        b"stream\n/X Do\nendstream",
+        b"<</Type/XObject/Subtype/Image/Width 1/Height 1/F(//evil/share)/Length 0>>\nstream\n\nendstream",
+        b"<</Type/Annot/Subtype/Link/Rect[0 0 9 9]/A<</S/Launch/F(cmd.exe)>>>>",
+        b"<</Type/Action/S/JavaScript/JS(app.alert\\(1\\))>>",
+    ]
+    data = b"%PDF-1.7\n"
+    table = b"0000000000 65535 f \n"
+    for number, body in enumerate(objects, 1):
+        table += b"%010d 00000 n \n" % len(data)
+        data += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    data += b"xref\n0 10\n" + table + b"trailer\n<</Size 10/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n" % len(data)
+    (folder / "annex.pdf").write_bytes(data)
+    document = folder / "doc.md"
+    document.write_text("# Annexes\n\n![first](annex.pdf)\n\n![third](annex.pdf#page=3)\n\n![both](annex.pdf#pages=2-3)\n\n"
+                        "![gone](annex.pdf#page=4)\n", encoding="utf-8")
+
+    def export(output: Path, failed: int, *flags: str) -> None:
+        done = subprocess.run([str(binary), "--export", str(document), str(output), *flags], capture_output=True, check=False,
+                              timeout=60)
+        if done.returncode != 0 or b"%d image(s) could not be shown" % failed not in done.stderr or b"a PDF only" not in done.stderr:
+            raise AssertionError(f"pages of a PDF file in {output.name} {flags}: {done!r}")
+
+    for word in sorted(formats - {"pdf"}):
+        export(folder / f"out.{word}", 4)
+    if "pdf" not in formats:
+        return
+    export(folder / "out.pdf", 1)
+    pdf = (folder / "out.pdf").read_bytes()
+    # Three images of the one file: page 1, page 3 (twice, the same image) and page 2.
+    if pdf.count(b"(painted text)") != 3 or pdf.count(b"/Subtype /Form") != 4:
+        raise AssertionError("the pages of a PDF file were not copied")
+    for word in (b"JavaScript", b"app.alert", b"Launch", b"cmd.exe", b"evil", b"/AA"):
+        if word in pdf:
+            raise AssertionError(f"{word!r} of a copied page reached the output")
+    for flag in ("--pdfa", "--pdfua"):
+        export(folder / "archive.pdf", 4, flag)
+        if b"painted text" in (folder / "archive.pdf").read_bytes():
+            raise AssertionError(f"{flag} took a page of a file that is no PDF/A")
+
+
 def verify_warnings(binary: Path, root: Path) -> None:
     """Warnings on standard error, the PDF written (exit 0): images that could not be shown (with
     the flags that would admit them), standard input that was empty, a RAYOMD_FONT nobody can read
@@ -2412,6 +2467,7 @@ def verify(binary: Path, keep: Path | None) -> None:
         verify_format_options(binary, root, formats)
         verify_pictures_written(binary, root, formats)
         verify_photos(binary, root, formats)
+        verify_pdf_pages(binary, root, formats)
         if "pdf" not in formats:
             print(f"RayoMD CLI verification passed: {binary}")
             return

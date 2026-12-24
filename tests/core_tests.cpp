@@ -46,6 +46,7 @@
 #include "../src/core/bidi.h"
 #include "../src/core/right_text.h"
 #include "../src/core/shaping.h"
+#include "../src/core/pdf_page.h"
 #include "../src/core/unicode_props.h"
 #include "../src/core/xml_check.h"
 #include "../src/core/zip_writer.h"
@@ -97,6 +98,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <ctime>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -4819,6 +4821,7 @@ bool CheckSourceMap() {
 #include "right_slides_tests.inc"
 #include "spoken_tests.inc"
 #include "tagged_two_tests.inc"
+#include "pdf_pages_tests.inc"
 
 } // namespace
 
@@ -4931,6 +4934,7 @@ int main(int argc, char** argv) {
     if (!right_slides_tests::Check()) return 164;
     if (!spoken_tests::Check()) return 165;
     if (!tagged_two_tests::Check()) return 166;
+    if (!pdf_pages_tests::Check()) return 168;
 #ifdef _WIN32
     if (!CheckDirectImageLinks()) return 123;
 #endif

@@ -37,6 +37,9 @@ within the lists below and the output looks as intended.
   Windows and the Linux `-curl` build.
 - A JPEG photo stands upright, as its EXIF says. With `--image-dpi[=N]` photos are reduced to the pixels their places need;
   `<img src="photo.jpg" width="200">` then needs few.
+- In a PDF, pages of another PDF: `![Annex A](annex.pdf#page=3)`, `![Annex](annex.pdf#pages=2-9)` or `#pages=2-` to
+  the last (at most 1,000), in versions after 6.2.1. Their text stays text. Every other format prints the alt text, and `--pdfa` and
+  `--pdfua` take only files that are PDF/A.
 - A missing or unreadable image prints its alt text, so always write alt text.
 - Give an image a line of its own. Inside a sentence, list item or cell only HTML, EPUB, DOCX and ODT draw it,
   since 6.2.0; a PDF and slides print `image: ALT` there, as every format did before.
