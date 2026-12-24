@@ -138,6 +138,9 @@ struct BuildResult {
     uint32_t failedImages = 0;
     // PDF, PNG: the text has emoji, but the system no font that has them in colour (PdfOptions::emoji).
     bool lacksEmojiFont = false;
+    // Photos shown as their files are: on their side in a DOCX or an ODT that could not turn them, or whole although
+    // PdfOptions::imageDpi asks for fewer pixels, as the build had decoded as many as it may.
+    uint32_t photosLeft = 0;
 
     constexpr bool Ok() const { return error == BuildError::None; }
     constexpr explicit operator bool() const { return Ok(); }

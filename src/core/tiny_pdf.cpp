@@ -3978,6 +3978,7 @@ public:
         return resolved;
     }
     uint32_t FailedImages() const { return failed; }
+    uint32_t PhotosLeft() const { return photos ? photos->left : 0; }
     // Whether an image can be shown, for a row of PDF pages (Internal::PageRowHost).
     RAYOMD_COLD bool CanShow(const std::string& src, const Internal::ImageSource& image, uint32_t& pages) {
         int index = -1;
@@ -4267,7 +4268,7 @@ private:
 #endif
             return LoadDecodedImageFromCache(key, RayoMd::File::StampOf(PathFromUtf8(image.pathUtf8))) != nullptr;
         };
-        photos->FitAhead(blocks, localPolicy, kept);
+        photos->FitAhead(blocks, localPolicy, false, kept);
     }
 
     // The file of a picture in a document for PhotoFitter.
@@ -4286,10 +4287,10 @@ private:
 #endif
             return Internal::ReadResolvedImage(image, registry.options, registry.urlBudget, source, bytes);
         }
-        bool Has(const std::string& key) override {
-            if (registry.indexByKey.count(key) != 0) return true;
+        size_t Has(const std::string& key) override {
+            if (registry.indexByKey.count(key) != 0) return 1;
             kept = LoadDecodedImageFromCache(key, stamp);
-            return kept != nullptr;
+            return kept != nullptr ? kept->stream.size() : 0;
         }
         SharedPdfImage kept;   // the process's, of the key Has was asked for
 
@@ -4423,24 +4424,25 @@ private:
         return (bytesOf == ImageBytes::Sized ? "sized:" : "drawable:") + key;
     }
     std::string FailureKey(const std::string& key) const { return bytesOf == ImageBytes::Decoded ? key : RawKey(key); }
-    // An image of a layout without a PDF (ImageBytes): its bytes, its size, and its pixels charged to the
-    // build's budget.
+    // An image of a layout without a PDF (ImageBytes): its bytes and its size. For PNG pages, which decode it, its pixels are
+    // charged to the build's budget, of a JPEG those its bytes do not stand for: an album of any length is shown.
     RAYOMD_COLD bool KeepBytes(std::string_view bytes, PdfImage& image) {
         uint32_t width = 0;
         uint32_t height = 0;
         if (!Internal::ImagePixelSize(bytes, width, height) || (bytesOf == ImageBytes::Drawable && !IsDrawable(bytes)) ||
-            !KeepSize(width, height, image)) {
+            !KeepSize(width, height, bytes.substr(0, 2) == "\xFF\xD8" ? bytes.size() : 0, image)) {
             return false;
         }
         ReadOrientation(bytes, image);
         if (bytesOf == ImageBytes::Drawable) image.stream.assign(bytes);
         return true;
     }
-    RAYOMD_COLD bool KeepSize(uint32_t width, uint32_t height, PdfImage& image) {
+    RAYOMD_COLD bool KeepSize(uint32_t width, uint32_t height, uint64_t photoBytes, PdfImage& image) {
         if (width > INT_MAX || height > INT_MAX) return false;
-        const uint64_t pixels = static_cast<uint64_t>(width) * height;
+        const uint64_t all = static_cast<uint64_t>(width) * height, held = photoBytes * Internal::kPhotoPixelsPerByte;
+        const uint64_t pixels = bytesOf == ImageBytes::Sized || all <= held ? 0 : all - held;
         budget.refused = false;
-        if (pixels > UINT32_MAX || !budget.Take(pixels)) return false;
+        if (all > UINT32_MAX || !budget.Take(pixels)) return false;
         image.width = static_cast<int>(width);
         image.height = static_cast<int>(height);
         image.filter = "raw";
@@ -4470,7 +4472,7 @@ private:
         });
         if (file == nullptr) return false;
         if (sized) {
-            if (!KeepSize(width, height, image)) return false;
+            if (!KeepSize(width, height, 0, image)) return false;
             shared = StoreDecodedImageInCache(RawKey(key), stamp, std::move(image));
             return true;
         }
@@ -15777,6 +15779,7 @@ static bool BuildStandardPdfBytes(const std::string& text, const std::string& so
     pdf.BuildInto(catalogId, infoId, pdfBytes, options.embedSource);
     stats.pages = static_cast<uint32_t>(pageStarts.size() + (coverId != 0));
     stats.failedImages = imageRegistry.FailedImages();
+    stats.photosLeft = imageRegistry.PhotosLeft();
     if (session != nullptr) session->calls.commit[0](&renderer, *session, blocks, contents, numbers);
     return true;
 }
@@ -17047,6 +17050,7 @@ static bool LayOutUnicodePdf(const std::string& markdown, const TtfFont& documen
     pdf.BuildInto(catalogId, infoId, pdfBytes, ua2 || (options.embedSource && !options.pdfa && !tags), options.pdfa || ua2);
     stats.pages = static_cast<uint32_t>(pageStarts.size() + (coverId != 0));
     stats.failedImages = imageRegistry.FailedImages();
+    stats.photosLeft = imageRegistry.PhotosLeft();
     if (session != nullptr) session->calls.commit[1](&renderer, *session, blocks, contents, numbers);
     return true;
 }

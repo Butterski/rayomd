@@ -23,6 +23,10 @@ namespace TinyPdf::Internal {
 constexpr float kCoversRoom = -1.0f;
 constexpr float kKeepsPixels = -2.0f;
 
+// The pixels of a JPEG that a byte of it stands for: cameras write 2 to 25. Decoding those costs what the bytes do, and is not
+// charged to a build (PhotoFitter::Charge).
+constexpr uint64_t kPhotoPixelsPerByte = 32;
+
 // A photo's file as the document takes it.
 struct FittedPhoto {
     std::string bytes;
@@ -42,8 +46,9 @@ public:
     public:
         // Its bytes; false where it cannot be read. Asked at most once a Reduce.
         virtual bool Read(std::string& bytes) = 0;
-        // Whether the writer has the reduced photo `key` already, of this build or in the process's cache.
-        virtual bool Has(const std::string& key) = 0;
+        // The bytes of the reduced photo `key` where the writer has it already, of this build or in the process's cache; 0 for
+        // none.
+        virtual size_t Has(const std::string& key) = 0;
 
     protected:
         ~File() = default;
@@ -75,21 +80,27 @@ public:
 
     // Where photos are reduced: the picture `source` shows (null: at the room's size) of the file or URL `key`. A reduced
     // photo gets its size added to the key, `photo` is what was made. Whole for any other file, a photo small enough or that
-    // would be no smaller, one of a kind raster/jpeg.h refuses, past the pixels a build may decode (Charge), and once
-    // a file is in the document whole; `bytes` then has the file if it was read.
+    // would be no smaller, one of a kind raster/jpeg.h refuses, past the pixels a build may decode (Charge), once a file is
+    // in the document whole, and once its reduced photos together take what it does; `bytes` then has the file if it was
+    // read.
     Outcome Reduce(std::string& key, const ImageSource* source, File& file, std::string& bytes, FittedPhoto& photo);
-    // The file `bytes` upright, once for each picture of the document: without loss, or encoded again. False where it is
-    // upright, is no photo or stays as it is.
-    bool Turn(std::string_view bytes, FittedPhoto& photo);
+    // The file `bytes` of `key`, which `source` shows (null: a logo), upright, once a document: without loss, or encoded again
+    // with its own divisors. False where it is upright, is no photo or stays as it is.
+    bool Turn(const std::string& key, const ImageSource* source, std::string_view bytes, FittedPhoto& photo);
+    // Photos that stay as their files are, which a reader is told: on their side in an output that turns files, or whole past
+    // the pixels a build may decode. Leave: that of the file `key`, whose `bytes` are, once.
+    uint32_t left = 0;
+    void Leave(const std::string& key, std::string_view bytes);
 
-    // Reduces the local photos that `blocks` show on the process's helper threads, in their order, for the Reduce of each:
-    // where photos are reduced, a CPU is to spare, and there are two or more. `policy` resolves them as it does for the
-    // writer; `blocks` live as long as this, or until the next call. `known(image, key)`, if any, asked on the helpers:
-    // whether the process has the reduced photo already.
+    // Makes the local photos that `blocks` show ahead on the process's helper threads, in their order, for the Reduce and,
+    // with `turn`, the Turn of each: from here on where photos are reduced, else from the first that is turned, so that
+    // other documents do not look for any. `policy` resolves them as it does for the writer; it and `blocks` live as long as
+    // this, or until the next call. `known(image, key)`, if any, asked on the helpers: whether the process has the reduced
+    // photo already.
     using Known = bool (*)(const ResolvedImage& image, const std::string& key);
-    void FitAhead(const std::vector<Block>& blocks, LocalImagePolicy& policy, Known known = nullptr);
+    void FitAhead(const std::vector<Block>& blocks, LocalImagePolicy& policy, bool turn, Known known = nullptr);
 
-    // The pixels of the photos a build may decode, for the tests to set: what it was.
+    // The pixels a build may decode past those its files' bytes stand for, for the tests to set: what it was.
     static uint64_t SetMaxPixels(uint64_t pixels);
 
 private:
@@ -97,7 +108,10 @@ private:
     struct Ahead;   // FitAhead's job
     Facts Look(std::string_view bytes) const;
     bool Target(const Facts& facts, const ImageSource* source, uint32_t& width, uint32_t& height) const;
-    bool Charge(const Facts& facts);
+    static uint64_t Cost(const Facts& facts, bool again);
+    bool Charge(Facts& facts);
+    void StartAhead();
+    uint32_t Look(const std::string& key, std::string_view bytes);
     bool Make(std::string_view bytes, const Facts& facts, uint32_t width, uint32_t height, size_t coefficientBytes, std::string& out) const;
     double Share(const ImageSource* source, double width, double height) const;
 
@@ -109,13 +123,21 @@ private:
     // The facts of each file, by its key; and by its key with a size, what was charged.
     std::unordered_map<std::string, uint32_t> known_;
     std::unique_ptr<Ahead> ahead_;
+    const std::vector<Block>* blocks_ = nullptr;   // to make photos ahead of, until StartAhead
+    LocalImagePolicy* policy_ = nullptr;
+    Known has_ = nullptr;
+    bool turns_ = false;
 };
 
 struct PhotoFitter::Facts {
     uint32_t width = 0;        // upright
     uint32_t height = 0;
+    uint64_t bytes = 0;        // of the file
+    uint64_t taken = 0;        // by its reduced photos in the document
     uint8_t orientation = 0;   // 0: no photo
     bool whole = false;        // the document has the file as it is: it takes no second one
+    bool decoded = false;      // once at least
+    bool left = false;         // counted (PhotoFitter::left)
 };
 
 } // namespace TinyPdf::Internal

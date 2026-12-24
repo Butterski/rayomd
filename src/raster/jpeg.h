@@ -45,6 +45,7 @@ struct PhotoTarget {
     int height = 0;
     int orientation = 1;                          // the file's, 1 to 8 as EXIF has it
     int quality = 85;                             // libjpeg's
+    bool ownDivisors = false;                     // nor finer than the file's divisors, for a picture of all its pixels
     std::string_view segments;                    // marker segments to keep, whole: its ICC profile
     size_t coefficientBytes = size_t(1) << 28;    // the most a progressive or a turned file's coefficients may take
     const std::atomic<bool>* cancel = nullptr;    // asked once a row of MCUs: set, there is no photo

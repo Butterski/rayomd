@@ -760,7 +760,10 @@ bool Decoder::DecodeLevels(Component& c, int16_t (&block)[64], int& rows) {
     // Puts a coefficient after its zeros; false once the block is full.
     const auto put = [&](int zeros, int value) {
         k += zeros;
-        if (k > 63) return false;
+        if (k > 63) {
+            k++;   // no coefficient's place: told from a block that its last one fills
+            return false;
+        }
         const int place = kNaturalOrder[k++];
         places |= place;
         block[place] = static_cast<int16_t>(value);
@@ -1111,7 +1114,15 @@ RAYOMD_COLD bool Decoder::ToPhoto(const PhotoTarget& target, std::string& out) {
         ConvertRgb(planes, target.width, target.height, ycc);
         for (int i = 0; i < 3; i++) planes[i] = ycc[i].data();
     }
-    return EncodeJpeg(planes, target.width, target.height, target.quality, target.segments, out, target.cancel);
+    // The file's divisors as the upright picture has them; those of Cb and Cr where both are as coarse.
+    uint16_t least[2][64] = {};
+    const bool own = target.ownDivisors && !Rgb();
+    for (int i = 0; own && i < 64; i++) {
+        const int at = target.orientation >= 5 ? i % 8 * 8 + i / 8 : i;
+        least[0][i] = components_[0].quant[at];
+        if (componentCount_ == 3) least[1][i] = std::min(components_[1].quant[at], components_[2].quant[at]);
+    }
+    return EncodeJpeg(planes, target.width, target.height, target.quality, target.segments, out, target.cancel, own ? least : nullptr);
 }
 
 RAYOMD_COLD bool Decoder::ToTurned(const PhotoTarget& target, std::string& out) {

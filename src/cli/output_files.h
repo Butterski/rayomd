@@ -305,6 +305,7 @@ inline int RunExport(const ExportJob& job, const TinyPdf::PdfOptions& given, con
     if (result.failedImages != 0) {
         writers.warn(FailedImagesWarning(job.label, result.failedImages, options.enableUrlImages, options.allowUnsafeLocalImages));
     }
+    if (result.photosLeft != 0) writers.warn(PhotosLeftWarning(job.label, result.photosLeft));
     if (job.markdown != nullptr && (job.format == OutputFormat::Pdf || job.format == OutputFormat::Png) &&
         options.slides == TinyPdf::SlideSyntax::Auto && !options.pdfua && LooksLikeSlidev(*job.markdown)) {
         writers.warn(SlidevNote(job.label));

@@ -18,9 +18,10 @@ constexpr uint64_t kMaxEncodedPixels = uint64_t(1) << 26;
 
 // The samples as a file in `out`: Y is `width` x `height`, Cb and Cr half as wide and high, rounded up (4:2:0);
 // both null for a grey picture. `segments` are whole marker segments (an ICC profile) put after the header.
-// False past a JPEG's sides or kMaxEncodedPixels, and once `cancel` is set, asked every row of MCUs.
+// `least`: divisors, of luminance and of chrominance in natural order, that the quality's are raised to. False past a
+// JPEG's sides or kMaxEncodedPixels, and once `cancel` is set, asked every row of MCUs.
 bool EncodeJpeg(const uint8_t* const planes[3], int width, int height, int quality, std::string_view segments, std::string& out,
-    const std::atomic<bool>* cancel = nullptr);
+    const std::atomic<bool>* cancel = nullptr, const uint16_t (*least)[64] = nullptr);
 
 // A component's quantized coefficients as its file has them: blocksW x blocksH blocks of whole MCUs, each of 64
 // in natural order, and the 64 divisors.

@@ -325,6 +325,7 @@ BuildResult Made(const Builder& builder, size_t pages) {
     BuildResult result;
     result.pages = static_cast<uint32_t>(pages);
     result.failedImages = builder.failedImages;
+    result.photosLeft = builder.photosLeft;
     return result;
 }
 

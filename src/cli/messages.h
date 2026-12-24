@@ -113,6 +113,13 @@ inline std::string EmojiFontWarning(const std::string& inputLabel, const TinyPdf
     return "Warning: " + (inputLabel.empty() ? std::string("the document") : inputLabel) + ": its emoji are not in colour." + problems + "\n";
 }
 
+// Photos in the output as their files are (BuildResult::photosLeft).
+inline std::string PhotosLeftWarning(const std::string& inputLabel, uint32_t count) {
+    return "Warning: " + (inputLabel.empty() ? std::string("the document") : inputLabel) + ": " + std::to_string(count) +
+        " photo(s) are in it as their files are, on their side or larger than --image-dpi asks: of a kind that cannot be turned,"
+        " or with more pixels than one export decodes.\n";
+}
+
 // A warning, not an error: the PDF is written, each image that could not be shown standing as its
 // alt text. With its line break. `urlImages` and `unsafeLocalImages` are the export's options,
 // which tell what may have kept an image out.

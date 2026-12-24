@@ -1139,6 +1139,7 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Layou
     }
     BuildResult result;
     result.failedImages = builder.pictures.failed;
+    result.photosLeft = builder.pictures.photos.left;
     return result;
 }
 

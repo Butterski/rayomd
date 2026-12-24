@@ -426,7 +426,7 @@ public:
         file = index;
         SourceFile& f = b.files[index];
         if (parse.book != nullptr) policy.SetChapter(f.path);   // as the PDF does, for every file
-        if (photos.Reduces()) photos.FitAhead(*f.blocks, policy);
+        if (photos.Reduces()) photos.FitAhead(*f.blocks, policy, false);
         if (parse.book != nullptr && Html()) folder = parse.LinkFolder(f.bookIndex);
         const size_t noteCount = f.notes != nullptr ? f.notes->notes.size() : 0;
         queued.assign(noteCount, false);
@@ -955,6 +955,7 @@ public:
             // has one size, the room's.
             PhotoFile photoFile(*this, resolved, source.src);
             outcome = photos.Reduce(resolved.key, resolved.url ? nullptr : &source, photoFile, data, photo);
+            b.photosLeft = photos.left;
         }
         if (allowed && failedKeys.count(resolved.key) == 0) {
             const auto added = imageNames.find(resolved.key);
@@ -987,7 +988,7 @@ public:
     public:
         PhotoFile(Impl& writer, ResolvedImage& image, const std::string& src) : writer_(writer), image_(image), src_(src) {}
         bool Read(std::string& bytes) override { return ReadResolvedImage(image_, writer_.options, writer_.urlBudget, src_, bytes); }
-        bool Has(const std::string& key) override { return writer_.imageNames.count(key) != 0; }
+        size_t Has(const std::string& key) override { return writer_.imageNames.count(key); }
 
     private:
         Impl& writer_;

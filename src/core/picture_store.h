@@ -72,16 +72,17 @@ public:
     uint32_t Diagram(std::string_view source, const PdfTheme::Palette* colors = nullptr);
     // A PNG, JPEG or GIF of a size its header tells, or an SVG (AddSvg). A photo is turned upright where the writer
     // does not turn frames (PhotoFitter::Turn).
-    uint32_t AddBytes(std::string&& bytes);
+    // `key` and `source`: what the file was read as and shown by, for a photo that was turned ahead.
+    uint32_t AddBytes(std::string&& bytes, const std::string& key = {}, const ImageSource* source = nullptr);
     // An SVG as the PNG of the form ConvertSvg makes of it, two pixels a point, naming the SVG, which
     // is stored beside it where it is `wellFormed` XML (XmlWellFormed).
     uint32_t AddSvg(std::string&& svg, bool wellFormed);
     // The theme's logo (PdfTheme::logoPath), read once; none without one. One that cannot be shown
     // counts in `failed`.
     uint32_t Logo();
-    // Reduces the photos of `blocks` ahead (PhotoFitter::FitAhead).
+    // Turns and reduces the photos of `blocks` ahead (PhotoFitter::FitAhead).
     void FitPhotosAhead(const std::vector<Block>& blocks) {
-        if (photos.Reduces()) photos.FitAhead(blocks, policy_);
+        photos.FitAhead(blocks, policy_, !turnsFrames);
     }
     // Draws the diagrams of `blocks` ahead on the helper threads (FormRasterizer::DrawAhead) while
     // the body is written, their SVGs made here once, which Diagram then takes. Only where the
@@ -110,9 +111,9 @@ private:
     uint32_t New(size_t size, const char* extension, const char* type, uint32_t width, uint32_t height);
     uint32_t Resolve(const ImageSource& source, std::string_view folder);
     // Of the source `src`, `bytes` its file where that was read already.
-    uint32_t Read(ResolvedImage& image, const std::string& src, std::string&& bytes);
-    // A reduced photo, upright.
-    uint32_t AddPhoto(FittedPhoto&& photo);
+    uint32_t Read(ResolvedImage& image, const std::string& src, std::string&& bytes, const ImageSource* source);
+    // A photo upright, for which the package has room: `size` bytes are charged.
+    uint32_t AddPhoto(FittedPhoto&& photo, size_t size);
     class PhotoFile;
 
     const PdfOptions& options_;
@@ -126,6 +127,9 @@ private:
     std::unordered_map<std::string, std::string> aheadSvgs_;   // SVGs drawn ahead, by source
     std::unique_ptr<FormRasterizer> raster_;                   // made on first use
     size_t bytes_ = 0;
+    // What counts for kMaxAllImageBytes: of a photo that was turned its file's size, so that the package has room for the
+    // pictures it has without turning.
+    size_t charged_ = 0;
     size_t diagramBytes_ = 0;
     uint32_t logo_ = kNoPicture;
     bool logoRead_ = false;

@@ -416,7 +416,7 @@ void WriteFile(const Frame& frame, const Counts& counts, std::string& out, const
 } // namespace
 
 bool EncodeJpeg(const uint8_t* const planes[3], int width, int height, int quality, std::string_view segments, std::string& out,
-    const std::atomic<bool>* cancel) {
+    const std::atomic<bool>* cancel, const uint16_t (*least)[64]) {
     constexpr int kLongestSide = 65500;   // libjpeg's
     if (width < 1 || height < 1 || width > kLongestSide || height > kLongestSide ||
         static_cast<uint64_t>(width) * static_cast<uint64_t>(height) > kMaxEncodedPixels) {
@@ -428,7 +428,8 @@ bool EncodeJpeg(const uint8_t* const planes[3], int width, int height, int quali
     const int scale = quality < 50 ? 5000 / quality : 200 - quality * 2;
     for (int kind = 0; kind < 2; kind++) {
         for (int i = 0; i < 64; i++) {
-            const int divisor = std::clamp(((kind != 0 ? kChrominance : kLuminance)[i] * scale + 50) / 100, 1, 255);
+            int divisor = std::clamp(((kind != 0 ? kChrominance : kLuminance)[i] * scale + 50) / 100, 1, 255);
+            if (least != nullptr) divisor = std::clamp<int>(least[kind][i], divisor, 255);
             tables[kind][i] = static_cast<uint8_t>(divisor);
             divisors[kind].whole[i] = divisor * 8;
             divisors[kind].inverse[i] = 1.0f / static_cast<float>(divisor * 8);

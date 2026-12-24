@@ -984,6 +984,24 @@ def verify_photos(binary: Path, root: Path, formats: set[str]) -> None:
             if pages[0][:3] != pages[1][:3] or max(far) > 8:
                 raise AssertionError(f"orientation {orientation} on a PNG page: {max(far)} of 255 from the upright picture")
 
+    # An album turned on the helper threads is the one that a single CPU turns.
+    if hasattr(os, "sched_setaffinity"):
+        album = folder / "album.md"
+        for number in range(12):
+            width, height = (320 + 8 * number, 240 + 4 * (number % 2))
+            values = [[30 + (x * 7 + y * number) % 190 for x in range((width + 7) // 8)] for y in range((height + 7) // 8)]
+            (folder / f"p{number}.jpg").write_bytes(photo_file(values, width, height, (6, 8, 3)[number % 3]) + bytes(2000))
+        album.write_text("\n\n".join(f"![P](p{number}.jpg)" for number in range(12)) + "\n", encoding="utf-8")
+        for word in sorted(formats & {"docx", "odt"}):
+            cpu = min(os.sched_getaffinity(0))
+            for name, affinity in (("one", {cpu}), ("all", os.sched_getaffinity(0))):
+                done = subprocess.run([str(binary), "--export", str(album), str(folder / f"{name}.{word}"), "--no-image-cache"], check=True, timeout=60,
+                                      capture_output=True, preexec_fn=lambda cpus=affinity: os.sched_setaffinity(0, cpus))
+                if b"Warning" in done.stderr:
+                    raise AssertionError(f"an album as {word}: {done.stderr!r}")
+            if (folder / f"one.{word}").read_bytes() != (folder / f"all.{word}").read_bytes():
+                raise AssertionError(f"photos turned on helper threads make another {word}")
+
     # No whole blocks along its edges: encoded again, turned.
     (folder / "edges.jpg").write_bytes(photo_file(file_of(upright, 6), 28, 44, 6))
     # 1,600 x 1,200 pixels, shown over the page, 200 pixels and half the text wide; phones append more to a photo.

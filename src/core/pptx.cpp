@@ -797,6 +797,7 @@ BuildResult BuildPptxEntries(const std::string& markdown, const PdfOptions& opti
     result.pages = static_cast<uint32_t>(deck->slides.size());
     // The layout's: images it could not show, for which the slides have their text; or the writer's.
     result.failedImages = std::max(result.failedImages, writer.pictures.failed);
+    result.photosLeft = writer.pictures.photos.left;
     result.missingCharacters = 0;   // the fonts of the reader show the text
     return result;
 }
