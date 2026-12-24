@@ -77,6 +77,11 @@ jobs:
           cmake -S . -B build/linux-noserve -DCMAKE_BUILD_TYPE=Release -DRAYOMD_SERVE_JSON=OFF
           cmake --build build/linux-noserve --config Release --target rayomd
           python3 -B tests/verify_cli.py --binary build/linux-noserve/rayomd
+      - name: Build and verify the edition without --emoji
+        run: |
+          cmake -S . -B build/linux-noemoji -DCMAKE_BUILD_TYPE=Release -DRAYOMD_EMOJI=OFF
+          cmake --build build/linux-noemoji --config Release --target rayomd rayomd_engine
+          python3 -B tests/verify_cli.py --binary build/linux-noemoji/rayomd
       - name: Build and verify the editions of one format
         run: |
           for format in pdf epub docx pptx odt html png; do

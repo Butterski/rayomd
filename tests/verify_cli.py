@@ -246,10 +246,11 @@ def verify_right_to_left(binary: Path, root: Path) -> None:
 
 
 def verify_emoji(binary: Path, root: Path, formats: set[str]) -> None:
-    """Emoji in colour (--emoji, RAYOMD_EMOJI_FONT) with the fuzz seeds' fonts, one of layers, one of paint graphs, one of
+    """--emoji: emoji in colour with the fuzz seeds' fonts (RAYOMD_EMOJI_FONT), one of layers, one of paint graphs, one of
     pictures: a font of their own in a PDF whose text keeps the standard fonts, read by pdftotext in their places, drawn by
-    a PNG page as poppler draws them; --emoji=text and a system without such a font give the PDF of old, the latter with a
-    warning that says what to install; a book, and the source a PDF carries."""
+    a PNG page as poppler draws them; a book, and the source a PDF carries. Without the option, and with --emoji=text, no such
+    font is asked for, and the warning about missing characters names it. With it a system without one gives the same PDF,
+    with a warning that says what to install. A build with RAYOMD_EMOJI=OFF (--doctor: emoji=disabled) refuses it."""
     folder = root / "emoji"
     folder.mkdir()
     fonts = sorted((Path(__file__).resolve().parent / "fuzz" / "seeds" / "colorfont").glob("*.font"))
@@ -258,49 +259,68 @@ def verify_emoji(binary: Path, root: Path, formats: set[str]) -> None:
     note = folder / "note.md"
     note.write_text(f"# Release \u2705\n\n{line}\n\n| [a](https://e.org/a) | \u2705 |\n|---|---|\n| **b** | x |\n\n"
                     "In a formula \\( \U0001f680 \\) it is text.\n\n\\pagebreak\n\nThe end \U0001f680.\n", encoding="utf-8")
+
+    def export(*options: str, source: Path = note, output: Path = folder / "note.pdf", code: int = 0) -> tuple[bytes, bytes]:
+        output.unlink(missing_ok=True)
+        told = subprocess.run([str(binary), "--export", str(source), str(output), *options], capture_output=True, check=False, timeout=60)
+        if told.returncode != code:
+            raise AssertionError(f"{options}: exit {told.returncode}, not {code}: {told.stderr!r}")
+        return output.read_bytes() if code == 0 else b"", told.stderr
+
+    if b"emoji=disabled" in run(binary, "--doctor").stdout:
+        told = {export("--emoji", code=2)[1], export("--emoji=text", code=2)[1], export("--emoji", "color", code=2)[1]}
+        if len(told) != 1 or b"built with RAYOMD_EMOJI=OFF" not in told.pop() or b"--emoji" in export()[1] + run(binary, "--help").stdout:
+            raise AssertionError("a build without --emoji does not refuse it, or names it")
+        return
+
     saved = os.environ["RAYOMD_EMOJI_FONT"]
     try:
-        output = folder / "note.pdf"
+        os.environ["RAYOMD_EMOJI_FONT"] = str(fonts[0])
+        plain, told = export()
+        if b"/Type3" in plain or export("--emoji=text") != (plain, told) or export("--emoji", "text") != (plain, told):
+            raise AssertionError("emoji are not text unless --emoji is given")
+        if b"character(s) have no glyph" in told and b"in colour with --emoji." not in told:
+            raise AssertionError(f"the warning does not name --emoji: {told!r}")
+        export("--emoji=yes", code=2)
+        # The option takes no path for its value.
+        beside = folder / "beside.md"
+        shutil.copyfile(note, beside)
+        run(binary, "--emoji", "--export", str(beside))
+        run(binary, "--export", str(beside), "--emoji", str(folder / "after.pdf"), expect=2)
         for font in fonts:
             os.environ["RAYOMD_EMOJI_FONT"] = str(font)
-            run(binary, "--export", str(note), str(output))
-            data = require_pdf(output, b"/Subtype /Type3", b"(https://e.org/a)")
+            data, told = export("--emoji")
+            require_pdf(folder / "note.pdf", b"/Subtype /Type3", b"(https://e.org/a)")
             if shutil.which("pdftotext"):
-                shown = subprocess.run(["pdftotext", str(output), "-"], capture_output=True, check=True, timeout=60).stdout.decode("utf-8")
+                shown = subprocess.run(["pdftotext", str(folder / "note.pdf"), "-"], capture_output=True, check=True, timeout=60).stdout.decode("utf-8")
                 if line not in shown or "Release \u2705" not in shown or any(ord(c) < 32 and c not in "\n\f" for c in shown):
                     raise AssertionError(f"{font.name}: the page reads {shown!r}")
             if "png" in formats and shutil.which("pdftocairo"):
                 pages = folder / font.stem
                 pages.mkdir()
-                compare_with_poppler(binary, pages, note)
-        run(binary, "--export", str(note), str(output), "--emoji=color")
-        if output.read_bytes() != data:
-            raise AssertionError("--emoji=color is not the default")
+                compare_with_poppler(binary, pages, note, "--emoji")
+            if export("--emoji=color")[0] != data or export("--emoji", "color")[0] != data or b"with --emoji" in told:
+                raise AssertionError("--emoji and --emoji=color differ, or a warning names what was given")
+            if font == fonts[0] and folder.joinpath("beside.pdf").read_bytes() != data:
+                raise AssertionError("--emoji before --export is another PDF")
         carried, back = folder / "carried.pdf", folder / "back.md"
-        run(binary, "--export", str(note), str(carried), "--embed-source")
+        run(binary, "--export", str(note), str(carried), "--embed-source", "--emoji")
         run(binary, "--recover-source", str(carried), str(back))
         if back.read_bytes() != note.read_bytes():
             raise AssertionError("a PDF with emoji does not carry its source")
-        run(binary, "--book", str(note), str(back), str(folder / "book.pdf"), "--toc")
+        run(binary, "--book", str(note), str(back), str(folder / "book.pdf"), "--toc", "--emoji")
         require_pdf(folder / "book.pdf", b"/Subtype /Type3")
-        run(binary, "--export", str(note), str(output), "--emoji=text")
-        plain = output.read_bytes()
-        run(binary, "--export", str(note), str(output), "--emoji=yes", expect=2)
         # Its emoji have words in the standard fonts: no character is missing, but the font is.
         words = folder / "words.md"
         words.write_text("\u2705 done\n", encoding="utf-8")
-        for font, why in ((folder / "none.ttf", b"cannot be read"), (note, b"names no font")):
+        for font, why in ((folder / "none.ttf", b"cannot be read"), (note, b"names no font"), ("", b"fonts-noto-color-emoji")):
+            if not font and os.name == "nt":
+                continue                                # an empty variable is none there
             os.environ["RAYOMD_EMOJI_FONT"] = str(font)
-            told = subprocess.run([str(binary), "--export", str(words), str(folder / "words.pdf")], capture_output=True, check=True, timeout=60)
-            if why not in told.stderr:
-                raise AssertionError(f"RAYOMD_EMOJI_FONT={font} is not reported: {told.stderr!r}")
+            if why not in export("--emoji", source=words)[1] or export("--emoji")[0] != plain or export(source=words)[1]:
+                raise AssertionError(f"RAYOMD_EMOJI_FONT={font} is not reported once --emoji asks for it")
     finally:
         os.environ["RAYOMD_EMOJI_FONT"] = saved
-    without = subprocess.run([str(binary), "--export", str(note), str(output)], capture_output=True, check=False, timeout=60)
-    if without.returncode != 0 or output.read_bytes() != plain or b"/Type3" in plain:
-        raise AssertionError("--emoji=text is not what a system without a font for emoji gives")
-    if b"character(s) have no glyph" in without.stderr and b"fonts-noto-color-emoji" not in without.stderr:
-        raise AssertionError(f"the warning does not name a font for emoji: {without.stderr!r}")
 
 
 def verify_highlight(binary: Path, root: Path) -> None:
@@ -1293,8 +1313,8 @@ def verify_arguments(binary: Path, root: Path) -> None:
     pairs = [
         (["--export", str(note), "{}", "--page-size=a5", "--toc", "--toc-depth=2", "--number-headings=2", "modern"],
          ["--page-size", "a5", "--toc", "modern", "--export", str(note), "{}", "--toc-depth", "2", "--number-headings", "2"]),
-        (["--export", str(note), "{}", "--pdfua=2", "--image-dpi=220", "--emoji=text"],
-         ["--image-dpi", "220", "--pdfua", "2", "--export", str(note), "{}", "--emoji", "text"]),
+        (["--export", str(note), "{}", "--pdfua=2", "--image-dpi=220"],
+         ["--image-dpi", "220", "--pdfua", "2", "--export", str(note), "{}"]),
     ]
     for usual, other in pairs:
         first, second = folder / "usual.pdf", folder / "other.pdf"

@@ -1,7 +1,15 @@
 # Emoji In Colour
 
-How PDF and PNG pages, and slides in both, show emoji: as glyphs of the system's emoji font, in its colours, in the size of the
-text around them. The other formats write the characters and leave the picture to Word, LibreOffice, the browser or the e-reader.
+How PDF and PNG pages, and slides in both, show emoji with `--emoji` (`PdfOptions::emoji`, `EmojiStyle::Color`): as glyphs of the
+system's emoji font, in its colours, in the size of the text around them. The other formats write the characters and leave the picture
+to Word, LibreOffice, the browser or the e-reader.
+
+Without the option (`--emoji=text` says the same) every document has the bytes of a RayoMD that knows nothing of this, and takes its
+instructions within 0.1 %: a build asks once whether colour is wanted, looks for no emoji and opens no font. Most emoji then print as `?`, ✅ ⚠️ ❌ as `[OK]` `[!]` `[X]`, and the
+warning about characters without a glyph names the option.
+
+`-DRAYOMD_EMOJI=OFF` (CMake) builds RayoMD without it, 64 KB smaller: `--emoji` is then an error (exit 2), `--doctor` prints
+`emoji=disabled`, and `EmojiStyle::Color` does nothing in the engine library.
 
 ## What is an emoji
 
@@ -15,9 +23,8 @@ text around them. The other formats write the characters and leave the picture t
 ## The font
 
 `RAYOMD_EMOJI_FONT`, else the first of the places where systems have one (`kEmojiFonts` in `src/core/font_families.cpp`): Noto Color
-Emoji on Linux, Segoe UI Emoji on Windows. Without one, and with `--emoji=text`, a document has the bytes it had before there were
-emoji: most print as `?`, ✅ ⚠️ ❌ as `[OK]` `[!]` `[X]`. Where the system has no such font, the warning about characters without a glyph
-names the package to install. A font may have
+Emoji on Linux, Segoe UI Emoji on Windows. It is opened once a process, by the first document with an emoji. Without one a document is
+as without the option (`BuildResult::lacksEmojiFont`), and a warning names the package to install. A font may have
 
 | Tables | Glyphs | Fonts |
 |---|---|---|
@@ -51,8 +58,7 @@ the line; around formulas such text breaks only where it touches them, as before
 
 **No mark is read on a page.** `EmojiSet` counts them: one becomes a box when it is measured. After a layout, a mark that did not, or that is found
 in painted text or in a link's address, has the document laid out again with the character that stood there; the other
-emoji stay as they are. A PNG page is handed over only after that, and whether the document
-has emoji, as character references too, is found out before its first layout. This ends after six layouts at the latest, then without colour.
+emoji stay as they are. A PNG page is handed over only after that. This ends after six layouts at the latest, then without colour.
 
 Details that viewers need:
 
@@ -83,8 +89,7 @@ Details that viewers need:
 - Emoji in code, formulas, diagrams, SVG pictures, `<sup>` and `<sub>`, a theme's header and footer, and the text shown for a missing
   picture are text.
 - `:rocket:` stays as it is typed. An emoji right behind a backslash is text.
-- A character reference is the emoji it stands for (`&#128640;`, and joined ones); one below U+10000 (`&#9989;`), or in a book, only where
-  another emoji is typed as itself.
-- `--black-text` is for the text: emoji keep their colours. `--emoji=text` goes with it where a printer has only black.
+- A character reference is the emoji it stands for (`&#128640;`, `&#x2705;`, and joined ones).
+- `--black-text` is for the text: emoji keep their colours.
 - A PPTX is not concerned: PowerPoint draws its emoji.
 - An editor's session (`BuildSession`) lays a document with emoji out whole on every change.

@@ -266,7 +266,7 @@ footnotes, long pages and print output, from the follow-up report, are planned i
   `{hl_lines="2-4"}`).
 - Captions, figure and table numbering, cross-references (pandoc-crossref syntax).
 - PDF/A-2b; tagged slides; MathML as structure elements (`native_tagged_pdf.md`).
-- Emoji: done, in colour, in PDF, PNG and slides ([native_emoji.md](native_emoji.md)). Left: `:shortcodes:`, emoji in the
+- Emoji: done, in colour with `--emoji`, in PDF, PNG and slides ([native_emoji.md](native_emoji.md)). Left: `:shortcodes:`, emoji in the
   labels of diagrams, `sbix` fonts.
 - A diagram renderer hook (`--diagram=dot:CMD`) for Graphviz, PlantUML, D2 or Kroki, named only
   on the command line, never by a document.

@@ -258,8 +258,9 @@ Check `status` is `"ok"` and `pages` is plausible, then:
   Japanese and Korean), or set `RAYOMD_FONT` (the text
   font) or `RAYOMD_FALLBACK_FONT` (taken when the text font lacks characters; the document is
   then drawn in it, so it needs Latin too) to a `.ttf`, `.otf` or `.ttc` file, then export
-  again. Emoji have a font of their own (releases after 6.2.1): install Noto Color Emoji (`fonts-noto-color-emoji`
-  on Debian and Ubuntu) or set `RAYOMD_EMOJI_FONT`; or replace emoji and symbols no font has.
+  again. If they are emoji, `--emoji` draws them in colour (PDF and PNG, releases after 6.2.1), with the system's font for
+  them: Noto Color Emoji (`fonts-noto-color-emoji` on Debian and Ubuntu), or what `RAYOMD_EMOJI_FONT` names. Else replace
+  symbols no font has.
 - `failed_images` > 0: images shown as their alt text. A relative path resolves from the
   Markdown file's folder and must stay inside it unless `--allow-unsafe-local-images`; check
   the path and the file's format (PNG, JPEG, SVG; in a PDF also pages of a PDF file). URL images need `--allow-url-images` and a

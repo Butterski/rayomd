@@ -8,7 +8,7 @@
 // what comes before it reaches the column, and a line that starts with a tab goes on with the
 // description above it. A command line defines RAYOMD_HELP_TITLE, RAYOMD_HELP_PROGRAM and
 // RAYOMD_HELP_IMAGE_CACHE before it includes this file; RAYOMD_SERVE_JSON keeps --serve --json,
-// RAYOMD_FORMAT_PDF the commands of PDF sources.
+// RAYOMD_FORMAT_PDF the commands of PDF sources, RAYOMD_EMOJI --emoji.
 // The options the help names are also what an unknown argument is matched against (NearestWord).
 
 #include <cstddef>
@@ -125,9 +125,11 @@ constexpr const char kHelpSource[] = RAYOMD_HELP_TITLE " " RAYOMD_VERSION ", Mar
         "\tfirst reference (default: after the text)\n"
         "  --no-highlight\tCode in one colour\n"
         "  --no-diagrams\t```mermaid blocks as code, not drawn\n"
-        "  --emoji=text\tPDF, PNG: emoji as the text font has them, if\n"
-        "\tat all (default: color, in the system's emoji\n"
-        "\tfont)\n"
+#if RAYOMD_EMOJI
+        "  --emoji\tPDF, PNG: emoji in the colours of the system's\n"
+        "\temoji font (default: --emoji=text, as the text\n"
+        "\tfont has them, if at all)\n"
+#endif
         "  --dialect=obsidian\tObsidian's Markdown, below (default github)\n"
         "\n"
         "Pages:\n"
@@ -202,8 +204,10 @@ constexpr const char kHelpSource[] = RAYOMD_HELP_TITLE " " RAYOMD_VERSION ", Mar
         "\tlike Helvetica; else a system font\n"
         "  RAYOMD_FALLBACK_FONT=FILE\tA font for the characters that one lacks,\n"
         "\tsuch as Chinese, Japanese or Korean\n"
-        "  RAYOMD_EMOJI_FONT=FILE\tThe font for emoji in colour, else a system's:\n"
-        "\tNoto Color Emoji, Segoe UI Emoji\n"
+#if RAYOMD_EMOJI
+        "  RAYOMD_EMOJI_FONT=FILE\tThe font for --emoji, else a system's: Noto\n"
+        "\tColor Emoji, Segoe UI Emoji\n"
+#endif
         "\n"
         "Exit status: 0 done; 1 --doctor found a problem; 2 bad arguments; 3 input\n"
         "  not read, or a PDF; 12 output not written; 11, 14-20 the export failed;\n"
@@ -228,6 +232,11 @@ constexpr char LowerAscii(char c) {
     return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
 }
 
+inline std::string LoweredAscii(std::string text) {
+    for (char& c : text) c = LowerAscii(c);
+    return text;
+}
+
 inline bool EqualsIgnoringCase(std::string_view a, std::string_view b) {
     if (a.size() != b.size()) return false;
     for (size_t i = 0; i < a.size(); i++) {
@@ -249,15 +258,16 @@ inline bool IsCommand(std::string_view argument) {
 // The options that take a value, as `--name=VALUE` or as the next argument (`--theme FILE`).
 inline bool TakesValue(std::string_view argument) {
     for (const std::string_view option : { "--toc-depth", "--page-break-before", "--dialect", "--footnotes", "--vault",
-             "--embeds", "--theme", "--page-size", "--report", "--workers", "--format", "--dpi", "--emoji" }) {
+             "--embeds", "--theme", "--page-size", "--report", "--workers", "--format", "--dpi" }) {
         if (EqualsIgnoringCase(argument, option)) return true;
     }
     return false;
 }
 
-// The options whose number may be left out: one as the next argument is theirs (`--number-headings 2`,
-// `--pdfua 2`, `--image-dpi 220`), not a style's number.
+// The options whose value may be left out: one as the next argument is theirs (`--number-headings 2`,
+// `--pdfua 2`, `--image-dpi 220`, `--emoji text`), not a style's number or a path.
 inline bool TakesLevel(std::string_view argument, std::string_view next) {
+    if (EqualsIgnoringCase(argument, "--emoji")) return EqualsIgnoringCase(next, "color") || EqualsIgnoringCase(next, "text");
     if (next.empty() || next.size() > 3) return false;
     for (const char digit : next) {
         if (digit < '0' || digit > '9') return false;

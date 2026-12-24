@@ -297,10 +297,13 @@ inline int RunExport(const ExportJob& job, TinyPdf::PdfOptions options, const Wr
         writers.warn(ReferencesWarning(job.label, "named more than once:", faults.repeated, "references go to the first"));
     }
     if (result.missingCharacters != 0) {
-        writers.warn(MissingCharactersWarning(job.label, result));
-    } else if (const std::string warning = EmojiFontWarning(job.label, result); !warning.empty()) {
-        writers.warn(warning);
+        const bool emoji = RAYOMD_EMOJI && options.emoji == TinyPdf::EmojiStyle::Text &&
+            (job.format == OutputFormat::Pdf || job.format == OutputFormat::Png);
+        writers.warn(MissingCharactersWarning(job.label, result.missingCharacters, emoji));
     }
+#if RAYOMD_EMOJI
+    if (result.lacksEmojiFont) writers.warn(EmojiFontWarning(job.label));
+#endif
     if (result.failedImages != 0) {
         writers.warn(FailedImagesWarning(job.label, result.failedImages, options.enableUrlImages, options.allowUnsafeLocalImages));
     }

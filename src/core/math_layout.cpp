@@ -1936,6 +1936,7 @@ static constexpr std::array<StandardWordAdvances, 3> MakeStandardWordAdvances() 
 
 const std::array<StandardWordAdvances, 3> kStandardWordAdvances = MakeStandardWordAdvances();
 
+#if RAYOMD_EMOJI
 static thread_local InlinePictures* tPictures = nullptr;
 
 InlinePictures* CurrentPictures() { return tPictures; }
@@ -1943,11 +1944,13 @@ InlinePictures* CurrentPictures() { return tPictures; }
 PicturesScope::PicturesScope(InlinePictures& pictures) : previous_(tPictures) { tPictures = &pictures; }
 
 PicturesScope::~PicturesScope() { tPictures = previous_; }
+#endif
 
 bool MathFormula::TakePicture(std::string_view mark, double textSize) {
     uint32_t picture = 0;
     double width = 0.0;
-    if (tPictures == nullptr || !tPictures->Measure(mark, picture, width)) return false;
+    InlinePictures* const pictures = CurrentPictures();
+    if (pictures == nullptr || !pictures->Measure(mark, picture, width)) return false;
     picture_ = static_cast<int32_t>(picture);
     size_ = textSize;
     width_ = width * textSize;
@@ -2040,7 +2043,7 @@ MathFormula MathFormula::LayoutParsed(const MathParseResult& parsed, std::string
 
 void MathFormula::Emit(std::string& content, double x, double baseline, std::string_view rgb, MathGlyphUse* use) const {
     if (picture_ >= 0) {
-        if (tPictures != nullptr) tPictures->Show(content, static_cast<uint32_t>(picture_), size_, x, baseline);
+        if (InlinePictures* const pictures = CurrentPictures()) pictures->Show(content, static_cast<uint32_t>(picture_), size_, x, baseline);
         return;
     }
     if (rgb.empty()) rgb = "0 0 0";

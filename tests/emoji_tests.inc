@@ -15,6 +15,11 @@ using TinyPdf::Internal::EmojiEnd;
 using TinyPdf::Internal::HasEmoji;
 using shaping_tests::Bytes;
 
+// The options of a build that shows them.
+struct Colored : TinyPdf::PdfOptions {
+    Colored() { emoji = TinyPdf::EmojiStyle::Color; }
+};
+
 bool Fail(const std::string& what) {
     std::cerr << "emoji: " << what << std::endl;
     return false;
@@ -43,25 +48,15 @@ bool CheckSequences() {
     for (const Sequence& sequence : kSequences) {
         const std::string text = sequence.text;
         if (EmojiEnd(text, 0) != (sequence.picture ? text.size() : 0)) return Fail("where " + text + " ends");
-        // At every place of a 16-byte step and a 64-byte one, among letters of one byte, two and three.
-        for (const char* const around : { "a", u8"\u0105", u8"\u4E2D" }) {
-            std::string before;
-            for (size_t length = 0; length < 150; length++) {
-                if (HasEmoji(before + text) != sequence.picture || HasEmoji(before + text + around + before) != sequence.picture) {
-                    return Fail("finding " + text + " after " + std::to_string(before.size()) + " bytes");
-                }
-                before = around + before;
-                if (before.size() > 150) break;
-            }
+        for (const std::string around : { "", "a", u8"\u0105", u8"\u4E2D", "&", "&#x26;" }) {
+            if (HasEmoji(around + text + around) != sequence.picture) return Fail("finding " + text + " beside " + around);
         }
     }
-    // The search starts at the first character the standard fonts lack, be it the start of one that is cut short.
-    for (const char* const cut : { "\xE8!", "\xF0", "\xF0\x9F\x98", "\xE2\x9C " }) {
-        for (const size_t length : { 0, 1, 2, 200 }) {
-            const std::string text = std::string(length, 'a') + cut + std::string(200, 'b');
-            RayoMd::Text::TakeEmojiHint(text);
-            RayoMd::Text::TranscodeToWinAnsi(text, nullptr);
-            if (RayoMd::Text::TakeEmojiHint(text) != length) return Fail("where the search starts in text that is not UTF-8");
+    if (!HasEmoji("a &#128640;") || !HasEmoji("&#x1F468;") || HasEmoji("&#65; &#; &# &amp; &#128640") || HasEmoji("&#9989;&#xFE0E;")) return Fail("finding references");
+    // The pass over plain text stops at each of them, a keycap's digit too.
+    for (const std::string before : { "", "a", "abc 12", "*", u8"\u0105", "x\n" }) {
+        for (const char* const keycap : { u8"5\uFE0F\u20E3", u8"*\u20E3" }) {
+            if (!HasEmoji(before + keycap)) return Fail("finding a keycap");
         }
     }
     // One ends where the next begins.
@@ -366,7 +361,7 @@ std::vector<std::string> EmojiOf(const std::string& pdf) {
     return out;
 }
 
-bool Build(const std::string& markdown, std::string& pdf, const TinyPdf::PdfOptions& options = {}) { return TinyPdf::BuildPdf(markdown, options, pdf).Ok(); }
+bool Build(const std::string& markdown, std::string& pdf, const TinyPdf::PdfOptions& options = Colored()) { return TinyPdf::BuildPdf(markdown, options, pdf).Ok(); }
 
 const std::string kRocketHex = "D83DDE80", kCheckHex = "2705", kCoderHex = "D83DDC69200DD83DDCBB", kFlagHex = "D83CDDF5D83CDDF1";
 
@@ -398,14 +393,13 @@ bool CheckDocuments() {
     if (!Build("A &#128640; b &#x1F469;&#x200D;&#x1F4BB; `&#128640;`\n", pdf) || EmojiOf(pdf) != std::vector<std::string>{ kRocketHex, kCoderHex }) return Fail("an emoji as a reference");
 
     // Code keeps its text; the option and a missing font give the document of old.
-    TinyPdf::PdfOptions text;
-    text.emoji = TinyPdf::EmojiStyle::Text;
+    const TinyPdf::PdfOptions text;
     std::string plain;
     if (!Build(u8"`\u2705` x\n", pdf) || !Build(u8"`\u2705` x\n", plain, text) || pdf != plain) return Fail("an emoji in code");
     if (!Build(everywhere, plain, text) || plain.find("/Type3") != std::string::npos) return Fail("emoji as text");
 
     // The source is embedded as it was.
-    TinyPdf::PdfOptions source;
+    Colored source;
     source.embedSource = true;
     for (const std::string& markdown : { everywhere, u8"---\nmarp: true\n---\n\n# \u2705\n\n---\n\n\U0001F680\n" + std::string() }) {
         if (!Build(markdown, pdf, source) || EmojiOf(pdf).size() < 2 || RayoMd::PdfSource::Inspect(pdf, true).source != markdown) return Fail("the embedded source");
@@ -417,9 +411,9 @@ bool CheckDocuments() {
     book.chapters.resize(2);
     book.chapters[0].markdown = u8"# One \u2705\n\n$a\U0001F680$\n";
     book.chapters[1].markdown = u8"# Two\n\n\U0001F680\n";
-    if (!TinyPdf::BuildBookPdf(book, {}, pdf).Ok() || EmojiOf(pdf) != std::vector<std::string>{ kCheckHex, kRocketHex }) return Fail("the emoji of a book");
+    if (!TinyPdf::BuildBookPdf(book, Colored(), pdf).Ok() || EmojiOf(pdf) != std::vector<std::string>{ kCheckHex, kRocketHex }) return Fail("the emoji of a book");
     // PDF/A and PDF/UA need a font for text, which the system may lack.
-    TinyPdf::PdfOptions tagged;
+    Colored tagged;
     tagged.pdfua = true;
     if (TinyPdf::BuildPdf(u8"# A \u2705\n\n[\U0001F680 go](https://e.org)\n", tagged, pdf).Ok() && EmojiOf(pdf).size() != 2) return Fail("tagged emoji");
     return true;
@@ -448,7 +442,7 @@ bool CheckMarks() {
     for (const std::string& place : places) {
         for (const std::string& markdown : { many + place + "\n", place + "\n\n" + many }) {
             for (const auto footnotes : { TinyPdf::FootnotePlacement::End, TinyPdf::FootnotePlacement::Page }) {
-                TinyPdf::PdfOptions options;
+                Colored options;
                 options.footnotes = footnotes;
                 options.toc = footnotes == TinyPdf::FootnotePlacement::Page;
                 if (!Build(markdown, pdf, options)) return Fail("no PDF of " + place);
@@ -461,7 +455,7 @@ bool CheckMarks() {
     // An output in pieces has those of the last build alone, not the images of one before it.
     for (const char* again : { u8"\\[ \U0001F680 \\]", u8"[^1]: \U0001F680" }) {
         const std::string pictured = std::string("![x](docs/assets/branding/rayomd.png)\n\n") + again + "\n";
-        TinyPdf::PdfOptions with;
+        Colored with;
         with.sourcePath = std::string(RAYOMD_TEST_SOURCE_DIR) + "/README.md";
         std::string own, whole;
         RayoMd::File::Pieces output(own, true);
@@ -474,14 +468,13 @@ bool CheckMarks() {
     typed.chapters.resize(2);
     typed.chapters[0].markdown = "$\x04\x0E$ x\n";
     typed.chapters[1].markdown = u8"\u2705\n";
-    if (!TinyPdf::BuildBookPdf(typed, {}, pdf).Ok() || pdf.find("/Type3") != std::string::npos) return Fail("a mark typed in another file");
+    if (!TinyPdf::BuildBookPdf(typed, Colored(), pdf).Ok() || pdf.find("/Type3") != std::string::npos) return Fail("a mark typed in another file");
     for (const char* own : { u8"\x04 \u2705\n", u8"# A&#4;&#14;B \u2705\n", u8"# A&#x0004;&#xE;B \u2705\n" }) {
         if (!Build(own, pdf) || pdf.find("/Type3") != std::string::npos) return Fail("a text with a mark's character");
     }
     if (!Build(u8"$\x04\x0E$ and \x04\x0F\n", pdf)) return Fail("a forged mark");
     // An emoji between two dollar signs is a formula, not a mark in signs of its own.
-    TinyPdf::PdfOptions words;
-    words.emoji = TinyPdf::EmojiStyle::Text;
+    const TinyPdf::PdfOptions words;
     std::string plain;
     TinyPdf::PdfOptions slides = words;
     slides.slides = TinyPdf::SlideSyntax::On;
@@ -610,7 +603,7 @@ bool CheckTexts() {
         u8"## \U0001F4E6 Install\n\n## \u2699\uFE0F Config\n\n## \U0001F6E0\uFE0F Build\n\n## 1\uFE0F\u20E3 First\n\n## \u2139\uFE0F Info\n\n<div style=\"page-break-after: always\"></div>\n\n"
         u8"## \u2764\uFE0F Thanks\n\n## \U0001F389 Done\n\n## \U0001F389 Done\n\n<a id=\"x\U0001F389\"></a>\n\n### $x^2$ \U0001F680 y\n\n# \U0001F389\n\n## All {#here}\n\n"
         u8"![\U0001F680 alt](missing.png) $a\\text{\U0001F389}$\n\n| \U0001F389 *h* |\n|---|\n| [x](#\uFE0F-config) |\n\nn[^1]\n\n[^1]: \U0001F389\n";
-    TinyPdf::PdfOptions plain, toc, archive, tagged, second, numbered, notes, source, theme;
+    Colored plain, toc, archive, tagged, second, numbered, notes, source, theme;
     for (bool* const option : { &toc.toc, &archive.pdfa, &tagged.pdfua, &tagged.toc, &second.pdfua, &second.pdfua2, &source.embedSource, &theme.theme.cover }) {
         *option = true;
     }
@@ -626,7 +619,7 @@ bool CheckTexts() {
         }
     }
     const std::string slides = u8"# \U0001F680 One\n\n---\n\n## Two \u2764\uFE0F `c`\n\n[x](#1)\n\n---\n\n# \U0001F389\n";
-    TinyPdf::PdfOptions deck;
+    Colored deck;
     deck.slides = TinyPdf::SlideSyntax::On;
     for (const char* front : { "---\nmarp: true\n---\n\n", "---\nlayout: cover\n---\n\n<Toc/>\n\n" }) {
         if (!SameBeside(front, [&](const TinyPdf::PdfOptions& with, std::string& pdf) { return Build(front + slides, pdf, with); }, deck, 5)) return false;
@@ -638,7 +631,7 @@ bool CheckTexts() {
     book.chapters[1].path = "b.md";
     book.chapters[1].markdown = u8"# B \U0001F680\n\n## \u2699\uFE0F Config\n\n## \U0001F4E6 Install\n\n[z](a.md#a-)\n";
     if (!SameBeside("a book", [&](const TinyPdf::PdfOptions& with, std::string& pdf) { return TinyPdf::BuildBookPdf(book, with, pdf).Ok(); }, toc, 8)) return false;
-    TinyPdf::PdfOptions vault;
+    Colored vault;
     vault.dialect = TinyPdf::MarkdownDialect::Obsidian;
     vault.hideTags = true;
     const std::string note = u8"# \U0001F389 Done\n\n[[#\U0001F389 Done]] text #\U0001F4E6private and #proj\U0001F680 end #\uFE0F\u20E3\n";
@@ -892,7 +885,7 @@ bool CheckRandom(const std::string& folder) {
     // A note that a document embeds, one in that, a callout's title, a slide of another file: all in colour, and a page once.
     write("N.md", u8"---\na: \U0001F680\n---\nN \U0001F389[^1]\n\n![[O#Part]]\n\n[^1]: note \U0001F680\n");
     write("O.md", u8"# O \U0001F680\n\n## Part\n\n> [!tip] Tip \U0001F680 $x$\n> b \U0001F389\n");
-    TinyPdf::PdfOptions vault;
+    Colored vault;
     vault.dialect = TinyPdf::MarkdownDialect::Obsidian;
     vault.sourcePath = folder + "/main.md";
     const std::string main = u8"# M \U0001F680\n\n![[N]]\n\n> [!note] \U0001F389\n\nend[^1]\n\n[^1]: m \U0001F680\n";
@@ -939,7 +932,7 @@ bool CheckLines() {
         with += text + u8"\U0001F680";
         without += text + u8"\u4E2D\u4E2D\u4E2D";       // as wide, and what does not fit at a line's end
     }
-    TinyPdf::PdfOptions options;
+    Colored options;
     options.pageSize = TinyPdf::PdfPageSize{ 300, 120 };
     options.margin = TinyPdf::PdfMargin::CustomPoints(20);
     std::string color, plain;
@@ -958,14 +951,14 @@ bool CheckSession() {
     std::string kept, own;
     for (const std::string& markdown : { std::string("# A\n\nb\n\nc\n"), std::string(u8"# A\n\nb \u2705\n\nc\n"), std::string(u8"# A\n\nb \u2705 d\n\nc\n"),
              std::string("# A\n\nb\n\nc\n") }) {
-        if (!session.Build(markdown, {}, kept).Ok() || !Build(markdown, own) || kept != own) return Fail("a session");
+        if (!session.Build(markdown, Colored(), kept).Ok() || !Build(markdown, own) || kept != own) return Fail("a session");
     }
     return true;
 }
 
 bool CheckPages(bool pictures) {
     // A red check mark, or a disc, at 288 pixels an inch: its middle is where the PDF has it.
-    TinyPdf::PdfOptions options;
+    Colored options;
     options.dpi = 288;
     options.pageSize = TinyPdf::PdfPageSize{ 200, 200 };
     options.margin = TinyPdf::PdfMargin::CustomPoints(20);

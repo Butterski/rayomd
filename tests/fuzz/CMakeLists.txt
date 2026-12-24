@@ -24,7 +24,7 @@ target_include_directories(rayomd_fuzz_targets PUBLIC
 target_compile_definitions(rayomd_fuzz_targets PUBLIC
     RAYOMD_VERSION="${PROJECT_VERSION}" RAYOMD_FUZZ_SOURCE_DIR="${PROJECT_SOURCE_DIR}" _GLIBCXX_ASSERTIONS)
 target_link_libraries(rayomd_fuzz_targets PUBLIC Threads::Threads)
-rayomd_format_definitions(rayomd_fuzz_targets PUBLIC)
+rayomd_part_definitions(rayomd_fuzz_targets PUBLIC)
 if(CMAKE_BUILD_TYPE STREQUAL "Release")
     # The replay runs small inputs: -O1 halves the time tiny_pdf.cpp takes to compile once more.
     target_compile_options(rayomd_fuzz_targets PRIVATE -O1)

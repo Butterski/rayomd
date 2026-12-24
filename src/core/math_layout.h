@@ -168,7 +168,11 @@ protected:
 };
 
 // Those of the build on this thread, or null.
+#if RAYOMD_EMOJI
 InlinePictures* CurrentPictures();
+#else
+inline InlinePictures* CurrentPictures() { return nullptr; }
+#endif
 class PicturesScope {
 public:
     explicit PicturesScope(InlinePictures& pictures);

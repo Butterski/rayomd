@@ -15,6 +15,7 @@
 
 namespace TinyPdf::Internal {
 
+#if RAYOMD_EMOJI
 // Draws the emoji of a build on one thread. Keeps the pictures it made for the next page.
 class EmojiTiles {
 public:
@@ -41,5 +42,13 @@ private:
 // A painted glyph, `scale` pixels for a unit of its font, in a picture whose top left is (left, top) from its origin, down
 // positive. False for one that is not drawable.
 bool DrawColorTile(const ColorFont& font, uint16_t glyph, double scale, double left, double top, RayoMd::Raster::Image& tile);
+#else
+struct EmojiTiles {
+    explicit EmojiTiles(const EmojiSet*) {}
+    static constexpr int FontNumber(std::string_view) { return 0; }
+    static constexpr int kFirstFont = 1000;
+    static void Show(ContentPainter&, std::string_view) {}
+};
+#endif
 
 } // namespace TinyPdf::Internal

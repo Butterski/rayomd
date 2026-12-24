@@ -22,6 +22,10 @@ option(RAYOMD_USE_CURL "Use libcurl for HTTP/HTTPS image URLs on non-Windows" OF
 # src/cli/serve_request.cpp, and the session loop, 12 KB of the Linux binary. OFF answers
 # `--serve --json` with an error (exit 2); everything else and every PDF stay the same.
 option(RAYOMD_SERVE_JSON "Build --serve --json (protocol 1 for front ends)" ON)
+# Emoji in the colours of the system's emoji font (--emoji, docs/development/native_emoji.md): the reader of such fonts, the marks
+# and the glyphs of PDF and PNG pages, 64 KB of the Linux binary. OFF answers `--emoji` with an error (exit 2); every document
+# without the option stays the same.
+option(RAYOMD_EMOJI "Build --emoji (emoji in colour in PDF and PNG)" ON)
 option(RAYOMD_ENABLE_LTO "Enable interprocedural optimization for measured release experiments" OFF)
 option(RAYOMD_ENABLE_PROFILING "Enable phase timing and allocation counters" OFF)
 option(RAYOMD_ENABLE_TSAN "Enable ThreadSanitizer on supported non-Windows builds" OFF)
@@ -58,11 +62,13 @@ endforeach()
 if(NOT rayomd_any_format)
     message(FATAL_ERROR "RAYOMD_FORMATS: no format; use any of \"${rayomd_known_formats}\".")
 endif()
-function(rayomd_format_definitions target scope)
+# What is compiled in, for the sources: RAYOMD_FORMAT_X and RAYOMD_EMOJI, 0 or 1.
+function(rayomd_part_definitions target scope)
     foreach(format IN LISTS rayomd_known_formats)
         string(TOUPPER "${format}" name)
         target_compile_definitions(${target} ${scope} RAYOMD_FORMAT_${name}=${RAYOMD_FORMAT_${name}})
     endforeach()
+    target_compile_definitions(${target} ${scope} RAYOMD_EMOJI=$<BOOL:${RAYOMD_EMOJI}>)
 endfunction()
 
 function(rayomd_release_flags target)
@@ -605,7 +611,7 @@ set(RAYOMD_EMOJI_SOURCES
 set(RAYOMD_ENGINE_SOURCES ${RAYOMD_CORE_SOURCES})
 if(NOT (RAYOMD_FORMAT_PDF OR RAYOMD_FORMAT_PPTX OR RAYOMD_FORMAT_PNG))
     list(REMOVE_ITEM RAYOMD_ENGINE_SOURCES ${RAYOMD_PDF_ONLY_SOURCES})
-else()
+elseif(RAYOMD_EMOJI)
     list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_EMOJI_SOURCES})
 endif()
 if(RAYOMD_FORMAT_EPUB OR RAYOMD_FORMAT_DOCX OR RAYOMD_FORMAT_PPTX OR RAYOMD_FORMAT_ODT OR RAYOMD_FORMAT_HTML)
@@ -642,6 +648,10 @@ if(RAYOMD_FORMAT_DOCX OR RAYOMD_FORMAT_PPTX OR RAYOMD_FORMAT_ODT OR RAYOMD_FORMA
     list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_RASTER_SOURCES} ${RAYOMD_RASTER_CORE_SOURCES})
 endif()
 list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_PHOTO_SOURCES})
+if(NOT RAYOMD_EMOJI)
+    list(REMOVE_ITEM RAYOMD_ENGINE_SOURCES
+        src/core/color_font.cpp src/core/emoji.cpp src/core/emoji_fonts.cpp src/core/color_tile.cpp)
+endif()
 list(REMOVE_DUPLICATES RAYOMD_ENGINE_SOURCES)
 # BuildSession (incremental builds for an editor's preview): only the engine library and the core
 # tests have it, compiled with RAYOMD_BUILD_SESSION; the command lines make no session and carry
@@ -680,7 +690,7 @@ endif()
 if(RAYOMD_FORMAT_DOCX)
     target_compile_definitions(rayomd_engine PRIVATE RAYOMD_VIEWER)
 endif()
-rayomd_format_definitions(rayomd_engine PUBLIC)
+rayomd_part_definitions(rayomd_engine PUBLIC)
 target_link_libraries(rayomd_engine PUBLIC Threads::Threads)
 if(WIN32)
     target_compile_definitions(rayomd_engine PUBLIC UNICODE _UNICODE)
@@ -777,11 +787,11 @@ if(RAYOMD_BUILD_CLI)
         target_sources(rayomd PRIVATE src/cli/serve_request.cpp)
         target_compile_definitions(rayomd PRIVATE RAYOMD_SERVE_JSON=1)
     endif()
-    rayomd_format_definitions(rayomd PRIVATE)
+    rayomd_part_definitions(rayomd PRIVATE)
 endif()
 
-# The tests and the fuzz targets cover every format: a build without one has neither.
-if(RAYOMD_TOP_LEVEL AND RAYOMD_FORMAT_PDF AND RAYOMD_FORMAT_EPUB AND RAYOMD_FORMAT_DOCX AND RAYOMD_FORMAT_PPTX
+# The tests and the fuzz targets cover every format and emoji in colour: a build without one of them has neither.
+if(RAYOMD_TOP_LEVEL AND RAYOMD_EMOJI AND RAYOMD_FORMAT_PDF AND RAYOMD_FORMAT_EPUB AND RAYOMD_FORMAT_DOCX AND RAYOMD_FORMAT_PPTX
    AND RAYOMD_FORMAT_ODT AND RAYOMD_FORMAT_HTML AND RAYOMD_FORMAT_PNG)
     include(CTest)
     if(BUILD_TESTING)
@@ -800,7 +810,7 @@ if(RAYOMD_TOP_LEVEL AND RAYOMD_FORMAT_PDF AND RAYOMD_FORMAT_EPUB AND RAYOMD_FORM
         rayomd_release_flags(rayomd-core-tests)
         rayomd_warnings(rayomd-core-tests)
         rayomd_experiments(rayomd-core-tests)
-        rayomd_format_definitions(rayomd-core-tests PRIVATE)
+        rayomd_part_definitions(rayomd-core-tests PRIVATE)
         add_test(NAME rayomd-core COMMAND rayomd-core-tests)
         if(Python3_Interpreter_FOUND AND TARGET rayomd)
             add_test(

@@ -2,7 +2,6 @@
 
 #include "emoji.h"
 
-#include "../common/compiler.h"
 #include "../common/path.h"
 #include "../common/text_utils.h"
 #include "dialect.h"
@@ -13,13 +12,9 @@
 #include "unicode_props.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <memory>
-
-#if defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64)
-#include <emmintrin.h>
-#define RAYOMD_EMOJI_SSE2 1
-#endif
 
 namespace TinyPdf::Internal {
 
@@ -55,19 +50,20 @@ uint32_t Next(std::string_view text, size_t& at) {
 
 unsigned char ByteAt(std::string_view text, size_t at) { return at < text.size() ? static_cast<unsigned char>(text[at]) : uint8_t(0); }
 
-// Whether an emoji has its first character from U+0800 on at `at`, or the selector that makes one of the two bytes before
-// it. The bytes 0xE2, 0xE3 and 0xEF and those from 0xF0 on are asked; most are told by the next two.
-bool BeginsEmoji(std::string_view text, size_t at) {
-    const unsigned char first = ByteAt(text, at), second = ByteAt(text, at + 1), third = ByteAt(text, at + 2);
-    if (first == 0xEF) return second == 0xB8 && third == 0x8F && at >= 2 && EmojiEnd(text, at - 2) != at - 2;     // U+FE0F after (C)
-    if (first == 0xE3 && !(second == 0x80 && (third == 0xB0 || third == 0xBD)) && !(second == 0x8A && (third == 0x97 || third == 0x99))) return false;
-    if (first == 0xE2 && second < 0x8C) {       // up to U+22FF: dashes, quotes, arrows and signs, a picture only by a selector
-        if (second == 0x83 && third == 0xA3) {      // a keycap, one or four bytes behind its beginning
-            return (at >= 1 && EmojiEnd(text, at - 1) != at - 1) || (at >= 4 && EmojiEnd(text, at - 4) != at - 4);
-        }
-        return ByteAt(text, at + 3) == 0xEF && EmojiEnd(text, at) != at;
-    }
-    return EmojiEnd(text, at) != at;
+// The bytes that begin neither an emoji nor what Marker looks at: a keycap's first is found from the one behind it.
+constexpr std::array<bool, 256> MakePlainBytes() {
+    std::array<bool, 256> plain{};
+    for (size_t c = 0; c < 0xC2; c++) plain[c] = true;
+    for (const char c : { '\n', '\\', '`', '<', '!', '[', ']', '#', '&', '{', ':' }) plain[static_cast<unsigned char>(c)] = false;
+    return plain;
+}
+constexpr std::array<bool, 256> kPlainBytes = MakePlainBytes();
+
+// From `at` on past plain bytes, but for one before a character that may make it a keycap; the text's end when that is all.
+size_t PastPlain(std::string_view text, size_t at) {
+    size_t next = at;
+    while (next < text.size() && kPlainBytes[static_cast<unsigned char>(text[next])]) next++;
+    return next > at && ByteAt(text, next) >= 0xE2 ? next - 1 : next;
 }
 
 // SetEmojiFont
@@ -108,47 +104,13 @@ size_t EmojiEnd(std::string_view text, size_t at) {
     return picture ? end : at;
 }
 
-bool HasEmoji(std::string_view text, size_t from) {
-    size_t at = from;
-#ifdef RAYOMD_EMOJI_SSE2
-    const __m128i first = _mm_set1_epi8(static_cast<char>(0xE2)), third = _mm_set1_epi8(static_cast<char>(0xE3)), late = _mm_set1_epi8(static_cast<char>(0xEF));
-    const auto load = [&](size_t offset) RAYOMD_HOT_LAMBDA { return _mm_loadu_si128(reinterpret_cast<const __m128i*>(text.data() + at + offset)); };
-    const auto higher = [](__m128i a, __m128i b) RAYOMD_HOT_LAMBDA { return _mm_max_epu8(a, b); };
-    const auto highest = [&](size_t offset) RAYOMD_HOT_LAMBDA {
-        return higher(higher(higher(load(offset), load(offset + 16)), higher(load(offset + 32), load(offset + 48))),
-            higher(higher(load(offset + 64), load(offset + 80)), higher(load(offset + 96), load(offset + 112))));
-    };
-    // Most text has characters of one and two bytes only.
-    const auto isLow = [&](__m128i most) RAYOMD_HOT_LAMBDA { return _mm_movemask_epi8(_mm_cmpeq_epi8(higher(most, first), most)) == 0; };
-    const auto found = [&](size_t size) {
-        for (size_t step = 0; step < size; step += 16) {
-            const __m128i bytes = load(step);
-            const __m128i few = _mm_or_si128(_mm_cmpeq_epi8(bytes, first), _mm_cmpeq_epi8(bytes, third));
-            unsigned leads = static_cast<unsigned>(_mm_movemask_epi8(_mm_or_si128(few, _mm_cmpeq_epi8(higher(bytes, late), bytes))));
-            for (size_t index = step; leads != 0; index++, leads >>= 1) {
-                if ((leads & 1) != 0 && BeginsEmoji(text, at + index)) return true;
-            }
-        }
-        return false;
-    };
-    for (; at + 256 <= text.size(); at += 256) {
-        if (!isLow(higher(highest(0), highest(128))) && found(256)) return true;
-    }
-    // The last 128 bytes may be some of those before again.
-    while (at < text.size() && text.size() - from >= 128) {
-        const size_t next = std::min(at + 128, text.size());
-        at = next - 128;
-        if (!isLow(highest(0)) && found(128)) return true;
-        at = next;
-    }
-#endif
-    for (; at < text.size(); at++) {
-        if (ByteAt(text, at) >= 0xE2 && BeginsEmoji(text, at)) return true;
-    }
-    return false;
+// EmojiEnd for any character, most of which are none: what is ASCII begins a keycap at most.
+static size_t EmojiAt(std::string_view text, size_t at) {
+    return ByteAt(text, at) >= 0xC2 || ByteAt(text, at + 1) >= 0xE2 ? EmojiEnd(text, at) : at;
 }
 
-size_t EmojiReferenceEnd(std::string_view text, size_t at, std::string& typed) {
+// The end of the emoji that begins with the character reference at text[at] ("&#128640;"), and it in UTF-8 as `typed`; or `at`.
+static size_t EmojiReferenceEnd(std::string_view text, size_t at, std::string& typed) {
     // Joiners, selectors and what they join may be references too, or not. Once to read them, and once up to the emoji's end.
     size_t next = at;
     for (size_t limit = kMaxEmojiBytes, round = 0; round < 2; round++) {
@@ -166,11 +128,10 @@ size_t EmojiReferenceEnd(std::string_view text, size_t at, std::string& typed) {
     return next;
 }
 
-bool HasEmojiReference(std::string_view text, size_t from) {
+bool HasEmoji(std::string_view text) {
     std::string typed;
-    // Code has fewer of '#' than of '&'.
-    for (size_t at = text.find('#', from); at != std::string_view::npos; at = text.find('#', at + 1)) {
-        if (at > 0 && text[at - 1] == '&' && EmojiReferenceEnd(text, at - 1, typed) != at - 1) return true;
+    for (size_t at = PastPlain(text, 0); at < text.size(); at = PastPlain(text, at + 1)) {
+        if (text[at] == '&' ? ByteAt(text, at + 1) == '#' && EmojiReferenceEnd(text, at, typed) != at : EmojiAt(text, at) != at) return true;
     }
     return false;
 }
@@ -362,6 +323,8 @@ struct EmojiSet::Marker {
         labels = DefinesLabels();
         for (bool begins = true; at < text.size() && work != 0;) {
             if (begins && SkipLine()) continue;
+            at = PastPlain(text, at);
+            if (at == text.size()) break;
             begins = text[at] == '\n';
             if (!SkipSyntax()) MarkEmoji();
         }
@@ -563,9 +526,7 @@ struct EmojiSet::Marker {
     }
 
     void MarkEmoji() {
-        const unsigned char first = ByteAt(text, at);
-        // What is ASCII begins a keycap at most.
-        const size_t end = first >= 0xC2 || ByteAt(text, at + 1) >= 0xE2 ? EmojiEnd(text, at) : at;
+        const size_t end = EmojiAt(text, at);
         if (end == at) {
             at++;
             return;

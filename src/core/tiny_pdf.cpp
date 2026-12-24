@@ -5188,7 +5188,11 @@ RAYOMD_COLD static const std::vector<HeadingMark>& TitledHeadings(const std::vec
 }
 
 // The emoji of the build on this thread (BuildWithEmoji), or null.
+#if RAYOMD_EMOJI
 static thread_local Internal::EmojiSet* t_emoji = nullptr;
+#else
+static constexpr Internal::EmojiSet* t_emoji = nullptr;
+#endif
 
 // Whether heading text has formulas.
 static bool HasFormulas(std::string_view text) {
@@ -6144,7 +6148,7 @@ public:
     bool IsDisplay(int index) const { return items[(size_t)index].display; }
 
     // The number of the emoji it is (EmojiSet::Glyphs), -1 for a formula.
-    int PictureOf(int index) const { return items[(size_t)index].formula.PictureNumber(); }
+    int PictureOf(int index) const { return RAYOMD_EMOJI ? items[(size_t)index].formula.PictureNumber() : -1; }
     double Emit(int index, std::string& content, double x, double baseline, std::string_view rgb) {
         used = true;
         items[(size_t)index].formula.Emit(content, x, baseline, rgb, &glyphUse);
@@ -6384,22 +6388,6 @@ RAYOMD_MATH_COLD static void AppendMathFontResources(std::string& page, const st
         page += " ";
         AppendInt(page, mathFontIds[i]);
         page += " 0 R";
-    }
-}
-
-// The Type 3 fonts of the emoji the pages show, /E1 and on, among `resources`.
-RAYOMD_COLD static void AddEmojiFonts(PdfObjects& pdf, const Internal::EmojiSet& emoji, std::string& resources) {
-    if (emoji.Shown().empty()) return;
-    const int first = pdf.Reserve();
-    Internal::EmojiFonts made = Internal::MakeEmojiFonts(emoji, first);
-    for (size_t index = 1; index < made.objects.size(); index++) pdf.Reserve();
-    for (size_t index = 0; index < made.objects.size(); index++) pdf.Set(first + (int)index, std::move(made.objects[index]));
-    for (size_t index = 0; index < made.fonts.size(); index++) {
-        resources += " /E";
-        AppendSize(resources, index + 1);
-        resources += " ";
-        AppendInt(resources, made.fonts[index]);
-        resources += " 0 R";
     }
 }
 
@@ -8950,7 +8938,9 @@ private:
         const double width = math.Width(span.math);
         if (span.url.empty() && tags != nullptr) tags->EndLinkRun();
         else TagLinkRun(span.url);
+#if RAYOMD_EMOJI
         if (tags != nullptr) tags->Content(Utf8ToWide(t_emoji->Glyphs()[(size_t)math.PictureOf(span.math)].text));
+#endif
         AddLink(x, baseline, width, size, span.url);
         return math.Emit(span.math, content, PlaceOf(x, width), baseline, {});
     }
@@ -15379,8 +15369,6 @@ RAYOMD_COLD Internal::SessionCalls Internal::SessionRendererCalls() {
 static void PrepareOutput(std::string& pdfBytes, size_t expectedBytes) {
     constexpr size_t kMaxInitialReserve = 64u * 1024u * 1024u;
     pdfBytes.clear();
-    // A document is built again when an emoji turns out to be text (BuildWithEmoji): without the images of the build before.
-    if (g_output != nullptr) g_output->Clear();
     expectedBytes = std::min(expectedBytes, kMaxInitialReserve) + PageGapBefore(0);
     if (pdfBytes.capacity() < expectedBytes) pdfBytes.reserve(expectedBytes);
 }
@@ -15458,6 +15446,7 @@ struct FallbackCheck;
 RAYOMD_COLD static bool NeedsRebuild(FallbackCheck& check, const TtfFont& font, const CidList& used, bool formulas, bool svg);
 RAYOMD_COLD static CidList CharactersOf(const CidList& used, const RightLayout& right);
 
+#if RAYOMD_EMOJI
 // After a layout of marked emoji: finds the marks that were painted as text, or are in the address of a link.
 template <typename RendererType>
 RAYOMD_COLD static void NoteEmojiText(RendererType& renderer, const std::string& content) {
@@ -15477,6 +15466,31 @@ RAYOMD_COLD static void NoteEmojiText(RendererType& renderer, const std::string&
         for (const LinkRect& link : links) t_emoji->NoteText(link.url.View(), false);
     }
 }
+
+// The Type 3 fonts of the emoji the pages show, /E1 and on, among `resources`.
+RAYOMD_COLD static void AddEmojiFonts(PdfObjects& pdf, std::string& resources) {
+    if (t_emoji->Shown().empty()) return;
+    const int first = pdf.Reserve();
+    Internal::EmojiFonts made = Internal::MakeEmojiFonts(*t_emoji, first);
+    for (size_t index = 1; index < made.objects.size(); index++) pdf.Reserve();
+    for (size_t index = 0; index < made.objects.size(); index++) pdf.Set(first + (int)index, std::move(made.objects[index]));
+    for (size_t index = 0; index < made.fonts.size(); index++) {
+        resources += " /E";
+        AppendSize(resources, index + 1);
+        resources += " ";
+        AppendInt(resources, made.fonts[index]);
+        resources += " 0 R";
+    }
+}
+
+// Whether every emoji of the build so far has its box: if not, it is built again before any page is given away.
+static bool EmojiWhole() { return t_emoji == nullptr || t_emoji->Whole(); }
+#else
+template <typename RendererType>
+static void NoteEmojiText(RendererType&, const std::string&) {}
+static void AddEmojiFonts(PdfObjects&, std::string&) {}
+static constexpr bool EmojiWhole() { return true; }
+#endif
 
 // The source as the caller gave it, which a build of marked emoji has not.
 static const std::string& SourceGiven(const std::string& source);
@@ -15514,8 +15528,7 @@ template <typename RendererType>
 RAYOMD_COLD static bool FinishWithoutPdf(RendererType& renderer, const LaidOut& b, FallbackCheck* check, size_t* missing) {
     const PdfOptions& options = b.options;
     const bool pages = b.extras.pages != nullptr;
-    // An emoji found no box: the document is built again before any page is given away.
-    if (pages && t_emoji != nullptr && !t_emoji->Whole()) return false;
+    if (pages && !EmojiWhole()) return false;
     const std::vector<size_t>& starts = renderer.PageStarts();
     const double* const bottoms = renderer.PageBottoms();
     std::vector<std::string> overlays, bands;
@@ -15746,7 +15759,7 @@ static bool BuildStandardPdfBytes(const std::string& text, const std::string& so
     // no allocation, without formulas or images).
     std::string pageMathFonts, pageImages;
     AppendMathFontResources(pageMathFonts, mathFontIds);
-    if (t_emoji != nullptr) AddEmojiFonts(pdf, *t_emoji, pageMathFonts);
+    if (t_emoji != nullptr) AddEmojiFonts(pdf, pageMathFonts);
     if (timesFaces != 0) AddTimesFonts(pdf, timesFaces, pageMathFonts);
     AppendXObjectResources(pageImages, imageObjectIds);
     // --page-numbers' objects, written for all pages at once into the thread's buffer, which the
@@ -17003,7 +17016,7 @@ static bool LayOutUnicodePdf(const std::string& markdown, const TtfFont& documen
     // preview of 700 copies of tester.md has 4,200 pages; empty strings without formulas or images).
     std::string pageMathFonts, pageImages;
     AppendMathFontResources(pageMathFonts, mathFontIds);
-    if (t_emoji != nullptr) AddEmojiFonts(pdf, *t_emoji, pageMathFonts);
+    if (t_emoji != nullptr) AddEmojiFonts(pdf, pageMathFonts);
     AppendXObjectResources(pageImages, imageObjectIds);
     const Internal::PageNumberObjects* const numberObjects = options.pageNumbers && bands.empty()
         ? &Internal::WritePageNumbers(renderer.PageStarts().size(), renderer.Margin(), renderer.PageWidth(), "FN", bottoms,
@@ -17272,28 +17285,15 @@ static const std::string& SourceGiven(const std::string& source) {
     return t_sourceGiven != nullptr ? *t_sourceGiven : source;
 }
 
-static bool MayShowEmoji(const PdfOptions& options) { return options.emoji == EmojiStyle::Color && t_emoji == nullptr; }
-// Whether a deck takes in slides of other files, whose emoji nobody sees before it is read (deck.h).
-static bool TakesSlides(const std::string& markdown) { return markdown.find("\nsrc:") != std::string::npos; }
+#if RAYOMD_EMOJI
+// Whether a build is to show its emoji in colour (PdfOptions::emoji), and is not one that BuildWithEmoji has begun.
+static bool InColor(const PdfOptions& options) { return options.emoji == EmojiStyle::Color && t_emoji == nullptr; }
+#else
+static constexpr bool InColor(const PdfOptions&) { return false; }
+#endif
 
-// Whether a document has emoji to be shown in colour: the first at `from` or behind, from 0 or a character reference on also one
-// that is such a reference.
-static bool WantsEmoji(const std::string& markdown, const PdfOptions& options, size_t from) {
-    if (!MayShowEmoji(options)) return false;
-    if (from == 0 || (from < markdown.size() && markdown[from] == '&')) {
-        // Without a font only the first is looked at, for the warning.
-        std::string typed;
-        if (Internal::EmojiFont() != nullptr ? Internal::HasEmojiReference(markdown, from)
-                                             : Internal::EmojiReferenceEnd(markdown, from, typed) != from) return true;
-    }
-    return Internal::HasEmoji(markdown, from);
-}
-
-// Builds a document that does (WantsEmoji), or with `book` that book, with its emoji marked (emoji.h): `build(text, book)` does.
-// With `embeds`, the notes it embeds, these too. Where a mark found no box, as in a formula, it is built again with the character that stood there; as long as each build finds
-// a new one, but not without end. -1 on a system without a font for them, and where marks do not settle: the caller then builds
-// the document as it is.
-struct MarkedBuild {                    // `build`, by reference
+// What BuildWithEmoji calls, by reference: builds `text`, with `book` that book, with `embeds` the notes it embeds.
+struct MarkedBuild {
     template <typename Build>
     explicit MarkedBuild(const Build& build) : self(&build), call([](const void* of, const std::string& text, BookSource* book, Internal::EmbedSet* embeds) {
         return (*static_cast<const Build*>(of))(text, book, embeds);
@@ -17301,16 +17301,24 @@ struct MarkedBuild {                    // `build`, by reference
     const void* self;
     bool (*call)(const void* self, const std::string& text, BookSource* book, Internal::EmbedSet* embeds);
 };
+
+#if RAYOMD_EMOJI
+// Builds a document, or with `book` that book, with `embeds` the notes it embeds too, with its emoji marked (emoji.h). Where a mark
+// found no box, as in a formula, it is built again with the character that stood there; as long as each build finds a new one,
+// but not without end. -1 for a document without emoji, on a system without a font for them, and where marks do not settle:
+// the caller then builds the document as it is.
 RAYOMD_COLD static int BuildWithEmoji(const std::string& markdown, const BookSource* book, const Internal::EmbedSet* embeds, BuildResult& stats,
     const MarkedBuild& build) {
+    // `markdown` is all the text there is, a book's too; but a deck may take in slides of other files, which nobody has read yet.
+    const std::string& all = embeds != nullptr ? embeds->all : markdown;
+    const bool deckFiles = book == nullptr && embeds == nullptr && markdown.find("\nsrc:") != std::string::npos;
+    if (!deckFiles && !Internal::HasEmoji(all)) return -1;
     const Internal::ColorFont* const font = Internal::EmojiFont();
     if (font == nullptr) {
         stats.lacksEmojiFont = true;
         return -1;
     }
-    // `markdown` is all the text there is, a book's too: one that has the marks' own character has its emoji as text.
-    if (Internal::TypesMark(embeds != nullptr ? embeds->all : markdown)) return -1;
-    const bool deckFiles = book == nullptr && embeds == nullptr && TakesSlides(markdown);      // which may have the only ones
+    if (Internal::TypesMark(all)) return -1;        // a text with the marks' own character keeps its emoji as text
     struct Scope {
         Internal::EmojiSet emoji;
         const Internal::PicturesScope pictures{ emoji };
@@ -17350,14 +17358,17 @@ RAYOMD_COLD static int BuildWithEmoji(const std::string& markdown, const BookSou
         if (!any) return -1;
         const bool built = build.call(build.self, marked, own.get(), ownEmbeds.get());
         if (BuildCancelled()) return 0;
-        switch (emoji.Settle()) {
-        case Internal::EmojiSet::Outcome::Whole: return built ? 1 : 0;
-        case Internal::EmojiSet::Outcome::Lost: return -1;
-        case Internal::EmojiSet::Outcome::Again: g_lastError = 0;
-        }
+        const Internal::EmojiSet::Outcome outcome = emoji.Settle();
+        if (outcome == Internal::EmojiSet::Outcome::Whole) return built ? 1 : 0;
+        g_lastError = 0;
+        if (g_output != nullptr) g_output->Clear();     // the images of that build
+        if (outcome == Internal::EmojiSet::Outcome::Lost) break;
     }
     return -1;
 }
+#else
+static int BuildWithEmoji(const std::string&, const BookSource*, const Internal::EmbedSet*, BuildResult&, const MarkedBuild&) { return -1; }
+#endif
 
 static bool BuildDocument(const std::string& markdown, const PdfOptions& options, std::string& pdfBytes,
     BuildResult& stats, uint32_t& missingCharacters, BookSource* book, const BuildExtras* extras = nullptr);
@@ -17374,26 +17385,21 @@ RAYOMD_COLD static int BuildDocumentWithEmoji(const std::string& markdown, const
 // text takes (ChooseFonts); `missingCharacters` gets how many characters they could not show.
 static bool BuildDocument(const std::string& markdown, const PdfOptions& options, std::string& pdfBytes,
     BuildResult& stats, uint32_t& missingCharacters, BookSource* book, const BuildExtras* extras) {
+    if (InColor(options)) {
+        const int built = BuildDocumentWithEmoji(markdown, options, pdfBytes, stats, missingCharacters, book, extras);
+        if (built >= 0) return built != 0;
+    }
     KeptLocal<std::string, 3> keptWinAnsi;  // the transcoded text, kept from export to export
     std::string& winAnsi = keptWinAnsi.value;
 #ifdef RAYOMD_BUILD_SESSION
     const std::string* transcoded = nullptr;
     const TextFonts fonts = book == nullptr ? SessionFonts(markdown, options, winAnsi, transcoded) : ChooseFonts(markdown, options, winAnsi);
     const std::string& standard = transcoded != nullptr ? *transcoded : winAnsi;
+    switch (fonts) {
 #else
     const std::string& standard = winAnsi;
-    const TextFonts fonts = ChooseFonts(markdown, options, winAnsi);
+    switch (ChooseFonts(markdown, options, winAnsi)) {
 #endif
-    // Emoji are in no text that is ASCII, nor in Latin text without status symbols: ChooseFonts has read it, but for a theme's
-    // font and where every font is embedded. With `extras` the build hands on what it cannot take back, a PNG's pages: whether there
-    // are any, as character references too, is found out before.
-    const size_t emoji = fonts == TextFonts::Ascii ? std::string::npos
-        : extras != nullptr || options.pdfa || options.pdfua || !options.theme.fontPath.empty() ? 0 : RayoMd::Text::TakeEmojiHint(markdown);
-    if (emoji != std::string::npos && WantsEmoji(markdown, options, emoji)) {
-        const int built = BuildDocumentWithEmoji(markdown, options, pdfBytes, stats, missingCharacters, book, extras);
-        if (built >= 0) return built != 0;
-    }
-    switch (fonts) {
     case TextFonts::Ascii:
         return BuildStandardPdfBytes(markdown, markdown, false, options, pdfBytes, stats, book, extras);
     case TextFonts::WinAnsi:
@@ -17402,24 +17408,15 @@ static bool BuildDocument(const std::string& markdown, const PdfOptions& options
     case TextFonts::TrueType:
         break;
     }
-    const auto inTrueType = [&] {
-        return BuildInTrueType(options, missingCharacters,
-            [&](const TtfFont& font, FallbackCheck* check, size_t& missing, const ThemeFaces* faces) {
-                return BuildUnicodePdfBytes(markdown, font, options, pdfBytes, check, missing, stats, book, faces, extras);
-            },
-            [&](size_t& missing) {
-                missing = RayoMd::Text::TranscodeToWinAnsiLossy(markdown, winAnsi);
-                if (book != nullptr) TranscodeBook(*book, true);
-                return BuildStandardPdfBytes(winAnsi, markdown, true, options, pdfBytes, stats, book, extras);
-            });
-    };
-    const bool built = inTrueType();
-    // What the fonts lack may be an emoji written as a character reference, which nobody has looked for yet. Not in a book, whose
-    // files may be WinAnsi by now.
-    if (!built || missingCharacters == 0 || emoji == 0 || book != nullptr || options.emoji != EmojiStyle::Color || t_emoji != nullptr ||
-        Internal::EmojiFont() == nullptr || !Internal::HasEmojiReference(markdown)) return built;
-    const int again = BuildDocumentWithEmoji(markdown, options, pdfBytes, stats, missingCharacters, book, extras);
-    return again >= 0 ? again != 0 : inTrueType();
+    return BuildInTrueType(options, missingCharacters,
+        [&](const TtfFont& font, FallbackCheck* check, size_t& missing, const ThemeFaces* faces) {
+            return BuildUnicodePdfBytes(markdown, font, options, pdfBytes, check, missing, stats, book, faces, extras);
+        },
+        [&](size_t& missing) {
+            missing = RayoMd::Text::TranscodeToWinAnsiLossy(markdown, winAnsi);
+            if (book != nullptr) TranscodeBook(*book, true);
+            return BuildStandardPdfBytes(winAnsi, markdown, true, options, pdfBytes, stats, book, extras);
+        });
 }
 
 // A document of Obsidian's dialect whose standalone embeds name notes (ResolveEmbeds), built as
@@ -17466,7 +17463,7 @@ RAYOMD_COLD static int BuildWithEmbeds(const std::string& markdown, const PdfOpt
     BuildResult& stats, uint32_t& missingCharacters, const BuildExtras* extras = nullptr) {
     Internal::EmbedSet embeds;
     if (!Internal::ResolveEmbeds(markdown, options, embeds)) return -1;
-    if (WantsEmoji(embeds.all, options, 0)) {
+    if (InColor(options)) {
         const auto build = [&](const std::string& text, BookSource*, Internal::EmbedSet* marked) {
             return BuildEmbedded(text, options, *marked, pdfBytes, stats, missingCharacters, extras);
         };
@@ -17601,7 +17598,7 @@ RAYOMD_COLD static bool BuildSlides(const std::string& markdown, const PdfOption
         extras.deck = deck.get();
         return BuildDeck(text, options, pdfBytes, stats, missingCharacters, extras);
     };
-    const int built = WantsEmoji(markdown, options, 0) || (TakesSlides(markdown) && MayShowEmoji(options)) ? BuildWithEmoji(markdown, nullptr, nullptr, stats, MarkedBuild(build)) : -1;
+    const int built = InColor(options) ? BuildWithEmoji(markdown, nullptr, nullptr, stats, MarkedBuild(build)) : -1;
     return built >= 0 ? built != 0 : build(markdown, nullptr, nullptr);
 }
 
@@ -17658,7 +17655,7 @@ RAYOMD_COLD BuildResult Internal::DrawPages(const std::string& markdown, const P
             extras.deck = deck.get();
             return BuildDeck(text, *own, content, stats, missingCharacters, extras);
         };
-        built = WantsEmoji(markdown, *own, 0) || (TakesSlides(markdown) && MayShowEmoji(*own)) ? BuildWithEmoji(markdown, nullptr, nullptr, stats, MarkedBuild(build)) : -1;
+        if (InColor(*own)) built = BuildWithEmoji(markdown, nullptr, nullptr, stats, MarkedBuild(build));
         if (built < 0) built = build(markdown, nullptr, nullptr);
     } else if (options.dialect == MarkdownDialect::Obsidian && MayEmbedNotes(markdown, *own)) {
         built = BuildWithEmbeds(markdown, *own, content, stats, missingCharacters, &extras);

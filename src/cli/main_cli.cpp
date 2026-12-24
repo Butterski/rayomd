@@ -279,7 +279,7 @@ struct CliExportOptions {
     TinyPdf::SlideSyntax slides = TinyPdf::SlideSyntax::Auto;   // --slides[=marp|slidev], --no-slides
     int dpi = 144;               // --dpi=N
     int imageDpi = 0;            // --image-dpi[=N]
-    TinyPdf::EmojiStyle emoji = TinyPdf::EmojiStyle::Color;     // --emoji=color|text
+    TinyPdf::EmojiStyle emoji = TinyPdf::EmojiStyle::Text;      // --emoji[=color|text]
     TinyPdf::PdfTheme theme;
     unsigned workers = 0;
     // Batch modes: subfolders too, mirrored under the output folder; documents whose PDF is
@@ -365,11 +365,11 @@ bool ParseExportOptions(int argc, char** argv, int start, CliExportOptions& opti
                 return false;
             }
         }
-        else if (value == "--emoji=color") options.emoji = TinyPdf::EmojiStyle::Color;
-        else if (value == "--emoji=text") options.emoji = TinyPdf::EmojiStyle::Text;
-        else if (value.rfind("--emoji", 0) == 0) {
-            error = "--emoji must be color or text";
-            return false;
+        else if (const char* wrong = nullptr; RayoMd::Cli::TakeEmoji(value, options.emoji, wrong)) {
+            if (wrong != nullptr) {
+                error = wrong;
+                return false;
+            }
         }
         else if (value.rfind("--dpi=", 0) == 0) {
             if (!RayoMd::Cli::ParseDpi(std::string_view(value).substr(6), options.dpi)) {
@@ -1144,6 +1144,7 @@ int RunDoctor() {
 #else
     facts += "serve_json=disabled\n";
 #endif
+    facts += RAYOMD_EMOJI ? "emoji=enabled\n" : "emoji=disabled\n";
     facts += std::string("formats=") + RayoMd::Cli::BuiltFormats() + "\n";
 #ifdef _WIN32
     facts += "platform_images=winhttp,wic\n";

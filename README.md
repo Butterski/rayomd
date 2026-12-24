@@ -372,7 +372,7 @@ says otherwise. What each format makes of them:
 | Headings | bookmarks | the navigation | GitHub's anchors | Word's navigation pane | the Navigator |
 | Footnotes | after the text, or at the foot of the page | pop-up notes | after the text | endnotes, or footnotes | endnotes, or footnotes |
 | [Captions and references](#captions-and-references) | numbers, linked | numbers, linked | numbers, linked | numbers, linked | numbers, linked |
-| [Emoji](#emoji) | in colour, searchable | the reader's | the browser's | Word's | LibreOffice's |
+| [Emoji](#emoji) | in colour with `--emoji`, searchable | the reader's | the browser's | Word's | LibreOffice's |
 | [Persian, Arabic, Hebrew, Urdu](#persian-arabic-hebrew-and-urdu) | from the right, joined and ordered | from the right | from the right | ordered by Word, paragraphs from the left | ordered by LibreOffice, paragraphs from the left |
 | [Diagrams](#diagrams) | vector graphics | SVG images | inline SVG | SVG pictures, with a PNG | SVG pictures, with a PNG |
 | Math | typeset, fonts embedded | inline SVG | inline SVG | Word equations | LibreOffice Math formulas |
@@ -497,7 +497,7 @@ Press <kbd>Ctrl</kbd>+<kbd>C</kbd>, then <mark>paste</mark>: H<sub>2</sub>O, E =
 
 ### Emoji
 
-A PDF, a PNG image and a slide show emoji in the colours of the system's emoji font, in the size of the text around them:
+With `--emoji` a PDF, a PNG image and a slide show emoji in the colours of the system's emoji font, in the size of the text around them:
 
 ```markdown
 # Release 🎉
@@ -509,10 +509,14 @@ A PDF, a PNG image and a slide show emoji in the colours of the system's emoji f
 | **Export** | ⚠️ beta |
 ```
 
+```sh
+rayomd --export release.md release.pdf --emoji
+```
+
 Joined emoji, flags, skin tones and keycaps are one picture each. The text keeps its font, so a Latin document stays small, and an
 emoji can be searched and copied as what was written. RayoMD brings no font: it takes Noto Color Emoji (on Debian and Ubuntu
-the package `fonts-noto-color-emoji`) or on Windows Segoe UI Emoji, or the font `RAYOMD_EMOJI_FONT` names. Without one, or with
-`--emoji=text`, ✅ ⚠️ ❌ print as `[OK]` `[!]` `[X]` and most others as `?`. The other formats leave them to the program that shows the
+the package `fonts-noto-color-emoji`) or on Windows Segoe UI Emoji, or the font `RAYOMD_EMOJI_FONT` names. Without the option, or
+without such a font, ✅ ⚠️ ❌ print as `[OK]` `[!]` `[X]` and most others as `?`. The other formats leave them to the program that shows the
 file. Which fonts work, and what is left out, is in [`native_emoji.md`](docs/development/native_emoji.md).
 
 ### Persian, Arabic, Hebrew and Urdu
@@ -1070,7 +1074,7 @@ rayomd --export lecture.md lecture.pdf --pdfua=2
 `--black-text` makes any output for a black-and-white printer: text, links, headings,
 code, quote bars and rules come out black, fills (code blocks, table headers, highlights) in light
 greys of their colours' luminance, and diagrams in a grey palette, each series (pie slice, bar,
-line) a grey of its own. Images and emoji keep their colours (`--emoji=text` draws none), and
+line) a grey of its own. Images, and the emoji of `--emoji`, keep their colours, and
 nothing moves: only the colours change.
 
 ```sh
@@ -1140,7 +1144,7 @@ failing the export. By format:
 - **PDF**: lines are not justified, nor Arabic letters stretched to fill them (kashida). Under `--pdfua` a theme's cover
   page is tagged as decoration, and a formula with a command RayoMD does not know has its TeX as alternate text.
   Pages copied from PDF files lose their links, and encrypted files are not read.
-  Emoji in code, formulas and diagrams are not in colour. Apple's emoji font and OpenType-SVG fonts are not read, and
+  Emoji in code, formulas and diagrams are never in colour. Apple's emoji font and OpenType-SVG fonts are not read, and
   Segoe UI Emoji has not been tested.
 - **EPUB**: fonts and pages are the reading system's; formulas and diagrams are SVG images, not
   MathML.

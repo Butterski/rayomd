@@ -136,7 +136,7 @@ struct BuildResult {
     uint32_t pages = 0;
     // Standalone images that could not be loaded or decoded and show their fallback text.
     uint32_t failedImages = 0;
-    // PDF, PNG: the text has emoji, but the system no font that has them in colour (PdfOptions::emoji).
+    // PDF, PNG with EmojiStyle::Color: the text has emoji, but the system no font that has them in colour.
     bool lacksEmojiFont = false;
     // Photos shown as their files are: on their side in a DOCX or an ODT that could not turn them, or whole although
     // PdfOptions::imageDpi asks for fewer pixels, as the build had decoded as many as it may.
@@ -289,9 +289,10 @@ struct PdfOptions {
     // Receives the source of the first of BuildResult::failedImages, as the document has it, at most 4,096 bytes; empty for
     // none, or a theme's logo alone.
     std::string* failedImage = nullptr;
-    // PDF, PNG: emoji in the colours of the system's emoji font, or of the one the environment variable
-    // RAYOMD_EMOJI_FONT names; without one as text (Text). The other formats leave them to their readers.
-    EmojiStyle emoji = EmojiStyle::Color;
+    // PDF, PNG: with Color, emoji in the colours of the system's emoji font, or of the one the environment variable
+    // RAYOMD_EMOJI_FONT names; without one, and in an engine built with RAYOMD_EMOJI=OFF, as Text. The other formats
+    // leave them to their readers.
+    EmojiStyle emoji = EmojiStyle::Text;
 };
 
 // Legacy error reporting is retained for the bool-returning compatibility

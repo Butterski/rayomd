@@ -12,7 +12,8 @@
 // slides, and the text around an emoji keeps its font.
 //
 // A mark is read on no page: one in a place that takes no formula, or that is painted as text after all, is found
-// (NoteText, Settle), and the document is built again with what stood there. Built at -Os.
+// (NoteText, Settle), and the document is built again with what stood there. Built at -Os; in a build with RAYOMD_EMOJI=OFF
+// nothing here is called, and emoji.cpp is left out.
 
 #include "color_font.h"
 #include "embeds.h"
@@ -31,12 +32,8 @@ namespace TinyPdf::Internal {
 // The end of the emoji that begins at text[at], or `at`: a sequence of UTS #51 (one with a skin tone, joined ones, a flag, a
 // keycap) that is shown as a picture, by itself or as U+FE0F asks. U+FE0E asks for text.
 size_t EmojiEnd(std::string_view text, size_t at);
-// Whether `text` has any; 128 bytes at a time where there is none.
-// From `from` on, where the character that ends the first one may be.
-bool HasEmoji(std::string_view text, size_t from = 0);
-// The end of the emoji that begins with the character reference at text[at] ("&#128640;"), and it in UTF-8 as `typed`; or `at`.
-size_t EmojiReferenceEnd(std::string_view text, size_t at, std::string& typed);
-bool HasEmojiReference(std::string_view text, size_t from = 0);
+// Whether `text` has any, as it is or as a character reference ("&#128640;").
+bool HasEmoji(std::string_view text);
 // Whether `text` has a mark's character (kEmojiMark) of its own, as it is or as the reference "&#4;".
 bool TypesMark(std::string_view text);
 // Finds the glyphs of emoji by the sequences of a font (its GSUB table).

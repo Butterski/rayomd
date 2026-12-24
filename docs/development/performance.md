@@ -44,8 +44,8 @@ said; a fresh export is a new `rayomd --export` process, start to exit.
 ## Five features together (2026-12-24)
 
 Tagged formulas and PDF/UA-2, photos turned and reduced, pages of PDF files, numbered references and emoji in colour, against 6.2.1:
-`rayomd` grew by 252 KB, and a warm PDF of a document that uses none of them takes +0.50 % instructions on `polish.md` and on
-`tester.md` without images, under +0.4 % on all others.
+`rayomd` grew by 248 KB, and a warm PDF of a document that uses none of them takes +0.38 % instructions on `tester.md` without images,
++0.25 % on `polish.md`, at most +0.13 % on all others.
 
 ## Captions and references (2026-12-24)
 
@@ -73,8 +73,19 @@ equations, listings and sections with names, and references in half of their par
 Emoji in PDFs, PNGs and slides ([native_emoji.md](native_emoji.md)), measured against 6.2.1 with g++ 13.3 in Docker on a Ryzen 5
 PRO 4650GE that others used too: instructions (callgrind), and times as the lower quartile of 31 runs, start to exit.
 
-**All other documents** keep their bytes, and a warm PDF takes −0.23 to +0.29 % instructions (essay.md −0.01, README.md +0.25, polish.md
-+0.27, tester.md without images +0.29), the other formats −0.11 to +0.22 %. ASCII is not searched at all: `ChooseFonts` has read it. Some things cost more than the search:
+**Without `--emoji`** a build asks once whether colour is wanted. 300 READMEs with emoji, as PDF, PDF with `--toc`, slides and PNG, are the
+bytes of 6.2.1, and warm PDFs take its instructions but for what the other features of the release cost:
+
+| Document | 6.2.1 | Now | Built with `RAYOMD_EMOJI=OFF` |
+|---|---:|---:|---:|
+| code-heavy.md, an emoji in it | 8,812,112 | 8,814,446 | 8,811,955 |
+| table-heavy.md, four | 26,101,250 | 26,034,442 | 26,023,328 |
+| README.md | 3,083,595 | 3,081,730 | 3,080,786 |
+| essay.md | 2,089,507 | 2,092,180 | 2,092,446 |
+| tester.md without images | 1,174,972 | 1,179,416 | 1,178,467 |
+| polish.md | 130,993 | 131,327 | 131,257 |
+
+What the parser and the renderers ask for the marks' sake is at most 0.08 % of these. Some things cost more than that while it was made:
 
 - The new units built at `-Os` stood first in the link order, and the linker kept their copies of inline functions that all units
   share (`WriteFixed2`): +0.8 to +6 %. They stand last.
@@ -86,7 +97,7 @@ PRO 4650GE that others used too: instructions (callgrind), and times as the lowe
   line: +0.6 % of formulas as HTML, which has nothing to do with either.
 - A second assignment of a `MathFormula` in `LayoutMathToFit` took both out of line, and a second flag in `WrapMathWords` a register.
 
-**Documents with emoji**, 17 different ones in a paragraph:
+**With `--emoji`**, 17 different ones in a paragraph:
 
 | Font | PDF | PNG | First build | Later ones |
 |---|---:|---:|---:|---:|
@@ -95,10 +106,13 @@ PRO 4650GE that others used too: instructions (callgrind), and times as the lowe
 | paint graphs (Noto) | 6.5 ms | 6.1 ms | 20.1 M | 0.50 M |
 | pictures (Noto) | 7.1 ms | 10.5 ms | 27.7 M | 0.57 M |
 
+The pass that writes the marks skips plain bytes by a table: table-heavy.md takes 30.2 M instructions with its four emoji in colour, 42.4 M when
+each byte was asked for all that may begin there.
+
 A glyph becomes PDF objects once a process. A strike's palette and rows go into the PDF as they lie in the font; only its mask is
 compressed, and it is decoded once (twice took 46.7 M).
 
-**Size**: `rayomd` 2,752,040 → 2,821,672 bytes (+68 KB).
+**Size**: `rayomd` has 2,833,960 bytes, 2,768,424 with `RAYOMD_EMOJI=OFF` (64 KB less).
 
 ## Photos turned and reduced (2026-12-26)
 

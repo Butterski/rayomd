@@ -1828,7 +1828,11 @@ BuildSession::~BuildSession() = default;
 
 BuildResult BuildSession::Build(const std::string& markdown, const PdfOptions& options, std::string& pdfBytes) {
     State& session = *state;
-    const bool emoji = options.emoji == EmojiStyle::Color && (Internal::HasEmoji(markdown) || Internal::HasEmojiReference(markdown)) && Internal::EmojiFont() != nullptr;
+#if RAYOMD_EMOJI
+    const bool emoji = options.emoji == EmojiStyle::Color && Internal::HasEmoji(markdown) && Internal::EmojiFont() != nullptr;
+#else
+    constexpr bool emoji = false;
+#endif
     if (emoji || Internal::BuildsDeck(markdown, options)) {
         // Slides, and pages with emoji in colour, are laid out whole, and nothing of them is kept.
         Clear();

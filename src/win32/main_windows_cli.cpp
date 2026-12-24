@@ -86,7 +86,7 @@ struct WinExportOptions {
     TinyPdf::SlideSyntax slides = TinyPdf::SlideSyntax::Auto;   // --slides[=marp|slidev], --no-slides
     int dpi = 144;               // --dpi=N
     int imageDpi = 0;            // --image-dpi[=N]
-    TinyPdf::EmojiStyle emoji = TinyPdf::EmojiStyle::Color;     // --emoji=color|text
+    TinyPdf::EmojiStyle emoji = TinyPdf::EmojiStyle::Text;      // --emoji[=color|text]
     TinyPdf::PdfTheme theme;
     // Batch modes: subfolders too, mirrored under the output folder; documents whose PDF is
     // newer than their Markdown left as they are; a JSON Lines report ("-" for stdout).
@@ -513,9 +513,7 @@ bool ParseExportOptions(int argc, LPWSTR* argv, int start, WinExportOptions& opt
             }
             options.numberHeadings = depth[0] - L'0';
         } else if (_wcsnicmp(arg, L"--format=", 9) == 0) {
-            std::string word = WideToUtf8(arg + 9);
-            for (char& c : word) c = RayoMd::Cli::LowerAscii(c);
-            options.format = RayoMd::Cli::FormatOfWord(word);
+            options.format = RayoMd::Cli::FormatOfWord(RayoMd::Cli::LoweredAscii(WideToUtf8(arg + 9)));
             if (options.format == OutputFormat::Unset) {
                 error = Utf8ToWide(RayoMd::Cli::FormatWordError());
                 return false;
@@ -536,13 +534,11 @@ bool ParseExportOptions(int argc, LPWSTR* argv, int start, WinExportOptions& opt
                 error = Utf8ToWide(RayoMd::Cli::kImageDpiError);
                 return false;
             }
-        } else if (lstrcmpiW(arg, L"--emoji=color") == 0) {
-            options.emoji = TinyPdf::EmojiStyle::Color;
-        } else if (lstrcmpiW(arg, L"--emoji=text") == 0) {
-            options.emoji = TinyPdf::EmojiStyle::Text;
-        } else if (_wcsnicmp(arg, L"--emoji", 7) == 0) {
-            error = L"--emoji must be color or text";
-            return false;
+        } else if (const char* wrong = nullptr; RayoMd::Cli::TakeEmoji(RayoMd::Cli::LoweredAscii(WideToUtf8(arg)), options.emoji, wrong)) {
+            if (wrong != nullptr) {
+                error = Utf8ToWide(wrong);
+                return false;
+            }
         } else if (_wcsnicmp(arg, L"--dpi=", 6) == 0) {
             if (!RayoMd::Cli::ParseDpi(WideToUtf8(arg + 6), options.dpi)) {
                 error = Utf8ToWide(RayoMd::Cli::kDpiError);
@@ -1352,6 +1348,7 @@ int RunDoctor() {
 #else
     WriteStdoutLine("serve_json=disabled");
 #endif
+    WriteStdoutLine(RAYOMD_EMOJI ? "emoji=enabled" : "emoji=disabled");
     WriteStdoutLine(std::string("formats=") + RayoMd::Cli::BuiltFormats());
     WriteStdoutLine("platform_images=winhttp,wic");
 

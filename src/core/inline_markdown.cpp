@@ -1695,10 +1695,7 @@ ReferenceNeed CharacterReferenceNeed(std::string_view text) {
             IsSpaceReference(codePoint)) {
             continue;
         }
-        if (RayoMd::Text::WinAnsiCode(codePoint) < 0) {
-            RayoMd::Text::NoteEmojiHint(text, at);
-            return ReferenceNeed::Unicode;
-        }
+        if (RayoMd::Text::WinAnsiCode(codePoint) < 0) return ReferenceNeed::Unicode;
         need = ReferenceNeed::WinAnsi;
     }
     return need;
@@ -2058,11 +2055,10 @@ bool PlainInline(std::string_view input) {
 
 RAYOMD_COLD std::string ShowMarks(std::string_view text) {
     std::string shown(text);
-    for (size_t at = 0; at + 1 < shown.size(); at++) {
-        if (shown[at] != kMarkSign || shown[at + 1] != kEmojiMark) continue;
-        size_t end = at + 2;
-        while (end < shown.size() && shown[end] != kMarkSign) end++;
-        if (end == shown.size()) break;
+    for (size_t at = text.find(kMarkSign); at != std::string_view::npos; at = text.find(kMarkSign, at + 1)) {
+        if (at + 1 == text.size() || text[at + 1] != kEmojiMark) continue;
+        const size_t end = text.find(kMarkSign, at + 2);
+        if (end == std::string_view::npos) break;
         shown[at] = shown[end] = '$';
         at = end;
     }

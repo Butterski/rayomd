@@ -215,7 +215,7 @@ void CheckOdtEntries(const std::vector<TinyPdf::Internal::PackageEntry>& entries
 // first byte (read, not taken from it, so earlier seeds keep their text): bit 0 black text, bit 1
 // hidden tags, bit 2 a long page (PdfPageSize::autoHeight) of byte 0's width, bit 3 footnotes at
 // the foot of the page, bit 4 note embeds as links, bit 5 backlinks, bit 6 the scratch directory
-// as the vault.
+// as the vault, bit 7 emoji as text, else in colour.
 TinyPdf::PdfOptions DocumentOptions(const uint8_t* data, size_t size) {
     TinyPdf::PdfOptions options = OptionsFrom(data[0], data[1]);
     const uint8_t extra = size > 2 ? data[2] : 0;
@@ -224,6 +224,7 @@ TinyPdf::PdfOptions DocumentOptions(const uint8_t* data, size_t size) {
     options.embedsAsLinks = (extra & 0x10) != 0;
     options.backlinks = (extra & 0x20) != 0;
     if ((extra & 0x40) != 0) options.vaultRoot = ScratchDir();
+    if ((extra & 0x80) == 0) options.emoji = TinyPdf::EmojiStyle::Color;
     const uint8_t last = data[size - 1];
     options.pageBreakBeforeLevel = (last & 7) % 7;
     options.numberHeadings = ((last >> 3) & 7) % 7;

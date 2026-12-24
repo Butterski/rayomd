@@ -29,10 +29,8 @@ inline std::string Reason(const std::string& why) {
     return why.empty() ? std::string() : " (" + why + ")";
 }
 
-// What RAYOMD_FONT, RAYOMD_FALLBACK_FONT and RAYOMD_EMOJI_FONT name and nobody can read (defined below).
+// What RAYOMD_FONT and RAYOMD_FALLBACK_FONT name and nobody can read (defined below).
 inline std::string UnreadableFontVariables();
-// The same, and a RAYOMD_EMOJI_FONT that is no font for emoji where a document has some.
-inline std::string FontVariableProblems(const TinyPdf::BuildResult& result);
 
 // "Error: native PDF export failed for <label> (code N)." and what the code means; no line break.
 // `format`: "PDF" or "EPUB".
@@ -72,19 +70,17 @@ inline std::string WarningAbout(const std::string& inputLabel) {
     return "Warning: " + (inputLabel.empty() ? std::string("the document") : inputLabel) + ": ";
 }
 
-inline std::string MissingCharactersWarning(const std::string& inputLabel, const TinyPdf::BuildResult& result) {
+// `emojiHint`: some may be emoji, which --emoji would show.
+inline std::string MissingCharactersWarning(const std::string& inputLabel, uint32_t count, bool emojiHint) {
     std::string message = WarningAbout(inputLabel);
-    message += std::to_string(result.missingCharacters);
+    message += std::to_string(count);
     message += " character(s) have no glyph in the fonts found and are shown as a base letter or '?'."
         " Install a font that has them (DejaVu Sans or Noto Sans for most alphabets, DejaVu Sans or Noto"
         " Naskh Arabic for Persian and Arabic, Noto Sans CJK or WenQuanYi Micro Hei for Chinese, Japanese"
         " and Korean), or set RAYOMD_FONT or RAYOMD_FALLBACK_FONT"
         " to a .ttf, .otf or .ttc file.";
-    if (result.lacksEmojiFont) {
-        message += " Emoji are shown by a font of their own: install Noto Color Emoji (the package fonts-noto-color-emoji of Debian"
-            " and Ubuntu), or set RAYOMD_EMOJI_FONT.";
-    }
-    message += FontVariableProblems(result);
+    if (emojiHint) message += " Emoji are drawn in colour with --emoji.";
+    message += UnreadableFontVariables();
     message += '\n';
     return message;
 }
@@ -105,13 +101,8 @@ inline std::string ReferencesWarning(const std::string& inputLabel, std::string_
     return message;
 }
 
-// Of a document whose emoji the standard fonts have words for ("[OK]"), so that no character is missing: that RAYOMD_EMOJI_FONT names
-// no font for them; empty when it does not say one.
-inline std::string EmojiFontWarning(const std::string& inputLabel, const TinyPdf::BuildResult& result) {
-    const std::string problems = result.lacksEmojiFont ? FontVariableProblems(result) : std::string();
-    if (problems.find(" RAYOMD_EMOJI_FONT") == std::string::npos) return {};
-    return WarningAbout(inputLabel) + "its emoji are not in colour." + problems + "\n";
-}
+// Of a document with emoji that no font for them was found for, though they were to be in colour (BuildResult::lacksEmojiFont).
+inline std::string EmojiFontWarning(const std::string& inputLabel);
 
 // Photos in the output as their files are (BuildResult::photosLeft).
 inline std::string PhotosLeftWarning(const std::string& inputLabel, uint32_t count) {
@@ -283,41 +274,51 @@ inline std::string ReadFailure(const RayoMd::File::Path& path, uint64_t maximum,
     return error != 0 ? SystemErrorText(error) : std::string();
 }
 
-// " RAYOMD_FONT=path cannot be read (why)." for each of these variables that
-// names a file nobody can open, which the export passes over in silence; empty otherwise.
-inline std::string UnreadableFontVariables() {
-    std::string said;
+// The value of an environment variable; empty for none.
+inline RayoMd::File::Path FontVariable(const RayoMd::File::PathChar* name) {
 #ifdef _WIN32
-    for (const wchar_t* name : { L"RAYOMD_FONT", L"RAYOMD_FALLBACK_FONT", L"RAYOMD_EMOJI_FONT" }) {
-        const wchar_t* value = _wgetenv(name);
+    const wchar_t* const value = _wgetenv(name);
 #else
-    for (const char* name : { "RAYOMD_FONT", "RAYOMD_FALLBACK_FONT", "RAYOMD_EMOJI_FONT" }) {
-        const char* value = std::getenv(name);
+    const char* const value = std::getenv(name);
 #endif
-        if (value == nullptr || *value == 0) continue;
-        const RayoMd::File::Path path(value);
-        if (std::FILE* file = RayoMd::File::Open(path, "rb")) {
-            std::fclose(file);
-            continue;
-        }
-        const int error = LastSystemError();
-        said += std::string(" ") + RayoMd::File::PathToUtf8(name) + "=" + RayoMd::File::PathToUtf8(path) +
-            " cannot be read" + Reason(ReadFailure(path, UINT64_MAX, error)) + ".";
-    }
-    return said;
+    return value != nullptr ? value : RayoMd::File::Path();
 }
 
-inline std::string FontVariableProblems(const TinyPdf::BuildResult& result) {
-    std::string said = UnreadableFontVariables();
-#ifdef _WIN32
-    const wchar_t* const value = _wgetenv(L"RAYOMD_EMOJI_FONT");
-#else
-    const char* const value = std::getenv("RAYOMD_EMOJI_FONT");
-#endif
-    if (result.lacksEmojiFont && value != nullptr && *value != 0 && said.find(" RAYOMD_EMOJI_FONT=") == std::string::npos) {
-        said += " RAYOMD_EMOJI_FONT names no font with emoji that can be drawn in colour.";
+// " NAME=path cannot be read (why)." for such a variable that names a file nobody can open; empty otherwise.
+inline std::string UnreadableFontVariable(const RayoMd::File::PathChar* name) {
+    const RayoMd::File::Path path = FontVariable(name);
+    if (path.empty()) return {};
+    if (std::FILE* file = RayoMd::File::Open(path, "rb")) {
+        std::fclose(file);
+        return {};
     }
-    return said;
+    const int error = LastSystemError();
+    return " " + RayoMd::File::PathToUtf8(name) + "=" + RayoMd::File::PathToUtf8(path) + " cannot be read" +
+        Reason(ReadFailure(path, UINT64_MAX, error)) + ".";
+}
+
+// Those of RAYOMD_FONT and RAYOMD_FALLBACK_FONT, which the export passes over in silence.
+inline std::string UnreadableFontVariables() {
+#ifdef _WIN32
+    return UnreadableFontVariable(L"RAYOMD_FONT") + UnreadableFontVariable(L"RAYOMD_FALLBACK_FONT");
+#else
+    return UnreadableFontVariable("RAYOMD_FONT") + UnreadableFontVariable("RAYOMD_FALLBACK_FONT");
+#endif
+}
+
+inline std::string EmojiFontWarning(const std::string& inputLabel) {
+#ifdef _WIN32
+    constexpr const wchar_t* kName = L"RAYOMD_EMOJI_FONT";
+#else
+    constexpr const char* kName = "RAYOMD_EMOJI_FONT";
+#endif
+    std::string why = UnreadableFontVariable(kName);
+    if (why.empty()) {
+        why = FontVariable(kName).empty() ? " No font has them: install Noto Color Emoji (the package fonts-noto-color-emoji of Debian"
+                                            " and Ubuntu) or set RAYOMD_EMOJI_FONT."
+                                          : " RAYOMD_EMOJI_FONT names no font with emoji that can be drawn in colour.";
+    }
+    return WarningAbout(inputLabel) + "its emoji are not in colour." + why + "\n";
 }
 
 // Why the file `path` could not be written, after the write failed with `error`

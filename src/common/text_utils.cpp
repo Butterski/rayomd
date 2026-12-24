@@ -2,7 +2,6 @@
 
 #include "text_utils.h"
 
-#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <string_view>
@@ -66,10 +65,6 @@ constexpr char LookalikeOrQuestionMark(uint32_t codePoint) {
     return '?';
 }
 
-// TakeEmojiHint
-thread_local const char* t_hintText = nullptr;
-thread_local size_t t_hintAt = 0;
-
 // The WinAnsi bytes of `utf8` into `out` (nullptr only checks). Without `replaced`, false at
 // the first character WinAnsiEncoding has no code for; with it, such a character becomes its
 // base letter, the dash or space it looks like, or '?', counted in *replaced.
@@ -89,7 +84,6 @@ bool ToWinAnsi(std::string_view utf8, std::string* out, size_t* replaced) {
             at += ascii;
             continue;
         }
-        const size_t start = at;
         uint32_t codePoint = 0;
         size_t length = 0;
         int code = -1;
@@ -98,13 +92,11 @@ bool ToWinAnsi(std::string_view utf8, std::string* out, size_t* replaced) {
             const char* symbol = codePoint == 0x2705 ? "[OK]" : codePoint == 0x26A0 ? "[!]" :
                 codePoint == 0x274C ? "[X]" : nullptr;
             if (symbol) {
-                NoteEmojiHint(utf8, start);
                 if (out) out->append(symbol);
                 last = ']';
                 continue;
             }
             // Variation selector, byte-order mark and soft hyphen: nothing to show.
-            if (codePoint == 0xFE0F) NoteEmojiHint(utf8, start);
             if (codePoint == 0xFE0F || codePoint == 0xFEFF || codePoint == 0x00AD) continue;
             code = WinAnsiCode(codePoint);
         } else {
@@ -115,10 +107,7 @@ bool ToWinAnsi(std::string_view utf8, std::string* out, size_t* replaced) {
             if (next == 0xE29C85u || next == 0xE29AA0u || next == 0xE29D8Cu) code = -1;
         }
         if (code < 0) {
-            if (!replaced) {
-                NoteEmojiHint(utf8, start);
-                return false;
-            }
+            if (!replaced) return false;
             ++*replaced;
             code = codePoint >= 0x100 && codePoint < 0x180 ? kLatinExtendedABase[codePoint - 0x100] : LookalikeOrQuestionMark(codePoint);
         }
@@ -129,17 +118,6 @@ bool ToWinAnsi(std::string_view utf8, std::string* out, size_t* replaced) {
 }
 
 } // namespace
-
-RAYOMD_COLD void NoteEmojiHint(std::string_view text, size_t at) {
-    t_hintAt = t_hintText == text.data() ? std::min(t_hintAt, at) : at;
-    t_hintText = text.data();
-}
-
-size_t TakeEmojiHint(std::string_view text) {
-    const size_t hint = t_hintText == nullptr ? std::string_view::npos : t_hintText == text.data() ? t_hintAt : 0;
-    t_hintText = nullptr;
-    return hint;
-}
 
 bool TranscodeToWinAnsi(std::string_view utf8, std::string* out) {
     return ToWinAnsi(utf8, out, nullptr);

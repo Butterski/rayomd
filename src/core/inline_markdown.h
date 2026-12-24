@@ -45,7 +45,7 @@ bool EndsEmojiMark(std::string_view text, size_t at);
 // The end of "$", such a formula and "$" at source[at], a dollar sign; 0 for anything else.
 size_t EmojiMarkEndBehind(std::string_view source, size_t at);
 inline size_t EmojiMarkEnd(std::string_view source, size_t at) {
-    return at + 1 < source.size() && source[at + 1] == kEmojiMark ? EmojiMarkEndBehind(source, at + 1) : 0;
+    return RAYOMD_EMOJI && at + 1 < source.size() && source[at + 1] == kEmojiMark ? EmojiMarkEndBehind(source, at + 1) : 0;
 }
 
 // InlineRun::decor and InlineSpan::decor bits: HTML's <u> and <ins>, and <mark>.
