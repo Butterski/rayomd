@@ -15,6 +15,7 @@
 namespace TinyPdf::Internal {
 namespace {
 
+constexpr uint8_t kFontRoman = 1;   // MathNode::aux
 constexpr uint8_t kFontBold = 3;
 constexpr uint8_t kFontBoldItalic = 4;
 constexpr uint16_t kThinSpace = 170;   // MathNode::a of \, (167) and less, in thousandths of an em
@@ -201,7 +202,29 @@ private:
     }
 
     void List(uint16_t head) {
-        for (uint16_t at = head; at != 0; at = N(at).next) Item(N(at));
+        bool upright = false;   // the last item was an upright letter
+        for (uint16_t at = head; at != 0; at = N(at).next) {
+            const uint16_t last = upright ? 0 : LastOfMod(at);
+            upright = Upright(at) != 0;
+            if (last != 0) {
+                Say("mod");
+                at = last;
+            } else {
+                Item(N(at));
+            }
+        }
+    }
+    // An upright Latin letter, 0 for another node.
+    uint32_t Upright(uint16_t at) const {
+        if (at == 0 || N(at).kind != MathNodeKind::Glyph || N(at).aux != kFontRoman || (N(at).flags & kGlyphOutline) != 0) return 0;
+        const uint32_t cp = CharacterOf(at);
+        return ((cp | 0x20) >= 'a' && (cp | 0x20) <= 'z') ? cp : 0;
+    }
+    // \pmod and \mod are parsed as the letters of their word: the last of them, where `at` is the first and no letter follows.
+    uint16_t LastOfMod(uint16_t at) const {
+        const uint16_t second = Upright(at) == 'm' ? N(at).next : 0;
+        const uint16_t third = Upright(second) == 'o' ? N(second).next : 0;
+        return Upright(third) == 'd' && Upright(N(third).next) == 0 ? third : 0;
     }
     void Content(uint16_t head) {
         if (Empty(head)) Say("blank");
@@ -226,7 +249,8 @@ private:
         // A number goes on from digit to digit of a row, over a thin space (10\,000), and into the digit that has its scripts
         // (12^2), not into or out of anything else: 3\frac{1}{2} is not 31 over 2.
         const bool within = (n.kind == MathNodeKind::Glyph && (n.flags & kAtomNegated) == 0) || n.kind == MathNodeKind::Style ||
-            (n.kind == MathNodeKind::Space && (n.flags & kSpaceAbsolute) == 0 && n.a <= kThinSpace);
+            (n.kind == MathNodeKind::Space && (n.flags & kSpaceAbsolute) == 0 && n.a <= kThinSpace) ||
+            (n.kind == MathNodeKind::Group && LastOfMod(Skip(n.child[0])) != 0);   // \mod 12, whose argument is the 1
         if (!within && n.kind != MathNodeKind::Scripts) number_ = false;
         Atom(n);
         if (!within) number_ = false;
@@ -422,7 +446,10 @@ private:
     }
     bool HasArrow(uint16_t head) const {
         for (uint16_t at = head; at != 0; at = N(at).next) {
-            if (CharacterOf(at) == 0x2192 || (N(at).kind == MathNodeKind::Group && HasArrow(N(at).child[0]))) return true;
+            const MathNodeKind kind = N(at).kind;
+            const bool holds = kind == MathNodeKind::Group || kind == MathNodeKind::Array || kind == MathNodeKind::Row ||
+                kind == MathNodeKind::Cell;   // a \substack of them
+            if (CharacterOf(at) == 0x2192 || (holds && HasArrow(N(at).child[0]))) return true;
         }
         return false;
     }
@@ -513,6 +540,18 @@ private:
         if (lines && rows == 1) {   // one line of an aligned environment: as if it stood alone
             for (uint16_t cell = N(n.child[0]).child[0]; cell != 0; cell = N(cell).next) List(N(cell).child[0]);
             Tag(N(n.child[0]).child[1]);
+            return;
+        }
+        // A \substack, the lines under a sum: a column in the size of scripts, without delimiters.
+        if (columns == 1 && left == kDelimNone && right == kDelimNone && (n.aux & kArrayStyleMask) == 2 && !lines &&
+            (n.aux & kArrayCases) == 0) {
+            if (rows > 1) Say("stacked lines");
+            for (uint16_t row = n.child[0]; row != 0; row = N(row).next) {
+                Content(N(N(row).child[0]).child[0]);
+                Tag(N(row).child[1]);
+                if (N(row).next != 0) Say(", next line");
+            }
+            if (rows > 1) Say(", end lines");
             return;
         }
         if ((n.aux & kArrayCases) != 0 && left == kDelimNone && right != kDelimNone) name = "right cases";

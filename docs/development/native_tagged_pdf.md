@@ -45,7 +45,8 @@ symbol or number ("the square root of x", "the square root of x plus 1, end root
 with a start ("B bar", "the bar over A B, end bar"; "x squared", "the group a b, end group, squared"). A number ends where its row of digits does: `3\frac{1}{2}` is "3 1 over 2",
 not "31 over 2". Capitals are said. Commas,
 semicolons and colons in `/Alt` are pauses; the formula's own are words. Not said: spacing, size, colour, upright against
-italic letters, rules between a table's rows and columns, and the difference between `\text{pi}` and `\pi`. An `/Alt` is cut
+italic letters, rules between a table's rows and columns, and the difference between `\text{pi}` and `\pi`. A name
+of upright letters is said as its letters, but for `mod`; one of `\operatorname` as a word. An `/Alt` is cut
 at a blank before 1,000 UTF-16 units, but for the number of an equation at its end, which stays; the MathML is whole.
 
 ## Limits and price

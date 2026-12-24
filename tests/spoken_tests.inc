@@ -67,6 +67,16 @@ bool Check() {
         { "\\underbrace{a+b}_{c}", "the brace under a plus b, end brace, labelled c, end label" },
         { "\\sin^2 x", "sine squared of x" },
         { "12.5 \\times 10^{-3}", "12.5 times 10 to the power minus 3, end power" },
+        { "a \\equiv b \\pmod{n}", "a is equivalent to b open paren mod n close paren" },
+        { "a \\bmod n", "a mod n" },
+        { "a \\mod 12", "a mod 12" },
+        { "\\mathrm{model}", "m o d e l" },
+        { "\\sum_{\\substack{i<n\\\\j<m}} x",
+            "the sum over stacked lines i is less than n, next line j is less than m, end lines of x" },
+        { "\\lim_{\\substack{x\\to 0\\\\y\\to 0}} f",
+            "the limit as stacked lines x approaches 0, next line y approaches 0, end lines of f" },
+        { "\\operatorname{rank} A", "rank capital A" },
+        { "\\operatorname*{argmax}_x f", "argmax sub x of f" },
         // A number ends where its row does.
         { "3\\frac{1}{2}", "3 1 over 2" },
         { "\\binom{10}{3} 0.2^3 0.8^7", "10 choose 3 0.2 cubed 0.8 to the power 7" },
@@ -82,6 +92,8 @@ bool Check() {
     // Pairs that differ and were, or could be, said alike.
     static const char* const kPairs[][2] = {
         { "3\\frac{1}{2}", "\\frac{31}{2}" }, { "\\frac{1}{2}3", "\\frac{1}{23}" }, { "1\\binom{0}{5}", "\\binom{10}{5}" },
+        { "a \\pmod{n}", "a \\bmod n" }, { "\\bmod n", "mod n" }, { "\\substack{a\\\\b}", "ab" },
+        { "\\substack{a\\\\b}c", "\\substack{a\\\\bc}" }, { "\\substack{a\\\\b}", "\\begin{pmatrix} a \\\\ b \\end{pmatrix}" },
         { "x_1 2", "x_{12}" }, { "x^1 2", "x^{12}" }, { "\\not{1}2", "\\not{12}" }, { "\\hat{1}2", "\\hat{12}" },
         { "A\\overline{B}", "\\overline{AB}" }, { "a\\hat{b}", "\\widehat{ab}" },
         { "a\\vec{b}", "\\overrightarrow{ab}" }, { "x\\overline{ab}", "\\frac{\\bar{x}}{ab}" },
@@ -125,7 +137,7 @@ bool Check() {
         "\\begin{pmatrix}1\\end{pmatrix}", "-1", "{1} {2}", "{1}+{2}", "{1},{2}", "\\frac{1}{2}", "\\binom{1}{2}",
         "{1}^{2}", "{1}_{2}", "\\sqrt[1]{2}", "\\sum_{1}{2}", "\\int_{1}^{2}", "\\overset{1}{2}", "\\underbrace{1}_{2}",
         "\\lim_{1\\to 2}", "\\begin{pmatrix}1&2\\end{pmatrix}", "\\begin{cases}1\\\\2\\end{cases}", "\\sin^{1}{2}",
-        "{1 \\atop 2}",
+        "{1 \\atop 2}", "\\pmod{1}", "{1}\\bmod{2}", "\\substack{1\\\\2}", "\\sum_{\\substack{1\\\\2}}",
     };
     std::map<std::string, std::pair<std::string, std::string>> said;
     std::vector<std::string> made;
