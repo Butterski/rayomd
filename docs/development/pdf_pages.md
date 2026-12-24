@@ -93,7 +93,8 @@ updated ones, and repairs damaged files by one scan. `AGENTS.md` tells what was 
 All that reading costs is charged where it is done (`pdf_read/budget.h`): bytes scanned, parsed and decoded at every stage
 of a filter chain, also when a stage fails, entries passed in a search, objects looked at, values kept. So a small file
 that makes a reader do the same work again and again ends as soon as a large one that is honest. Nesting is at most 64
-deep, a file has at most 1,048,576 pages, and a stream gives at most a thousand times its size.
+deep, a file has at most 1,048,576 pages, and a stream gives at most a thousand times its size. The page tree is walked
+only as far as the document shows its pages.
 
 ## How it is checked
 

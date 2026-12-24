@@ -379,7 +379,7 @@ bool Finish(std::vector<Item>& stack, size_t base, bool ok, Builder& b, PdfValue
         if (items) std::memcpy(static_cast<void*>(items), stack.data() + base, n * sizeof(Item));
         ok = items != nullptr;
     }
-    stack.resize(base);
+    stack.erase(stack.begin() + static_cast<std::ptrdiff_t>(base), stack.end());  // resize would bring code to grow it
     if (!ok) return false;
     out = PdfValue();
     out.type = type;

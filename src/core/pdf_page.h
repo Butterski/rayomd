@@ -52,6 +52,7 @@ public:
     PdfFile(const PdfFile&) = delete;
     PdfFile& operator=(const PdfFile&) = delete;
 
+    // Reads the whole page tree.
     int PageCount() const;
     // Whether page `page` (from 0) can be copied, and its size in points: false for a page that is not there, has a
     // layer its author switched off (a copy would show it), is refused by the rule or goes past a limit.

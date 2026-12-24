@@ -884,7 +884,7 @@ int PdfPage(const uint8_t* data, size_t size) {
         RayoPdf::Account account{ UINT64_MAX, SIZE_MAX, SIZE_MAX };
         RayoPdf::Budget budget(UINT64_MAX, SIZE_MAX, account, nullptr);
         std::unique_ptr<RayoPdf::Document> copy;
-        if (RayoPdf::Document::Open(written, budget, copy) != RayoPdf::OpenStatus::Ok) Fail("the copy of a page is no PDF");
+        if (!RayoPdf::Document::Open(written, budget, copy)) Fail("the copy of a page is no PDF");
         // Dictionaries of chosen names that are objects of their own: found by who names them.
         std::vector<char> chosen(objects + 1, 0), resources(objects + 1, 0);
         const auto note = [&](const RayoPdf::PdfValue& dictionary, bool ofResources) {

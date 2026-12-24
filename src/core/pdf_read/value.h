@@ -60,7 +60,6 @@ struct PdfValue {
     bool IsNull() const { return type == Type::Null; }
     bool IsNumber() const { return type == Type::Int || type == Type::Real; }
     bool IsName() const { return type == Type::Name; }
-    bool IsString() const { return type == Type::String; }
     bool IsArray() const { return type == Type::Array; }
     // A dictionary or a stream's dictionary.
     bool IsDict() const { return type == Type::Dict || type == Type::Stream; }
@@ -83,8 +82,6 @@ struct PdfValue {
     // The name's bytes, or "" for anything but a name.
     std::string_view Name() const { return type == Type::Name ? Text() : std::string_view(); }
     bool IsName(std::string_view name) const { return type == Type::Name && Text() == name; }
-    // The string's bytes, or "" for anything but a string.
-    std::string_view String() const { return type == Type::String ? Text() : std::string_view(); }
     // The array's items; none for anything but an array.
     PdfSpan<PdfValue> Array() const {
         return type == Type::Array ? PdfSpan<PdfValue>(static_cast<const PdfValue*>(data), count) : PdfSpan<PdfValue>();

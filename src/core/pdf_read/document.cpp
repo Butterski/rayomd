@@ -10,8 +10,6 @@
 // dictionaries; the scan runs at most once per document.
 #include "document.h"
 
-#include "../../common/compiler.h"
-#include "../inflate.h"
 #include "syntax.h"
 
 #include <algorithm>
@@ -120,23 +118,7 @@ bool IsDigit(char c) { return c >= '0' && c <= '9'; }
 
 // The common part of two rectangles (empty when they do not meet: x0 > x1 or y0 > y1).
 PdfRect Intersect(const PdfRect& a, const PdfRect& b) {
-    PdfRect r{std::max(a.x0, b.x0), std::max(a.y0, b.y0), std::min(a.x1, b.x1), std::min(a.y1, b.y1)};
-    return r;
-}
-
-StreamStatus Worse(StreamStatus a, StreamStatus b) {
-    const auto rank = [](StreamStatus s) {
-        switch (s) {
-            case StreamStatus::Ok: return 0;
-            case StreamStatus::Salvaged: return 1;
-            case StreamStatus::Unsupported: return 2;
-            case StreamStatus::TooLarge: return 3;
-            case StreamStatus::Corrupt: return 4;
-            case StreamStatus::NotStream: return 5;
-        }
-        return 5;
-    };
-    return rank(a) >= rank(b) ? a : b;
+    return {std::max(a.x0, b.x0), std::max(a.y0, b.y0), std::min(a.x1, b.x1), std::min(a.y1, b.y1)};
 }
 
 enum class SlotKind : uint8_t {
@@ -203,9 +185,15 @@ struct Document::Impl {
         int rotate = 0;
     };
 
+    // A node of the page tree whose kids are being walked.
+    struct Node {
+        PdfSpan<PdfValue> kids;
+        size_t next;
+        Inherited inherited;
+    };
+
     std::string_view bytes;
     Budget& budget;  // every step that a file can have repeated is charged to it
-    size_t headerPos = std::string_view::npos;
     // Added to every offset the cross-reference data gives: the header's position when the
     // offsets count from it (garbage before the header).
     uint64_t delta = 0;
@@ -236,7 +224,10 @@ struct Document::Impl {
 
     std::unordered_map<uint32_t, std::unique_ptr<ObjectStream>> objectStreams;
 
+    // The leaves met so far, and where the walk stands: the nodes from the root to it, and which were entered, by object.
     std::vector<Page> pages;
+    std::vector<Node> nodes;
+    std::vector<uint8_t> entered;
 
     int loads = 0;  // nested parses
 
@@ -533,7 +524,7 @@ struct Document::Impl {
 
     // The filters of `dict` with their parameters; false past kMaxFilters. `resolve` false reads
     // direct entries only (the cross-reference data being read).
-    bool GatherStages(const PdfValue& dict, bool resolve, Stage* stages, size_t& count, std::string_view& cryptName) {
+    bool GatherStages(const PdfValue& dict, bool resolve, Stage* stages, size_t& count) {
         count = 0;
         const PdfValue& filter = resolve ? Get(dict, "Filter") : Direct(dict, "Filter");
         const PdfValue* parmsEntry = Entry(dict, "DecodeParms");
@@ -569,24 +560,20 @@ struct Document::Impl {
             stage.params.bitsPerComponent = number("BitsPerComponent", 8);
             stage.params.columns = number("Columns", 1);
             stage.params.earlyChange = number("EarlyChange", 1);
-            if (stage.kind == Filters::Kind::Crypt && i == 0) {
-                cryptName = (resolve ? Get(*p, "Name") : Direct(*p, "Name")).Name();
-            }
         }
         return true;
     }
 
-    // Decodes `raw` with `stages` into `out`.
+    // Decodes `raw` with `stages` into `out`, up to one that is not for this.
     StreamStatus RunStages(std::string_view raw, const Stage* stages, size_t count, std::string& out, size_t limit) {
         std::string next;  // a filter's output before it swaps into place
         std::string_view data = raw;
         StreamStatus status = StreamStatus::Ok;
-        bool decodedAny = false;
+        bool decoded = false;
         for (size_t i = 0; i < count; i++) {
             const Filters::Kind kind = stages[i].kind;
-            if (kind == Filters::Kind::Crypt) continue;  // handled before (a Crypt filter comes first)
-            if (kind != Filters::Kind::Flate && kind != Filters::Kind::Lzw && kind != Filters::Kind::Ascii85 &&
-                kind != Filters::Kind::AsciiHex && kind != Filters::Kind::RunLength) {
+            if (kind == Filters::Kind::Crypt) continue;
+            if (kind == Filters::Kind::Unknown) {
                 status = Worse(status, StreamStatus::Unsupported);
                 break;
             }
@@ -596,7 +583,7 @@ struct Document::Impl {
             if (!budget.Spend(work)) return StreamStatus::TooLarge;
             out.swap(next);
             data = out;
-            decodedAny = true;
+            decoded = true;
             if (step == StreamStatus::Corrupt) {
                 out.clear();
                 return StreamStatus::Corrupt;
@@ -604,47 +591,32 @@ struct Document::Impl {
             status = Worse(status, step);
             if (step == StreamStatus::TooLarge) return status;
         }
-        if (!decodedAny || data.data() != out.data()) {
-            if (data.size() > limit) {
-                out.assign(data.data(), limit);
-                return Worse(status, StreamStatus::TooLarge);
-            }
-            out.assign(data.data(), data.size());
+        if (!decoded) {
+            out.assign(data.data(), std::min(data.size(), limit));
+            if (data.size() > limit) return Worse(status, StreamStatus::TooLarge);
         }
         return status;
     }
 
-    // StreamData up to its filters: the stream's stages (`count` of them) and the data they read, `raw`. A status other than
-    // Ok ends the read with nothing.
-    StreamStatus Prepare(const PdfValue& value, Stage* stages, size_t& count, std::string_view& raw) {
+    StreamStatus StreamData(const PdfValue& value, std::string& out, size_t limit) {
+        out.clear();
         const PdfValue& stream = Resolve(value);
         if (!stream.IsStream()) return StreamStatus::NotStream;
         if (stream.streamOffset > bytes.size() || stream.streamLength > bytes.size() - stream.streamOffset) {
             return StreamStatus::Corrupt;
         }
-        // Everything that resolves references first: resolving may load an object stream, which
-        // decodes through here and uses the scratch buffers.
-        std::string_view cryptName;
-        if (!GatherStages(stream, true, stages, count, cryptName)) return StreamStatus::Unsupported;
-        raw = bytes.substr(stream.streamOffset, stream.streamLength);
-        return StreamStatus::Ok;
-    }
-
-    StreamStatus StreamData(const PdfValue& value, std::string& out, size_t limit) {
-        out.clear();
         Stage stages[kMaxFilters];
         size_t count = 0;
-        std::string_view raw;
-        const StreamStatus prepared = Prepare(value, stages, count, raw);
-        return prepared != StreamStatus::Ok ? prepared : RunStages(raw, stages, count, out, limit);
+        if (!GatherStages(stream, true, stages, count)) return StreamStatus::Unsupported;
+        return RunStages(bytes.substr(stream.streamOffset, stream.streamLength), stages, count, out, limit);
     }
 
     // ---------------------------------------------------------------- cross-reference data
 
-    void FindHeader() {
-        const size_t at = FindFrom(bytes.substr(0, std::min(bytes.size(), kHeaderWindow + 5)), 0, "%PDF-", 1);
-        if (at == std::string_view::npos || at >= kHeaderWindow) return;
-        headerPos = at;
+    // Where "%PDF-" stands, from which some files count their offsets; 0 without one.
+    size_t HeaderPosition() const {
+        const size_t at = FindFrom(bytes.substr(0, kHeaderWindow + 4), 0, "%PDF-", 1);
+        return at != std::string_view::npos ? at : 0;
     }
 
     // True when a cross-reference section starts at `offset`: "xref" or "N G obj".
@@ -764,30 +736,29 @@ struct Document::Impl {
         if (!ParseIndirect(offset, -1, false, stream, num, gen) || !stream.IsStream()) return false;
         const PdfValue& w = Direct(stream, "W");
         if (!w.IsArray() || w.Array().size() < 3) return false;
-        uint64_t widths[3];
+        size_t widths[3];
         const PdfSpan<PdfValue> items = w.Array();
         for (size_t i = 0; i < 3; i++) {
             const PdfValue& item = items[i];
             if (item.type != PdfValue::Type::Int || item.integer < 0 || item.integer > 8) return false;
-            widths[i] = static_cast<uint64_t>(item.integer);
+            widths[i] = static_cast<size_t>(item.integer);
         }
-        const size_t entrySize = static_cast<size_t>(widths[0] + widths[1] + widths[2]);
+        const size_t entrySize = widths[0] + widths[1] + widths[2];
         if (entrySize == 0) return false;
         const int64_t size = Direct(stream, "Size").Int(-1);
         if (size > static_cast<int64_t>(kMaxObjects)) tooLarge = true;
         Stage stages[kMaxFilters];
         size_t count = 0;
-        std::string_view cryptName;
-        if (!GatherStages(stream, false, stages, count, cryptName)) return false;
+        if (!GatherStages(stream, false, stages, count)) return false;
         std::string data;
         const StreamStatus status = RunStages(bytes.substr(stream.streamOffset, stream.streamLength), stages, count,
                                               data, kDefaultStreamLimit);
         if (status != StreamStatus::Ok && status != StreamStatus::Salvaged) return false;
         const PdfValue& index = Direct(stream, "Index");
-        const auto field = [&](const unsigned char* p, uint64_t width, uint64_t fallback) {
+        const auto field = [&](const unsigned char* p, size_t width, uint64_t fallback) {
             if (width == 0) return fallback;
             uint64_t value = 0;
-            for (uint64_t i = 0; i < width; i++) value = value << 8 | p[i];
+            for (size_t i = 0; i < width; i++) value = value << 8 | p[i];
             return value;
         };
         const unsigned char* p = reinterpret_cast<const unsigned char*>(data.data());
@@ -838,12 +809,10 @@ struct Document::Impl {
         Syntax::SkipSpace(c);
         uint64_t start = 0;
         if (!ReadUnsigned(Syntax::ReadToken(c), start)) return false;
-        if (SectionAt(start)) {
-            delta = 0;
-        } else if (headerPos != std::string_view::npos && headerPos > 0 && SectionAt(start + headerPos)) {
-            delta = headerPos;
-        } else {
-            return false;
+        if (!SectionAt(start)) {
+            const size_t header = HeaderPosition();
+            if (header == 0 || !SectionAt(start + header)) return false;
+            delta = header;
         }
         uint64_t next = start + delta;
         bool newest = true;
@@ -1157,62 +1126,57 @@ struct Document::Impl {
         return !Get(node, "Kids").IsArray();
     }
 
-    // The page tree, iteratively: Pages nodes are visited once (a cycle or a node reached twice
+    // The page tree, iteratively: a node is entered once (a cycle or a node reached twice
     // is skipped), at most kMaxTreeDepth deep; a leaf may be listed twice.
-    void WalkPageTree(const PdfValue& root) {
-        const PdfValue* pagesEntry = root.Find("Pages");
-        if (!pagesEntry) return;
-        const PdfValue& top = Resolve(*pagesEntry);
+    void EnterPageTree(const PdfValue& root) {
+        const PdfValue* const entry = root.Find("Pages");
+        if (!entry) return;
+        const PdfValue& top = Resolve(*entry);
         if (!top.IsDict()) return;
         if (IsLeaf(top)) {
             AddPage(top, Own(top, Inherited()));
             return;
         }
-        std::vector<uint8_t> visited(slots.size(), 0);
-        if (pagesEntry->IsRef() && pagesEntry->refNum < visited.size()) visited[pagesEntry->refNum] = 1;
-        struct Frame {
-            PdfSpan<PdfValue> kids;
-            size_t next;
-            Inherited inherited;
-        };
-        std::vector<Frame> stack;
-        stack.push_back({Get(top, "Kids").Array(), 0, Own(top, Inherited())});
-        while (!stack.empty() && !budget.Spent()) {
-            Frame& frame = stack.back();
-            if (frame.next >= frame.kids.size()) {
-                stack.pop_back();
-                continue;
-            }
-            const PdfValue& kid = frame.kids[frame.next++];
-            const Inherited inherited = frame.inherited;
-            const PdfValue& child = Resolve(kid);
-            if (!budget.Spend(kParsedObject) || !child.IsDict()) continue;
-            if (IsLeaf(child)) {
-                if (pages.size() >= kMaxPages) return;
-                AddPage(child, Own(child, inherited));
-                continue;
-            }
-            if (kid.IsRef() && kid.refNum < visited.size()) {
-                if (visited[kid.refNum]) {
-                    continue;
-                }
-                visited[kid.refNum] = 1;
-            }
-            if (stack.size() >= kMaxTreeDepth) {
-                continue;
-            }
-            stack.push_back({Get(child, "Kids").Array(), 0, Own(child, inherited)});
+        if (!budget.Hold(slots.size())) return;
+        entered.assign(slots.size(), 0);
+        Enter(*entry, top, Inherited());
+    }
+    void Enter(const PdfValue& entry, const PdfValue& node, const Inherited& inherited) {
+        if (entry.IsRef() && entry.refNum < entered.size()) {
+            if (entered[entry.refNum]) return;
+            entered[entry.refNum] = 1;
         }
+        if (nodes.size() < kMaxTreeDepth) nodes.push_back({Get(node, "Kids").Array(), 0, Own(node, inherited)});
     }
 
-    bool BuildPages() {
+    // Whether there is a page `index`: walks on to it, as a document shows one page of a long file more often than all.
+    bool HasPage(size_t index) {
+        while (pages.size() <= index && !nodes.empty() && !budget.Spent()) {
+            Node& node = nodes.back();
+            if (node.next >= node.kids.size() || pages.size() >= kMaxPages) {
+                nodes.pop_back();
+                continue;
+            }
+            const PdfValue& kid = node.kids[node.next++];
+            const Inherited inherited = node.inherited;
+            const PdfValue& child = Resolve(kid);
+            if (!budget.Spend(kParsedObject) || !child.IsDict()) continue;
+            if (IsLeaf(child)) AddPage(child, Own(child, inherited));
+            else Enter(kid, child, inherited);
+        }
+        return index < pages.size();
+    }
+
+    // Whether the file has a page tree with a page.
+    bool FindPages() {
         pages.clear();
+        nodes.clear();
         const PdfValue& root = Get(trailer, "Root");
         catalog = UsableCatalog(root) ? &root : nullptr;
         if (!catalog && fullRepair) catalog = FindCatalog();
         if (!catalog && root.IsDict()) catalog = &root;
-        if (catalog) WalkPageTree(*catalog);
-        return !pages.empty();
+        if (catalog) EnterPageTree(*catalog);
+        return HasPage(0);
     }
 
     // The fallback when the page tree gives no page: every /Type /Page object in object-number
@@ -1241,35 +1205,26 @@ struct Document::Impl {
 Document::Document(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 Document::~Document() = default;
 
-OpenStatus Document::Open(std::string_view bytes, Budget& budget, std::unique_ptr<Document>& out) {
+bool Document::Open(std::string_view bytes, Budget& budget, std::unique_ptr<Document>& out) {
     std::unique_ptr<Impl> impl(new Impl(bytes, budget));
     Impl& d = *impl;
     d.numLimit = std::min<uint64_t>(kMaxObjects, bytes.size() / 2 + 65536);
-    d.FindHeader();
     const bool chain = d.ReadXrefChain();
-    if (d.tooLarge) return OpenStatus::TooLarge;
-    if (!chain) {
-        if (!d.FullRepair()) return d.headerPos == std::string_view::npos ? OpenStatus::NotPdf : OpenStatus::Corrupt;
-    } else if (d.chainIncomplete) {
-        d.FillFromScan();
-    }
-    if (d.Encrypted()) return OpenStatus::Encrypted;
+    if (d.tooLarge || (!chain && !d.FullRepair())) return false;
+    if (chain && d.chainIncomplete) d.FillFromScan();
+    if (d.Encrypted()) return false;
     if (d.fullRepair) d.RegisterObjectStreams();
-    if (!d.BuildPages()) {
+    if (!d.FindPages()) {
         if (!d.fullRepair && d.FullRepair()) {
-            if (d.Encrypted()) return OpenStatus::Encrypted;
+            if (d.Encrypted()) return false;
             d.RegisterObjectStreams();
-            d.BuildPages();
+            d.FindPages();
         }
         if (d.pages.empty()) d.PagesFromObjects();
-        if (d.pages.empty()) {
-            d.EnsureScan();
-            return d.headerPos == std::string_view::npos && d.hits.empty() ? OpenStatus::NotPdf : OpenStatus::Corrupt;
-        }
     }
-    if (budget.Spent()) return OpenStatus::TooLarge;
+    if (d.pages.empty() || budget.Spent()) return false;
     out.reset(new Document(std::move(impl)));
-    return OpenStatus::Ok;
+    return true;
 }
 
 std::string_view Document::Bytes() const { return impl_->bytes; }
@@ -1293,25 +1248,29 @@ StreamStatus Document::StreamData(const PdfValue& stream, std::string& out, size
     return impl_->StreamData(stream, out, limit);
 }
 
-int Document::PageCount() const { return static_cast<int>(impl_->pages.size()); }
+bool Document::HasPage(int index) const { return index >= 0 && impl_->HasPage(static_cast<size_t>(index)); }
+
+int Document::PageCount() const {
+    impl_->HasPage(kMaxPages);
+    return static_cast<int>(impl_->pages.size());
+}
 
 const PdfValue& Document::PageDict(int index) const {
-    if (index < 0 || static_cast<size_t>(index) >= impl_->pages.size()) return Null();
-    return *impl_->pages[static_cast<size_t>(index)].dict;
+    return HasPage(index) ? *impl_->pages[static_cast<size_t>(index)].dict : Null();
 }
 
 PdfRect Document::CropBox(int index) const {
-    if (index < 0 || static_cast<size_t>(index) >= impl_->pages.size()) return PdfRect{0, 0, 612, 792};
+    if (!HasPage(index)) return PdfRect{0, 0, 612, 792};
     return impl_->ResolvePage(static_cast<size_t>(index)).cropBox;
 }
 
 int Document::Rotate(int index) const {
-    if (index < 0 || static_cast<size_t>(index) >= impl_->pages.size()) return 0;
+    if (!HasPage(index)) return 0;
     return impl_->ResolvePage(static_cast<size_t>(index)).rotate;
 }
 
 const PdfValue& Document::Resources(int index) const {
-    if (index < 0 || static_cast<size_t>(index) >= impl_->pages.size()) return Null();
+    if (!HasPage(index)) return Null();
     const PdfValue* resources = impl_->ResolvePage(static_cast<size_t>(index)).resources;
     return resources ? *resources : Null();
 }
@@ -1319,8 +1278,8 @@ const PdfValue& Document::Resources(int index) const {
 StreamStatus Document::PageContent(int index, std::string& out) const {
     out.clear();
     Impl& d = *impl_;
-    if (index < 0 || static_cast<size_t>(index) >= d.pages.size()) return StreamStatus::NotStream;
-    const PdfValue& contents = d.Get(*d.pages[static_cast<size_t>(index)].dict, "Contents");
+    if (!HasPage(index)) return StreamStatus::NotStream;
+    const PdfValue& contents = d.Get(PageDict(index), "Contents");
     if (contents.IsNull()) return StreamStatus::Ok;  // a blank page
     if (!contents.IsArray()) return d.StreamData(contents, out, kDefaultStreamLimit);
     StreamStatus status = StreamStatus::Ok;

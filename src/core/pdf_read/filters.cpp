@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // From RayoPDF (Apache-2.0, same authors), src/pdf/filters.cpp at commit 90736c6, cut to what pdf_page.cpp needs.
 // A fix to either belongs in both.
-// The general-purpose stream filters of ISO 32000-1 section 7.4 and the predictors of 7.4.4.4
-//. The PNG row filters are forked from RayoMD src/core/png_filter.cpp at ef106ca
-// (UnfilterBytes, Paeth; Apache-2.0, same author), generalized to any bytes per pixel and to
-// unfiltering in place.
+// The general-purpose stream filters of ISO 32000-1 section 7.4 and the PNG predictors of 7.4.4.4. The PNG row filters are
+// forked from RayoMD src/core/png_filter.cpp at ef106ca (UnfilterBytes, Paeth; Apache-2.0, same author), generalized to any
+// bytes per pixel and to unfiltering in place.
 #include "filters.h"
 
 #include "../inflate.h"
+#include "syntax.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -17,6 +17,8 @@
 namespace RayoPdf::Filters {
 namespace {
 
+using Syntax::IsWhite;
+
 // A Flate stream inflating more than this many times its size is a bomb; past it the output is
 // cut as at the limit.
 constexpr size_t kMaxFlateRatio = 1000;
@@ -25,15 +27,6 @@ constexpr size_t kFlateAllowance = size_t(64) << 10;
 constexpr uint64_t kLzwByte = 4;
 // Predictor rows longer than this are no image a PDF holds.
 constexpr size_t kMaxRowBytes = size_t(1) << 28;
-
-bool IsWhite(unsigned char c) { return c == 0 || c == 9 || c == 10 || c == 12 || c == 13 || c == 32; }
-
-int HexDigit(unsigned char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    return -1;
-}
 
 size_t SaturatingAdd(size_t a, size_t b) { return a > SIZE_MAX - b ? SIZE_MAX : a + b; }
 size_t SaturatingMul(size_t a, size_t b) { return b != 0 && a > SIZE_MAX / b ? SIZE_MAX : a * b; }
@@ -114,7 +107,7 @@ StreamStatus AsciiHex(std::string_view in, std::string& out, size_t limit) {
         const unsigned char c = static_cast<unsigned char>(in[i]);
         if (c == '>') break;
         if (IsWhite(c)) continue;
-        const int d = HexDigit(c);
+        const int d = Syntax::kHexValues.of[c];
         if (d < 0) return Stopped(out);
         if (high < 0) {
             high = d;
@@ -132,189 +125,84 @@ StreamStatus AsciiHex(std::string_view in, std::string& out, size_t limit) {
     return StreamStatus::Ok;
 }
 
-// RunLength (ISO 32000-1 section 7.4.5), resumable: Run appends output a piece at a time.
-class RunLengthReader {
-public:
-    void Start(std::string_view in, size_t limit) {
-        in_ = in;
-        limit_ = limit;
-        i_ = 0;
-        total_ = 0;
-        ended_ = false;
-        status_ = StreamStatus::Ok;
-    }
-
-    // Appends output to `out` until it has grown by at least `chunk` bytes or the data ends;
-    // false once it has ended (Status then set).
-    bool Run(std::string& out, size_t chunk) {
-        const size_t start = out.size();
-        while (!ended_ && out.size() - start < chunk) Step(out);
-        return !ended_;
-    }
-
-    StreamStatus Status() const { return status_; }
-
-private:
-    void End(StreamStatus status) {
-        ended_ = true;
-        status_ = status;
-    }
-
-    // One run.
-    void Step(std::string& out) {
-        if (i_ >= in_.size()) return End(StreamStatus::Ok);  // no end-of-data byte: the data ends with the stream
-        const unsigned length = static_cast<unsigned char>(in_[i_++]);
-        if (length == 128) return End(StreamStatus::Ok);
-        if (length < 128) {
-            size_t n = length + 1;
-            const bool truncated = n > in_.size() - i_;
-            if (truncated) n = in_.size() - i_;
-            if (total_ + n > limit_) {
-                out.append(in_.data() + i_, limit_ - total_);
-                return End(StreamStatus::TooLarge);
-            }
-            out.append(in_.data() + i_, n);
-            total_ += n;
-            i_ += n;
-            if (truncated) End(Stopped());
-            return;
-        }
-        if (i_ >= in_.size()) return End(Stopped());
-        const size_t n = 257 - length;
-        if (total_ + n > limit_) {
-            out.append(limit_ - total_, in_[i_]);
-            return End(StreamStatus::TooLarge);
-        }
-        out.append(n, in_[i_++]);
-        total_ += n;
-    }
-
-    // The status of a decoder that stopped at bad data: what came before is kept when there is any.
-    StreamStatus Stopped() const { return total_ == 0 ? StreamStatus::Corrupt : StreamStatus::Salvaged; }
-
-    std::string_view in_;
-    size_t limit_ = 0;
-    size_t i_ = 0;
-    size_t total_ = 0;
-    bool ended_ = false;
-    StreamStatus status_ = StreamStatus::Ok;
-};
-
+// RunLength (ISO 32000-1 section 7.4.5): a byte below 128 and that many bytes and one more as they are, or a byte above it
+// and one that stands 257 less it times; 128 ends the data, as does the stream.
 StreamStatus RunLength(std::string_view in, std::string& out, size_t limit) {
     out.clear();
-    RunLengthReader reader;
-    reader.Start(in, limit);
-    reader.Run(out, SIZE_MAX);
-    return reader.Status();
+    for (size_t at = 0; at < in.size();) {
+        const unsigned length = static_cast<unsigned char>(in[at++]);
+        if (length == 128) break;
+        const size_t left = in.size() - at;
+        const bool repeated = length > 128;
+        const size_t count = repeated ? 257 - length : length + 1;
+        const size_t given = repeated && left != 0 ? count : std::min(count, left);
+        const size_t kept = std::min(given, limit - out.size());
+        if (repeated && kept != 0) out.append(kept, in[at]);
+        else out.append(in.data() + at, kept);
+        if (kept < given) return StreamStatus::TooLarge;
+        if (given < count) return Stopped(out);
+        at += repeated ? 1 : count;
+    }
+    return StreamStatus::Ok;
 }
 
 // LZW with 9 to 12-bit codes (ISO 32000-1 section 7.4.4.2): 256 clears the table, 257 ends the
-// data; with EarlyChange 1 the code width grows one code early. Resumable, as RunLengthReader.
-class LzwReader {
-public:
-    void Start(std::string_view in, size_t limit, int earlyChange) {
-        in_ = in;
-        limit_ = limit;
-        early_ = earlyChange == 0 ? 0 : 1;
-        table_.resize(4096);
-        for (unsigned c = 0; c < 256; c++) table_[c] = {0, 1, static_cast<uint8_t>(c), static_cast<uint8_t>(c)};
-        next_ = 258;
-        width_ = 9;
-        previous_ = -1;
-        bits_ = 0;
-        have_ = 0;
-        i_ = 0;
-        total_ = 0;
-        ended_ = false;
-        status_ = StreamStatus::Ok;
-    }
-
-    bool Run(std::string& out, size_t chunk) {
-        const size_t start = out.size();
-        while (!ended_ && out.size() - start < chunk) Step(out);
-        return !ended_;
-    }
-
-    StreamStatus Status() const { return status_; }
-
-private:
+// data, as does the stream; with EarlyChange 1 the code width grows one code early.
+StreamStatus Lzw(std::string_view in, std::string& out, size_t limit, int earlyChange) {
+    constexpr unsigned kCodes = 4096;
+    constexpr unsigned kFirstCode = 258;
     struct Code {
         uint16_t prefix;
         uint16_t length;
         uint8_t last;
         uint8_t first;
     };
-
-    void End(StreamStatus status) {
-        ended_ = true;
-        status_ = status;
-    }
-
-    // One code.
-    void Step(std::string& out) {
-        while (have_ < width_ && i_ < in_.size()) {
-            bits_ = (bits_ << 8) | static_cast<unsigned char>(in_[i_++]);
-            have_ += 8;
+    Code table[kCodes];    // set below `next`
+    for (unsigned c = 0; c < 256; c++) table[c] = {0, 1, static_cast<uint8_t>(c), static_cast<uint8_t>(c)};
+    out.clear();
+    const unsigned early = earlyChange == 0 ? 0 : 1;
+    unsigned next = kFirstCode;
+    unsigned width = 9;
+    unsigned previous = kCodes;    // none
+    uint32_t bits = 0;
+    unsigned have = 0;
+    size_t at = 0;
+    while (true) {
+        while (have < width && at < in.size()) {
+            bits = bits << 8 | static_cast<unsigned char>(in[at++]);
+            have += 8;
         }
-        if (have_ < width_) return End(StreamStatus::Ok);  // no end-of-data code: the data ends with the stream
-        const unsigned code = (bits_ >> (have_ - width_)) & ((1u << width_) - 1);
-        have_ -= width_;
+        if (have < width) return StreamStatus::Ok;
+        have -= width;
+        const unsigned code = bits >> have & ((1u << width) - 1);
+        if (code == 257) return StreamStatus::Ok;
         if (code == 256) {
-            next_ = 258;
-            width_ = 9;
-            previous_ = -1;
-            return;
-        }
-        if (code == 257) return End(StreamStatus::Ok);
-        if (code > next_ || (code == next_ && previous_ < 0)) {
-            return End(total_ == 0 ? StreamStatus::Corrupt : StreamStatus::Salvaged);
+            next = kFirstCode;
+            width = 9;
+            previous = kCodes;
+            continue;
         }
         // The string of `code`; for the code being defined, the previous string plus its first byte.
-        const bool defining = code == next_;
-        const unsigned source = defining ? static_cast<unsigned>(previous_) : code;
-        const size_t length = table_[source].length + (defining ? 1 : 0);
-        const size_t at = out.size();
-        out.resize(at + length);
-        char* const p = &out[0] + at;
-        size_t k = table_[source].length;
-        if (defining) p[k] = static_cast<char>(table_[source].first);
-        for (unsigned c = source; k > 0; c = table_[c].prefix) p[--k] = static_cast<char>(table_[c].last);
-        if (total_ + length > limit_) {
-            out.resize(at + (limit_ - total_));
-            return End(StreamStatus::TooLarge);
+        const bool defining = code == next;
+        if (code > next || (defining && previous == kCodes)) return Stopped(out);
+        const unsigned source = defining ? previous : code;
+        size_t left = table[source].length;
+        const size_t start = out.size();
+        out.resize(start + left + (defining ? 1 : 0));
+        char* const string = &out[start];
+        if (defining) string[left] = static_cast<char>(table[source].first);
+        for (unsigned c = source; left > 0; c = table[c].prefix) string[--left] = static_cast<char>(table[c].last);
+        if (out.size() > limit) {
+            out.resize(limit);
+            return StreamStatus::TooLarge;
         }
-        total_ += length;
-        if (previous_ >= 0 && next_ < 4096) {
-            const uint8_t first = static_cast<uint8_t>(p[0]);
-            table_[next_] = {static_cast<uint16_t>(previous_), static_cast<uint16_t>(table_[previous_].length + 1),
-                             first, table_[previous_].first};
-            next_++;
+        if (previous != kCodes && next < kCodes) {
+            table[next++] = {static_cast<uint16_t>(previous), static_cast<uint16_t>(table[previous].length + 1),
+                             static_cast<uint8_t>(string[0]), table[previous].first};
         }
-        previous_ = static_cast<int>(code);
-        if (next_ + early_ >= (1u << width_) && width_ < 12) width_++;
+        previous = code;
+        if (next + early >= (1u << width) && width < 12) width++;
     }
-
-    std::string_view in_;
-    size_t limit_ = 0;
-    unsigned early_ = 1;
-    std::vector<Code> table_;
-    unsigned next_ = 258;
-    unsigned width_ = 9;
-    int previous_ = -1;
-    uint32_t bits_ = 0;
-    unsigned have_ = 0;
-    size_t i_ = 0;
-    size_t total_ = 0;
-    bool ended_ = false;
-    StreamStatus status_ = StreamStatus::Ok;
-};
-
-StreamStatus Lzw(std::string_view in, std::string& out, size_t limit, int earlyChange) {
-    out.clear();
-    LzwReader reader;
-    reader.Start(in, limit, earlyChange);
-    reader.Run(out, SIZE_MAX);
-    return reader.Status();
 }
 
 // The Paeth predictor (whichever of a, b, c is nearest to p = a + b - c, in that order on ties).
@@ -406,21 +294,6 @@ bool RowShape(const Params& params, size_t& rowBytes, size_t& bpp) {
     return true;
 }
 
-StreamStatus Worse(StreamStatus a, StreamStatus b) {
-    const auto rank = [](StreamStatus s) {
-        switch (s) {
-            case StreamStatus::Ok: return 0;
-            case StreamStatus::Salvaged: return 1;
-            case StreamStatus::Unsupported: return 2;
-            case StreamStatus::TooLarge: return 3;
-            case StreamStatus::Corrupt: return 4;
-            case StreamStatus::NotStream: return 5;
-        }
-        return 5;
-    };
-    return rank(a) >= rank(b) ? a : b;
-}
-
 } // namespace
 
 Kind KindOf(std::string_view name) {
@@ -439,24 +312,13 @@ Kind KindOf(std::string_view name) {
 }
 
 StreamStatus Decode(Kind kind, const Params& params, std::string_view in, std::string& out, size_t limit, uint64_t& work) {
-    const uint64_t allowed = work;
-    work = 0;
-    switch (kind) {
+    if (kind != Kind::Flate && kind != Kind::Lzw) {
         // These cost what they read, which the caller knows, and what they give.
-        case Kind::Ascii85:
-        case Kind::AsciiHex:
-        case Kind::RunLength: {
-            const StreamStatus status = kind == Kind::Ascii85 ? Ascii85(in, out, limit)
-                                        : kind == Kind::AsciiHex ? AsciiHex(in, out, limit)
-                                                                 : RunLength(in, out, limit);
-            work = out.size();
-            return status;
-        }
-        case Kind::Flate:
-        case Kind::Lzw: break;
-        default:
-            out.assign(in.data(), in.size());
-            return StreamStatus::Unsupported;
+        const StreamStatus status = kind == Kind::Ascii85 ? Ascii85(in, out, limit)
+                                    : kind == Kind::AsciiHex ? AsciiHex(in, out, limit)
+                                                             : RunLength(in, out, limit);
+        work = out.size();
+        return status;
     }
     // 10 and above are PNG's predictors. TIFF's (2) is for images, whose data nothing here reads.
     const int predictor = params.predictor;
@@ -465,6 +327,7 @@ StreamStatus Decode(Kind kind, const Params& params, std::string_view in, std::s
     size_t bpp = 1;
     if (predictor == 2 || (png && !RowShape(params, rowBytes, bpp))) {
         out.clear();
+        work = 0;
         return StreamStatus::Corrupt;
     }
     // PNG rows carry a filter byte each: the data before the predictor may be that much longer.
@@ -473,7 +336,6 @@ StreamStatus Decode(Kind kind, const Params& params, std::string_view in, std::s
     StreamStatus status = StreamStatus::Ok;
     if (kind == Kind::Flate) {
         const size_t bomb = SaturatingAdd(SaturatingMul(in.size(), kMaxFlateRatio), kFlateAllowance);
-        work = allowed;
         switch (RayoMd::Inflate::InflateAll(in, out, std::min(decodeLimit, bomb), work)) {
             case RayoMd::Inflate::Result::Ok: break;
             case RayoMd::Inflate::Result::Salvaged: status = StreamStatus::Salvaged; break;

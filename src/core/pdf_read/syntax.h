@@ -7,7 +7,6 @@
 // byte per token, so a scan over any input ends.
 #pragma once
 
-#include "../../common/compiler.h"
 #include "value.h"
 
 #include <cstddef>
@@ -51,7 +50,6 @@ struct Cursor {
     std::string_view data;
     size_t pos = 0;
 
-    bool AtEnd() const { return pos >= data.size(); }
     // The byte `ahead` past the cursor, 0 past the end.
     unsigned char Peek(size_t ahead = 0) const {
         return pos + ahead < data.size() ? static_cast<unsigned char>(data[pos + ahead]) : 0;

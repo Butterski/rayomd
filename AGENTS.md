@@ -854,12 +854,12 @@ Important image/link details:
   (`ShowPdfPages` in `tiny_pdf.cpp`), so no other image pays for it. Built at `-Os`.
 - `src/core/pdf_read/`
   The object layer that reads those files: values and syntax, cross-reference tables and streams, object streams,
-  `/Prev` chains, repair of damaged files, filters, the page tree. It is RayoPDF's (`../rayopdf`, Apache-2.0, the same
-  authors) at commit 90736c6, `src/pdf/{value.h,syntax,filters,document}`, because reading any PDF safely is a
+  `/Prev` chains, repair of damaged files, filters, the page tree, which is walked only as far as pages are asked for
+  (`Document::HasPage`). It is RayoPDF's (`../rayopdf`, Apache-2.0, the same authors) at commit 90736c6, `src/pdf/{value.h,syntax,filters,document}`, because reading any PDF safely is a
   project of its own, with its own fuzz targets: `rayomd_pdf_source.cpp` reads only what RayoMD writes, on purpose. A copy, not a
   dependency, as RayoMD has none, and cut to its use (76 KB of code became 37): no decryption (encrypted files are
-  refused), no reading on several threads, no streaming readers, report or chunk pool, no fast paths of the parser and no
-  TIFF predictor, and `RayoMd::Inflate::InflateAll` for its own inflater. `budget.h` is RayoMD's own: every loop over a
+  refused), no reading on several threads, no streaming readers or resumable filters, no report or chunk pool, no fast
+  paths of the parser and no TIFF predictor, and `RayoMd::Inflate::InflateAll` for its own inflater. `budget.h` is RayoMD's own: every loop over a
   file's bytes, entries or objects charges it (`Budget::Spend`), every value that is kept too (`Hold`), to the file and to
   the `Account` all files of a build share, so that a hostile document ends within seconds; a new loop must do so as well,
   and a buffer that is kept while a file is open must be charged or given back (`Builder::Trim`). Keep the namespace and

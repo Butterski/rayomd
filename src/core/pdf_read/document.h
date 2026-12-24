@@ -40,24 +40,17 @@ struct PdfRect {
     double Height() const { return y1 - y0; }
 };
 
-enum class OpenStatus : uint8_t {
-    Ok,
-    NotPdf,            // no "%PDF-" header in the first 1024 bytes and no object found by scanning
-    Corrupt,           // no catalog with a readable page tree, even after repair
-    Encrypted,         // with or without a password
-    TooLarge,          // past a limit (more than kMaxObjects objects, or the budget)
-};
-
 class Document {
 public:
     static constexpr uint32_t kMaxObjects = 8u << 20;
     static constexpr size_t kDefaultStreamLimit = size_t(64) << 20;
 
-    // Reads `bytes`, a whole PDF file that the caller keeps alive and unchanged while the
-    // Document lives. `out` is set only for OpenStatus::Ok.
+    // Reads `bytes`, a whole PDF file that the caller keeps alive and unchanged while the Document lives. False, `out` not
+    // set, for one that is no PDF, has no catalog with a readable page tree even after repair, is encrypted (with or without
+    // a password) or goes past a limit (kMaxObjects, the budget).
     // `budget` lives as long as the Document. Everything below charges it; once it is spent, objects not read yet are
     // null, so that nothing learnt from then on holds.
-    static OpenStatus Open(std::string_view bytes, Budget& budget, std::unique_ptr<Document>& out);
+    static bool Open(std::string_view bytes, Budget& budget, std::unique_ptr<Document>& out);
     ~Document();
     Document(const Document&) = delete;
     Document& operator=(const Document&) = delete;
@@ -85,8 +78,11 @@ public:
     // /DecodeParms, at most `limit` bytes, into `out` (replaced). Decoding stops before the first
     // image filter (Unsupported, `out` holding the data that filter would read).
     StreamStatus StreamData(const PdfValue& stream, std::string& out, size_t limit = kDefaultStreamLimit) const;
+    // Whether there is a page `index` (0-based). The page tree is read up to it.
+    bool HasPage(int index) const;
+    // Reads the whole page tree.
     int PageCount() const;
-    // Page `index` (0-based) as the page tree orders the leaves; null for an index out of range.
+    // Page `index` as the page tree orders the leaves; null for an index out of range.
     const PdfValue& PageDict(int index) const;
     // Inherited attributes. CropBox defaults to the MediaBox (itself US Letter by default) and is
     // clipped to it; Rotate is normalized to 0, 90, 180 or 270; Resources is null when the page

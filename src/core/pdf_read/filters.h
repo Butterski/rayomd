@@ -6,6 +6,7 @@
 // reads past its input, and salvages: data decoded before a corrupt or truncated point is kept.
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -13,6 +14,7 @@
 
 namespace RayoPdf {
 
+// From the best to the worst (Worse).
 enum class StreamStatus : uint8_t {
     Ok,
     Salvaged,     // decoding stopped at corrupt or truncated data; the output before it is kept
@@ -23,6 +25,8 @@ enum class StreamStatus : uint8_t {
     NotStream,    // the value is no stream
 };
 
+inline StreamStatus Worse(StreamStatus a, StreamStatus b) { return std::max(a, b); }
+
 namespace Filters {
 
 enum class Kind : uint8_t {
@@ -31,7 +35,7 @@ enum class Kind : uint8_t {
     Ascii85,    // ASCII85Decode, A85
     AsciiHex,   // ASCIIHexDecode, AHx
     RunLength,  // RunLengthDecode, RL
-    Crypt,      // Crypt (encrypted files are refused)
+    Crypt,      // Crypt: its data is as it stands, as encrypted files are refused
     Unknown,    // an image filter (DCT, JPX, JBIG2, CCITT), Brotli or no name of a filter
 };
 
@@ -47,9 +51,8 @@ struct Params {
     int earlyChange = 1;       // LZW only
 };
 
-// Decodes `in` with one filter into `out` (replaced), at most `limit` bytes. Crypt and Unknown return
-// Unsupported with `out` = `in`. `work` is what decoding may cost, and becomes what it did (budget.h), whatever is left of
-// the output; reading `in` once is not counted.
+// Decodes `in` with one filter, not Crypt or Unknown, into `out` (replaced), at most `limit` bytes. `work` is what decoding
+// may cost, and becomes what it did (budget.h), whatever is left of the output; reading `in` once is not counted.
 StreamStatus Decode(Kind kind, const Params& params, std::string_view in, std::string& out, size_t limit, uint64_t& work);
 
 // One filter of a stream's /Filter with its /DecodeParms.

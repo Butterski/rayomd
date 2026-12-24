@@ -236,6 +236,42 @@ bool CheckShared(Folder& folder) {
     return true;
 }
 
+// The pages of a file are found as they are asked for, in any order, and only then.
+bool CheckPageTree() {
+    using namespace TinyPdf::Internal;
+    // A tree of 2,000 pages in nodes of 10, with a node that is its own parent's and one page twice.
+    constexpr int kPages = 2000;
+    Source source;
+    source.Add("<</Type/Catalog/Pages 2 0 R>>");
+    source.Add("");
+    std::string nodes = "[2 0 R ";
+    for (int page = 0; page < kPages; page += 10) {
+        const int node = source.Add("");
+        std::string kids;
+        for (int i = 0; i < 10; i++) {
+            kids += std::to_string(source.Add("<</Type/Page/Parent " + std::to_string(node) + " 0 R>>")) + " 0 R ";
+        }
+        source.objects[static_cast<size_t>(node) - 1] = "<</Type/Pages/Parent 2 0 R/MediaBox[0 0 " + std::to_string(100 + page) + " 50]/Kids[" + kids +
+            "2 0 R]>>";
+        nodes += std::to_string(node) + " 0 R ";
+    }
+    source.objects[1] = "<</Type/Pages/Kids" + nodes + "4 0 R]>>";
+    const std::string bytes = source.Write();
+    const auto account = PdfFile::NewAccount();
+    const auto file = PdfFile::Open(std::string(bytes), PdfPageRule::Any, account);
+    double width = 0.0, height = 0.0;
+    if (file == nullptr || !file->Look(0, width, height)) return Fail("the first page of a large tree");
+    for (const int page : { 7, 1234, 1229, 0 }) {
+        if (!file->Look(page, width, height) || width != 100 + page / 10 * 10) return Fail("page " + std::to_string(page) + " of a large tree");
+    }
+    const uint64_t before = account->work;
+    if (file->PageCount() != kPages + 1) return Fail("the number of pages of a large tree");
+    if (before - account->work < kPages / 3) return Fail("the pages of a large tree are read before they are asked for");
+    // The page the tree has twice, and what is behind the last.
+    return (file->Look(1999, width, height) && file->Look(kPages, width, height) && !file->Look(kPages + 1, width, height) &&
+               !file->Look(-1, width, height)) || Fail("the last page of a large tree");
+}
+
 bool CheckRanges(Folder& folder) {
     const std::string name = folder.Put(Pages(6).Write());
     const PdfOptions options = folder.Options();
@@ -246,7 +282,8 @@ bool CheckRanges(Folder& folder) {
         return built.ok && built.failed == failed && found == shown;
     };
     const std::string file = "](" + name;
-    if (!pages("![x" + file + "#pages=2-4)", "234") || !pages("![x" + file + "#pages=5-)", "56") || !pages("![x" + file + "#pages=2)", "2")) {
+    if (!pages("![x" + file + "#pages=2-4)", "234") || !pages("![x" + file + "#pages=5-)", "56") || !pages("![x" + file + "#pages=2)", "2") ||
+        !pages("![x" + file + "#page=5)\n\n![y" + file + "#page=2)\n\n![z" + file + "#pages=6-)\n", "256")) {
         return Fail("a range of pages");
     }
     if (!pages("- one\n\n  ![x" + file + "#pages=1-2)\n- two\n", "12") || !pages("> ![x" + file + "#pages=3-4)\n", "34") ||
@@ -951,7 +988,7 @@ bool CheckInflate() {
 
 bool Check() {
     Folder folder;
-    return CheckInflate() && CheckPlaces(folder) && CheckShared(folder) && CheckRanges(folder) && CheckKept(folder) && CheckLeftOut(folder) &&
+    return CheckInflate() && CheckPlaces(folder) && CheckShared(folder) && CheckPageTree() && CheckRanges(folder) && CheckKept(folder) && CheckLeftOut(folder) &&
         CheckAppearances(folder) && CheckRefused(folder) && CheckBalanced(folder) && CheckArchive(folder) && CheckHostile(folder) && CheckAccount(folder) &&
         CheckElsewhere(folder);
 }

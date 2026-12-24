@@ -1062,7 +1062,7 @@ PdfFile::~PdfFile() = default;
 std::shared_ptr<PdfFile> PdfFile::Open(std::string&& bytes, PdfPageRule rule, std::shared_ptr<Account> account,
     bool (*cancelled)()) {
     std::unique_ptr<Impl> state(new Impl(std::move(bytes), rule, std::move(account), cancelled));
-    if (Document::Open(state->bytes, state->budget, state->document) != RayoPdf::OpenStatus::Ok) return nullptr;
+    if (!Document::Open(state->bytes, state->budget, state->document)) return nullptr;
     if (rule != PdfPageRule::Any && !state->DeclaresArchive()) return nullptr;
     state->ReadLayers();
     return state->budget.Spent() ? nullptr : std::shared_ptr<PdfFile>(new PdfFile(std::move(state)));
@@ -1078,7 +1078,7 @@ int PdfFile::PageCount() const { return impl->document->PageCount(); }
 
 bool PdfFile::Look(int page, double& width, double& height) {
     Placement placement;
-    if (page < 0 || page >= PageCount() || !PlaceOf(*impl->document, page, placement)) return false;
+    if (!impl->document->HasPage(page) || !PlaceOf(*impl->document, page, placement)) return false;
     PdfPageCopier copier(*impl, impl->good, nullptr);
     copier.Copy(page, placement);
     if (!copier.IsGood()) {
