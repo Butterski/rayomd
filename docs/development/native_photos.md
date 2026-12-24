@@ -15,7 +15,8 @@ change.
 - **Turning loses nothing** in a PDF, a PPTX and on PNG pages, where the file goes in byte for byte and a matrix or a frame
   turns it, nor in a DOCX or an ODT where the mirrored edges are whole MCUs (8 or 16 pixels), Cb and Cr share their divisors, none
   is above 255, and an MCU has at most ten blocks, as cameras write: the bytes are those of `jpegtran -perfect
-  -optimize`. Any other picture is encoded again at quality 95.
+  -optimize`. Any other picture is encoded again with the divisors of its file, none finer than quality 95's, and keeps
+  about its size.
 - **Nothing moves**: a reduced photo stands where and as large as the whole one would. With and without `--image-dpi`
   the operators of a PDF's pages are the same, but for the numbers of the images.
 - **A reduced photo is libjpeg-turbo's**: each pixel is the mean of the area it covers, and the encoder writes the bytes
@@ -43,7 +44,7 @@ PNG pages have the resolution of `--dpi`, and ignore it. The orientation has no 
 
 A photo that needs more than nine tenths of its pixels a side stays, as does one whose new file would be no smaller. A
 photo shown at several sizes is written once for each, until the document has the whole file, which then serves the
-places after it. Any other file is written once.
+places after it; so it does once the reduced ones take what the file does. Any other file is written once.
 
 ## How it works
 
@@ -65,14 +66,15 @@ places after it. Any other file is written once.
    it the place where the photo was taken; what phones append after the picture (gain maps, depth) goes too. A file that
    goes in as it is keeps all of it.
 8. **Helpers** (`PhotoFitter::FitAhead`): the photos a document shows as blocks are reduced in their order on the
-   process's helper threads while it is laid out.
+   process's helper threads while it is laid out, and turned for a DOCX or an ODT from the first that has to be. Photos
+   that wait to be taken hold at most 48 MiB and a few more; past that the helpers leave until one is taken.
 
 Each writer asks `PhotoFitter::Reduce` with the file's own key. Only a photo that is reduced gets another, with its size in
 it: a file that stays whole is the one, by the same key, of builds without the option.
 
 Results of 32,768 pixels and more are kept in the image cache (`LoadCachedPicture`) by the SHA-256 of the file, the
 target's size, a turned one by a size of 0. A reduced one is there only if it is smaller than its file. A change of the
-encoder's or the scaler's output needs another `photo 2` in `PhotoFitter::Make`.
+encoder's or the scaler's output needs another `photo 3` in `PhotoFitter::Make`.
 
 ## Limits
 
@@ -81,7 +83,9 @@ encoder's or the scaler's output needs another `photo 2` in `PhotoFitter::Make`.
 | CMYK, arithmetic coding, 12 bits, lossless, more than 2^28 pixels, RGB samples that only the names of the components tell | as before: not turned by a DOCX or an ODT, not reduced |
 | A progressive file, or one that is turned, of more than 256 MiB of coefficients (89 megapixels at 4:2:0) | not reduced; not turned without loss |
 | A progressive file that visits its coefficients more than 8 times (libjpeg's does about 4) | not reduced, not turned in a DOCX or an ODT |
-| The photos a build decodes, each size and each turned file: 2^30 pixels, 88 of 12 megapixels | the photos after them stay as they are |
+| Decoding: past 32 pixels a byte of a file the first time, and every further size of it, 2^30 pixels a build. Cameras write 2 to 25 pixels a byte: any number of their photos is free | the photos after them stay as they are, and are counted (`BuildResult::photosLeft`, a warning) |
+| 256 MiB of pictures in a DOCX or an ODT | counted by the files' own sizes, so a turned photo takes no other picture's room; what does not fit is its alt text, as before |
+| A photo that takes twice its file when it is turned | goes in as its file is, counted |
 | A photo in a list, a quote or a table's cell | reduced to the page's text width, not the narrower column's: some more pixels than N |
 | A sequential file that codes a component in two scans | not reduced, not turned in a DOCX or an ODT |
 | A new encoding of more than 2^26 pixels | not made |

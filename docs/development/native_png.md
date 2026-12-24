@@ -115,7 +115,7 @@ its pages have no text.
 |---|---|
 | 2^26 pixels a page, 32,767 a side | drawn smaller |
 | memory for a page's pixels | `OutputTooLarge` (exit 20) |
-| 2^30 pixels of pictures a build (`DecodeBudget`) | alt text |
+| 2^30 pixels of pictures a build (`DecodeBudget`), of a JPEG those past 32 a byte | alt text |
 | 256 MiB of decoded pictures kept | decoded again |
 | a form's work: 2^21 operators, 2^22 segments, 2^27 rows they cross, 64 times its pixels and 2^24, 2^18 dashes; of more than eight forms on a build's pages each its share of eight times that (`FormLimits`) | what was drawn until then; counts in `failedImages` |
 | a JPEG of 2^28 pixels, 512 MiB of planes, 1,000 scans | left out |

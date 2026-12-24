@@ -658,7 +658,8 @@ Important image/link details:
   (`PdfImage::decodedPixels`), so a PDF never depends on what the caches hold. Past it an
   image is not decoded: it shows its alt text and counts in `failedImages`. A new way to
   decode pixels must charge it. The photos that `--image-dpi` reduces, or a DOCX and an ODT turn, have as many of their own
-  (`PhotoFitter::Charge`), also charged on a hit; one past them goes in as its file is.
+  (`PhotoFitter::Charge`), also charged on a hit, for what their files' bytes do not stand for: an album of any length must come out
+  whole and upright. One past them goes in as its file is and is counted (`BuildResult::photosLeft`).
 - Links are emitted as PDF annotations; keep visible text and annotation rects
   aligned when changing wrapping or text layout.
 - A link's target is one `SharedUrl` (`shared_url.h`) for all its spans, words, lines and
@@ -1498,8 +1499,8 @@ Important image/link details:
   Built at `-O2`.
 
 - `src/core/photo_fit.h` and `src/core/photo_fit.cpp`
-  Photos of one build (`PhotoFitter`): the size each needs (`Reduce`), the turn (`Turn`), the image cache, the 2^30 pixels a build
-  decodes (`Charge`: before any cache is asked, so that what a build writes never depends on what they hold), and the photos
+  Photos of one build (`PhotoFitter`): the size each needs (`Reduce`), the turn (`Turn`), the image cache, what a build may decode
+  (`Charge`: before any cache is asked, so that what a build writes never depends on what they hold), and the photos
   made ahead on the helper threads (`FitAhead`, a `HelperJob`; the build takes them by source, size and file size). A photo
   that is not reduced keeps the file's own key: never put the option or a size into the key of another file. The PDF's registry, `PictureStore` and
   `epub_xhtml.cpp` each have one. Built at `-Os`; checked by `tests/photo_tests.inc` (core check 167).
@@ -1508,7 +1509,7 @@ Important image/link details:
   Photos from their DCT coefficients: `PlaneScaler` takes a component's blocks to the pixels of the reduced picture (SSE2 and AVX2
   held to `BlockReference`; `-O2`), `EncodeJpeg` writes libjpeg-turbo's bytes and `TurnLevels` jpegtran's (`-Os`).
   `ShrinkPhoto` and `TurnPhoto` in `jpeg.cpp` read the file for them (`DecodeLevels`, a coefficient a table look-up). A change
-  of their output needs new goldens from libjpeg-turbo, never from RayoMD, and another `photo 2` in `PhotoFitter::Make`.
+  of their output needs new goldens from libjpeg-turbo, never from RayoMD, and another `photo 3` in `PhotoFitter::Make`.
 
 - `src/core/form_raster.h` and `src/core/form_raster.cpp`
   The PNGs of SVG pictures (DOCX, PPTX, ODT): `FormRasterizer` draws a `ConvertSvg` form at two pixels a point

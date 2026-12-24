@@ -87,7 +87,9 @@ compressed, and it is decoded once (twice took 46.7 M).
 
 - Of what is left more than half is the entropy decoder. A table of 11 bits that gives a coefficient whole, its zeros and its bits, and
   a refill of eight bytes take the place of a code, its bits and their sign one after the other.
-- Turning a file of 2.9 MB without loss takes 627 M instructions, reducing it 400 M. A PDF, a PPTX and PNG pages turn the picture
+- Turning a file of 2.9 MB without loss takes 627 M instructions, reducing it 400 M; a portrait of 12 megapixels that is encoded again
+  0.3 to 0.4 s. A DOCX of 70 such portraits took 29 s on one thread and 8.3 s with the helpers (a busy machine), 0.5 s with
+  them on their side; the image cache spares later exports all of it. A PDF, a PPTX and PNG pages turn the picture
   where it is shown and read nothing but the file's head.
 - **All other documents** keep their bytes, 373 pairs of a document and options over the seven formats, and their time: warm builds take
   -0.15 to +0.24 % instructions over eight documents as PDF, DOCX, HTML and EPUB. `rayomd` grew by 40,992 bytes.
