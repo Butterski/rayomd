@@ -102,29 +102,42 @@ compressed, and it is decoded once (twice took 46.7 M).
 
 ## Photos turned and reduced (2026-12-24)
 
-`--image-dpi` and upright photos ([native_photos.md](native_photos.md)), measured on ten photos of 12 megapixels, 43.4 MB, reduced to
-150 pixels an inch: g++ 13.3, Ryzen 5 PRO 4650GE.
+`--image-dpi` and upright photos ([native_photos.md](native_photos.md)): ten photos of 12 megapixels, 25 MB, two of them from
+phones, to 150 pixels an inch; g++ 13.3, Ryzen 5 PRO 4650GE that others used too. User and system time of whole processes on one
+core, the lower quartile of 7, and core cycles of the work alone, all variants in turn over the ten:
 
-| | One core | Instructions, one photo |
-|---|---:|---:|
-| The decoder of PNG pages to RGB, means of it, encoded | 1.84 s | |
-| The same, decoded at half the size first | 1.40 s | 1,583 M |
-| The coefficients straight to the reduced picture | 0.57 s | 432 M, with the whole export |
-| Ghostscript 10.08, `/ebook`, on the PDF | 2.3 s | |
+| | First form | Now | libjpeg-turbo 2.1.5 |
+|---|---:|---:|---:|
+| Reduced, baseline files | 608 ms, 1,898 M | 403 ms, 1,204 M | 551 ms, 1,532 M |
+| Reduced, progressive | 2,042 ms, 6,545 M | 1,062 ms, 3,594 M | 1,832 ms, 5,354 M |
+| Turned without loss, as a DOCX | 2,139 ms, 9,375 M | 1,051 ms, 4,437 M | 2,350 ms, 6,727 M |
 
-- Of what is left more than half is the entropy decoder. A table of 11 bits that gives a coefficient whole, its zeros and its bits, and
-  a refill of eight bytes take the place of a code, its bits and their sign one after the other.
-- Turning a file of 2.9 MB without loss takes 627 M instructions, reducing it 400 M; a portrait of 12 megapixels that is encoded again
-  0.3 to 0.4 s. A DOCX of 70 such portraits took 29 s on one thread and 8.3 s with the helpers (a busy machine), 0.5 s with
-  them on their side; the image cache spares later exports all of it. A PDF, a PPTX and PNG pages turn the picture
-  where it is shown and read nothing but the file's head.
-- **All other documents** keep their bytes, 373 pairs of a document and options over the seven formats, and their time: warm builds take
-  -0.15 to +0.24 % instructions over eight documents as PDF, DOCX, HTML and EPUB. `rayomd` grew by 40,992 bytes.
-  Editions of one format had no JPEG decoder before, but PNG's: that of PDF grew from 1,793,280 to 1,846,528 bytes, that of DOCX from
-  1,211,552 to 1,256,608.
-- Lost: decoding at half the size first, as PNG pages do for small pictures, then the means: 0.1 to 2.5 dB worse and slower than the
-  coefficients. The turn's symbols kept from the count to the writing: up to four bytes for each coefficient of a file that may claim 2^28
-  pixels, to save reading the levels again.
+libjpeg-turbo's are `djpeg -scale 1/4 | cjpeg -quality 85 -optimize`, which does not meet the size, and `jpegtran -rotate 90 -optimize`;
+its cycles are of the library's calls, without RGB between them (progressive: with it, which is faster) and turned without
+`-optimize`. The bytes are those of the
+first form. What brought it:
+
+- **The bit register in registers.** Its address was taken, so GCC stored it after each coefficient. A function gets it by value, or
+  is inlined. The bytes come without their stuffing (SSE2, 16 at a time), a window that has the next MCU: a refill has no branch.
+- **Two coefficients and the end of a block in one look** of 10 bits: 4 % of the whole over one with its end, in tables as large. 12 bits: 6 %
+  slower, as the tables leave no room in the first cache.
+- **The scaler sums frequencies**, down the picture first, so that a row of pixels is worked out along it once: 95 to 51 M
+  instructions a photo. Coefficients lie two rows side by side from the decoder on, and four pixels' weights too: no shuffles.
+- **Progressive files**: 64 bits a block say which coefficients are there; the DCs lie apart, one bit each in their second scan;
+  what is not there is never cleared nor read; 36 MB on large pages.
+- **The turn** keeps its symbols, four bytes each, where it read all levels twice, and asks for blocks before it comes to them.
+- **The encoder** divides by two multiplications of 16 bits instead of floating point, and moves only levels that are not 0.
+- **One photo on several threads** by its restart markers: a PDF of one of the phones' photos takes 43 instead of 62 ms, of the other 35
+  instead of 56, on a machine with little to spare.
+- **A picture that stays whole** is not read for its size but for its first 4 KB, as without the option.
+
+Kept from the first form: the coefficients go straight to the reduced picture (the decoder of PNG pages to RGB and means of it took three
+times as long). **All other documents** keep their bytes and their time. Tried, and lost:
+
+- BMI2's shifts for the decoder: 0.6 %, for a second copy of it.
+- Skipping rows of a block that are empty, or a path for blocks of a DC alone: within noise, as the branch is not foreseen.
+- Clearing a block by eight stores instead of GCC's `rep stos`: nothing.
+- Decoding at half the size first, as PNG pages do for small pictures, then the means: 0.1 to 2.5 dB worse and slower.
 
 ## Text from the right (2026-12-23)
 

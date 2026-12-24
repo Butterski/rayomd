@@ -1526,11 +1526,14 @@ Important image/link details:
   that is not reduced keeps the file's own key: never put the option or a size into the key of another file. The PDF's registry, `PictureStore` and
   `epub_xhtml.cpp` each have one. Built at `-Os`; checked by `tests/photo_tests.inc` (core check 167).
 
-- `src/raster/plane_scale.h`, `src/raster/plane_scale.cpp`, `src/raster/jpeg_encode.h` and `src/raster/jpeg_encode.cpp`
-  Photos from their DCT coefficients: `PlaneScaler` takes a component's blocks to the pixels of the reduced picture (SSE2 and AVX2
-  held to `BlockReference`; `-O2`), `EncodeJpeg` writes libjpeg-turbo's bytes and `TurnLevels` jpegtran's (`-Os`).
-  `ShrinkPhoto` and `TurnPhoto` in `jpeg.cpp` read the file for them (`DecodeLevels`, a coefficient a table look-up). A change
-  of their output needs new goldens from libjpeg-turbo, never from RayoMD, and another `photo 3` in `PhotoFitter::Make`.
+- `src/raster/jpeg_bits.h`, `src/raster/jpeg_bits.cpp`, `src/raster/plane_scale.h`, `src/raster/plane_scale.cpp`, `src/raster/jpeg_encode.h`
+  and `src/raster/jpeg_encode.cpp`
+  Photos from their DCT coefficients. `jpeg_bits.h` has the bits of a scan (`BitReader`: keep it in a local, by value: an address that
+  escapes puts it back in memory, 15 % of a photo) and tables of up to two coefficients a look (`HuffmanTable`). `PlaneScaler` takes a
+  component's blocks to the pixels of the reduced picture, a `Part` of the rows a thread, `EncodeJpeg` writes libjpeg-turbo's bytes and
+  `TurnLevels` jpegtran's. `ShrinkPhoto` and `TurnPhoto` in `jpeg.cpp` read the file for them, on several threads by its restart markers
+  (`PhotoTarget::crew`). Every vector form has a C++ one that core check 167 holds it to. A change of their output needs new goldens from
+  libjpeg-turbo, never from RayoMD, and another `photo 3` in `PhotoFitter::Make`. The encoder is built at `-Os`, the others at `-O2`.
 
 - `src/core/form_raster.h` and `src/core/form_raster.cpp`
   The PNGs of SVG pictures (DOCX, PPTX, ODT): `FormRasterizer` draws a `ConvertSvg` form at two pixels a point
