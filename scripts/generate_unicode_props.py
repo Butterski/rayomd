@@ -62,8 +62,19 @@ LONG_CLASSES = {"Left_To_Right": "L", "Right_To_Left": "R", "Arabic_Letter": "AL
 
 # The scripts whose marks and compositions the tables hold: Script value -> its short name in ScriptExtensions.txt.
 SCRIPTS = {"Hebrew": "Hebr", "Arabic": "Arab", "Syriac": "Syrc", "Thaana": "Thaa", "Nko": "Nkoo", "Samaritan": "Samr",
-           "Mandaic": "Mand"}
+           "Mandaic": "Mand", "Adlam": "Adlm", "Hanifi_Rohingya": "Rohg"}
 COMMON_MARKS = range(0x300, 0x370)
+
+# Arabic presentation forms: the kinds of forms in the order of PresentationForm's `form`, the letters that have some in the
+# tables, and the ligatures: those of two letters or of a shadda and a vowel that HarfBuzz makes for fonts without features.
+FORMS = ("<isolated>", "<final>", "<initial>", "<medial>")
+FORM_LETTERS = range(0x621, 0x6D4)
+LIGATURES = (
+    0xFC08, 0xFC0E, 0xFC12, 0xFC32, 0xFC3F, 0xFC40, 0xFC41, 0xFC42, 0xFC43, 0xFC44, 0xFC4E, 0xFC5E, 0xFC60, 0xFC61, 0xFC62,
+    0xFC6A, 0xFC6D, 0xFC6F, 0xFC70, 0xFC73, 0xFC75, 0xFC86, 0xFC8F, 0xFC91, 0xFC94, 0xFC9C, 0xFC9D, 0xFC9E, 0xFC9F, 0xFCA1,
+    0xFCA2, 0xFCA3, 0xFCA4, 0xFCA8, 0xFCAA, 0xFCAC, 0xFCB0, 0xFCC9, 0xFCCA, 0xFCCB, 0xFCCC, 0xFCCD, 0xFCCE, 0xFCCF, 0xFCD0,
+    0xFCD1, 0xFCD2, 0xFCD3, 0xFCD5, 0xFCDA, 0xFCDB, 0xFCDC, 0xFCDD, 0xFD30, 0xFEF5, 0xFEF6, 0xFEF7, 0xFEF8, 0xFEF9, 0xFEFA,
+    0xFEFB, 0xFEFC)
 
 TURNS, OPENS, CLOSES, MOST = 0x20, 0x40, 0x80, 0x1F     # MirrorKind in unicode_props.cpp
 
@@ -123,6 +134,7 @@ class Database:
         category = ["Cn"] * CODE_POINTS
         self.combining = [0] * CODE_POINTS
         self.decompositions: dict[int, tuple[int, ...]] = {}
+        self.presentations: dict[int, tuple[str, tuple[int, ...]]] = {}      # of the blocks of Arabic presentation forms
         first = 0
         for points, fields in records(texts["UnicodeData.txt"]):
             if fields[0].endswith(", First>"):
@@ -135,6 +147,9 @@ class Database:
                 self.combining[point] = int(fields[2])
             if fields[4] and not fields[4].startswith("<"):
                 self.decompositions[points[0]] = tuple(int(part, 16) for part in fields[4].split())
+            elif 0xFB50 <= points[0] <= 0xFEFC and fields[4].split()[0:1] and fields[4].split()[0] in FORMS:
+                kind, *parts = fields[4].split()
+                self.presentations[points[0]] = kind, tuple(int(part, 16) for part in parts)
 
         # What ArabicShaping.txt does not list is T with the categories Mn, Me and Cf, else U.
         self.joining = ["T" if kind in ("Mn", "Me", "Cf") else "U" for kind in category]
@@ -171,6 +186,25 @@ class Database:
                 if 0 < self.combining[whole[at]] < self.combining[whole[at - 1]]:
                     whole[at - 1], whole[at] = whole[at], whole[at - 1]
         return tuple(whole)
+
+    def forms(self) -> dict[tuple[int, int], int]:
+        """(letter, form) of the letters' presentation forms."""
+        return {(parts[0], FORMS.index(kind)): point for point, (kind, parts) in self.presentations.items()
+                if len(parts) == 1 and parts[0] in FORM_LETTERS}
+
+    def ligatures(self) -> list[tuple[int, int, int]]:
+        """(ligature, first, second) with the forms its two letters have; a shadda comes before its vowel."""
+        forms, out = self.forms(), []
+        for point in LIGATURES:
+            kind, parts = self.presentations[point]
+            if parts[0] == 0x20:
+                expect(len(parts) == 3 and parts[2] == 0x651, "U+%04X is no shadda and vowel" % point)
+                out.append((point, 0x651, parts[1]))
+                continue
+            expect(len(parts) == 2, "U+%04X is no ligature of two letters" % point)
+            joined_before, joined_after = kind in ("<final>", "<medial>"), kind in ("<initial>", "<medial>")
+            out.append((point, forms[parts[0], 3 if joined_before else 2], forms[parts[1], 3 if joined_after else 1]))
+        return out
 
     def pairs(self) -> tuple[list[tuple[int, int, int]], list[tuple[int, int, int]]]:
         """(composed, base, mark) of the decompositions, then of the other pairs equivalent to a composed character."""
@@ -299,6 +333,17 @@ def mark_table(data: Database) -> dict[str, tuple[str, list[int]]]:
     return {"kMarks": ("uint32_t", [point << 15 | more << 8 | combining for point, more, combining in runs])}
 
 
+def form_table(data: Database) -> dict[str, tuple[str, list[int]]]:
+    forms = data.forms()
+    runs: list[list[int]] = []
+    for (letter, form), point in sorted(forms.items()):
+        if runs and runs[-1][0] == letter and runs[-1][1] + runs[-1][3] == form and runs[-1][2] + runs[-1][3] == point:
+            runs[-1][3] += 1
+        else:
+            runs.append([letter, form, point, 1])
+    return {"kForms": ("uint32_t", [(letter - 0x600) << 24 | form << 22 | count << 16 | point for letter, form, point, count in runs])}
+
+
 WIDTHS = {"uint8_t": 1, "uint16_t": 2, "uint32_t": 4}
 
 
@@ -337,8 +382,9 @@ def generate(data: Database) -> tuple[str, int]:
         "kMirrorOf": "the one that mirrors it,",
         "kMirrorKinds": "and MirrorKind's bits with the number of characters.",
         "kMarks": "Runs of marks of one class: the first << 15 | how many more << 8 | Canonical_Combining_Class.",
+        "kForms": "Presentation forms: a letter less 0x600 << 24 | a form << 22 | how many from it on << 16 | the character of the first.",
     }
-    for tables in (property_tables(data), mirror_tables(data), mark_table(data)):
+    for tables in (property_tables(data), mirror_tables(data), mark_table(data), form_table(data)):
         for name, (kind, values) in tables.items():
             expect(max(values) < 256 ** WIDTHS[kind], "%s does not fit %s" % (name, kind))
             wide = max(values) > 0xFF
@@ -350,6 +396,9 @@ def generate(data: Database) -> tuple[str, int]:
     add("kPairs", "CharacterPair", ["{ 0x%X, 0x%X, 0x%X }" % pair for pair in decompositions + others],
         len(decompositions) + len(others), 6,
         "Decompositions by character, then what else composes.")
+    ligatures = data.ligatures()
+    add("kLigatures", "CharacterPair", ["{ 0x%X, 0x%X, 0x%X }" % entry for entry in ligatures], len(ligatures), 6,
+        "Presentation forms of two letters, of the forms of those.")
     return "\n".join(lines) + "\n", size
 
 
@@ -366,7 +415,8 @@ using namespace TinyPdf::Internal;
 
 // For every code point nine uint32_t: class, joining type, combining class, mirror, bracket, opens, and the decomposition
 // (whether, base, mark). Then for each argument, a mark, and each code point U that composes with it: mark, U, composed.
-// Then the same for U+0627 and U+05E9 before every code point, the arguments' order turned round.
+// Then the same for U+0627 and U+05E9 before every code point, the arguments' order turned round. Last, after three zeros,
+// each letter, form and its presentation form, and each two of the characters of a ligature and the ligature.
 int main(int count, char** marks) {
     for (uint32_t point = 0; point < 0x110000; point++) {
         bool opens = false;
@@ -387,6 +437,20 @@ int main(int count, char** marks) {
     for (const uint32_t base : { 0x627u, 0x5E9u }) {
         for (uint32_t point = 0; point < 0x110000; point++) {
             const uint32_t values[3] = { base, point, ComposePair(base, point) };
+            if (values[2] != 0) std::fwrite(values, 4, 3, stdout);
+        }
+    }
+    const uint32_t end[3] = {};
+    std::fwrite(end, 4, 3, stdout);
+    for (uint32_t point = 0; point < 0x110000; point++) {
+        for (uint32_t form = 0; form < 4; form++) {
+            const uint32_t values[3] = { point, form, PresentationForm(point, form) };
+            if (values[2] != 0) std::fwrite(values, 4, 3, stdout);
+        }
+    }
+    for (uint32_t first = 0x600; first < 0x10000; first = first == 0x6FF ? 0xFB50 : first + 1) {
+        for (uint32_t second = 0x600; second < 0x10000; second = second == 0x6FF ? 0xFB50 : second + 1) {
+            const uint32_t values[3] = { first, second, PresentationLigature(first, second) };
             if (values[2] != 0) std::fwrite(values, 4, 3, stdout);
         }
     }
@@ -431,8 +495,13 @@ def check_lookups(data: Database) -> list[str]:
                 point = composed.get(data.normal([base, mark]))
                 if point is not None:
                     want.add((base, mark, point))
-    got = set(struct.iter_unpack("=3I", dump[end:]))
+    triples = list(struct.iter_unpack("=3I", dump[end:]))
+    zeros = triples.index((0, 0, 0))
+    got = set(triples[:zeros])
     differences += ["U+%04X U+%04X: composed U+%04X in one only" % pair for pair in sorted(want ^ got)]
+    shown = {(letter, form, point) for (letter, form), point in data.forms().items()}
+    shown |= {(first, second, point) for point, first, second in data.ligatures()}
+    differences += ["U+%04X U+%04X: presentation form U+%04X in one only" % entry for entry in sorted(shown ^ set(triples[zeros + 1:]))]
     return differences
 
 

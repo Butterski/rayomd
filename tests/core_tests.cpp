@@ -41,6 +41,7 @@
 #include "../src/core/word_bounds.h"
 #include "../src/core/text_way.h"
 #include "../src/core/bidi.h"
+#include "../src/core/shaping.h"
 #include "../src/core/unicode_props.h"
 #include "../src/core/xml_check.h"
 #include "../src/core/zip_writer.h"
@@ -4802,6 +4803,7 @@ bool CheckSourceMap() {
 #include "look_tests.inc"
 #include "page_look_tests.inc"
 #include "bidi_tests.inc"
+#include "shaping_tests.inc"
 
 } // namespace
 
@@ -4908,6 +4910,7 @@ int main(int argc, char** argv) {
     if (!look_tests::Check()) return 154;
     if (!page_look_tests::Check()) return 160;
     if (!bidi_tests::Check()) return 161;
+    if (!shaping_tests::Check()) return 162;
 #ifdef _WIN32
     if (!CheckDirectImageLinks()) return 123;
 #endif

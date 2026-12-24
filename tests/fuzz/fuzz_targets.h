@@ -60,6 +60,11 @@ int Cff(const uint8_t* data, size_t size);
 int Image(const uint8_t* data, size_t size);
 // A JPEG file through RayoMd::Raster::DecodeJpeg, whole and reduced.
 int Jpeg(const uint8_t* data, size_t size);
+// A word in a font of any tables through TinyPdf::Internal::Shaper: a byte of flags, one for how many characters and how often
+// they are repeated, the characters (a byte each, an index into a list of telling ones), the sizes of GSUB and GPOS (16 bits
+// each), GSUB, GPOS, and GDEF to the end. Every glyph one the font has, clusters in reading order from the start on, the same
+// again from a shaper that has shaped another word. Bit 5 of the flags has the tables change while they are read.
+int Shaping(const uint8_t* data, size_t size);
 // SVG markup through ConvertSvg with both of the engine's hosts (standard and TrueType fonts) and
 // DOCX's (FormRasterizer), which then draws the form as a PNG that must decode.
 int Svg(const uint8_t* data, size_t size);

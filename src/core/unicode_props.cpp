@@ -113,4 +113,19 @@ bool DecomposePair(uint32_t codePoint, uint32_t& base, uint32_t& mark) {
     return true;
 }
 
+uint32_t PresentationForm(uint32_t letter, unsigned form) {
+    for (const uint32_t run : kForms) {
+        const unsigned index = form - (run >> 22 & 3);
+        if (letter == 0x600 + (run >> 24) && index < (run >> 16 & 7)) return (run & 0xFFFF) + index;
+    }
+    return 0;
+}
+
+uint32_t PresentationLigature(uint32_t first, uint32_t second) {
+    for (const CharacterPair& pair : kLigatures) {
+        if (pair.base == first && pair.mark == second) return pair.composed;
+    }
+    return 0;
+}
+
 } // namespace TinyPdf::Internal

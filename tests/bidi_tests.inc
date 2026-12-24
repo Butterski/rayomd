@@ -78,12 +78,17 @@ bool CheckProperties() {
         add(BidiMirror(point));
         add(BidiBracket(point, opens));
         add(opens);
+        for (unsigned form = 0; form < 4; form++) add(PresentationForm(point, form));
         if (!DecomposePair(point, base, mark)) continue;
         add(base);
         add(mark);
         if (ComposePair(base, mark) != point) return Fail("a decomposition does not compose");
     }
-    if (hash != 0x5BF63140E336CB5Aull) return Fail("the characters' properties differ from the database's: " + std::to_string(hash));
+    for (uint32_t first = 0xFE80; first <= 0xFEFC; first++) {
+        for (uint32_t second = 0xFE80; second <= 0xFEFC; second++) add(PresentationLigature(first, second));
+        add(PresentationLigature(0x651, first - 0xFE80 + 0x600));
+    }
+    if (hash != 0xCCA7A455B12817A2ull) return Fail("the characters' properties differ from the database's: " + std::to_string(hash));
     return ComposePair(0xFB2A, 0x5BC) == 0xFB2C && ComposePair(0x5E9, 0x5C2) == 0xFB2B && ComposePair(0x627, 0x5BC) == 0 ? true
         : Fail("pairs of marks and letters");
 }

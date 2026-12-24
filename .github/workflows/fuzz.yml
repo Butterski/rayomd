@@ -29,8 +29,8 @@ jobs:
         run: >
           cmake --build build/fuzz -j"$(nproc)" --target rayomd-fuzz-replay rayomd-fuzz-buildpdf rayomd-fuzz-buildepub rayomd-fuzz-builddocx
           rayomd-fuzz-buildodt rayomd-fuzz-buildhtml rayomd-fuzz-buildpng rayomd-fuzz-builddeck rayomd-fuzz-buildbook rayomd-fuzz-pdfsource
-          rayomd-fuzz-theme rayomd-fuzz-font rayomd-fuzz-cff rayomd-fuzz-image rayomd-fuzz-jpeg rayomd-fuzz-svg rayomd-fuzz-mermaid
-          rayomd-fuzz-serve_request
+          rayomd-fuzz-theme rayomd-fuzz-font rayomd-fuzz-cff rayomd-fuzz-image rayomd-fuzz-jpeg rayomd-fuzz-shaping rayomd-fuzz-svg
+          rayomd-fuzz-mermaid rayomd-fuzz-serve_request
       - name: Regressions and seeds under ASan and UBSan
         run: build/fuzz/tests/fuzz/rayomd-fuzz-replay tests/fuzz/regressions tests/fuzz/seeds
       - name: Fuzz

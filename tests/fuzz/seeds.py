@@ -6,7 +6,7 @@
       Writes the synthetic seeds committed under tests/fuzz/seeds/: PNGs of every colour type the
       engine reads, JPEGs (baseline, 4:2:0, progressive, restarts) when cjpeg is given, a TrueType
       and an OpenType/CFF font drawn here (no third-party font data), the CFF table alone, SVGs,
-      theme files, Markdown and Mermaid diagrams, and, with --rayomd, PDFs of the reversible
+      theme files, Markdown and Mermaid diagrams, words in fonts of a few shaping lookups each, and, with --rayomd, PDFs of the reversible
       profile.
   seeds.py collect OUT
       Makes OUT/<target>/ corpora for libFuzzer: the committed seeds (buildpdf's for the other targets
@@ -1343,6 +1343,114 @@ def make_pdfs(rayomd):
             write(SEEDS / "pdfsource" / name, output.read_bytes())
 
 
+# Shaping -----------------------------------------------------------------------------------------
+
+# Glyphs of the shaping target's font: places in kShapedCharacters (fuzz_public.cpp), from 1 on.
+BEH, LAM, MEEM, HEH, ALEF, REH, FATHA, KASRA, SHADDA, ZWNJ, ZWJ, ONE, TWO, ALEPH, BET, SHEVA = 1, 2, 3, 4, 5, 6, 14, 15, 16, 24, 25, 29, 30, 37, 38, 41
+
+
+def pack(*items):
+    """Numbers of 16 bits and tags, then the tables among them, each where its offset stood."""
+    out, children = b"", []
+    for item in items:
+        if isinstance(item, bytes):
+            children.append((len(out), item))
+            item = 0
+        out += item.encode() if isinstance(item, str) else struct.pack(">H", item & 0xFFFF)
+    for place, child in children:
+        out = out[:place] + struct.pack(">H", len(out)) + out[place + 2:] + child
+    return out
+
+
+def counted(items):
+    return [len(items), *items]
+
+
+def coverage(*glyphs):
+    return pack(1, *counted(sorted(glyphs)))
+
+
+def ranges(*entries):
+    return pack(2, len(entries), *(value for entry in entries for value in entry))
+
+
+def lookup(kind, flag, *subtables, mark_set=()):
+    return pack(kind, flag, *counted(subtables), *mark_set)
+
+
+def layout(script, features, lookups):
+    system = pack(0, 0xFFFF, *counted(list(range(len(features)))))
+    listed = [item for tag, used in features for item in (tag, pack(0, *counted(used)))]
+    return pack(1, 0, pack(1, script, pack(system, 0)), pack(len(features), *listed), pack(*counted(lookups)))
+
+
+def anchor(x, y):
+    return pack(1, x, y)
+
+
+def marks_on(kind, flag, marks, bases, rows):
+    """Marks of one class at (100, 500), and a row of anchors for each base (kind 4, 6) or ligature (5)."""
+    marked = pack(len(marks), *(item for _ in marks for item in (0, anchor(100, 500))))
+    rows = [pack(*counted(row)) for row in rows] if kind == 5 else [item for row in rows for item in row]
+    return lookup(kind, flag, pack(1, coverage(*marks), coverage(*bases), 1, marked, pack(len(bases), *rows)))
+
+
+def make_shaping_seeds():
+    ligature = lambda parts, glyph: pack(1, coverage(parts[0]), 1, pack(1, pack(glyph, len(parts), *parts[1:])))
+    classes = ranges((BEH, REH, 1), (13, 23, 3), (200, 220, 1), (300, 309, 2), (310, 319, 3))
+    gdef = pack(1, 2, classes, 0, 0, ranges((FATHA, FATHA, 1), (KASRA, KASRA, 2)), pack(1, 1, 0, 8) + coverage(FATHA))
+    shift = lambda by: lookup(1, 0, pack(1, ranges((BEH, 12, 0)), by))
+    forms = [("isol", [0]), ("fina", [1]), ("medi", [2]), ("init", [3])]
+    formed = [shift(200), shift(220), shift(240), shift(260)]
+    letters = [BEH, FATHA, LAM, SHADDA, KASRA, MEEM, ZWJ, HEH, ALEF]
+    empty = b""
+    seeds = {
+        "forms": (0, letters, layout("arab", forms, formed), empty, gdef),
+        "forms-from-the-left": (1, letters, layout("arab", forms, formed), empty, gdef),
+        "presentation": (2, [LAM, ALEF, BEH, SHADDA, KASRA, ZWNJ, LAM, FATHA, ALEF], empty, empty, empty),
+        "boxes": (6, letters, layout("arab", [("rlig", [0])], [lookup(4, 8, ligature([LAM, MEEM, HEH], 300))]), empty, gdef),
+        "single-multiple": (0, letters, layout("arab", [("ccmp", [0, 1, 2]), ("liga", [3])], [
+            lookup(1, 0, pack(2, coverage(BEH, MEEM), 2, 201, 202)), lookup(2, 0, pack(1, coverage(LAM), 1, pack(3, 203, 310, 204))),
+            lookup(2, 0, pack(1, coverage(ALEF), 1, pack(0))), lookup(7, 0, pack(1, 1, 0, 8) + pack(1, coverage(201), 5))]), empty, gdef),
+        "flags": (0, letters, layout("arab", [("ccmp", [0, 1, 2])], [lookup(4, 8, ligature([BEH, LAM], 300)),
+            lookup(4, 0x10, ligature([300, MEEM], 301), mark_set=(0,)), lookup(4, 0x100, ligature([301, HEH], 302))]), empty, gdef),
+        "contexts": (0, letters, layout("arab", [("calt", [0, 1, 2, 3, 4, 5])], [
+            lookup(5, 8, pack(1, coverage(BEH), 1, pack(1, pack(2, 1, LAM, 0, 6)))),
+            lookup(5, 8, pack(2, coverage(LAM), classes, 2, 0, pack(1, pack(2, 2, 1, 0, 6, 1, 7)))),
+            lookup(5, 8, pack(3, 2, 1, coverage(MEEM), coverage(HEH), 1, 7)),
+            lookup(6, 8, pack(1, coverage(HEH), 1, pack(1, pack(1, MEEM, 1, 1, ALEF, 1, 0, 6)))),
+            lookup(6, 8, pack(2, coverage(MEEM), classes, classes, classes, 2, 0, pack(1, pack(1, 1, 1, 1, 1, 1, 0, 7)))),
+            lookup(6, 8, pack(3, 1, coverage(BEH, 201), 1, coverage(LAM, 202), 1, coverage(MEEM), 2, 0, 0, 0, 7)),
+            shift(200), lookup(2, 0, pack(1, coverage(LAM, MEEM), 2, pack(2, LAM, 310), pack(2, BEH, BEH)))]), empty, gdef),
+        "single-pair": (0, letters, empty, layout("arab", [("kern", [0, 1, 2, 3])], [
+            lookup(1, 0, pack(1, coverage(BEH), 7, 10, 20, 30)), lookup(1, 0, pack(2, coverage(BEH, HEH), 0x11, 2, 1, 0, 2, 0)),
+            lookup(2, 8, pack(1, coverage(BEH, LAM), 4, 1, 2, pack(1, LAM, -50, 5), pack(1, MEEM, -60, 6))),
+            lookup(2, 8, pack(2, coverage(MEEM, HEH), 4, 0, classes, classes, 2, 2, 0, 1, 2, 3))]), gdef),
+        "cursive": (0, letters, empty, layout("arab", [("curs", [0, 1])], [lookup(3, flag, pack(1, coverage(BEH, LAM, MEEM), 3,
+            0, anchor(10, 50), anchor(300, 20), anchor(20, 70), anchor(310, 0), 0)) for flag in (9, 8)]), gdef),
+        "marks": (0, letters, layout("arab", [("rlig", [0])], [lookup(4, 8, ligature([MEEM, HEH], 300))]),
+            layout("arab", [("mark", [0, 1]), ("mkmk", [2])], [marks_on(4, 0, [FATHA, KASRA, SHADDA], [BEH, LAM], [[anchor(250, 700)], [anchor(1, 2)]]),
+            marks_on(5, 0, [FATHA, KASRA], [300], [[anchor(600, 700), 0]]), marks_on(6, 0, [FATHA, KASRA], [SHADDA], [[anchor(120, 700)]])]), gdef),
+        "contexts-of-positions": (0, letters, empty, layout("arab", [("kern", [0, 1])], [lookup(7, 8, pack(3, 2, 1, coverage(BEH), coverage(LAM), 1, 2)),
+            lookup(9, 8, pack(1, 8, 0, 8) + pack(3, 1, coverage(LAM), 1, coverage(MEEM), 1, coverage(HEH), 1, 0, 2)),
+            lookup(1, 0, pack(1, ranges((BEH, REH, 0)), 5, 7, -9))]), gdef),
+        "circle": (0, [BEH] * 9, layout("arab", [("ccmp", [0])], [lookup(5, 0, pack(3, 1, 4, coverage(BEH), 0, 0, 0, 0, 0, 1, 0, 0)),
+            lookup(2, 0, pack(1, coverage(BEH), 1, pack(2, BEH, BEH)))]), empty, empty),
+        "hebrew": (0, [39, 45, 47, SHEVA, 40, 42, ALEPH, 43, 44, 46], empty, layout("hebr", [("mark", [0])],
+            [marks_on(4, 0, [SHEVA], [ALEPH, BET], [[anchor(300, 400)], [anchor(310, 410)]])]), ranges((37, 40, 1), (41, 48, 3))),
+        "hebrew-composed": (4, [39, 45, 47, SHEVA, 40, 42, ALEPH, 43, 44, 46], empty, empty, empty),
+        "syriac-nko": (0, [52, 51, 28, 53, 51, 28, 55, 57, 56], layout("syrc", [("fina", [0]), ("fin2", [1]), ("fin3", [2]), ("med2", [3])],
+            [lookup(1, 0, pack(1, ranges((51, 56, 0)), by)) for by in (100, 110, 120, 130)]), empty, empty),
+        "digits": (1, [ONE, TWO, ONE], layout("latn", [("ltra", [0])], [lookup(1, 0, pack(1, coverage(ONE), 200))]),
+            layout("DFLT", [("kern", [0])], [lookup(2, 0, pack(1, coverage(TWO), 4, 0, 1, pack(1, ONE, -80)))]), empty),
+    }
+    for name in ("contexts", "marks"):      # in tables that change while they are read
+        seeds[name + "-changing"] = (seeds[name][0] | 0x20, *seeds[name][1:])
+    for name, (flags, text, gsub, gpos, classes) in seeds.items():
+        write(SEEDS / "shaping" / name, bytes([flags, len(text) - 1, *(glyph - 1 for glyph in text)]) +
+              struct.pack(">HH", len(gsub), len(gpos)) + gsub + gpos + classes)
+
+
 def generate(args):
     images = make_pngs()
     if args.cjpeg:
@@ -1354,6 +1462,7 @@ def generate(args):
     make_text_seeds(images)
     make_book_seeds()
     make_mermaid_seeds()
+    make_shaping_seeds()
     make_serve_seeds()
     if args.rayomd:
         make_pdfs(args.rayomd)

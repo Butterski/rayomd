@@ -26,8 +26,9 @@ enum class JoiningType : uint8_t { None, Right, Left, Dual, Causing, Transparent
 
 JoiningType JoiningTypeOf(uint32_t codePoint);
 
-// Canonical_Combining_Class of the marks used with Hebrew, Arabic, Syriac, Thaana, N'Ko, Samaritan and Mandaic (by Script
-// and Script_Extensions) and of U+0300 to U+036F; 0 for every other character, also for marks of other scripts.
+// Canonical_Combining_Class of the marks used with Hebrew, Arabic, Syriac, Thaana, N'Ko, Samaritan, Mandaic, Adlam and
+// Hanifi Rohingya (by Script and Script_Extensions) and of U+0300 to U+036F; 0 for every other character, also for marks
+// of other scripts.
 uint8_t CombiningClassOf(uint32_t codePoint);
 
 // The character of those scripts that `base` and `mark` after it are canonically equivalent to (U+0622 for U+0627 U+0653),
@@ -37,5 +38,11 @@ uint32_t ComposePair(uint32_t base, uint32_t mark);
 
 // The canonical decomposition of a character of those scripts, one step (U+FB2C is U+FB49 U+05C1); false for one without.
 bool DecomposePair(uint32_t codePoint, uint32_t& base, uint32_t& mark);
+
+// The presentation form of an Arabic letter, 0 for none: `form` 0 isolated, 1 final, 2 initial, 3 medial.
+uint32_t PresentationForm(uint32_t letter, unsigned form);
+
+// The ligature of two presentation forms, as U+FEFB for U+FEDF U+FE8E, or of a shadda and a vowel; 0 for none.
+uint32_t PresentationLigature(uint32_t first, uint32_t second);
 
 } // namespace TinyPdf::Internal
