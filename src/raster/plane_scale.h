@@ -37,6 +37,8 @@ public:
     // that RowsDone said was done. `rows`: only so many rows of them, 1 to 8, hold anything but zeros.
     void Block(const int16_t* levels, int bx, int by, int rows);
     void BlockReference(const int16_t* levels, int bx, int by, int rows);
+    // After Start: Block takes the SSE2 form on a CPU with AVX2 too, for the tests.
+    void AvoidAvx2() { avx2_ = false; }
     // Every block above row `by` has come: the cells that end there are written.
     void RowsDone(int by);
     void Finish() { RowsDone(y_.blocks); }

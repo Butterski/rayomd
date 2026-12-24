@@ -6,6 +6,7 @@
 // x86-64 and C++ elsewhere, integers in both. Built at -Os.
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -17,8 +18,9 @@ constexpr uint64_t kMaxEncodedPixels = uint64_t(1) << 26;
 
 // The samples as a file in `out`: Y is `width` x `height`, Cb and Cr half as wide and high, rounded up (4:2:0);
 // both null for a grey picture. `segments` are whole marker segments (an ICC profile) put after the header.
-// False past a JPEG's sides or kMaxEncodedPixels.
-bool EncodeJpeg(const uint8_t* const planes[3], int width, int height, int quality, std::string_view segments, std::string& out);
+// False past a JPEG's sides or kMaxEncodedPixels, and once `cancel` is set, asked every row of MCUs.
+bool EncodeJpeg(const uint8_t* const planes[3], int width, int height, int quality, std::string_view segments, std::string& out,
+    const std::atomic<bool>* cancel = nullptr);
 
 // A component's quantized coefficients as its file has them: blocksW x blocksH blocks of whole MCUs, each of 64
 // in natural order, and the 64 divisors.
@@ -33,10 +35,11 @@ struct LevelPlane {
 
 // The file upright (`orientation` as EXIF has it, 2 to 8) without decoding it: blocks change places, their
 // coefficients rows for columns, and odd frequencies along a mirrored side their sign. False where a mirrored side
-// is no whole number of MCUs, whose padding would come first, and for levels or divisors a baseline file cannot
-// have.
+// is no whole number of MCUs, whose padding would come first, for more than the ten blocks an MCU of one scan may have
+// (a file of a scan for each component may), where Cb and Cr have divisors of their own, for levels or divisors a
+// baseline file cannot have, and once `cancel` is set.
 bool TurnLevels(const LevelPlane* planes, int components, int width, int height, int orientation, std::string_view segments,
-    std::string& out);
+    std::string& out, const std::atomic<bool>* cancel = nullptr);
 
 // Whether a file's columns (`x`) and rows (`y`) run against the upright picture's; from 5 on they also change places.
 constexpr bool MirrorsX(int orientation) { return orientation == 2 || orientation == 3 || orientation == 7 || orientation == 8; }

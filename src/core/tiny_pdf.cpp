@@ -4026,7 +4026,6 @@ public:
 
     // The theme's logo, once.
     RAYOMD_COLD bool ResolveThemeLogo(int& index) {
-        photoSource = nullptr;
         if (options.theme.logoPath.empty()) return false;
         if (themeLogo == kNoLogo && !ResolveThemeFile(options.theme.logoPath, themeLogo)) themeLogo = -1;
         index = themeLogo;
@@ -4138,7 +4137,20 @@ private:
 #endif
         }
 
-        if (photos) photoSource = photos->TakeSize(key, image);
+        SharedPdfImage sharedImage;
+        std::string photoBytes;   // the file, where it was read to tell whether it is a photo to reduce
+        bool unread = false;      // it could not be
+        if (photos) {
+            Internal::ResolvedImage file;
+            file.url = isUrl;
+            file.pathUtf8 = localPathUtf8;
+#ifdef _WIN32
+            WinLocalImageFile* const opened = directLocal ? &localFile : nullptr;
+#else
+            void* const opened = nullptr;
+#endif
+            if (!ReducePhoto(src, image, file, opened, stamp, key, photoBytes, unread, sharedImage)) return false;
+        }
         auto local = indexByKey.find(key);
         if (local != indexByKey.end()) {
             index = local->second;
@@ -4147,7 +4159,7 @@ private:
         }
 
         std::string keyStorage;
-        SharedPdfImage sharedImage = LoadDecodedImageFromCache(CacheKey(key, keyStorage), stamp);
+        if (!sharedImage) sharedImage = LoadDecodedImageFromCache(CacheKey(key, keyStorage), stamp);
         if (sharedImage && !budget.Take(sharedImage->decodedPixels)) return false;
         if (!sharedImage && IsKnownFailure(FailureKey(key), stamp)) return FailSource(std::move(sourceKey));
         if (!sharedImage && !TakeConvertedSvg(key, stamp, sharedImage) &&
@@ -4155,7 +4167,12 @@ private:
             std::vector<uint8_t> bytes;
             budget.refused = false;
             bool loaded = false;
-            if (isUrl) {
+            if (!photoBytes.empty()) {
+                bytes.assign(photoBytes.begin(), photoBytes.end());
+                loaded = true;
+            } else if (unread) {
+                loaded = false;
+            } else if (isUrl) {
                 loaded = FetchUrlBytes(src, options, urlBudget, bytes);
             }
 #ifdef _WIN32
@@ -4189,12 +4206,66 @@ private:
 
     RAYOMD_COLD void StartPhotosAhead(const std::vector<Block>& blocks) {
         // A build before this one may have left a photo in the process's cache.
-        const auto kept = [](const void* registry, const std::string& key, const std::string& pathUtf8) {
-            std::string storage;
-            const std::string& cached = static_cast<const ImageRegistry*>(registry)->CacheKey(key, storage);
-            return LoadDecodedImageFromCache(cached, RayoMd::File::StampOf(PathFromUtf8(pathUtf8))) != nullptr;
+        const auto kept = [](const Internal::ResolvedImage& image, const std::string& key) {
+#ifdef _WIN32
+            if (image.opened) return LoadDecodedImageFromCache(key, image.direct.stamp) != nullptr;
+#endif
+            return LoadDecodedImageFromCache(key, RayoMd::File::StampOf(PathFromUtf8(image.pathUtf8))) != nullptr;
         };
-        photos->FitAhead(blocks, localPolicy, false, kept, this);
+        photos->FitAhead(blocks, localPolicy, kept);
+    }
+
+    // The file of a picture in a document for PhotoFitter.
+    class PhotoFile final : public Internal::PhotoFitter::File {
+    public:
+        PhotoFile(ImageRegistry& owner, const std::string& src, Internal::ResolvedImage& file, void* openedFile, const RayoMd::File::Stamp& fileStamp)
+            : registry(owner), source(src), image(file), opened(openedFile), stamp(fileStamp) {}
+        bool Read(std::string& bytes) override {
+#ifdef _WIN32
+            if (opened != nullptr) {
+                std::vector<uint8_t> read;
+                if (!ReadLocalImageHandle(*static_cast<WinLocalImageFile*>(opened), read)) return false;
+                bytes.assign(read.begin(), read.end());
+                return true;
+            }
+#endif
+            return Internal::ReadResolvedImage(image, registry.options, registry.urlBudget, source, bytes);
+        }
+        bool Has(const std::string& key) override {
+            if (registry.indexByKey.count(key) != 0) return true;
+            kept = LoadDecodedImageFromCache(key, stamp);
+            return kept != nullptr;
+        }
+        SharedPdfImage kept;   // the process's, of the key Has was asked for
+
+    private:
+        ImageRegistry& registry;
+        const std::string& source;
+        Internal::ResolvedImage& image;
+        [[maybe_unused]] void* const opened;   // Windows: the policy's WinLocalImageFile
+        const RayoMd::File::Stamp& stamp;
+    };
+
+    // --image-dpi: `reduced` and its key for a photo that is reduced, unless the build has it already; else the key stays,
+    // and `bytes` has the file if it was read. A URL is fetched once, so its photo has one size, the room's. False for a
+    // build that was cancelled meanwhile.
+    RAYOMD_COLD bool ReducePhoto(const std::string& src, const Internal::ImageSource& image, Internal::ResolvedImage& resolved, void* opened,
+        const RayoMd::File::Stamp& stamp, std::string& key, std::string& bytes, bool& unread, SharedPdfImage& reduced) {
+        PhotoFile file(*this, src, resolved, opened, stamp);
+        Internal::FittedPhoto photo;
+        const Internal::PhotoFitter::Outcome outcome = photos->Reduce(key, resolved.url ? nullptr : &image, file, bytes, photo);
+        if (options.cancel != nullptr && options.cancel->load(std::memory_order_relaxed)) return false;
+        unread = outcome == Internal::PhotoFitter::Outcome::Unread;
+        if (outcome == Internal::PhotoFitter::Outcome::Known) {
+            reduced = std::move(file.kept);
+        } else if (outcome == Internal::PhotoFitter::Outcome::Reduced) {
+            PdfImage made;
+            if (!DecodeImageBytes(std::vector<uint8_t>(photo.bytes.begin(), photo.bytes.end()), made)) return false;
+            made.shownWidth = (int)photo.width;
+            made.shownHeight = (int)photo.height;
+            reduced = StoreDecodedImageInCache(key, stamp, std::move(made));
+        }
+        return true;
     }
     // A photo its camera did not turn, or a reduced one at the size it had, as the image a page shows: a form (svg.h)
     // that draws the JPEG, an image of its own before it, turned by its matrix. The file's bytes stay as they are, and no
@@ -4249,18 +4320,9 @@ private:
         PdfImage image;
         const std::string_view view(reinterpret_cast<const char*>(bytes.data()), bytes.size());
         if (Internal::LooksLikeSvg(view)) return ConvertSvgFile(key, stamp, view, shared);
-        Internal::FittedPhoto photo;
-        if (photos && photos->Fit(key, view, photoSource, false, photo)) {
-            if (!DecodeImageBytes(std::vector<uint8_t>(photo.bytes.begin(), photo.bytes.end()), image)) return false;
-            image.shownWidth = (int)photo.width;
-            image.shownHeight = (int)photo.height;
-        } else if (bytesOf != ImageBytes::Decoded ? !KeepBytes(view, image)
+        if (bytesOf != ImageBytes::Decoded ? !KeepBytes(view, image)
                                            : !DecodeImageBytes(bytes, image, options.imageCacheDirectory, options.fastImages, &budget)) {
             return false;
-        }
-        if (photos && photos->Refused()) {   // another build may still reduce it
-            shared = std::make_shared<const PdfImage>(std::move(image));
-            return true;
         }
         std::string keyStorage;
         shared = StoreDecodedImageInCache(CacheKey(key, keyStorage), stamp, std::move(image));
@@ -4312,7 +4374,6 @@ private:
     RAYOMD_COLD bool LeaveUnread(const std::string& key, const RayoMd::File::Stamp& stamp, bool isUrl,
         const std::string& pathUtf8, SharedPdfImage& shared) {
         const bool sized = bytesOf == ImageBytes::Sized;
-        if (photos) return false;   // PhotoFitter reads it
         if (!sized && (g_output == nullptr || !g_output->files)) return false;
         Internal::ResolvedImage source;
         source.url = isUrl;
@@ -4366,9 +4427,7 @@ private:
     RAYOMD_COLD void ReplaySvgText(const std::vector<Internal::SvgTextRun>& runs);
 
     const PdfOptions& options;
-    // --image-dpi: what reduces the photos of a PDF, and the one being read as the document shows it.
-    std::unique_ptr<Internal::PhotoFitter> photos;
-    const Internal::ImageSource* photoSource = nullptr;
+    std::unique_ptr<Internal::PhotoFitter> photos;   // --image-dpi: what reduces the photos of a PDF
     LocalImagePolicy localPolicy;
     const bool embedImages;   // the build embeds notes (Internal::EmbedsActive), whose images resolve from their folders
     const ImageBytes bytesOf;

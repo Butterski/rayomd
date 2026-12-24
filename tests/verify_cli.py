@@ -945,9 +945,9 @@ def verify_photos(binary: Path, root: Path, formats: set[str]) -> None:
         wanted = expected
         if word in ("html", "epub"):   # text to 46 em; half of it
             wanted = {(1150, 863, False), (313, 235, False), (575, 432, False)}
-        if word == "pptx":             # on a slide 720 x 540 points: 1,500 pixels are no reason
-            wanted = {(1600, 1200, False), (313, 235, False), (1000, 750, False)}
-        if not wanted <= facts or len(photos) != 4 or small.stat().st_size >= full.stat().st_size:
+        if word == "pptx":             # on a slide 720 x 540 points: 1,500 pixels are no reason, and a file that is whole serves its other places
+            wanted = {(1600, 1200, False), (1000, 750, False)}
+        if not wanted <= facts or len(photos) != len(wanted) + 1 or small.stat().st_size >= full.stat().st_size:
             raise AssertionError(f"photos at 150 pixels an inch as {word}: {facts}, {full.stat().st_size} to {small.stat().st_size} bytes")
         if word == "pdf":
             # What the pages paint is the same, but for the numbers of the images.
@@ -973,12 +973,28 @@ def verify_photos(binary: Path, root: Path, formats: set[str]) -> None:
     if b"unrecognized export option" not in run(binary, "--export", str(note), str(folder / f"x.{word}"), "--image-dpis", expect=2).stdout:
         raise AssertionError("--image-dpis was not refused")
     if sys.platform == "linux" and word != "png":
-        # The image cache: the photo a second process takes from there is the one that was made.
-        for cache in ("cache", "cache"):
-            subprocess.run([str(binary), "--export", str(note), str(folder / f"cached.{word}"), "--page-size=a4", "--image-dpi=150"], check=True,
-                           capture_output=True, timeout=60, env={**os.environ, "XDG_CACHE_HOME": str(folder / cache)})
-            if word == "pdf" and (folder / "cached.pdf").read_bytes() != (folder / "small.pdf").read_bytes():
-                raise AssertionError("a photo from the image cache is another")
+        # The image cache: what a process takes from there is what it would make, whichever format made it. One photo is so
+        # coarse that at the size it needs it would be a larger file: it stays whole, in every format and every order.
+        (folder / "coarse.jpg").write_bytes(photo_file(file_of(large, 6), 1200, 1600, 6))
+        coarse = folder / "coarse.md"
+        coarse.write_text("![Coarse](coarse.jpg)\n\n![One](large.jpg)\n\n<img src=\"large.jpg\" width=\"200\">\n\n![A PNG](upright.png)\n\n"
+                          "<img src=\"upright.png\" width=\"300\">\n", encoding="utf-8")
+        words = sorted(formats - {"png"})
+        alone = {}
+        for name in words:
+            for options in ((), ("--image-dpi",)):
+                run(binary, "--export", str(coarse), str(folder / f"alone.{name}"), "--no-image-cache", *options)
+                alone[name, options] = (folder / f"alone.{name}").read_bytes()
+            if len(alone[name, ("--image-dpi",)]) > len(alone[name, ()]) or (name == "pdf" and alone[name, ("--image-dpi",)] == alone[name, ()]):
+                raise AssertionError(f"--image-dpi made a larger {name}")
+        for order in (words, words[::-1], words):
+            environment = {**os.environ, "XDG_CACHE_HOME": str(folder / f"cache-{order[0]}")}
+            for name in order:
+                for options in (("--image-dpi",), ()):
+                    subprocess.run([str(binary), "--export", str(coarse), str(folder / f"kept.{name}"), *options], check=True, capture_output=True,
+                                   timeout=60, env=environment)
+                    if (folder / f"kept.{name}").read_bytes() != alone[name, options]:
+                        raise AssertionError(f"a {name} with {options} is another with the photos that exports before it kept")
 
 
 def verify_pictures_written(binary: Path, root: Path, formats: set[str]) -> None:

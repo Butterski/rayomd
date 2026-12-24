@@ -70,9 +70,9 @@ public:
     // A ```mermaid block's diagram, drawn once a source, as an SVG with its PNG; with `colors`, a slide's,
     // in those instead of the theme's, once each.
     uint32_t Diagram(std::string_view source, const PdfTheme::Palette* colors = nullptr);
-    // A PNG, JPEG or GIF of a size its header tells, or an SVG (AddSvg). A photo is reduced for `source`, which
-    // shows it (null: for the room), and turned upright where the writer does not turn frames (PhotoFitter; `key`: what it was read as).
-    uint32_t AddBytes(std::string&& bytes, const ImageSource* source = nullptr, std::string_view key = {});
+    // A PNG, JPEG or GIF of a size its header tells, or an SVG (AddSvg). A photo is turned upright where the writer
+    // does not turn frames (PhotoFitter::Turn).
+    uint32_t AddBytes(std::string&& bytes);
     // An SVG as the PNG of the form ConvertSvg makes of it, two pixels a point, naming the SVG, which
     // is stored beside it where it is `wellFormed` XML (XmlWellFormed).
     uint32_t AddSvg(std::string&& svg, bool wellFormed);
@@ -81,7 +81,7 @@ public:
     uint32_t Logo();
     // Reduces the photos of `blocks` ahead (PhotoFitter::FitAhead).
     void FitPhotosAhead(const std::vector<Block>& blocks) {
-        if (photos.Reduces()) photos.FitAhead(blocks, policy_, !turnsFrames);
+        if (photos.Reduces()) photos.FitAhead(blocks, policy_);
     }
     // Draws the diagrams of `blocks` ahead on the helper threads (FormRasterizer::DrawAhead) while
     // the body is written, their SVGs made here once, which Diagram then takes. Only where the
@@ -109,8 +109,11 @@ private:
     void DrawAhead(const std::vector<std::pair<const Block*, const PdfTheme::Palette*>>& diagrams);
     uint32_t New(size_t size, const char* extension, const char* type, uint32_t width, uint32_t height);
     uint32_t Resolve(const ImageSource& source, std::string_view folder);
-    // Of the source `src`, for `source`, which shows it (null: for the room).
-    uint32_t Read(ResolvedImage& image, const std::string& src, const ImageSource* source);
+    // Of the source `src`, `bytes` its file where that was read already.
+    uint32_t Read(ResolvedImage& image, const std::string& src, std::string&& bytes);
+    // A reduced photo, upright.
+    uint32_t AddPhoto(FittedPhoto&& photo);
+    class PhotoFile;
 
     const PdfOptions& options_;
     LocalImagePolicy policy_;

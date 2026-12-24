@@ -26,6 +26,7 @@
 
 #include "surface.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -40,19 +41,24 @@ bool DecodeJpeg(const uint8_t* data, size_t size, Image& out, int shift = 0);
 
 // What ShrinkPhoto makes of a file.
 struct PhotoTarget {
-    int width = 0;               // upright; no side longer than the file's
+    int width = 0;                                // upright; no side longer than the file's
     int height = 0;
-    int orientation = 1;         // the file's, 1 to 8 as EXIF has it
-    int quality = 85;            // libjpeg's
-    std::string_view segments;   // marker segments to keep, whole: its ICC profile
+    int orientation = 1;                          // the file's, 1 to 8 as EXIF has it
+    int quality = 85;                             // libjpeg's
+    std::string_view segments;                    // marker segments to keep, whole: its ICC profile
+    size_t coefficientBytes = size_t(1) << 28;    // the most a progressive or a turned file's coefficients may take
+    const std::atomic<bool>* cancel = nullptr;    // asked once a row of MCUs: set, there is no photo
 };
 // A photo reduced to `target` and upright, as a new JPEG file in `out`: each pixel the mean of the area it covers,
 // chrominance at half the size (4:2:0). Its full-size pixels never exist (plane_scale.h): a sequential file takes
 // the memory of the reduced picture, a progressive one that of its coefficients. False for what DecodeJpeg
-// refuses, four components, a sequential file that codes a component twice, and what EncodeJpeg refuses.
+// refuses, four components, RGB samples that only their components' names tell (libjpeg's rule), a sequential file
+// that codes a component twice, a progressive one that visits its coefficients more than 8 times (libjpeg's script:
+// about 4), and what EncodeJpeg refuses.
 bool ShrinkPhoto(const uint8_t* data, size_t size, const PhotoTarget& target, std::string& out);
-// The file upright without loss (TurnLevels in jpeg_encode.h), `segments` alone kept of its metadata. False for what
-// ShrinkPhoto refuses, a file cut short, RGB samples, and where a mirrored side is no whole number of MCUs.
-bool TurnPhoto(const uint8_t* data, size_t size, int orientation, std::string_view segments, std::string& out);
+// The file upright without loss (TurnLevels in jpeg_encode.h), `target`'s segments alone kept of its metadata; its size
+// and quality are not read. False for what ShrinkPhoto refuses, a file cut short, RGB samples, and what TurnLevels
+// refuses.
+bool TurnPhoto(const uint8_t* data, size_t size, const PhotoTarget& target, std::string& out);
 
 } // namespace RayoMd::Raster

@@ -8,6 +8,7 @@
 #include "jpeg_encode.h"
 #include "jpeg_kernels.h"
 #include "plane_scale.h"
+#include "../common/compiler.h"
 
 #include <algorithm>
 #include <cstring>
@@ -36,6 +37,7 @@ constexpr int kMaxScans = 1000;
 // scans cost their band in every block whatever their data size, which bounds the work of a
 // hostile file.
 constexpr int kMaxPasses = 32;
+constexpr int kMaxPhotoPasses = 8;   // of a document's photo
 constexpr int kLookupBits = 9;
 constexpr int kWholeBits = 11;   // of CoefficientTable
 
@@ -94,7 +96,7 @@ bool BuildHuffman(const uint8_t* counts, const uint8_t* symbols, int total, Huff
 using CoefficientTable = std::vector<int32_t>;
 constexpr int kEndOfBlock = 80;
 
-void MakeCoefficientTable(const HuffmanTable& codes, CoefficientTable& table) {
+RAYOMD_COLD void MakeCoefficientTable(const HuffmanTable& codes, CoefficientTable& table) {
     table.assign(size_t(1) << kWholeBits, 0);
     for (int prefix = 0; prefix < (1 << kWholeBits); prefix++) {
         const uint16_t entry = codes.lookup[prefix >> (kWholeBits - kLookupBits)];
@@ -259,7 +261,7 @@ public:
 
     void ToImage(Image& out);
     bool ToPhoto(const PhotoTarget& target, std::string& out);
-    bool ToTurned(int orientation, std::string_view segments, std::string& out);
+    bool ToTurned(const PhotoTarget& target, std::string& out);
 
 private:
     bool NextMarker(int& marker);
@@ -309,6 +311,7 @@ private:
     uint64_t maxWork_ = 0;
     int shift_ = 0;  // samples kept: one per 2^shift x 2^shift block of the frame (their mean)
 
+    bool jfif_ = false;
     bool adobe_ = false;
     int adobeTransform_ = -1;
 
@@ -324,6 +327,12 @@ private:
     // their `coefficients`, as a progressive file's do.
     const PhotoTarget* target_ = nullptr;
     bool keepLevels_ = false;
+    bool Photo() const { return target_ != nullptr; }
+    bool Cancelled() const { return target_ != nullptr && target_->cancel != nullptr && target_->cancel->load(std::memory_order_relaxed); }
+    // Samples of RGB by their components' names alone, which this decoder takes for YCbCr.
+    bool NamedRgb() const {
+        return componentCount_ == 3 && !adobe_ && !jfif_ && components_[0].id == 'R' && components_[1].id == 'G' && components_[2].id == 'B';
+    }
     CoefficientTable coefficientTables_[4];   // of ac_
 
     // The current scan.
@@ -404,8 +413,11 @@ bool Decoder::Run() {
             if (!ReadScan(s, n)) return false;
             if (!Allocate() || !DecodeScan()) return false;
             break;
-        case 0xEE:  // APP14
-            if (n >= 12 && std::memcmp(s, "Adobe", 5) == 0) {
+        case 0xE0:
+            jfif_ = jfif_ || (n >= 5 && std::memcmp(s, "JFIF", 5) == 0);
+            break;
+        case 0xEE:  // APP14, which tells the colour model until the first scan settles it, as in libjpeg
+            if (!allocated_ && n >= 12 && std::memcmp(s, "Adobe", 5) == 0) {
                 adobe_ = true;
                 adobeTransform_ = s[11];
             }
@@ -580,6 +592,7 @@ bool Decoder::Allocate() {
     }
     if (blocks > 8 * static_cast<uint64_t>(size_ - pos_)) return false;
     const bool levels = progressive_ || keepLevels_;
+    if (Photo() && (NamedRgb() || (levels && padded * 128 > target_->coefficientBytes))) return false;
     if (padded * ((levels ? 128 : 0) + (64u >> (2 * shift_))) > kMaxFrameBytes) return false;
     for (int i = 0; i < componentCount_; i++) {
         Component& c = components_[i];
@@ -587,10 +600,10 @@ bool Decoder::Allocate() {
         const size_t count = static_cast<size_t>(c.blocksW) * static_cast<size_t>(c.blocksH);
         if (levels) {
             c.coefficients.assign(count * 64, 0);
-        } else if (target_ == nullptr) {
+        } else if (!Photo()) {
             c.plane.assign(count * static_cast<size_t>(c.Side() * c.Side()), 128);
         }
-        maxWork_ += static_cast<uint64_t>(kMaxPasses) * 64 * count;
+        maxWork_ += static_cast<uint64_t>(Photo() ? kMaxPhotoPasses : kMaxPasses) * 64 * count;
     }
     allocated_ = true;
     return true;
@@ -630,9 +643,10 @@ bool Decoder::DecodeScan() {
     nextRestart_ = 0;
     bits_.Start(pos_);
     int restartsLeft = restartInterval_;
-    const bool photo = (target_ != nullptr || keepLevels_) && !progressive_;
+    const bool photo = Photo() && !progressive_;
     if (photo && !StartPhotoScan()) return false;
     for (int my = 0; my < mcusY; my++) {
+        if (Cancelled()) return false;
         for (int i = 0; photo && !keepLevels_ && i < scanCount_; i++) {
             Component& c = components_[scanComponents_[i]];
             c.scaler.RowsDone(scanCount_ == 1 ? my : my * c.v);
@@ -688,7 +702,7 @@ bool Decoder::FinishScan() {
 }
 
 bool Decoder::DecodeBlock(Component& c, int bx, int by) {
-    if (mode_ == ScanMode::Sequential) return target_ != nullptr || keepLevels_ ? DecodePhotoBlock(c, bx, by) : DecodeSequential(c, bx, by);
+    if (mode_ == ScanMode::Sequential) return Photo() ? DecodePhotoBlock(c, bx, by) : DecodeSequential(c, bx, by);
     int16_t* block = c.coefficients.data() +
                      (static_cast<size_t>(by) * static_cast<size_t>(c.blocksW) + static_cast<size_t>(bx)) * 64;
     switch (mode_) {
@@ -791,7 +805,7 @@ bool Decoder::DecodePhotoBlock(Component& c, int bx, int by) {
 }
 
 // Before a sequential scan of a photo. A component comes once: its scaler has let the first rows go when the scan ends.
-bool Decoder::StartPhotoScan() {
+RAYOMD_COLD bool Decoder::StartPhotoScan() {
     for (int i = 0; i < scanCount_; i++) {
         Component& c = components_[scanComponents_[i]];
         if (c.scanned || (!keepLevels_ && !StartScaler(c))) return false;
@@ -801,7 +815,7 @@ bool Decoder::StartPhotoScan() {
     return true;
 }
 
-bool Decoder::StartScaler(Component& c) {
+RAYOMD_COLD bool Decoder::StartScaler(Component& c) {
     const bool turned = target_->orientation >= 5;
     const int width = turned ? target_->height : target_->width, height = turned ? target_->width : target_->height;
     if (width < 1 || height < 1 || width > width_ || height > height_) return false;
@@ -943,10 +957,10 @@ void Decoder::Store(Component& c, const int16_t* block, int bx, int by) {
 void Decoder::InverseTransformAll() {
     for (int i = 0; i < componentCount_; i++) {
         Component& c = components_[i];
-        if (target_ != nullptr) {
+        if (Photo()) {
             // Without a scan or with divisors no picture has, the component stays grey.
             const bool started = StartScaler(c);
-            for (int by = 0; started && by < c.blocksH; by++) {
+            for (int by = 0; started && by < c.blocksH && !Cancelled(); by++) {
                 c.scaler.RowsDone(by);
                 const int16_t* levels = c.coefficients.data() + static_cast<size_t>(by) * static_cast<size_t>(c.blocksW) * 64;
                 for (int bx = 0; bx < c.blocksW; bx++, levels += 64) c.scaler.Block(levels, bx, by, 8);
@@ -1043,7 +1057,7 @@ void Decoder::ToImage(Image& out) {
 }
 
 // RGB samples of `width` x `height` as YCbCr (libjpeg's factors), chrominance at half the size: the means of four.
-void ConvertRgb(const uint8_t* const (&rgb)[3], int width, int height, std::vector<uint8_t> (&ycc)[3]) {
+RAYOMD_COLD void ConvertRgb(const uint8_t* const (&rgb)[3], int width, int height, std::vector<uint8_t> (&ycc)[3]) {
     const int halfWidth = (width + 1) / 2, halfHeight = (height + 1) / 2;
     const size_t pixels = static_cast<size_t>(width) * static_cast<size_t>(height);
     ycc[0].resize(pixels);
@@ -1067,7 +1081,7 @@ void ConvertRgb(const uint8_t* const (&rgb)[3], int width, int height, std::vect
 }
 
 // The rows of a plane as its columns, a tile at a time.
-void Transpose(int width, int height, std::vector<uint8_t>& plane) {
+RAYOMD_COLD void Transpose(int width, int height, std::vector<uint8_t>& plane) {
     constexpr int kTile = 32;
     std::vector<uint8_t> turned(plane.size());
     for (int top = 0; top < height; top += kTile) {
@@ -1081,9 +1095,9 @@ void Transpose(int width, int height, std::vector<uint8_t>& plane) {
     plane.swap(turned);
 }
 
-bool Decoder::ToPhoto(const PhotoTarget& target, std::string& out) {
+RAYOMD_COLD bool Decoder::ToPhoto(const PhotoTarget& target, std::string& out) {
     target_ = &target;
-    if (!Run() || componentCount_ == 4) return false;
+    if (!Run() || componentCount_ == 4 || Cancelled()) return false;
     const uint8_t* planes[3] = {};
     for (int i = 0; i < componentCount_; i++) {
         PlaneScaler& scaler = components_[i].scaler;
@@ -1097,10 +1111,11 @@ bool Decoder::ToPhoto(const PhotoTarget& target, std::string& out) {
         ConvertRgb(planes, target.width, target.height, ycc);
         for (int i = 0; i < 3; i++) planes[i] = ycc[i].data();
     }
-    return EncodeJpeg(planes, target.width, target.height, target.quality, target.segments, out);
+    return EncodeJpeg(planes, target.width, target.height, target.quality, target.segments, out, target.cancel);
 }
 
-bool Decoder::ToTurned(int orientation, std::string_view segments, std::string& out) {
+RAYOMD_COLD bool Decoder::ToTurned(const PhotoTarget& target, std::string& out) {
+    target_ = &target;
     keepLevels_ = true;
     if (!Run() || cut_ || componentCount_ == 4 || Rgb()) return false;
     LevelPlane planes[3];
@@ -1109,7 +1124,7 @@ bool Decoder::ToTurned(int orientation, std::string_view segments, std::string& 
         if (!c.latched) return false;   // no scan had it
         planes[i] = { c.coefficients.data(), c.quant, c.h, c.v, c.blocksW, c.blocksH };
     }
-    return TurnLevels(planes, componentCount_, width_, height_, orientation, segments, out);
+    return TurnLevels(planes, componentCount_, width_, height_, target.orientation, target.segments, out, target.cancel);
 }
 
 } // namespace
@@ -1118,8 +1133,8 @@ bool ShrinkPhoto(const uint8_t* data, size_t size, const PhotoTarget& target, st
     return Decoder(data, size, 0).ToPhoto(target, out);
 }
 
-bool TurnPhoto(const uint8_t* data, size_t size, int orientation, std::string_view segments, std::string& out) {
-    return Decoder(data, size, 0).ToTurned(orientation, segments, out);
+bool TurnPhoto(const uint8_t* data, size_t size, const PhotoTarget& target, std::string& out) {
+    return Decoder(data, size, 0).ToTurned(target, out);
 }
 
 bool DecodeJpeg(const uint8_t* data, size_t size, Image& out, int shift) {

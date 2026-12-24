@@ -174,6 +174,8 @@ void Levels(const uint8_t* samples, size_t stride, const Divisors& divisors, int
 
 // ---- entropy coding -----------------------------------------------------------------------------
 
+inline bool Set(const std::atomic<bool>* cancel) { return cancel != nullptr && cancel->load(std::memory_order_relaxed); }
+
 // Which of a block's levels are not 0, a bit each.
 uint64_t NonZero(const int16_t* levels) {
     uint64_t mask = 0;
@@ -413,7 +415,8 @@ void WriteFile(const Frame& frame, const Counts& counts, std::string& out, const
 
 } // namespace
 
-bool EncodeJpeg(const uint8_t* const planes[3], int width, int height, int quality, std::string_view segments, std::string& out) {
+bool EncodeJpeg(const uint8_t* const planes[3], int width, int height, int quality, std::string_view segments, std::string& out,
+    const std::atomic<bool>* cancel) {
     constexpr int kLongestSide = 65500;   // libjpeg's
     if (width < 1 || height < 1 || width > kLongestSide || height > kLongestSide ||
         static_cast<uint64_t>(width) * static_cast<uint64_t>(height) > kMaxEncodedPixels) {
@@ -468,11 +471,11 @@ bool EncodeJpeg(const uint8_t* const planes[3], int width, int height, int quali
     const bool grey = planes[1] == nullptr;
     const int blocksW = (width + 7) / 8, blocksH = (height + 7) / 8;
     if (grey) {
-        for (int y = 0; y < blocksH; y++) {
+        for (int y = 0; y < blocksH && !Set(cancel); y++) {
             for (int x = 0; x < blocksW; x++) block(0, x, y);
         }
     } else {
-        for (int my = 0; my < (blocksH + 1) / 2; my++) {
+        for (int my = 0; my < (blocksH + 1) / 2 && !Set(cancel); my++) {
             for (int mx = 0; mx < (blocksW + 1) / 2; mx++) {
                 for (int n = 0; n < 4; n++) {
                     const int x = mx * 2 + n % 2, y = my * 2 + n / 2;
@@ -484,6 +487,7 @@ bool EncodeJpeg(const uint8_t* const planes[3], int width, int height, int quali
             }
         }
     }
+    if (Set(cancel)) return false;
     static constexpr uint8_t kGreyFactors[1] = { 0x11 }, kColourFactors[3] = { 0x22, 0x11, 0x11 };
     const Frame frame = { width, height, grey ? 1 : 3, grey ? kGreyFactors : kColourFactors, tables, segments };
     WriteFile(frame, counts, out, [&tokens](const auto& code) {
@@ -493,17 +497,21 @@ bool EncodeJpeg(const uint8_t* const planes[3], int width, int height, int quali
 }
 
 bool TurnLevels(const LevelPlane* planes, int components, int width, int height, int orientation, std::string_view segments,
-    std::string& out) {
+    std::string& out, const std::atomic<bool>* cancel) {
     const bool turned = orientation >= 5;
     const bool mirrorX = MirrorsX(orientation), mirrorY = MirrorsY(orientation);
     if (components != 1 && components != 3) return false;
     // The one component of a grey picture is coded a block an MCU, whatever its factors say (T.81 A.2.2).
     const bool grey = components == 1;
     int h = 1, v = 1;
+    int blocksPerMcu = 0;
     for (int c = 0; c < components && !grey; c++) {
         h = std::max(h, planes[c].h);
         v = std::max(v, planes[c].v);
+        blocksPerMcu += planes[c].h * planes[c].v;
     }
+    constexpr int kMostBlocks = 10;   // T.81 B.2.3
+    if (blocksPerMcu > kMostBlocks) return false;
     const int mcusX = (width + 8 * h - 1) / (8 * h), mcusY = (height + 8 * v - 1) / (8 * v);
     if ((mirrorX && width % (8 * h) != 0) || (mirrorY && height % (8 * v) != 0)) return false;
     if (components == 3 && std::memcmp(planes[1].quant, planes[2].quant, 64 * sizeof(uint16_t)) != 0) return false;
@@ -532,7 +540,7 @@ bool TurnLevels(const LevelPlane* planes, int components, int width, int height,
     // Read twice, to count and to write: the levels are in memory already, and their symbols would take as much again.
     const auto blocks = [&](const auto& put) {
         int dc[3] = {};
-        for (int my = 0; my < (turned ? mcusX : mcusY); my++) {
+        for (int my = 0; my < (turned ? mcusX : mcusY) && !Set(cancel); my++) {
             for (int mx = 0; mx < (turned ? mcusY : mcusX); mx++) {
                 for (int c = 0; c < components; c++) {
                     const LevelPlane& plane = planes[c];
@@ -569,10 +577,10 @@ bool TurnLevels(const LevelPlane* planes, int components, int width, int height,
     };
     Counts counts = {};
     blocks([&counts](int table, int symbol, int) { counts[table][symbol & 0xFF]++; });   // a level beyond has no symbol
-    if (beyond) return false;
+    if (beyond || Set(cancel)) return false;
     const Frame frame = { turned ? height : width, turned ? width : height, components, factors, divisors, segments };
     WriteFile(frame, counts, out, blocks);
-    return true;
+    return !Set(cancel);   // else it may lack rows
 }
 
 } // namespace RayoMd::Raster

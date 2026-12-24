@@ -426,7 +426,7 @@ public:
         file = index;
         SourceFile& f = b.files[index];
         if (parse.book != nullptr) policy.SetChapter(f.path);   // as the PDF does, for every file
-        if (photos.Reduces()) photos.FitAhead(*f.blocks, policy, false);
+        if (photos.Reduces()) photos.FitAhead(*f.blocks, policy);
         if (parse.book != nullptr && Html()) folder = parse.LinkFolder(f.bookIndex);
         const size_t noteCount = f.notes != nullptr ? f.notes->notes.size() : 0;
         queued.assign(noteCount, false);
@@ -947,25 +947,33 @@ public:
         std::string name;
         ResolvedImage resolved;
         const bool allowed = ResolveImageSource(policy, options, source.src, base, resolved);
-        const ImageSource* const sized = allowed && photos.Reduces() ? photos.TakeSize(resolved.key, source) : nullptr;
+        std::string data;
+        FittedPhoto photo;
+        PhotoFitter::Outcome outcome = PhotoFitter::Outcome::Whole;
+        if (allowed && photos.Reduces()) {
+            // A photo that is not reduced stays as it is: readers turn it as its EXIF says. A URL is fetched once: its photo
+            // has one size, the room's.
+            PhotoFile photoFile(*this, resolved, source.src);
+            outcome = photos.Reduce(resolved.key, resolved.url ? nullptr : &source, photoFile, data, photo);
+        }
         if (allowed && failedKeys.count(resolved.key) == 0) {
             const auto added = imageNames.find(resolved.key);
             if (added != imageNames.end()) {
                 name = added->second;
             } else {
-                std::string data;
-                auto kept = b.keepFiles && !photos.Reduces() ? KeepResolvedImage(resolved, options, [&data](std::string_view head) {
+                const bool reduced = outcome == PhotoFitter::Outcome::Reduced;
+                if (reduced) data = std::move(photo.bytes);
+                const bool have = !data.empty();
+                auto kept = b.keepFiles && !reduced ? KeepResolvedImage(resolved, options, [&data](std::string_view head) {
                     const char* extension = "";
                     bool stored = false;   // not of an SVG, whose end is looked at too
                     if (ImageType(head, extension, stored) == nullptr || !stored) return false;
                     data = head;
                     return true;
                 }) : nullptr;
-                const bool read = kept != nullptr || ReadResolvedImage(resolved, options, urlBudget, source.src, data);
+                const bool read = kept != nullptr || have ||
+                    (outcome != PhotoFitter::Outcome::Unread && ReadResolvedImage(resolved, options, urlBudget, source.src, data));
                 if (Stopped()) return std::string();   // a cancelled read is no failure to keep
-                // A photo that is not reduced stays as it is: readers turn it as its EXIF says.
-                FittedPhoto photo;
-                if (read && photos.Reduces() && photos.Fit(resolved.key, data, sized, false, photo)) data = std::move(photo.bytes);
                 if (read && !b.AddImage(resolved.key, std::move(data), name, std::move(kept))) name.clear();
                 if (name.empty()) failedKeys.insert(resolved.key);
             }
@@ -973,6 +981,19 @@ public:
         sourceNames.emplace(std::move(sourceKey), name);
         return name;
     }
+
+    // A picture's file for PhotoFitter.
+    class PhotoFile final : public PhotoFitter::File {
+    public:
+        PhotoFile(Impl& writer, ResolvedImage& image, const std::string& src) : writer_(writer), image_(image), src_(src) {}
+        bool Read(std::string& bytes) override { return ReadResolvedImage(image_, writer_.options, writer_.urlBudget, src_, bytes); }
+        bool Has(const std::string& key) override { return writer_.imageNames.count(key) != 0; }
+
+    private:
+        Impl& writer_;
+        ResolvedImage& image_;
+        const std::string& src_;
+    };
 
     // An image block: its images side by side, one of a row that cannot be shown as its alt text
     // among them; with none to show, the PDF's fallback paragraph. Each counts in failedImages.
