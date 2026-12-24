@@ -128,6 +128,20 @@ inline std::vector<std::pair<int, int>> PagesOf(const std::vector<std::string>& 
     return found;
 }
 
+// `body` with blanks for its literal strings, as a heading's text may hold what looks like an entry.
+inline std::string WithoutStrings(std::string body) {
+    int depth = 0;
+    for (size_t at = 0; at < body.size(); at++) {
+        const char c = body[at];
+        if (c == '(') depth++;
+        if (depth == 0) continue;
+        if (c == ')') depth--;
+        body[at] = ' ';
+        if (c == '\\' && ++at < body.size()) body[at] = ' ';
+    }
+    return body;
+}
+
 inline std::string Problems(const std::string& pdf) {
     const std::vector<std::string> objects = Objects(pdf);
     if (objects.empty()) return "the cross-reference table is wrong";
@@ -179,16 +193,18 @@ inline std::string Problems(const std::string& pdf) {
                 }
             }
         }
-        const size_t link = body.find("/S /GoTo");
         const bool place = body.compare(0, 31, "<< /Type /Annot /Subtype /Link ") == 0 || body.compare(0, 10, "<< /Title ") == 0;
-        if (part2 && place && link == npos && body.find("/S /URI") == npos && References(body, " /A ").empty()) {
+        if (!place) continue;
+        const std::string entries = WithoutStrings(body);
+        const size_t link = entries.find("/S /GoTo");
+        if (part2 && link == npos && entries.find("/S /URI") == npos && References(entries, " /A ").empty()) {
             return where + "a destination without an element";
         }
-        if (place && link != npos) {
-            const std::vector<int> element = References(body, " /SD ");
+        if (link != npos) {
+            const std::vector<int> element = References(entries, " /SD ");
             if (element.size() != 1 || !IsElement(at(element[0]))) return where + "a destination of no element";
             // The Document stands for a page without content.
-            const std::vector<int> page = References(body.substr(link), " /D ");
+            const std::vector<int> page = References(entries.substr(link), " /D ");
             const auto on = page.empty() ? pages.end() : std::find(pages.begin(), pages.end(), page[0]);
             const std::pair<int, int> span = spans[static_cast<size_t>(element[0])];
             const int shown = static_cast<int>(on - pages.begin());

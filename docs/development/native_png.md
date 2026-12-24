@@ -11,7 +11,8 @@ options change.
 ## Guarantees
 
 - **A page is the PDF's page**: the same layout, line and page breaks, colours, pictures, page numbers,
-  bands, cover and table of contents. `tests/verify_cli.py` compares every page of `tester.md` and of the
+  bands, cover and table of contents. One thing is not: a page of a PDF file shown as an image
+  ([`pdf_pages.md`](pdf_pages.md)) is its alt text here. `tests/verify_cli.py` compares every page of `tester.md` and of the
   sample deck with poppler's picture of the PDF: the means of 4 x 4 pixel squares differ by at most 3 of
   255 on average, and at most 0.5 % of them by more than 48 (2026-12-22, embedded font: 0.5 and none).
 - **The files do not depend on the machine's load**: the same input, options, fonts and build give the
@@ -36,7 +37,7 @@ BuildResult BuildBookPng(const Book& book, const PdfOptions& options, PngPages& 
 `Page` is called from several threads at once, for each page once, in any order but the first page last;
 `png` is the builder's and changes after the call. False ends the build, which returns `Cancelled`.
 `PdfOptions::dpi` (36 to 600, 144) is the pixels an inch takes. `BuildResult::pages` holds the pages.
-PDF/A, PDF/UA, compression, the embedded source and the source map do not apply; everything else that
+PDF/A, PDF/UA, compression, the embedded source, `imageDpi` and the source map do not apply; everything else that
 changes a PDF's pages changes these.
 
 ## Size

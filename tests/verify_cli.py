@@ -1275,6 +1275,8 @@ def verify_arguments(binary: Path, root: Path) -> None:
     pairs = [
         (["--export", str(note), "{}", "--page-size=a5", "--toc", "--toc-depth=2", "--number-headings=2", "modern"],
          ["--page-size", "a5", "--toc", "modern", "--export", str(note), "{}", "--toc-depth", "2", "--number-headings", "2"]),
+        (["--export", str(note), "{}", "--pdfua=2", "--image-dpi=220", "--emoji=text"],
+         ["--export", str(note), "{}", "--pdfua", "2", "--image-dpi", "220", "--emoji", "text"]),
     ]
     for usual, other in pairs:
         first, second = folder / "usual.pdf", folder / "other.pdf"

@@ -371,6 +371,8 @@ says otherwise. What each format makes of them:
 | [Markdown](#markdown), [HTML](#html-in-markdown), [Obsidian notes](#obsidian-notes), [code highlighting](#code-highlighting) | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Headings | bookmarks | the navigation | GitHub's anchors | Word's navigation pane | the Navigator |
 | Footnotes | after the text, or at the foot of the page | pop-up notes | after the text | endnotes, or footnotes | endnotes, or footnotes |
+| [Captions and references](#captions-and-references) | numbers, linked | numbers, linked | numbers, linked | numbers, linked | numbers, linked |
+| [Emoji](#emoji) | in colour, as text | the reader's | the browser's | Word's | LibreOffice's |
 | [Persian, Arabic, Hebrew, Urdu](#persian-arabic-hebrew-and-urdu) | from the right, joined and ordered | from the right | from the right | ordered by Word, paragraphs from the left | ordered by LibreOffice, paragraphs from the left |
 | [Diagrams](#diagrams) | vector graphics | SVG images | inline SVG | SVG pictures, with a PNG | SVG pictures, with a PNG |
 | Math | typeset, fonts embedded | inline SVG | inline SVG | Word equations | LibreOffice Math formulas |
@@ -649,7 +651,7 @@ $$
   1,000 an image; on slides one page an image). A page is copied, not rasterized: its text stays text and its drawings
   stay sharp, while its scripts, links and attachments stay out. The other formats show the alt text, PNG pages too; so
   does a PDF for an encrypted file, for a page with a layer that may be hidden, and with `--pdfa` or `--pdfua` for a
-  file that does not say it is PDF/A. Details: [`pdf_pages.md`](docs/development/pdf_pages.md).
+  file that does not say it is PDF/A-1, -2 or -3 (for `--pdfua` a tagged one). Details: [`pdf_pages.md`](docs/development/pdf_pages.md).
 - An EPUB stores PNG, JPEG, GIF, WebP and SVG files as they are, and an HTML page holds them in
   itself; a DOCX, PPTX or ODT stores PNG, JPEG and GIF as they are, and an SVG with a PNG that
   RayoMD draws of it. Only a photo that is turned or reduced is written anew:

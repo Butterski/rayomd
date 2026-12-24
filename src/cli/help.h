@@ -189,9 +189,10 @@ constexpr const char kHelpSource[] = RAYOMD_HELP_TITLE " " RAYOMD_VERSION ", Mar
         "  quit ends it.\n"
         "\n"
 #endif
-        "Image cache: PNGs with transparency are re-encoded once, and the pictures of\n"
-        "  diagrams and SVG images in a DOCX, PPTX or ODT drawn once, and kept, at\n"
-        "  most about 256 MB (the output is the same either way), in\n"
+        "Image cache: PNGs with transparency are re-encoded once, photos turned or\n"
+        "  reduced once, and the pictures of diagrams and SVG images in a DOCX, PPTX\n"
+        "  or ODT drawn once, and kept, at most about 256 MB (the output is the same\n"
+        "  either way), in\n"
         "  " RAYOMD_HELP_IMAGE_CACHE "\n"
         "\n"
         "Environment:\n"
@@ -248,17 +249,22 @@ inline bool IsCommand(std::string_view argument) {
 // The options that take a value, as `--name=VALUE` or as the next argument (`--theme FILE`).
 inline bool TakesValue(std::string_view argument) {
     for (const std::string_view option : { "--toc-depth", "--page-break-before", "--dialect", "--footnotes", "--vault",
-             "--embeds", "--theme", "--page-size", "--report", "--workers", "--format", "--dpi" }) {
+             "--embeds", "--theme", "--page-size", "--report", "--workers", "--format", "--dpi", "--emoji" }) {
         if (EqualsIgnoringCase(argument, option)) return true;
     }
     return false;
 }
 
-// The options whose level may be left out, --number-headings and --follow-links: a digit as the
-// next argument is theirs (`--number-headings 2`), not a style's number.
+// The options whose number may be left out: one as the next argument is theirs (`--number-headings 2`,
+// `--pdfua 2`, `--image-dpi 220`), not a style's number.
 inline bool TakesLevel(std::string_view argument, std::string_view next) {
-    return (EqualsIgnoringCase(argument, "--number-headings") || EqualsIgnoringCase(argument, "--follow-links")) &&
-        next.size() == 1 && next[0] >= '0' && next[0] <= '9';
+    if (next.empty() || next.size() > 3) return false;
+    for (const char digit : next) {
+        if (digit < '0' || digit > '9') return false;
+    }
+    if (EqualsIgnoringCase(argument, "--image-dpi")) return next.size() > 1;
+    return next.size() == 1 && (EqualsIgnoringCase(argument, "--number-headings") ||
+        EqualsIgnoringCase(argument, "--follow-links") || EqualsIgnoringCase(argument, "--pdfua"));
 }
 
 // The style and margin words, which stand without dashes.
