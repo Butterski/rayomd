@@ -43,6 +43,7 @@
 #include "page_scene.h"
 #include "file_identifier.h"
 #include "pdf_page.h"
+#include "pdf_page_row.h"
 #include "pdfa.h"
 #include "png_filter.h"
 #include "print_colors.h"
@@ -3978,12 +3979,13 @@ public:
     uint32_t FailedImages() const { return failed; }
     uint32_t PhotosLeft() const { return photos ? photos->left : 0; }
     // Whether an image can be shown, for a row of PDF pages (Internal::PageRowHost).
-    RAYOMD_COLD bool CanShow(const std::string& src, const Internal::ImageSource& image, uint32_t& pages) {
+    // `pages`, if any, gets the number of pages of the file it is one of.
+    RAYOMD_COLD bool CanShow(const std::string& src, const Internal::ImageSource& image, uint32_t* pages) {
         int index = -1;
         if (BuildCancelled() || ++rowPages > Internal::kMaxPdfPagesInRows || !Resolve(src, image.alt, index, image)) return false;
         const Internal::SvgForm* const form = images[(size_t)index]->svg.get();
-        if (form != nullptr && form->pdfPage) {
-            pages = static_cast<uint32_t>(static_cast<const Internal::PdfPageForm*>(form)->file->PageCount());
+        if (pages != nullptr && form != nullptr && form->pdfPage) {
+            *pages = static_cast<uint32_t>(static_cast<const Internal::PdfPageForm*>(form)->file->PageCount());
         }
         return true;
     }
@@ -6684,7 +6686,7 @@ RAYOMD_COLD static bool ShowPdfPages(RendererType& renderer, const Block& block)
         const Block& block;
     } shows{ renderer, block };
     const Internal::PageRowHost host{ &shows, renderer.HasWinAnsiText(),
-        [](void* self, const std::string& src, const Internal::ImageSource& image, uint32_t& pages) {
+        [](void* self, const std::string& src, const Internal::ImageSource& image, uint32_t* pages) {
             return static_cast<Shows*>(self)->renderer.images->CanShow(src, image, pages);
         },
         [](void* self, const Block& row) {

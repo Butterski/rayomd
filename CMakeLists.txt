@@ -253,6 +253,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/book.cpp
         src/core/svg.cpp
         src/core/pdf_page.cpp
+        src/core/pdf_page_row.cpp
         src/core/pdf_read/document.cpp
         src/core/pdf_read/filters.cpp
         src/core/pdf_read/syntax.cpp
@@ -458,6 +459,7 @@ set(RAYOMD_CORE_SOURCES
     src/core/right_text.cpp
     src/core/shaping.cpp
     src/core/pdf_page.cpp
+    src/core/pdf_page_row.cpp
     src/core/pdf_read/document.cpp
     src/core/pdf_read/filters.cpp
     src/core/pdf_read/syntax.cpp
@@ -502,6 +504,7 @@ set(RAYOMD_PDF_ONLY_SOURCES
     src/core/right_text.cpp
     src/core/shaping.cpp
     src/core/pdf_page.cpp
+    src/core/pdf_page_row.cpp
     src/core/pdf_read/document.cpp
     src/core/pdf_read/filters.cpp
     src/core/pdf_read/syntax.cpp

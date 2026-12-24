@@ -848,8 +848,10 @@ Important image/link details:
   add a key only with its entry in `CheckKept` of the tests. `Balance` keeps the operators of every copied
   stream from the state around the form; only a stream it changes is written anew. In `tiny_pdf.cpp`: `ImageRegistry::ResolvePdfPage` (`#page=`),
   `ShowPdfPage` (a file is read once a build, `pdfFiles`; nothing is kept between builds), the page on
-  `PdfImage::svg` (`PdfPageForm`), `AddPdfPages` before `AddSvgForms`; `ShowPdfPages` turns `#pages=` into a row of images
-  (`ShowPagesAsRow`) where the block could not be shown as it is, so no other image pays for it. Built at `-Os`.
+  `PdfImage::svg` (`PdfPageForm`), `AddPdfPages` before `AddSvgForms`. Built at `-Os`.
+- `src/core/pdf_page_row.h` and `src/core/pdf_page_row.cpp`
+  `#pages=` read, and turned into a row of images (`ShowPagesAsRow`) where the block could not be shown as it is
+  (`ShowPdfPages` in `tiny_pdf.cpp`), so no other image pays for it. Built at `-Os`.
 - `src/core/pdf_read/`
   The object layer that reads those files: values and syntax, cross-reference tables and streams, object streams,
   `/Prev` chains, repair of damaged files, filters, the page tree. It is RayoPDF's (`../rayopdf`, Apache-2.0, the same
