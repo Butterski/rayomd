@@ -1025,15 +1025,16 @@ int Mermaid(const uint8_t* data, size_t size) {
 int Math(const uint8_t* data, size_t size) {
     const std::string_view tex(reinterpret_cast<const char*>(data), size);
     TinyPdf::Internal::MathParseResult parsed;
-    std::string star;
     for (const bool display : { false, true }) {
         TinyPdf::Internal::ParseMath(tex, display, true, parsed);
         std::string words, again, mathml;
-        const bool said = TinyPdf::Internal::AppendSpokenMath(words, parsed);
+        size_t number = 0;
+        const bool said = TinyPdf::Internal::AppendSpokenMath(words, parsed, number);
         if (said == words.empty() || (said && parsed.sourceFallback)) Fail("a formula's words and what is told of them");
-        TinyPdf::Internal::AppendSpokenMath(again, parsed);
+        if (number > words.size()) Fail("the place of an equation's number in its words");
+        TinyPdf::Internal::AppendSpokenMath(again, parsed, number);
         if (again != words) Fail("a formula said in two ways");
-        if (TinyPdf::Internal::AppendPlainMathMl(mathml, parsed, display, star) != !mathml.empty()) {
+        if (TinyPdf::Internal::AppendPlainMathMl(mathml, parsed, display) != !mathml.empty()) {
             Fail("a formula's MathML and what is told of it");
         }
         if (!mathml.empty() && !TinyPdf::Internal::XmlWellFormed(mathml)) Fail("a formula's MathML is not well-formed XML");

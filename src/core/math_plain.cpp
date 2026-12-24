@@ -98,16 +98,19 @@ public:
     // With `runs` the marks above are in the text.
     explicit Writer(const MathParseResult& parsed, bool runs = false) : p_(parsed), runs_(runs), italics_(runs) {}
 
-    std::string Formula() {
+    // `number`: where the \tag begins in the text, with the blank before it, or the text's end.
+    std::string Formula(size_t* number = nullptr) {
         std::string text;
         List(p_.root, text);
         if (p_.tag != 0) {
             Blank(text);
+            if (number != nullptr) *number = text.size() - (!text.empty() && text.back() == ' ' ? 1 : 0);
             if (p_.tagParens) text += '(';
             List(p_.tag, text);
             if (p_.tagParens) text += ')';
         }
         Trim(text);
+        if (p_.tag == 0 && number != nullptr) *number = text.size();
         return text;
     }
 
@@ -372,8 +375,15 @@ private:
 void AppendPlainMath(std::string& out, std::string_view tex) {
     MathParseResult parsed;
     ParseMath(tex, false, true, parsed);
+    size_t number = 0;
+    AppendPlainMath(out, tex, parsed, number);
+}
+
+void AppendPlainMath(std::string& out, std::string_view tex, const MathParseResult& parsed, size_t& number) {
     std::string text;
-    if (!parsed.sourceFallback && parsed.root != 0) text = Writer(parsed).Formula();
+    size_t tag = 0;
+    if (!parsed.sourceFallback && parsed.root != 0) text = Writer(parsed).Formula(&tag);
+    number = out.size() + (text.empty() ? tex.size() : std::min(tag, text.size()));
     if (text.empty()) out += tex;
     else out += text;
 }

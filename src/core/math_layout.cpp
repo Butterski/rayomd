@@ -1956,12 +1956,21 @@ bool MathFormula::TakePicture(std::string_view mark, double textSize) {
     return true;
 }
 
+// The arena is the thread's, kept from formula to formula (at most kMathMaxSourceBytes + 16
+// nodes, 262 KB): one allocation a formula less.
+static MathParseResult& ThreadParse() {
+    RAYOMD_THREAD_OBJECT(MathParseResult, parsed);
+    return parsed;
+}
+
+const MathParseResult& MathFormula::LastParse() {
+    return ThreadParse();
+}
+
 MathFormula MathFormula::Layout(std::string_view tex, double fontSize, bool display,
                                 const MathFallbackFont* fallback, double maxWidth, bool bold,
                                 double maxHeight) {
-    // The arena is the thread's, kept from formula to formula (at most kMathMaxSourceBytes + 16
-    // nodes, 262 KB): one allocation a formula less.
-    RAYOMD_THREAD_OBJECT(MathParseResult, parsed);
+    MathParseResult& parsed = ThreadParse();
     ParseMath(tex, display, fallback != nullptr, parsed);
     return LayoutParsed(parsed, tex, fontSize, display, fallback, maxWidth, bold, maxHeight);
 }

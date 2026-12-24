@@ -14,6 +14,8 @@
 namespace TinyPdf::Internal {
 namespace {
 
+using namespace std::string_view_literals;   // of a literal that is chosen, `const char*` has no length
+
 // How LibreOffice Math 26.8 lays out what this unit writes, in em (its default format: Liberation
 // Serif, 0.1 em between the terms of a row, scripts and limits at 0.6 of the size), measured on the
 // size and the baseline it gives a formula object.
@@ -113,17 +115,46 @@ constexpr Accent kAccents[kAccentCount] = {
     {"dot", "\xCB\x99"}, {"ddot", "\xC2\xA8"}, {"breve", "\xCB\x98"}, {"bar", "\xC2\xAF"}, {"circle", "\xCB\x9A"},
     {"vec", "\xE2\x86\x92"}, {"dddot", "\xE2\x83\x9B"}, {"widehat", "^"}, {"widetilde", "\xCB\x9C"}};
 
+// The StarMath of a formula, or nothing where only its MathML is asked for.
+class StarText {
+public:
+    explicit StarText(std::string* text) : text_(text) {}
+    explicit operator bool() const { return text_ != nullptr; }
+    void operator+=(char c) {
+        if (text_ != nullptr) *text_ += c;
+    }
+    void operator+=(std::string_view text) {
+        if (text_ != nullptr) text_->append(text);
+    }
+    size_t Size() const { return text_ != nullptr ? text_->size() : 0; }
+    void Insert(size_t at, std::string_view text) {
+        if (text_ != nullptr) text_->insert(at, text);
+    }
+    void Cut(size_t size) {
+        if (text_ != nullptr) text_->resize(size);
+    }
+    // What was written from `second` on, before what was from `first` on.
+    void Rotate(size_t first, size_t second) {
+        if (text_ == nullptr) return;
+        const auto at = [this](size_t offset) { return text_->begin() + static_cast<std::ptrdiff_t>(offset); };
+        std::rotate(at(first), at(second), text_->end());
+    }
+
+private:
+    std::string* const text_;
+};
+
 // One formula: the nodes of its parse in order, each written as MathML and as StarMath, with the
 // box LibreOffice gives it. In StarMath a letter in italics stands bare; everything else is quoted
 // text or a group in braces, so that no operator misses an operand (LibreOffice shows an inverted
 // question mark there) and no name is taken for a word of its language.
 class Writer {
 public:
-    Writer(const MathParseResult& parsed, std::string& out, std::string& star, bool plain = false)
-        : p_(parsed), out_(out), star_(star), plain_(plain) {}
+    // Without `star`, for a tagged PDF (AppendPlainMathMl).
+    Writer(const MathParseResult& parsed, std::string& out, std::string* star) : p_(parsed), out_(out), star_(star) {}
 
     Box Formula(bool display) {
-        const size_t mark = out_.size();
+        const size_t mark = out_.Size();
         Box box = List(p_.root, display);
         if (p_.tag != 0) Join(box, Tag(p_.tag, p_.tagParens));
         Wrap(mark, 0);
@@ -138,9 +169,13 @@ private:
 
     // ---- output -------------------------------------------------------------------------------
     // Each start tag goes through Open, which counts it among the elements of its parent.
-    void Open(const char* tag) {
+    void Open(std::string_view tag) {
         elements_++;
-        out_ += tag;
+        out_.Bytes(tag);
+    }
+    void Put(uint32_t cp) {
+        char bytes[4];
+        out_.Bytes(bytes, EncodeUtf8(cp, bytes));
     }
     // What a function writes while one lives is one element of its parent.
     struct Element {
@@ -153,8 +188,8 @@ private:
     // parent then has `before` and this.
     void Wrap(size_t mark, int before) {
         if (elements_ != 1) {
-            out_.insert(mark, "<mrow>");
-            Lit(out_, "</mrow>");
+            out_.Insert(out_.Size() - mark, "<mrow>");
+            out_.Lit("</mrow>");
         }
         elements_ = before + 1;
     }
@@ -162,13 +197,14 @@ private:
     // `text` as StarMath's quoted text, which has no escape for its quote and takes one after a
     // backslash for text: that is the set difference's sign, ∖.
     void Quote(std::string_view text) {
+        if (!star_) return;
         star_ += '"';
         for (const char c : text) {
-            if (c == '"') Lit(star_, "\xE2\x80\x9D");
-            else if (c == '\\') Lit(star_, "\xE2\x88\x96");
+            if (c == '"') star_ += "\xE2\x80\x9D";
+            else if (c == '\\') star_ += "\xE2\x88\x96";
             else star_ += c;
         }
-        Lit(star_, "\" ");
+        star_ += "\" ";
     }
     void QuoteChar(uint32_t cp) {
         char bytes[4];
@@ -194,12 +230,12 @@ private:
 
     // The list at `head` as one element, its StarMath in braces with a blank after them.
     Box Fill(uint16_t head, bool display) {
-        const size_t mark = out_.size();
+        const size_t mark = out_.Size();
         const int before = elements_;
         elements_ = 0;
         star_ += '{';
         const Box box = Shown(List(head, display));
-        Lit(star_, "} ");
+        star_ += "} ";
         Wrap(mark, before);
         return box;
     }
@@ -264,14 +300,14 @@ private:
     // An atom; for a tagged PDF one struck out by \not is enclosed in its stroke, but for a relation or another operator,
     // which has a character of its own or the stroke in it (Operator), and a group, which Bare encloses.
     Box Item(const MathNode& n, bool& display) {
-        if (!plain_ || (n.flags & kAtomNegated) == 0 || n.kind == MathNodeKind::Group || IsOperator(n)) return Bare(n, display);
+        if (star_ || (n.flags & kAtomNegated) == 0 || n.kind == MathNodeKind::Group || IsOperator(n)) return Bare(n, display);
         const Element one(*this);
-        const size_t mark = out_.size();
+        const size_t mark = out_.Size();
         MathNode clear = n;
         clear.flags &= static_cast<uint8_t>(~kAtomNegated);
         const Box box = Bare(clear, display);
-        out_.insert(mark, "<menclose notation=\"updiagonalstrike\">");
-        Lit(out_, "</menclose>");
+        out_.Insert(out_.Size() - mark, "<menclose notation=\"updiagonalstrike\">");
+        out_.Lit("</menclose>");
         return box;
     }
     // Whether a symbol is no letter, digit or identifier.
@@ -295,13 +331,13 @@ private:
         case MathNodeKind::Style: display = n.aux == 0; return Box();
         case MathNodeKind::Group: {
             const Element one(*this);
-            const size_t mark = out_.size();
-            const size_t star = star_.size();
+            const size_t mark = out_.Size();
+            const size_t star = star_.Size();
             const Box box = Fill(n.child[0], display);
             if (n.flags & kAtomNegated) {
-                out_.insert(mark, "<menclose notation=\"updiagonalstrike\">");
-                Lit(out_, "</menclose>");
-                star_.insert(star, "overstrike ");
+                out_.Insert(out_.Size() - mark, "<menclose notation=\"updiagonalstrike\">");
+                out_.Lit("</menclose>");
+                star_.Insert(star, "overstrike ");
             }
             return box;
         }
@@ -319,9 +355,9 @@ private:
             star_ += accent.star;
             star_ += ' ';
             Box box = Fill(n.child[0], display);
-            Lit(out_, "<mo>");
-            out_ += accent.mark;
-            Lit(out_, "</mo></mover>");
+            out_.Lit("<mo>");
+            out_.Bytes(accent.mark);
+            out_.Lit("</mo></mover>");
             const bool dots = n.aux == kAccentDot || n.aux == kAccentDdot || n.aux == kAccentDddot || n.aux == kAccentBar;
             box.ink += dots ? 0.26 : 0.35;
             box.up = std::max(box.up, box.ink);
@@ -364,11 +400,12 @@ private:
         const bool italic = !composite && (n.aux == kFontItalic || n.aux == kFontBoldItalic ||
             (n.aux == kFontSymbol && (n.flags & kGlyphSlant) != 0));
         if (IsMathLetter(cp) && italic) {
-            Open(bold ? "<mi mathvariant=\"bold-italic\">" : "<mi>");
-            AppendUtf8(out_, cp);
-            Lit(out_, "</mi>");
-            if (bold) Lit(star_, "{bold ");
-            AppendUtf8(star_, cp);
+            Open(bold ? "<mi mathvariant=\"bold-italic\">"sv : "<mi>"sv);
+            Put(cp);
+            out_.Lit("</mi>");
+            if (bold) star_ += "{bold ";
+            char bytes[4];
+            star_ += std::string_view(bytes, EncodeUtf8(cp, bytes));
             if (bold) star_ += '}';
             star_ += ' ';
             Box box = TextBox(IsLatin(cp) ? kItalicWidths[(cp & 31) - 1 + (cp >= 'a' ? 26 : 0)] * 0.01 : width + 0.02);
@@ -390,39 +427,39 @@ private:
             for (const BigOperator& big : kBigOperators) {
                 if (big.cp != cp) continue;
                 Open("<mo>");
-                AppendUtf8(out_, cp);
-                Lit(out_, "</mo>");
+                Put(cp);
+                out_.Lit("</mo>");
                 star_ += big.star;
                 star_ += ' ';
                 return { big.width, big.up, big.down, big.top, big.bottom, big.up, (big.up - big.down) / 2 };
             }
             if (cp > 0x7F) {
                 Open("<mo>");
-                AppendUtf8(out_, LargeForm(cp));
-                Lit(out_, "</mo>");
-                Lit(star_, "{size *1.5 {");
+                Put(LargeForm(cp));
+                out_.Lit("</mo>");
+                star_ += "{size *1.5 {";
                 QuoteChar(cp);
-                Lit(star_, "}} ");
+                star_ += "}} ";
                 return Scaled(TextBox(0.67), 1.5);
             }
         }
         const bool fence = n.cls == MathClass::Open || n.cls == MathClass::Close || cp == '|' || cp == 0x2016;
-        Open(fence ? "<mo stretchy=\"false\">" : "<mo>");
+        Open(fence ? "<mo stretchy=\"false\">"sv : "<mo>"sv);
         if (cp == '|' && n.cls == MathClass::Rel) cp = 0x2223;   // \mid: the divides bar, a relation
         std::string text;
         AppendUtf8(text, cp);
         if (negated && negatedForm == 0) Lit(text, "\xCC\xB8");
-        AppendXmlText(out_, text);
-        Lit(out_, "</mo>");
+        out_.Text(text);
+        out_.Lit("</mo>");
         Quote(text);
         return TextBox(width + kSymbolRoom);
     }
 
     Box Number(std::string_view text, double width, bool bold) {
-        Open(bold ? "<mn mathvariant=\"bold\">" : "<mn>");
-        out_ += text;
-        Lit(out_, "</mn>");
-        if (bold) Lit(star_, "{bold ");
+        Open(bold ? "<mn mathvariant=\"bold\">"sv : "<mn>"sv);
+        out_.Bytes(text);
+        out_.Lit("</mn>");
+        if (bold) star_ += "{bold ";
         star_ += text;
         if (bold) star_ += '}';
         star_ += ' ';
@@ -437,12 +474,12 @@ private:
 
     // Upright letters: a name, a word of \mathrm, a symbol.
     Box Word(std::string_view text, double width, bool bold) {
-        Open(bold ? "<mi mathvariant=\"bold\">" : plain_ && !SetInItalics(text) ? "<mi>" : "<mi mathvariant=\"normal\">");
-        AppendXmlText(out_, text);
-        Lit(out_, "</mi>");
-        if (bold) Lit(star_, "{bold ");
+        Open(bold ? "<mi mathvariant=\"bold\">"sv : !star_ && !SetInItalics(text) ? "<mi>"sv : "<mi mathvariant=\"normal\">"sv);
+        out_.Text(text);
+        out_.Lit("</mi>");
+        if (bold) star_ += "{bold ";
         Quote(text);
-        if (bold) Lit(star_, "} ");
+        if (bold) star_ += "} ";
         return TextBox(width + kLetterRoom);
     }
 
@@ -473,12 +510,12 @@ private:
     Box Space(const MathNode& n) {
         int width = static_cast<int16_t>(n.a);
         Open("<mspace width=\"");
-        if (width < 0) out_ += '-';
+        if (width < 0) out_.Byte('-');
         const int size = width < 0 ? -width : width;
-        AppendUnsigned(out_, static_cast<uint64_t>(size / 1000));
-        out_ += '.';
-        AppendUnsigned(out_, static_cast<uint64_t>(size % 1000), 3);
-        Lit(out_, "em\"/>");
+        out_.Unsigned(static_cast<uint64_t>(size / 1000));
+        out_.Byte('.');
+        out_.Unsigned(static_cast<uint64_t>(size % 1000), 3);
+        out_.Lit("em\"/>");
         Box box;
         if (width < 100) return box;
         box = TextBox(0);
@@ -504,18 +541,18 @@ private:
         bool bold = false, italic = false;
         const auto flush = [&]() {
             if (text.empty()) return;
-            Open(bold ? italic ? "<mtext mathvariant=\"bold-italic\">" : "<mtext mathvariant=\"bold\">"
-                      : italic ? "<mtext mathvariant=\"italic\">" : "<mtext>");
+            Open(bold ? italic ? "<mtext mathvariant=\"bold-italic\">"sv : "<mtext mathvariant=\"bold\">"sv
+                      : italic ? "<mtext mathvariant=\"italic\">"sv : "<mtext>"sv);
             const bool before = text.front() == ' ', after = text.size() > 1 && text.back() == ' ';
-            if (before) Lit(out_, "\xC2\xA0");
-            AppendXmlText(out_, std::string_view(text).substr(before, text.size() - before - after));
-            if (after) Lit(out_, "\xC2\xA0");
-            Lit(out_, "</mtext>");
-            if (bold) Lit(star_, "{bold ");
-            if (italic) Lit(star_, "{ital ");
+            if (before) out_.Lit("\xC2\xA0");
+            out_.Text(std::string_view(text).substr(before, text.size() - before - after));
+            if (after) out_.Lit("\xC2\xA0");
+            out_.Lit("</mtext>");
+            if (bold) star_ += "{bold ";
+            if (italic) star_ += "{ital ";
             Quote(text);
-            if (italic) Lit(star_, "} ");
-            if (bold) Lit(star_, "} ");
+            if (italic) star_ += "} ";
+            if (bold) star_ += "} ";
             Join(box, TextBox(width + kLetterRoom));
             text.clear();
             width = 0;
@@ -547,7 +584,7 @@ private:
     // The formula's \tag two em after it, in parentheses unless \tag*.
     Box Tag(uint16_t head, bool parens) {
         Open("<mspace width=\"2em\"/>");
-        Lit(star_, "~~~~ ");
+        star_ += "~~~~ ";
         Box box = TextBox(2.0);
         if (parens) Join(box, TagParen("("));
         Join(box, TextList(head, false));
@@ -556,8 +593,8 @@ private:
     }
     Box TagParen(const char* paren) {
         Open("<mtext>");
-        out_ += paren;
-        Lit(out_, "</mtext>");
+        out_.Bytes(paren);
+        out_.Lit("</mtext>");
         Quote(paren);
         return TextBox(0.367);
     }
@@ -577,8 +614,8 @@ private:
         const bool super = sup != 0 || primes > 0;
         static constexpr const char* kNames[] = { "msup>", "msub>", "msubsup>", "mover>", "munder>", "munderover>" };
         const char* const name = kNames[(limits ? 3 : 0) + (sub == 0 ? 0 : super ? 2 : 1)];
-        out_ += '<';
-        out_ += name;
+        out_.Byte('<');
+        out_.Bytes(name);
         // A brace takes its label itself: StarMath sets one without a label over an empty line.
         const MathNode& only = N(base);
         const bool brace = limits && base != 0 && only.next == 0 && only.kind == MathNodeKind::OverUnder &&
@@ -591,7 +628,7 @@ private:
         }
         if (super) {
             if (!brace) star_ += limits ? "csup " : "^ ";
-            const size_t mark = out_.size();
+            const size_t mark = out_.Size();
             const int before = elements_;
             elements_ = 0;
             star_ += '{';
@@ -601,12 +638,12 @@ private:
                 Join(above, TextBox(0.229));
             }
             Join(above, List(sup, false));
-            Lit(star_, "} ");
+            star_ += "} ";
             Wrap(mark, before);
             above = Scaled(above, kScript);
         }
-        Lit(out_, "</");
-        out_ += name;
+        out_.Lit("</");
+        out_.Bytes(name);
         if (limits) {
             box.width = std::max(box.width, std::max(below.width, above.width));
             box.down += below.up + below.down;
@@ -636,7 +673,7 @@ private:
         const bool delimited = n.a != kDelimNone || n.b != kDelimNone;   // \binom
         const bool full = small_ || ((n.flags & kFractionText) == 0 && (display || (n.flags & kFractionDisplay) != 0));
         if (delimited) OpenDelimiters(n.a);
-        Open(bar ? "<mfrac>" : "<mfrac linethickness=\"0\">");
+        Open(bar ? "<mfrac>"sv : "<mfrac linethickness=\"0\">"sv);
         const bool inner = display && (n.flags & kFractionDisplay) != 0;
         const bool wasSmall = small_;
         small_ = small_ || !full;
@@ -644,12 +681,12 @@ private:
         star_ += bar ? "{" : "binom ";
         star_ += size;
         const Box over = Scaled(Fill(n.child[0], inner), full ? 1.0 : kSmallFraction);
-        if (bar) Lit(star_, "over ");
+        if (bar) star_ += "over ";
         star_ += size;
         const Box under = Scaled(Fill(n.child[1], inner), full ? 1.0 : kSmallFraction);
-        if (bar) Lit(star_, "} ");
+        if (bar) star_ += "} ";
         small_ = wasSmall;
-        Lit(out_, "</mfrac>");
+        out_.Lit("</mfrac>");
         Box box;
         box.width = std::max(over.width, under.width) + (bar ? 0.2 : 0.0);
         if (bar) {
@@ -672,19 +709,18 @@ private:
     Box Radical(const MathNode& n, bool display) {
         const Element one(*this);
         const bool index = n.child[1] != 0;
-        Open(index ? "<mroot>" : "<msqrt>");
+        Open(index ? "<mroot>"sv : "<msqrt>"sv);
         star_ += index ? "nroot " : "sqrt ";
         // StarMath has the index first.
-        const size_t mark = star_.size();
+        const size_t mark = star_.Size();
         Box box = Fill(n.child[0], display);
         if (index) {
-            const size_t second = star_.size();
+            const size_t second = star_.Size();
             Fill(n.child[1], false);
-            std::rotate(star_.begin() + static_cast<std::ptrdiff_t>(mark), star_.begin() + static_cast<std::ptrdiff_t>(second),
-                star_.end());
-            Lit(out_, "</mroot>");
+            star_.Rotate(mark, second);
+            out_.Lit("</mroot>");
         } else {
-            Lit(out_, "</msqrt>");
+            out_.Lit("</msqrt>");
         }
         box.up += 0.086 * (box.up + box.down) + (index ? 0.1 : 0.0);
         box.ink = box.up;
@@ -696,10 +732,10 @@ private:
         const char* const text = DelimiterText(delimiter);
         if (*text == 0) return;
         Open("<mo fence=\"true\" form=\"");
-        out_ += form;
-        Lit(out_, "\" stretchy=\"true\">");
-        out_ += text;
-        Lit(out_, "</mo>");
+        out_.Bytes(form);
+        out_.Lit("\" stretchy=\"true\">");
+        out_.Bytes(text);
+        out_.Lit("</mo>");
     }
     // StarMath's "left (" or "right )"; one it does not stretch as text inside of "none".
     void StarFence(bool right, unsigned delimiter) {
@@ -724,7 +760,7 @@ private:
     }
     Box CloseDelimiters(unsigned right, Box box) {
         Fence(right, "postfix");
-        Lit(out_, "</mrow>");
+        out_.Lit("</mrow>");
         StarFence(true, right);
         const double height = box.up + box.down;
         const double reach = std::max(0.06, 0.051 * height);
@@ -743,11 +779,11 @@ private:
         for (uint16_t at = n.child[0];;) {
             star_ += '{';
             Join(box, Shown(Part(at, display, true)));
-            Lit(star_, "} ");
+            star_ += "} ";
             if (at == 0) break;
             const unsigned middle = N(at).a;
             Fence(middle, "infix");
-            if (middle == kDelimVert) Lit(star_, "mline ");
+            if (middle == kDelimVert) star_ += "mline ";
             else Quote(DelimiterText(middle));
             Join(box, TextBox(0.3));
             at = N(at).next;
@@ -760,8 +796,8 @@ private:
         const char* const text = DelimiterText(delimiter);
         if (*text == 0) return Box();
         Open("<mo stretchy=\"false\">");
-        out_ += text;
-        Lit(out_, "</mo>");
+        out_.Bytes(text);
+        out_.Lit("</mo>");
         Quote(text);
         return TextBox(delimiter == kDelimVert ? 0.2 : delimiter == kDelimDblVert ? 0.28 : 0.367);
     }
@@ -770,13 +806,13 @@ private:
     Box OverUnder(const MathNode& n, bool display, bool labelled) {
         const Element one(*this);
         const bool under = n.aux == kUnderLine || n.aux == kUnderBrace;
-        Open(under ? "<munder accentunder=\"true\">" : "<mover accent=\"true\">");
+        Open(under ? "<munder accentunder=\"true\">"sv : "<mover accent=\"true\">"sv);
         const char* mark = "\xC2\xAF";
         const char* after = nullptr;
         switch (n.aux) {
-        case kOverLine: Lit(star_, "overline "); break;
-        case kUnderLine: Lit(star_, "underline "), mark = "_"; break;
-        case kOverRightArrow: Lit(star_, "widevec "), mark = "\xE2\x86\x92"; break;
+        case kOverLine: star_ += "overline "; break;
+        case kUnderLine: star_ += "underline ", mark = "_"; break;
+        case kOverRightArrow: star_ += "widevec ", mark = "\xE2\x86\x92"; break;
         case kOverLeftArrow: after = "csup \"\xE2\x86\x90\" ", mark = "\xE2\x86\x90"; break;
         case kOverLeftRightArrow: after = "csup \"\xE2\x86\x94\" ", mark = "\xE2\x86\x94"; break;
         case kOverBrace: after = labelled ? "overbrace " : "overbrace {} ", mark = "\xE2\x8F\x9E"; break;
@@ -784,9 +820,9 @@ private:
         }
         Box box = Fill(n.child[0], display);
         if (after != nullptr) star_ += after;
-        Lit(out_, "<mo stretchy=\"true\">");
-        out_ += mark;
-        out_ += under ? "</mo></munder>" : "</mo></mover>";
+        out_.Lit("<mo stretchy=\"true\">");
+        out_.Bytes(mark);
+        out_.Bytes(under ? "</mo></munder>"sv : "</mo></mover>"sv);
         const double label = labelled ? 0.0 : kScript * (kTextUp + kTextDown);
         if (n.aux == kUnderBrace) box.down += 0.452 + label;
         else if (n.aux == kOverBrace) box.up += 0.452 + label;
@@ -800,34 +836,34 @@ private:
     Box Stack(const MathNode& n, bool display) {
         const Element one(*this);
         const uint16_t over = n.child[1], under = n.child[2];
-        Open(over && under ? "<munderover>" : under ? "<munder>" : "<mover>");
+        Open(over && under ? "<munderover>"sv : under ? "<munder>"sv : "<mover>"sv);
         Box box;
         if (n.aux == kStackRightArrow || n.aux == kStackLeftArrow) {
             const char* const arrow = n.aux == kStackRightArrow ? "\xE2\x86\x92" : "\xE2\x86\x90";
-            Lit(out_, "<mo stretchy=\"true\">");
-            out_ += arrow;
-            Lit(out_, "</mo>");
+            out_.Lit("<mo stretchy=\"true\">");
+            out_.Bytes(arrow);
+            out_.Lit("</mo>");
             star_ += '{';
             Quote(arrow);
-            Lit(star_, "} ");
+            star_ += "} ";
             box = TextBox(1.0);
         } else {
             box = Fill(n.child[0], display);
         }
         double width = box.width;
         if (under) {
-            Lit(star_, "csub ");
+            star_ += "csub ";
             const Box limit = Scaled(Fill(under, false), kScript);
             box.down += limit.up + limit.down;
             width = std::max(width, limit.width);
         }
         if (over || !under) {
-            Lit(star_, "csup ");
+            star_ += "csup ";
             const Box limit = Scaled(Fill(over, false), kScript);
             box.up += limit.up + limit.down;
             width = std::max(width, limit.width);
         }
-        out_ += over && under ? "</munderover>" : under ? "</munder>" : "</mover>";
+        out_.Bytes(over && under ? "</munderover>"sv : under ? "</munder>"sv : "</mover>"sv);
         box.width = width;
         box.ink = box.up;
         return box;
@@ -839,33 +875,33 @@ private:
                                                       "updiagonalstrike downdiagonalstrike" };
         const Element one(*this);
         Open("<menclose notation=\"");
-        out_ += kNotations[n.aux <= kEncloseXCancel ? n.aux : 0];
-        Lit(out_, "\">");
+        out_.Bytes(kNotations[n.aux <= kEncloseXCancel ? n.aux : 0]);
+        out_.Lit("\">");
         const bool boxed = n.aux == kEncloseBox;
         star_ += boxed ? "{underline {overline {left lline " : "overstrike ";
         Box box = Fill(n.child[0], display);
         if (boxed) {
-            Lit(star_, "right rline}}} ");
+            star_ += "right rline}}} ";
             box.up += 0.19;
             box.down += 0.05;
             box.width += 0.6;
         }
-        Lit(out_, "</menclose>");
+        out_.Lit("</menclose>");
         return box;
     }
 
     Box Phantom(const MathNode& n, bool display) {
         const Element one(*this);
-        Open(n.aux == kPhantomHeight  ? "<mpadded width=\"0\"><mphantom>"
-             : n.aux == kPhantomWidth ? "<mpadded height=\"0\" depth=\"0\"><mphantom>"
-                                      : "<mphantom>");
-        const size_t mark = star_.size();
-        Lit(star_, "phantom ");
+        Open(n.aux == kPhantomHeight  ? "<mpadded width=\"0\"><mphantom>"sv
+             : n.aux == kPhantomWidth ? "<mpadded height=\"0\" depth=\"0\"><mphantom>"sv
+                                      : "<mphantom>"sv);
+        const size_t mark = star_.Size();
+        star_ += "phantom ";
         Box box = Fill(n.child[0], display);
-        Lit(out_, "</mphantom>");
-        if (n.aux != kPhantomBoth) Lit(out_, "</mpadded>");
+        out_.Lit("</mphantom>");
+        if (n.aux != kPhantomBoth) out_.Lit("</mpadded>");
         if (n.aux == kPhantomHeight) {   // StarMath hides nothing without its width
-            star_.resize(mark);
+            star_.Cut(mark);
             box = Box();
         }
         return box;
@@ -885,40 +921,40 @@ private:
         Open("<mtable columnalign=\"");
         for (uint16_t column = n.child[1]; column != 0 && columns < kMathMaxColumns; column = N(column).next) {
             const uint8_t align = N(column).aux;
-            if (columns > 0) out_ += ' ';
-            out_ += align == kColumnLeft ? "left" : align == kColumnRight ? "right" : "center";
+            if (columns > 0) out_.Byte(' ');
+            out_.Bytes(align == kColumnLeft ? "left" : align == kColumnRight ? "right" : "center");
             aligns[columns++] = align;
         }
         if (columns == 0) {
-            Lit(out_, "center");
+            out_.Lit("center");
             aligns[columns++] = kColumnCentre;
         }
         if (pairs) {   // aligned's pairs (right, left) join, two em between them
-            Lit(out_, "\" columnspacing=\"");
+            out_.Lit("\" columnspacing=\"");
             for (int column = 0; column + 1 < columns || column == 0; column++) {
-                if (column > 0) out_ += ' ';
-                out_ += column % 2 == 0 ? "0em" : "2em";
+                if (column > 0) out_.Byte(' ');
+                out_.Bytes(column % 2 == 0 ? "0em" : "2em");
             }
         }
-        if (cellDisplay) Lit(out_, "\" displaystyle=\"true");
-        Lit(out_, "\">");
-        Lit(star_, "{matrix{");
+        if (cellDisplay) out_.Lit("\" displaystyle=\"true");
+        out_.Lit("\">");
+        star_ += "{matrix{";
         double height = 0, above = 0, below = 0, middle = 0;
         int rows = 0;
         for (uint16_t row = n.child[0]; row != 0 || rows == 0; row = N(row).next) {
             if (rows++ > 0) {
-                Lit(star_, "## ");
+                star_ += "## ";
                 height += kRowGap;
             }
-            Lit(out_, "<mtr>");
+            out_.Lit("<mtr>");
             double up = kTextUp, down = kTextDown, axis = kTextAxis;
             const uint16_t tag = row != 0 ? N(row).child[1] : 0;
             uint16_t cell = row != 0 ? N(row).child[0] : 0;
             for (int column = 0; column < columns; column++) {
-                if (column > 0) Lit(star_, "# ");
+                if (column > 0) star_ += "# ";
                 if (aligns[column] != kColumnCentre) star_ += aligns[column] == kColumnLeft ? "alignl {" : "alignr {";
                 else star_ += '{';
-                Lit(out_, "<mtd>");
+                out_.Lit("<mtd>");
                 const bool last = column + 1 == columns || cell == 0 || N(cell).next == 0;
                 Box box;
                 if (cell != 0) {
@@ -926,14 +962,14 @@ private:
                     if (tag != 0 && last) Join(box, Tag(tag, !(N(row).flags & kRowTagNoParens)));
                     cell = N(cell).next;
                 }
-                Lit(out_, "</mtd>");
-                Lit(star_, "} ");
+                out_.Lit("</mtd>");
+                star_ += "} ";
                 widths[column] = std::max(widths[column], box.width);
                 if (box.up > up) axis = box.axis;
                 up = std::max(up, box.up);
                 down = std::max(down, box.down);
             }
-            Lit(out_, "</mtr>");
+            out_.Lit("</mtr>");
             height += up + down;
             // How far the scripts of the first row reach over its middle, and those of the last under it.
             if (rows == 1) above = std::max(0.0, up - down - 2 * axis);
@@ -941,8 +977,8 @@ private:
             middle = (up - down) / 2;
             if (row == 0) break;
         }
-        Lit(out_, "</mtable>");
-        Lit(star_, "}} ");
+        out_.Lit("</mtable>");
+        star_ += "}} ";
         Box box;
         for (int column = 0; column < columns; column++) box.width += widths[column] + (column > 0 ? kColumnGap : 0.0);
         box.axis = rows == 1 ? middle : kTableAxis + (above - below) / 2;   // one row keeps its baseline
@@ -952,20 +988,19 @@ private:
     }
 
     const MathParseResult& p_;
-    std::string& out_;
-    std::string& star_;
+    XmlTail out_;
+    StarText star_;
     int elements_ = 0;        // written into the element open: Wrap makes one of them
     std::string run_;         // digits or upright letters waiting for the last of theirs (Joins)
     double runWidth_ = 0;
     bool small_ = false;      // inside a fraction set small, whose own are not set smaller again
-    bool plain_ = false;      // for a tagged PDF (AppendPlainMathMl)
 };
 
 } // namespace
 
-bool AppendMathMl(std::string& out, std::string_view tex, bool display, MathParseResult& parsed, std::string& star,
-    MathMlBox& box, uint32_t rgb) {
-    ParseMath(tex, display, true, parsed);
+// A parsed formula as a <math> element, without its end; false, and nothing appended, for one the parser shows as its source
+// or of which nothing shows. With `star` its StarMath too, in a <semantics> that waits for the annotation, and its colour.
+static bool BeginMath(std::string& out, const MathParseResult& parsed, bool display, std::string* star, uint32_t rgb, Box& shown) {
     if (parsed.sourceFallback || parsed.root == 0) return false;
     const size_t start = out.size();
     Lit(out, "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"");
@@ -975,13 +1010,22 @@ bool AppendMathMl(std::string& out, std::string_view tex, bool display, MathPars
         XmlTail(out).Hex(rgb);
         Lit(out, "\"");
     }
-    Lit(out, "><semantics>");
-    star.clear();
-    const Box shown = Writer(parsed, out, star).Formula(display);
-    if (shown.width <= 0 || shown.up <= 0) {
-        out.resize(start);
-        return false;
+    Lit(out, ">");
+    if (star != nullptr) {
+        Lit(out, "<semantics>");
+        star->clear();
     }
+    shown = Writer(parsed, out, star).Formula(display);
+    if (shown.width > 0 && shown.up > 0) return true;
+    out.resize(start);
+    return false;
+}
+
+bool AppendMathMl(std::string& out, std::string_view tex, bool display, MathParseResult& parsed, std::string& star,
+    MathMlBox& box, uint32_t rgb) {
+    ParseMath(tex, display, true, parsed);
+    Box shown;
+    if (!BeginMath(out, parsed, display, &star, rgb, shown)) return false;
     while (!star.empty() && star.back() == ' ') star.pop_back();
     Lit(out, "<annotation encoding=\"StarMath 5.0\">");
     if (rgb != 0) {
@@ -1001,18 +1045,9 @@ bool AppendMathMl(std::string& out, std::string_view tex, bool display, MathPars
     return true;
 }
 
-bool AppendPlainMathMl(std::string& out, const MathParseResult& parsed, bool display, std::string& star) {
-    if (parsed.sourceFallback || parsed.root == 0) return false;
-    const size_t start = out.size();
-    Lit(out, "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"");
-    if (display) Lit(out, " display=\"block\"");
-    Lit(out, ">");
-    star.clear();
-    const Box shown = Writer(parsed, out, star, true).Formula(display);
-    if (shown.width <= 0 || shown.up <= 0) {
-        out.resize(start);
-        return false;
-    }
+bool AppendPlainMathMl(std::string& out, const MathParseResult& parsed, bool display) {
+    Box shown;
+    if (!BeginMath(out, parsed, display, nullptr, 0, shown)) return false;
     Lit(out, "</math>");
     return true;
 }

@@ -92,6 +92,7 @@
 #include "../src/common/crc32.h"
 #include "../src/common/thread_object.h"
 #include "../src/core/helper_pool.h"
+#include "../src/core/text_string.h"
 
 #include <algorithm>
 #include <array>

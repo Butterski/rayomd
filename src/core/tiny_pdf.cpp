@@ -8488,7 +8488,10 @@ private:
         }
         int index = math.Add(span.text, size, span.math == Internal::InlineMath::Display, bold, width,
             MaxMathHeight(), &mathFallback);
-        if (tags != nullptr) tags->KeepFormula(index, span.text, span.math == Internal::InlineMath::Display);
+        // The mark of an emoji is no formula: nothing was parsed.
+        if (tags != nullptr && (span.text.empty() || span.text[0] != Internal::kEmojiMark)) {
+            tags->KeepFormula(index, span.text, span.math == Internal::InlineMath::Display, MathFormula::LastParse());
+        }
         StyledSpan& added = MathAppend(spans);
         if (index < 0) {
             added.text = Utf8ToWide(MathSourceText(span));
@@ -11167,10 +11170,11 @@ private:
     // does not fit the page even at half size is shown as its source.
     RAYOMD_MATH_COLD void RenderDisplayMath(const std::string& tex) {
         const double maxHeight = fitH - pageMargin * 2.0 - kDisplayMathAbove - 3.0;
-        const int tagged = tags != nullptr ? tags->BeginFormula(tex, true) : -1;
         MathFormula formula;
         math.MarkLaidOut();
-        if (!LayoutMathToFit(tex, bodySize, true, false, textW, maxHeight, &mathFallback, formula)) {
+        const bool fits = LayoutMathToFit(tex, bodySize, true, false, textW, maxHeight, &mathFallback, formula);
+        const int tagged = tags != nullptr ? tags->BeginFormula(tex, true, MathFormula::LastParse()) : -1;
+        if (!fits) {
             RenderMathSource(tex);
             TagEnd(tagged);
             return;
@@ -16274,17 +16278,12 @@ RAYOMD_COLD static void AppendTaggedPage(std::string& page, size_t pageIndex) {
 // PDF/UA: the formulas' MathML, for each a file specification and then its stream. With `names`, their entries in
 // the catalog's name tree of files, which PDF/A-4f asks for.
 RAYOMD_COLD static void AddFormulaFiles(PdfObjects& pdf, Internal::StructTree& tags, bool compress, std::string* names) {
-    tags.SetFirstFile(pdf.Count() + 1);
-    std::string packed;
-    for (const std::string& mathml : tags.Files()) {
-        const int id = pdf.Reserve();
-        std::string file = "<< /Type /Filespec /F (formula.mml) /UF (formula.mml) /Desc (MathML) /AFRelationship /Supplement /EF << /F ";
-        AppendInt(file, id + 1);
-        AppendLit(file, " 0 R /UF ");
-        AppendInt(file, id + 1);
-        AppendLit(file, " 0 R >> >>");
-        pdf.Set(id, std::move(file));
-        std::string dictionary = "/Type /EmbeddedFile /Subtype /application#2Fmathml+xml /Params << /Size ";
+    const Internal::FormulaTexts& formulas = tags.WriteFormulaFiles(pdf.Count() + 1);
+    std::string dictionary, packed;
+    for (size_t file = 0; file < formulas.FileCount(); file++) {
+        const int id = pdf.AddView(formulas.Specification(file));
+        const std::string_view mathml = formulas.MathMl(file);
+        dictionary = "/Type /EmbeddedFile /Subtype /application#2Fmathml+xml /Params << /Size ";
         AppendSize(dictionary, mathml.size());
         AppendLit(dictionary, " >>");
         if (compress && CompressPayload(mathml, packed)) {
@@ -16296,9 +16295,12 @@ RAYOMD_COLD static void AddFormulaFiles(PdfObjects& pdf, Internal::StructTree& t
         if (names == nullptr) continue;
         // By object, in as many digits each: a name tree is in the order of its names.
         const std::string number = std::to_string(id);
-        *names += " (formula";
+        AppendLit(*names, " (formula");
         names->append(10 - number.size(), '0');
-        *names += number + ") " + number + " 0 R";
+        *names += number;
+        AppendLit(*names, ") ");
+        *names += number;
+        AppendLit(*names, " 0 R");
     }
 }
 

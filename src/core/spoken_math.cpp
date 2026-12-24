@@ -5,6 +5,7 @@
 #include "math_layout.h"
 #include "math_parser.h"
 #include "math_text.h"
+#include "xml_text.h"
 #include "../common/text_utils.h"
 
 #include <algorithm>
@@ -14,6 +15,8 @@
 
 namespace TinyPdf::Internal {
 namespace {
+
+using namespace std::string_view_literals;   // of a literal that is chosen, `const char*` has no length
 
 constexpr uint16_t kThinSpace = 170;   // MathNode::a of \, (167) and less, in thousandths of an em
 
@@ -102,23 +105,23 @@ class Speaker {
 public:
     Speaker(const MathParseResult& parsed, std::string& out) : p_(parsed), out_(out), start_(out.size()) {}
 
-    void Formula() {
+    // Returns where the number of an equation begins in the string, its end for one without.
+    size_t Formula() {
         List(p_.root);
-        if (p_.tag != 0) {
-            Say(", tagged");
-            List(p_.tag);
-        }
+        const size_t number = out_.Size();
+        Tag(p_.tag);
+        return number;
     }
 
 private:
     const MathNode& N(uint16_t index) const { return p_.nodes[index]; }
-    static bool Digit(uint32_t cp) { return cp >= '0' && cp <= '9'; }
 
     // A word after a blank; one that begins with a pause goes to the word before.
     void Say(std::string_view word) {
         const char first = word.empty() ? ' ' : word[0];
-        if (out_.size() > start_ && out_.back() != ' ' && first != ',' && first != ':' && first != ';') out_ += ' ';
-        out_ += word;
+        const bool pause = first == ',' || first == ':' || first == ';';
+        if (!pause && out_.Size() > start_ && out_.Written().back() != ' ') out_.Byte(' ');
+        out_.Bytes(word);
         number_ = false;
     }
 
@@ -128,21 +131,18 @@ private:
             Say("approaches");
             return;
         }
-        if ((Digit(cp) || cp == '.') && number_) {   // the next digit of a number
-            out_ += static_cast<char>(cp);
+        if ((IsDigit(cp) || cp == '.') && number_) {   // the next digit of a number
+            out_.Byte(static_cast<char>(cp));
             return;
         }
-        const std::string_view word = WordOf(cp);
-        if (!word.empty()) {
-            Say(word);
-            return;
-        }
-        std::string text;
-        if ((cp >= 'A' && cp <= 'Z') || (cp >= 0x391 && cp <= 0x3A9)) text = "capital ";
-        if (cp >= 0x391 && cp <= 0x3A9 && !WordOf(cp + 32).empty()) text += cp == 0x3A6 ? std::string_view("phi") : WordOf(cp + 32);
-        else AppendUtf8(text, cp);
-        Say(text);
-        number_ = Digit(cp);
+        const bool letter = IsLatin(cp), greek = cp >= 0x391 && cp <= 0x3A9;
+        if (letter ? cp < 'a' : greek) Say("capital");
+        // Letters and digits have no word; \Phi is the small one that is not "variant phi".
+        std::string_view word = letter || IsDigit(cp) ? std::string_view() : WordOf(cp == 0x3A6 ? 0x3D5 : greek ? cp + 32 : cp);
+        char bytes[4];
+        if (word.empty()) word = std::string_view(bytes, EncodeUtf8(cp, bytes));
+        Say(word);
+        number_ = IsDigit(cp);
     }
 
     // The one item of a list, past groups and spaces; 0 where there are more or none.
@@ -183,7 +183,7 @@ private:
         }
         while ((head = Skip(head)) != 0 && Skip(N(head).next) == 0 && N(head).kind == MathNodeKind::Group) head = N(head).child[0];
         for (uint16_t at = head; at != 0; at = N(at).next) {
-            if (N(at).kind != MathNodeKind::Glyph || !Digit(MathGlyphUnicode(N(at).aux - 1, N(at).a))) return false;
+            if (N(at).kind != MathNodeKind::Glyph || !IsDigit(MathGlyphUnicode(N(at).aux - 1, N(at).a))) return false;
         }
         return true;
     }
@@ -201,8 +201,9 @@ private:
     void List(uint16_t head) {
         bool upright = false;   // the last item was an upright letter
         for (uint16_t at = head; at != 0; at = N(at).next) {
-            const uint16_t last = upright ? 0 : LastOfMod(at);
-            upright = Upright(at) != 0;
+            const uint32_t letter = Upright(at);
+            const uint16_t last = letter == 'm' && !upright ? LastOfMod(at) : 0;
+            upright = letter != 0;
             if (last != 0) {
                 Say("mod");
                 at = last;
@@ -215,7 +216,7 @@ private:
     uint32_t Upright(uint16_t at) const {
         if (at == 0 || N(at).kind != MathNodeKind::Glyph || N(at).aux != kFontRoman || (N(at).flags & kGlyphOutline) != 0) return 0;
         const uint32_t cp = CharacterOf(at);
-        return ((cp | 0x20) >= 'a' && (cp | 0x20) <= 'z') ? cp : 0;
+        return IsLatin(cp) ? cp : 0;
     }
     // \pmod and \mod are parsed as the letters of their word: the last of them, where `at` is the first and no letter follows.
     uint16_t LastOfMod(uint16_t at) const {
@@ -272,7 +273,8 @@ private:
             Say("");
             for (const char c : Bytes(n)) {
                 const uint32_t cp = MathGlyphUnicode(n.aux - 1, static_cast<unsigned char>(c));
-                AppendUtf8(out_, cp != 0 ? cp : 0xFFFD);
+                char bytes[4];
+                out_.Bytes(bytes, EncodeUtf8(cp != 0 ? cp : 0xFFFD, bytes));
             }
             break;
         case MathNodeKind::Fallback:
@@ -281,12 +283,12 @@ private:
         case MathNodeKind::Group:
         case MathNodeKind::Text: List(n.child[0]); break;
         case MathNodeKind::Enclose:
-            Say(n.aux == kEncloseBox ? "the box around" : n.aux == kEncloseCancel ? "crossed out" : n.aux == kEncloseBCancel
-                ? "crossed out backwards" : "crossed out twice");
+            Say(n.aux == kEncloseBox ? "the box around"sv : n.aux == kEncloseCancel ? "crossed out"sv : n.aux == kEncloseBCancel
+                ? "crossed out backwards"sv : "crossed out twice"sv);
             Content(n.child[0]);
-            Say(n.aux == kEncloseBox ? ", end box" : ", end crossed out");
+            Say(n.aux == kEncloseBox ? ", end box"sv : ", end crossed out"sv);
             break;
-        case MathNodeKind::OpName: Say(OperatorName(n)); break;
+        case MathNodeKind::OpName: Say(SpokenName(OperatorName(n))); break;
         case MathNodeKind::Scripts: Scripts(n); break;
         case MathNodeKind::Fraction: Fraction(n); break;
         case MathNodeKind::Radical:
@@ -312,8 +314,8 @@ private:
         case MathNodeKind::OverUnder:
             if (n.aux == kOverLine) Mark(n.child[0], "bar", "the ", " over");
             else if (n.aux == kUnderLine) Mark(n.child[0], "underline", "the ", " of");
-            else Around(n.child[0], n.aux >= kOverBrace ? "brace" : n.aux == kOverRightArrow ? "right arrow"
-                : n.aux == kOverLeftArrow ? "left arrow" : "left right arrow", n.aux == kUnderBrace ? " under" : " over");
+            else Around(n.child[0], n.aux >= kOverBrace ? "brace"sv : n.aux == kOverRightArrow ? "right arrow"sv
+                : n.aux == kOverLeftArrow ? "left arrow"sv : "left right arrow"sv, n.aux == kUnderBrace ? " under"sv : " over"sv);
             break;
         case MathNodeKind::Stack:
             Say("the stack");
@@ -352,8 +354,8 @@ private:
             Say("not");
         }
         if (n.kind == MathNodeKind::Glyph) {
-            if (n.flags & kGlyphOutline) Say(n.aux == kFontBoldItalic ? "script" : "double-struck");
-            else if (n.aux == kFontBold || n.aux == kFontBoldItalic) Say(Digit(cp) && number_ ? ", bold" : "bold");
+            if (n.flags & kGlyphOutline) Say(n.aux == kFontBoldItalic ? "script"sv : "double-struck"sv);
+            else if (n.aux == kFontBold || n.aux == kFontBoldItalic) Say(IsDigit(cp) && number_ ? ", bold"sv : "bold"sv);
         }
         Character(cp);
     }
@@ -366,22 +368,23 @@ private:
             return;
         }
         Say(the);
-        out_ += mark;
-        out_ += over;
+        out_.Bytes(mark);
+        out_.Bytes(over);
         Content(head);
         Say(", end ");
-        out_ += mark;
+        out_.Bytes(mark);
     }
     // The same for a mark that has no short form.
     void Around(uint16_t head, std::string_view mark, std::string_view over) {
         Say("the ");
-        out_ += mark;
-        out_ += over;
+        out_.Bytes(mark);
+        out_.Bytes(over);
         Content(head);
         Say(", end ");
-        out_ += mark;
+        out_.Bytes(mark);
     }
 
+    // The name of an operator as it is typed ("lim"), and as it is said ("the limit").
     std::string OperatorName(const MathNode& n) const {
         std::string name;
         for (uint16_t at = n.child[0]; at != 0; at = N(at).next) {
@@ -396,8 +399,11 @@ private:
                 name += ' ';
             }
         }
+        return name;
+    }
+    static std::string_view SpokenName(std::string_view name) {
         for (const auto& function : kFunctions) {
-            if (name == function[0]) name = function[1];
+            if (name == function[0]) return function[1];
         }
         return name;
     }
@@ -427,11 +433,11 @@ private:
             return;
         }
         if (!binomial) Delimiter(n.a);
-        Say(binomial ? "the binomial" : "the pile");
+        Say(binomial ? "the binomial"sv : "the pile"sv);
         Content(n.child[0]);
-        Say(binomial ? ", choose" : ", above");
+        Say(binomial ? ", choose"sv : ", above"sv);
         Content(n.child[1]);
-        Say(binomial ? ", end binomial" : ", end pile");
+        Say(binomial ? ", end binomial"sv : ", end pile"sv);
         if (!binomial) Delimiter(n.b);
     }
 
@@ -467,13 +473,17 @@ private:
             return;
         }
         const std::string name = named ? OperatorName(N(base)) : std::string();
-        const bool limit = name == "the limit" || name == "lim sup" || name == "lim inf";
+        const bool limit = name == "lim" || name == "lim sup" || name == "lim inf";
+        const auto sayBase = [&] {
+            if (named && (N(base).flags & kAtomNegated) == 0) Say(SpokenName(name));
+            else List(n.child[0]);
+        };
         if (base != 0 && ((N(base).cls == MathClass::Op && !named) || (limit && n.child[1] != 0))) {
-            List(n.child[0]);
+            sayBase();
             Primes(n.aux);
             if (n.child[1] != 0) {
                 const bool approach = limit && HasArrow(n.child[1]);
-                Say(approach ? "as" : n.child[2] != 0 ? "from" : "over");
+                Say(approach ? "as"sv : n.child[2] != 0 ? "from"sv : "over"sv);
                 const bool outer = std::exchange(approach_, approach);
                 Content(n.child[1]);
                 approach_ = outer;
@@ -482,13 +492,13 @@ private:
                 Say("to");
                 Content(n.child[2]);
             }
-            Say(Operand(n.next) ? "of" : ", end limits");
+            Say(Operand(n.next) ? "of"sv : ", end limits"sv);
             return;
         }
         const bool nothing = Empty(n.child[0]);
         const bool closed = Closed(n.child[0]);
         if (!closed) Say("the group");
-        List(n.child[0]);
+        sayBase();
         if (!closed) Say(", end group,");
         Primes(n.aux);
         if (n.child[1] != 0) Script(n.child[1], false, nothing);
@@ -496,27 +506,32 @@ private:
         if (named && Operand(n.next)) Say("of");
     }
 
+    void Count(size_t count) {
+        char digits[20];
+        Say(Decimal(digits, count));
+    }
+
     void Primes(unsigned count) {
         if (count == 0) return;
-        Say(count == 1 ? "prime" : count == 2 ? "double prime" : count == 3 ? "triple prime" : "with primes");
-        if (count > 3) Say(std::to_string(count));
+        Say(count == 1 ? "prime"sv : count == 2 ? "double prime"sv : count == 3 ? "triple prime"sv : "with primes"sv);
+        if (count > 3) Count(count);
     }
 
     void Script(uint16_t head, bool raised, bool nothing) {
         if (!raised) {
-            Say(nothing ? "subscript" : "sub");
+            Say(nothing ? "subscript"sv : "sub"sv);
             Until(head, ", end sub");
             return;
         }
         const uint32_t power = nothing ? 0 : CharacterOf(Only(head));
         if (approach_ && power == '+') Say("from above");
         else if (approach_ && (power == '-' || power == 0x2212)) Say("from below");
-        else if (power == '2' || power == '3') Say(power == '2' ? "squared" : "cubed");
+        else if (power == '2' || power == '3') Say(power == '2' ? "squared"sv : "cubed"sv);
         else if (power == 0xB0 || power == 0x2218) Say("degrees");
         else if (power == '*' || power == 0x2217) Say("superscript asterisk");
         else {
-            Say(nothing ? "superscript" : "to the power");
-            Until(head, nothing ? ", end superscript" : ", end power");
+            Say(nothing ? "superscript"sv : "to the power"sv);
+            Until(head, nothing ? ", end superscript"sv : ", end power"sv);
         }
     }
 
@@ -531,9 +546,9 @@ private:
         const unsigned left = n.a & 0xFF;
         const unsigned right = n.a >> 8;
         const bool lines = (n.aux & (kArrayAligned | kArrayRowGap)) != 0;
-        std::string_view name = lines ? "lines" : (n.aux & kArrayCases) != 0 ? "cases" : left == kDelimLParen ? "matrix"
-            : left == kDelimLBrack ? "bracket matrix" : left == kDelimLBrace ? "brace matrix" : left == kDelimVert ? "determinant"
-            : left == kDelimDblVert ? "norm matrix" : "array";
+        std::string_view name = lines ? "lines"sv : (n.aux & kArrayCases) != 0 ? "cases"sv : left == kDelimLParen ? "matrix"sv
+            : left == kDelimLBrack ? "bracket matrix"sv : left == kDelimLBrace ? "brace matrix"sv
+            : left == kDelimVert ? "determinant"sv : left == kDelimDblVert ? "norm matrix"sv : "array"sv;
         if (lines && rows == 1) {   // one line of an aligned environment: as if it stood alone
             for (uint16_t cell = N(n.child[0]).child[0]; cell != 0; cell = N(cell).next) List(N(cell).child[0]);
             Tag(N(n.child[0]).child[1]);
@@ -553,18 +568,18 @@ private:
         }
         if ((n.aux & kArrayCases) != 0 && left == kDelimNone && right != kDelimNone) name = "right cases";
         Say(name);
-        if (name == "lines" || (n.aux & kArrayCases) != 0) {
+        if (lines || (n.aux & kArrayCases) != 0) {
             Say(",");
         } else {
-            Say(std::to_string(rows));
+            Count(rows);
             Say("by");
-            Say(std::to_string(columns));
+            Count(columns);
             Say(",");
         }
         size_t index = 0;
         for (uint16_t row = n.child[0]; row != 0; row = N(row).next) {
-            Say(lines ? "line" : "row");
-            Say(std::to_string(++index));
+            Say(lines ? "line"sv : "row"sv);
+            Count(++index);
             Say(":");
             for (uint16_t cell = N(row).child[0]; cell != 0; cell = N(cell).next) {
                 if (lines) List(N(cell).child[0]);
@@ -575,7 +590,7 @@ private:
             if (N(row).next != 0) Say(";");
         }
         Say(", end ");
-        out_ += name;
+        out_.Bytes(name);
     }
     void Tag(uint16_t head) {
         if (head == 0) return;
@@ -584,7 +599,7 @@ private:
     }
 
     const MathParseResult& p_;
-    std::string& out_;
+    XmlTail out_;
     size_t start_;
     bool number_ = false;     // the last character is a number's
     bool approach_ = false;   // under a limit: an arrow is "approaches"
@@ -598,9 +613,10 @@ bool HasUnknownCommand(const MathParseResult& parsed) {
     });
 }
 
-bool AppendSpokenMath(std::string& out, const MathParseResult& parsed) {
+bool AppendSpokenMath(std::string& out, const MathParseResult& parsed, size_t& number) {
     const size_t start = out.size();
-    if (!parsed.sourceFallback && parsed.root != 0) Speaker(parsed, out).Formula();
+    number = start;
+    if (!parsed.sourceFallback && parsed.root != 0) number = Speaker(parsed, out).Formula();
     return out.size() != start;
 }
 

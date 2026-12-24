@@ -56,13 +56,15 @@ at a blank before 1,000 UTF-16 units, but for the number of an equation at its e
 | MathML of a document | 64 MiB | the words alone |
 | `/Alt`, what a link says | 1,000 UTF-16 units | cut |
 
-A formula costs a parse, its MathML and words, and three objects. One export each, GCC 13, instructions and file size:
+A formula costs its MathML and words, made of the parse its layout made, and three objects; one of a TeX that was there before, an
+element. One export each, GCC 13, DejaVu Sans, instructions and file size:
 
 | | typeset, untagged (`--pdfa`) | `--pdfua=2` | with `--compress` |
 |---|---|---|---|
-| 2,000 formulas, all different | 44 M, 0.78 MB | 109 M, 2.29 MB | 175 M, 1.50 MB |
-| 2,000 formulas of 20 kinds | 40 M, 0.78 MB | 53 M, 1.37 MB | 73 M, 0.60 MB |
-| `tester.md`, 22 formulas | 81 M, 334 KB | 83 M, 368 KB | 87 M, 321 KB |
+| 2,000 formulas, all different | 90 M, 1.74 MB | 152 M, 3.91 MB | 303 M, 2.17 MB |
+| the same, `lang: de` | 90 M, 1.74 MB | 159 M, 3.89 MB | 310 M, 2.15 MB |
+| 2,000 formulas of 20 kinds | 97 M, 1.91 MB | 107 M, 2.67 MB | 170 M, 1.08 MB |
+| `tester.md`, 22 formulas | 81 M, 334 KB | 81 M, 368 KB | 87 M, 321 KB |
 
 Not tagged: slides. Not written: MathML as structure elements. A tagged build is laid out whole in a `BuildSession`, and one
 of PDF/UA-2 is not written in pieces: its file identifier is made of all of its bytes.

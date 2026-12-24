@@ -34,8 +34,7 @@ bool AppendMathMl(std::string& out, std::string_view tex, bool display, MathPars
     MathMlBox& box, uint32_t rgb = 0);
 
 // The same for a tagged PDF, of a formula already parsed: no annotation, no colour, and a symbol that no
-// reader sets in italics is not marked as upright, which one would say ("normal infinity"). `star` is
-// working memory.
-bool AppendPlainMathMl(std::string& out, const MathParseResult& parsed, bool display, std::string& star);
+// reader sets in italics is not marked as upright, which one would say ("normal infinity").
+bool AppendPlainMathMl(std::string& out, const MathParseResult& parsed, bool display);
 
 } // namespace TinyPdf::Internal

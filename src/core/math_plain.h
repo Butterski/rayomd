@@ -6,6 +6,7 @@
 // an EPUB, titles, tables of contents of the package formats, a slide's text where a program shows
 // no Office Math. Built at -Os.
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -13,10 +14,15 @@
 
 namespace TinyPdf::Internal {
 
+struct MathParseResult;
+
 // Appends `tex` as text: "\frac{a+b}{2}" as "(a + b)/2", "x_i^2" as "xᵢ²", "\sqrt{x}" as "√x".
 // Scripts without characters of their own are written "x^(a/b)". One past the parser's limits, or
 // of nothing that shows, is its source.
 void AppendPlainMath(std::string& out, std::string_view tex);
+// The same of a formula already parsed. `number` gets where in `out` the number of an equation (\tag) begins, with the blank
+// before it; the end of `out` for one without.
+void AppendPlainMath(std::string& out, std::string_view tex, const MathParseResult& parsed, size_t& number);
 
 // A piece of a formula as text: raised or lowered, or a letter that is a variable, in italics.
 struct MathRun {

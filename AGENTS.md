@@ -910,8 +910,15 @@ Important image/link details:
   (StructTreeRoot, elements, ParentTree, IDTree). Built at `-Os`; elements hold no
   heap memory of their own.
 
-  Also formulas (`BeginFormula`: words, MathML, one file for each TeX), and for PDF/UA-2 the element that each
-  heading, HTML id, note and first reference is, which links and bookmarks name (`StructTarget`, `ElementOf`).
+  Also formulas (`BeginFormula`), and for PDF/UA-2 the element that each heading, HTML id, note and first reference
+  is, which links and bookmarks name (`StructTarget`, `ElementOf`). What belongs to the place in the text that is
+  painted is in `Flow`, which waits while a note at the foot of a page is painted: a new field of that kind goes there.
+
+- `src/core/formula_texts.h`, `src/core/formula_texts.cpp`, `src/core/text_string.h` and `src/core/text_string.cpp`
+  What a tagged PDF says of each TeX (`FormulaTexts`), once however often it is shown: its `/Alt`, in the buffer of the
+  elements' attributes, and its MathML, a file numbered when it is first shown. They are made of the parse that the
+  layout made (`MathFormula::LastParse`), so ask for them before another formula is laid out. `text_string` writes the
+  PDF text strings: ASCII as it is, else UTF-16 as hex. Built at `-Os`.
 
 - `src/core/spoken_math.h` and `src/core/spoken_math.cpp`
   A parsed formula in English words, the `/Alt` of a tagged PDF's formulas (`AppendSpokenMath`), and whether it has a

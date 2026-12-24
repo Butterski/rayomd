@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Needs <filesystem>, <iostream>, <string>, <vector>, rayomd/tiny_pdf.h, src/common/file_io.h, src/common/file_pieces.h,
-// src/core/export_pieces.h and tests/tagged_checks.h.
+// src/common/text_utils.h, src/core/export_pieces.h, src/core/text_string.h and tests/tagged_checks.h.
 // PDF/UA-2 (PdfOptions::pdfua2): every link, bookmark and entry of the contents names the structure element it goes
 // to, notes and references name each other, and the file's cross-reference table is right, also with images a build
 // would leave to be copied while the file is written. Included inside the anonymous namespace of tests/core_tests.cpp.
@@ -217,6 +217,44 @@ bool CheckPlaces() {
 
 // What a link of the contents says and the words of a formula have an end, but keep an equation's number; and the headings of
 // notes, which are none in PDF/UA-2, do not count for the levels of those after them.
+// `text` as AppendTextString writes what is not ASCII, without what begins and ends it.
+std::string HexUnits(std::u16string_view text) {
+    std::string hex;
+    for (const char16_t unit : text) {
+        for (int shift = 12; shift >= 0; shift -= 4) hex += "0123456789ABCDEF"[(unit >> shift) & 15];
+    }
+    return hex;
+}
+
+// What is read or written sixteen bytes a step gives what a byte at a time does, at every length and place.
+bool CheckSteps() {
+    for (size_t size = 0; size <= 40; size++) {
+        std::string text(size, 'x');
+        if (RayoMd::Text::HasLiteralSpecial(text) || !RayoMd::Text::IsPlainLiteral(text)) return Fail("letters as they are");
+        for (size_t place = 0; place < size; place++) {
+            for (int value = 0; value < 256; value++) {
+                text[place] = static_cast<char>(value);
+                const bool special = value < 0x20 || value == 0x7F || value == '(' || value == ')' || value == '\\';
+                if (RayoMd::Text::HasLiteralSpecial(text) != special || RayoMd::Text::IsPlainLiteral(text) != (!special && value < 0x80)) {
+                    return Fail("byte " + std::to_string(value) + " at " + std::to_string(place) + " of " + std::to_string(size));
+                }
+            }
+            text[place] = 'x';
+        }
+    }
+    std::u16string units;
+    for (uint32_t unit = 0; unit < 0x10000; unit += 0x35) units += static_cast<char16_t>(unit ^ 0x8000);
+    for (size_t size = 1; size <= units.size(); size += size < 40 ? 1 : 97) {
+        std::string written = "before";
+        TinyPdf::Internal::AppendTextString(written, std::u16string_view(units).substr(0, size));
+        if (written != "before<FEFF" + HexUnits(units.substr(0, size)) + ">") return Fail("a text string of " + std::to_string(size));
+    }
+    std::string written = "before";
+    TinyPdf::Internal::AppendTextString(written, u"a (b\\) c");
+    if (written != "before(a \\(b\\\\\\) c)") return Fail("a text string of ASCII: " + written);
+    return true;
+}
+
 bool CheckLimits() {
     TinyPdf::PdfOptions options;
     options.pdfua = options.pdfua2 = true;
@@ -238,6 +276,21 @@ bool CheckLimits() {
     const size_t alt = pdf.find("/Alt (the fraction a sub 0, over b sub 0, end fraction plus ");
     const size_t end = alt == npos ? npos : pdf.find(')', alt);
     if (end == npos || end - alt > 1010 || pdf.compare(end - 10, 10, ", tagged 7") != 0) return Fail("a long equation without its number");
+
+    // The same in another language, whose /Alt is a line of text: the whole number, whatever is in it.
+    std::string line = "---\nlang: de\n---\n\n$$";
+    for (int index = 0; index < 200; index++) line += "a_{" + std::to_string(index) + "} + ";
+    const std::pair<const char*, const char16_t*> numbers[] = {
+        { "\\tag{7 (b)}", u" (7 (b))" }, { "\\tag*{Eq. 7}", u" Eq. 7" }, { "\\tag{7}", u" (7)" } };
+    for (const auto& [tag, shown] : numbers) {
+        if (!TinyPdf::BuildPdf(line + "x " + tag + "$$\n", options, pdf).Ok()) return Fail("a long equation in German");
+        const size_t begin = pdf.find("/Alt <FEFF0061");
+        const size_t close = begin == npos ? npos : pdf.find('>', begin);
+        const std::string number = HexUnits(shown) + ">";
+        if (close == npos || close - begin > 4 * 1000 + 10 || pdf.compare(close + 1 - number.size(), number.size(), number) != 0) {
+            return Fail(std::string("a long equation in German without its number, ") + tag);
+        }
+    }
 
     TinyPdf::Book book;
     for (const char* const text : { "# A\n\nt[^1]\n\n[^1]: Note.\n\n    # x\n\n    ## y\n\n    ### z\n", "#### B\n" }) {
@@ -354,7 +407,7 @@ bool CheckLateImages() {
 }
 
 bool Check() {
-    return CheckTargets() && CheckPlaces() && CheckLimits() && CheckFormulas() && CheckLateImages();
+    return CheckSteps() && CheckTargets() && CheckPlaces() && CheckLimits() && CheckFormulas() && CheckLateImages();
 }
 
 } // namespace tagged_two_tests

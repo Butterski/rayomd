@@ -203,6 +203,9 @@ public:
                               const MathFallbackFont* fallback = nullptr, double maxWidth = 0.0,
                               bool bold = false, double maxHeight = 0.0);
 
+    // The parse of this thread's last Layout, for what is said of the formula besides its picture.
+    static const MathParseResult& LastParse();
+
     // Same, from an already parsed arena. `tex` is used only for the source fallback.
     // `parsed` must obey the arena rules of the contract, as every ParseMath result does.
     static MathFormula LayoutParsed(const MathParseResult& parsed, std::string_view tex,

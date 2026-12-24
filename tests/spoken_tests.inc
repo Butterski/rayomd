@@ -12,12 +12,12 @@ bool Fail(const std::string& what) {
 }
 
 TinyPdf::Internal::MathParseResult parsed;
-std::string star;
 
 std::string Words(const std::string& tex) {
     TinyPdf::Internal::ParseMath(tex, true, true, parsed);
     std::string words;
-    TinyPdf::Internal::AppendSpokenMath(words, parsed);
+    size_t number = 0;
+    TinyPdf::Internal::AppendSpokenMath(words, parsed, number);
     return words;
 }
 
@@ -25,7 +25,7 @@ std::string Words(const std::string& tex) {
 std::string Structure(const std::string& tex) {
     TinyPdf::Internal::ParseMath(tex, true, true, parsed);
     std::string xml, out;
-    TinyPdf::Internal::AppendPlainMathMl(xml, parsed, true, star);
+    TinyPdf::Internal::AppendPlainMathMl(xml, parsed, true);
     std::vector<std::string> open;
     std::vector<bool> kept;
     for (size_t at = 0; at < xml.size();) {
