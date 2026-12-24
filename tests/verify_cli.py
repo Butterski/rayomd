@@ -403,7 +403,14 @@ def check_verapdf(binary: Path, root: Path) -> None:
     book.mkdir()
     (book / "a.md").write_text("# A\n\n## Same\n\n[b](b.md#same) [here](#same) $x$[^1]\n\n[^1]: Note.\n", encoding="utf-8")
     (book / "b.md").write_text("# B\n\n## Same\n\n- [x] [a](a.md) $\\alpha$[^1]\n\n[^1]: Note.\n", encoding="utf-8")
+    named = root / "verapdf-named.md"
+    named.write_text("# N {#sec:n}\n\n- a\n\n![P](docs/a.png){#fig:p}\n\n: T {#tbl:t}\n\n| a |\n|---|\n| @fig:p |\n\n> - b\n>\n>   : U {#tbl:u}\n>\n"
+                     ">   | a |\n>   |---|\n>   | 1 |\n\n```{#lst:l caption=\"L\"}\nx\n```\n\n$$ x $$ {#eq:e}\n\n[@eq:e; @tbl:u; @sec:n]\n", encoding="utf-8")
+    (root / "docs").mkdir(exist_ok=True)
+    (root / "docs" / "a.png").write_bytes(png_file(2, 2, 2, [bytes(6)] * 2, b""))
     cases = [
+        (["--export", str(named)], ["--pdfua"], ["ua1"]),
+        (["--export", str(named)], ["--pdfua=2", "--pdfa"], ["ua2", "wt1a", "4f"]),
         (["--export", str(tester)], ["--pdfua"], ["ua1"]),
         (["--export", str(tester)], ["--pdfa", "--pdfua", "--toc"], ["ua1", "3b"]),
         (["--export", str(tester)], ["--pdfua=2", "--toc", "--footnotes=page"], ["ua2", "wt1a", "wt1r"]),
@@ -1441,6 +1448,90 @@ def verify_slides(binary: Path, root: Path) -> None:
         raise AssertionError("a presenter's note is shown on a slide")
 
 
+def verify_crossref(binary: Path, root: Path, formats: set[str]) -> None:
+    """Named figures, tables and others numbered and referred to: warnings that name the name, a link to a place
+    that is there in each format the build has, a book's links from file to file, slides."""
+    folder = root / "crossref"
+    (folder / "book" / "more parts").mkdir(parents=True)
+    (folder / "a.png").write_bytes(png_file(2, 2, 2, [bytes(6)] * 2, b""))
+    first = ("# One {#sec:one}\n\nshow $x$, @eq:e holds, $A$. See [@fig:b; @fig:a], @tbl:t, `@fig:a` and \\@fig:a.\n\n"
+             "![The *first*](a.png){.wide #fig:a width=50%}\n\n$$ y $$ {#eq:e}\n\n| a |\n|---|\n| 1 |\n\n: Cells {#tbl:t}\n\n")
+    second = "# Two\n\n![Second](a.png){#fig:b}\n\nAs @fig:a and @eq:e.\n"
+    (folder / "doc.md").write_text(first + second, encoding="utf-8")
+    (folder / "bad.md").write_text(first + second + "\n![Again](a.png){#fig:a}\n\n[@fig:a; @fig:none]\n", encoding="utf-8")
+    word = "html" if "html" in formats else sorted(formats)[0]
+    said = run(binary, "--export", str(folder / "bad.md"), str(folder / ("bad." + word)), f"--format={word}").stdout
+    if b'nothing is named "fig:none"; the references stay' not in said or b'named more than once: "fig:a"; references go' not in said:
+        raise AssertionError(f"no warning of an unknown and a repeated name: {said!r}")
+    for kind in sorted(formats):
+        out = folder / f"doc.{kind}"
+        said = run(binary, "--export", str(folder / "doc.md"), str(out), f"--format={kind}", "--no-image-cache").stdout
+        if b"named" in said:
+            raise AssertionError(f"a warning without a cause: {said!r}")
+        if kind == "html":
+            page = check_html(out, first + second)
+            text = " ".join("".join(page.text).replace("\u00a0", " ").split())
+            for shown in ("eq. 1 holds", "See figs. 1, 2, tbl. 1, @fig:a and @fig:a.", "Figure 1: The first", "Table 1: Cells", "Figure 2: Second"):
+                if shown not in text:
+                    raise AssertionError(f"{shown!r} is not in {text!r}")
+            if page.links.count("#fig:a") != 2 or page.links.count("#eq:e") != 2:
+                raise AssertionError(f"references without links: {page.links}")
+        elif kind == "docx":
+            body = check_docx(out)["word/document.xml"].decode("utf-8")
+            links, marks = (set(re.findall(pattern, body)) for pattern in (r'w:hyperlink w:anchor="([^"]+)"', r'<w:bookmarkStart [^>]*w:name="([^"]+)"'))
+            if len(links) != 4 or not links <= marks:
+                raise AssertionError(f"DOCX references to {links}, bookmarks {marks}")
+            check_docx_tools(out)
+        elif kind == "odt":
+            check_odt(out)
+        elif kind == "epub":
+            check_epub(out)
+        elif kind == "pptx":
+            check_docx(out, "ppt/presentation.xml")
+    # A note put into another: its figure is found in the note's folder and counted, though the other names nothing.
+    (folder / "vault" / "sub").mkdir(parents=True)
+    (folder / "vault" / "sub" / "pic.png").write_bytes(png_file(2, 2, 2, [bytes(6)] * 2, b""))
+    (folder / "vault" / "sub" / "note.md").write_text("![Cap](pic.png){#fig:x}\n", encoding="utf-8")
+    (folder / "vault" / "main.md").write_text("See @fig:x.\n\n![[sub/note]]\n", encoding="utf-8")
+    for kind in sorted(formats - {"pptx"}):
+        out = folder / f"vault.{kind}"
+        said = run(binary, "--export", str(folder / "vault" / "main.md"), str(out), f"--format={kind}", "--dialect=obsidian", "--no-image-cache").stdout
+        if b"Warning" in said or (kind == "html" and "Figure 1: Cap" not in out.read_text(encoding="utf-8").replace("\u00a0", " ")):
+            raise AssertionError(f"the figure of a note in a note, as {kind}: {said!r}")
+    if "pptx" in formats:
+        (folder / "toc.md").write_text("---\nlayout: cover\n---\n\n# One {#sec:one}\n\n<Toc />\n\n---\n\n# Two\n\n$$\na\n+ b\n$$ {#eq:s}\n\n@eq:s\n", encoding="utf-8")
+        run(binary, "--export", str(folder / "toc.md"), str(folder / "toc.pptx"), "--no-image-cache")
+        slides = b"".join(body for name, body in check_docx(folder / "toc.pptx", "ppt/presentation.xml").items() if name.startswith("ppt/slides/slide"))
+        if b"{#" in slides or "eq.\u00a01".encode() not in slides:
+            raise AssertionError("a name stands on a slide, or a formula of several lines has none")
+    (folder / "book" / "one.md").write_text(first.replace("a.png", "../a.png"), encoding="utf-8")
+    (folder / "book" / "more parts" / "two (2).md").write_text(second.replace("a.png", "../../a.png"), encoding="utf-8")
+    files = [str(folder / "book" / "one.md"), str(folder / "book" / "more parts" / "two (2).md")]
+    if "pdf" in formats:
+        for name in ("doc.md", "deck.md"):
+            (folder / "deck.md").write_text("---\nmarp: true\n---\n\n" + first + "---\n\n" + second, encoding="utf-8")
+            run(binary, "--export", str(folder / name), str(folder / "links.pdf"))
+            if require_pdf(folder / "links.pdf").count(b"/Subtype /Link") != 6:
+                raise AssertionError(f"{name} as a PDF has not its six links")
+        # A page of a PDF file as a figure.
+        (folder / "plot.md").write_text("one\n\n\\pagebreak\n\nsecond page\n", encoding="utf-8")
+        run(binary, "--export", str(folder / "plot.md"), str(folder / "plot.pdf"))
+        (folder / "page.md").write_text("@fig:p\n\n![Plot](plot.pdf#page=2){#fig:p width=60%}\n", encoding="utf-8")
+        said = run(binary, "--export", str(folder / "page.md"), str(folder / "page.pdf")).stdout
+        data = require_pdf(folder / "page.pdf", b"/Subtype /Form", b"second page")
+        if b"Warning" in said or data.count(b"/Subtype /Link") != 1 or data.find(b"Plot") < 0:
+            raise AssertionError(f"a page of a PDF file as a figure: {said!r}")
+        run(binary, "--book", *files, str(folder / "book.pdf"))
+        if require_pdf(folder / "book.pdf").count(b"/Subtype /Link") != 6:
+            raise AssertionError("the book's PDF has not its six links")
+    if "html" in formats:
+        run(binary, "--book", *files, str(folder / "site"), "--format=html")
+        pages = check_site(folder / "site")
+        across = [link for name, page in pages.items() if name != "index.html" for link in page.links if re.search(r"\.html#(fig|eq):", link)]
+        if len(across) != 3:
+            raise AssertionError(f"the site's links from page to page: {across}")
+
+
 def check_epub(path: Path) -> dict[str, bytes]:
     """An EPUB as readers take it: mimetype first, stored and without an extra field; every XML
     entry well formed; every manifest item there. Its entries by name."""
@@ -2465,6 +2556,7 @@ def verify(binary: Path, keep: Path | None) -> None:
         if "odt" in formats:
             verify_odt(binary, root)
         verify_format_options(binary, root, formats)
+        verify_crossref(binary, root, formats)
         verify_pictures_written(binary, root, formats)
         verify_photos(binary, root, formats)
         verify_pdf_pages(binary, root, formats)

@@ -81,6 +81,24 @@ inline std::string MissingCharactersWarning(const std::string& inputLabel, uint3
     return message;
 }
 
+// A warning about names of figures, tables and others (TinyPdf::ReferenceFaults): `fault`, the names, `effect`.
+inline std::string ReferencesWarning(const std::string& inputLabel, std::string_view fault,
+    const std::vector<std::string>& names, std::string_view effect) {
+    std::string message = "Warning: ";
+    message += inputLabel.empty() ? std::string("the document") : inputLabel;
+    message += ": ";
+    message += fault;
+    for (size_t index = 0; index < names.size(); index++) {
+        message += index == 0 ? " \"" : ", \"";
+        message += names[index];
+        message += '"';
+    }
+    message += "; ";
+    message += effect;
+    message += ".\n";
+    return message;
+}
+
 // A warning, not an error: the PDF is written, each image that could not be shown standing as its
 // alt text. With its line break. `urlImages` and `unsafeLocalImages` are the export's options,
 // which tell what may have kept an image out.
