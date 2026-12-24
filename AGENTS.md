@@ -841,7 +841,8 @@ Important image/link details:
   One class does both, `PdfPageCopier`, so what was looked at is what is written. Two things decide what can reach a copy:
   `kPaintingKeys`, all the keys painting needs, and `Belongs`, whether a value is what its place holds (`Role`), also where
   the page chose the names. An object is known by its number and its role (`NumberOf`). Never copy by another way, and
-  add a key only with its entry in `CheckKept` of the tests. In `tiny_pdf.cpp`: `ImageRegistry::ResolvePdfPage` (`#page=`),
+  add a key only with its entry in `CheckKept` of the tests. `Balance` keeps the operators of every copied
+  stream from the state around the form; only a stream it changes is written anew. In `tiny_pdf.cpp`: `ImageRegistry::ResolvePdfPage` (`#page=`),
   `ShowPdfPage` (a file is read once a build, `pdfFiles`; nothing is kept between builds), the page on
   `PdfImage::svg` (`PdfPageForm`), `AddPdfPages` before `AddSvgForms`; `ShowPdfPages` turns `#pages=` into a row of images
   (`ShowPagesAsRow`) where the block could not be shown as it is, so no other image pays for it. Built at `-Os`.

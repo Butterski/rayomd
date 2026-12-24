@@ -28,10 +28,15 @@ at all.
 ## What is copied
 
 The page becomes a form XObject over the unit square, as an SVG image does (`src/core/pdf_page.cpp`). Its content is
-copied, not drawn: text stays text, drawings stay sharp. A content stream is copied as it lies in the file, without being
-inflated; a page with several has them joined. The box is the page's CropBox, turned by `/Rotate` and scaled by
+copied, not drawn: text stays text, drawings stay sharp. A content stream is copied as it lies in the file, still
+compressed; a page with several has them joined. The box is the page's CropBox, turned by `/Rotate` and scaled by
 `/UserUnit`. Pages of one file share their fonts and pictures, a file is read once,
 and a page shown at two sizes is copied once.
+
+No operator of a page acts on what stands around it in the document. Every stream of operators, of the page and of the forms,
+field pictures, glyphs and patterns it names, is read once: a `q`, `BT`, `BX` or marked content that is left open is closed at
+its end, and a `Q`, `ET`, `EX` or `EMC` that closes nothing is blanked, which viewers pass over on a page. Only such a stream
+is written anew (`Balance`).
 
 What the content names is followed through seven kinds of resources: fonts, XObjects, graphics states, colour spaces,
 patterns, shadings and properties. Form fields, stamps and other annotations keep what they look like: their normal
@@ -66,6 +71,7 @@ A file that says it is PDF/A and is not, in a way that only a validator sees, ma
   of `AllOff` or `AnyOff` or an expression (`/VE`), which are not worked out. Only a picture or form that every viewer
   leaves out for its own `/OC` is left out of the copy too, and the page shown.
 - Links inside of a copied page do not work, and form fields cannot be filled in.
+- A page with a stream of operators over 64 MiB, unpacked, is refused, as it could not be read whole.
 - The copy has no output intent. A page that relies on its file's CMYK profile shows the reader's own colours.
 - `--black-text` leaves the colours of a page as it leaves those of a photo, and `--image-dpi` leaves its pictures.
 - In Obsidian's dialect `![[annex.pdf]]` stays a link; write `![Annex](annex.pdf)`.
@@ -92,8 +98,8 @@ deep, a file has at most 1,048,576 pages, and a stream gives at most a thousand 
 ## How it is checked
 
 - Core check 168 (`tests/pdf_pages_tests.inc`): where a page stands, turned and cropped; ranges, in lists, quotes, rows,
-  HTML and books; every entry painting needs; what is left out; layers; PDF/A and PDF/UA; the other formats; files made
-  to be slow or large, each with a limit of time and memory; and many files in one document or book.
+  HTML and books; every entry painting needs; what is left out; layers; operators left open; PDF/A and PDF/UA; the other
+  formats; files made to be slow or large, each with a limit of time and memory; and many files in one document or book.
 - `tests/verify_cli.py`: a page with a script, a launch action, a picture in another file and a way back to the page tree.
 - Fuzz target `pdfpage`: any bytes are opened, looked at and copied; the copy opens again and has no action, script,
   address, attachment or other way out.

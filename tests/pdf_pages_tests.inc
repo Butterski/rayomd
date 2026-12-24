@@ -167,6 +167,12 @@ std::string Repeated(size_t count, const std::string& text) {
     for (size_t i = 0; i < count; i++) all += text;
     return all;
 }
+std::string Deflated(const std::string& data) {
+    std::string packed(RayoMd::Flate::ZlibBound(data.size()), '\0');
+    RayoMd::Flate::Scratch scratch;
+    packed.resize(RayoMd::Flate::ZlibCompress(data, reinterpret_cast<uint8_t*>(&packed[0]), scratch));
+    return packed;
+}
 RayoMd::Inflate::Result Inflated(std::string_view data, std::string& out, size_t limit) {
     uint64_t work = UINT64_MAX;
     return RayoMd::Inflate::InflateAll(data, out, limit, work);
@@ -492,6 +498,64 @@ bool CheckRefused(Folder& folder) {
     return (svg.ok && svg.failed == 0) || Fail("an SVG that speaks of a PDF");
 }
 
+// Nothing in a page's operators reaches the state around the form it becomes: what they leave open is closed, what closes
+// nothing is blanked. A stream that is balanced lies in the copy as in its file.
+bool CheckBalanced(Folder& folder) {
+    const struct { std::string content, expected; } cases[] = {
+        { "q Q Q Q 1 0 0 RG", "q Q     1 0 0 RG" },
+        { "q q 0 g", "q q 0 g\n Q Q" },
+        { "BT /F 9 Tf", "BT /F 9 Tf\n ET" },
+        { "BX q /P <</MCID 0>> BDC BT", "BX q /P <</MCID 0>> BDC BT\n ET EMC EX Q" },
+        { "/P BMC EMC EMC ET EX 0 g", "/P BMC EMC           0 g" },
+        { "1 0 0 0Q 0 g", "1 0 0 0  0 g" },
+        { "q (Q \\) Q) Tj <51> Tj /Q gs % Q\nQ 0 g", "q (Q \\) Q) Tj <51> Tj /Q gs % Q\nQ 0 g" },
+        { "[q Q 1] 0 d Q 0 g", "[    1] 0 d   0 g" },
+        { "q /P <</A Q /B [1 2", "q /P <</A   /B [1 2\n ] >> Q" },
+        { "q (never", "q \n Q" },
+        { "q <51 Q", "q \n Q" },
+        { "q % Q", "q % Q\n Q" },
+        { "BI /W 1 ID x Q EI Q 0 g", "BI /W 1 ID x Q EI   0 g" },
+        { "0 g BI /W 1 ID x Q", "0 g BI /W 1 ID x Q\nEI" },
+        { "q BI /W Q", "q \n Q" },
+    };
+    for (const auto& item : cases) {
+        // As the page's content, in one stream or two, and as each kind of stream it names.
+        Source split = OnePage("", item.content);
+        split.AddStream("", "");
+        split.objects[2].replace(split.objects[2].find("4 0 R"), 5, "[4 0 R 5 0 R]");
+        Source packed = OnePage("", "");
+        const std::string data = Deflated(item.content);
+        packed.objects[3] = "<</Filter/FlateDecode/DecodeParms<</Predictor 1>>/Length " + std::to_string(data.size()) + ">>\nstream\n" + data + "\nendstream";
+        std::vector<Source> sources = { OnePage("", item.content), split, packed };
+        const struct { const char* resources; const char* page; const char* entries; } places[] = {
+            { "/XObject<</X 5 0 R>>", "", "/Subtype/Form/BBox[0 0 9 9]" },
+            { "/Pattern<</X 5 0 R>>", "", "/PatternType 1/PaintType 1/TilingType 1/BBox[0 0 9 9]/XStep 9/YStep 9/Resources<<>>" },
+            { "/Font<</X<</Subtype/Type3/FontBBox[0 0 1 1]/FontMatrix[1 0 0 1 0 0]/CharProcs<</a 5 0 R>>/Encoding<<>>/Resources<<>>>>>>", "", "" },
+            { "", "/Annots[<</Subtype/Widget/Rect[0 0 9 9]/AP<</N 5 0 R>>>>]", "/BBox[0 0 9 9]" },
+        };
+        for (const auto& place : places) {
+            sources.push_back(OnePage(place.resources, "0 g", place.page));
+            sources.back().AddStream(place.entries, item.content);
+            sources.push_back(OnePage(place.resources, "0 g", place.page));
+            sources.back().AddStream(std::string(place.entries) + "/Filter/FlateDecode", data);
+        }
+        for (const Source& source : sources) {
+            const Built built = Build("![p](" + folder.Put(source.Write()) + ")\n", folder.Options());
+            const bool same = item.content == item.expected && built.Shows("stream\n" + data + "\nendstream");
+            // But for line feeds, as the parts of a content have one before each.
+            const auto plain = [](std::string text) {
+                text.erase(std::remove(text.begin(), text.end(), '\n'), text.end());
+                return text;
+            };
+            const bool own = plain(built.pdf).find("stream" + plain(item.expected) + "endstream") != std::string::npos;
+            if (!built.ok || built.failed != 0 || (!same && !own)) {
+                return Fail("the operators " + item.content + " in place " + std::to_string(&source - sources.data()));
+            }
+        }
+    }
+    return true;
+}
+
 // PDF/A and PDF/UA take a page only from a file that says it is PDF/A, and only what they allow.
 bool CheckArchive(Folder& folder) {
     struct Case {
@@ -572,12 +636,6 @@ size_t PeakSinceLast() {
     return peak;
 }
 
-std::string Deflated(const std::string& data) {
-    std::string packed(RayoMd::Flate::ZlibBound(data.size()), '\0');
-    RayoMd::Flate::Scratch scratch;
-    packed.resize(RayoMd::Flate::ZlibCompress(data, reinterpret_cast<uint8_t*>(&packed[0]), scratch));
-    return packed;
-}
 // "N" in `text` is the number, from 1 on.
 std::string Numbered(int count, const std::string& text, int first = 1) {
     std::string all;
@@ -764,7 +822,7 @@ bool CheckAccount(Folder& folder) {
     using TinyPdf::Internal::PdfFile;
     const auto account = PdfFile::NewAccount();
     Source spender = OnePage("", "");
-    spender.objects[2] = "<</Type/Page/MediaBox[0 0 9 9]/Contents[" + Repeated(6000, "5 0 R ") + "]>>";
+    spender.objects[2] = "<</Type/Page/MediaBox[0 0 9 9]/Contents[" + Repeated(12000, "5 0 R ") + "]>>";
     spender.AddStream("/Filter/ASCII85Decode", std::string(3000, ' ') + "~>");
     double width = 0.0, height = 0.0;
     for (int i = 0; i < 30; i++) {
@@ -878,7 +936,7 @@ bool CheckInflate() {
 bool Check() {
     Folder folder;
     return CheckInflate() && CheckPlaces(folder) && CheckShared(folder) && CheckRanges(folder) && CheckKept(folder) && CheckLeftOut(folder) &&
-        CheckAppearances(folder) && CheckRefused(folder) && CheckArchive(folder) && CheckHostile(folder) && CheckAccount(folder) &&
+        CheckAppearances(folder) && CheckRefused(folder) && CheckBalanced(folder) && CheckArchive(folder) && CheckHostile(folder) && CheckAccount(folder) &&
         CheckElsewhere(folder);
 }
 
