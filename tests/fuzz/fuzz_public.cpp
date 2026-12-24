@@ -21,11 +21,15 @@
 #include "core/pptx.h"
 #include "core/odt.h"
 #include "core/rayomd_pdf_source.h"
+#include "core/shaping.h"
 #include "core/svg.h"
 #include "raster/jpeg.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -317,6 +321,121 @@ int Jpeg(const uint8_t* data, size_t size) {
         if (image.width <= 0 || image.height <= 0 || image.pixels.size() != static_cast<size_t>(image.width) * static_cast<size_t>(image.height)) {
             Fail("a decoded JPEG of no size or the wrong number of pixels");
         }
+    }
+    return 0;
+}
+
+namespace {
+
+// A font whose glyphs are the places of its characters in this list, from 1 on; Arabic presentation forms come after them.
+constexpr uint32_t kShapedCharacters[] = {
+    0x628, 0x644, 0x645, 0x647, 0x627, 0x631, 0x633, 0x621, 0x640, 0x622, 0x623, 0x6CC, 0x64B, 0x64E, 0x650, 0x651, 0x652, 0x653, 0x654,
+    0x655, 0x670, 0x6DC, 0x6E3, 0x200C, 0x200D, 0x200E, 0x34F, ' ', '1', '2', 'f', 'i', '(', ')', 0x660, 0x661, 0x5D0, 0x5D1, 0x5E9, 0x5D9,
+    0x5B0, 0x5B4, 0x5B7, 0x5B8, 0x5BC, 0x5BD, 0x5C1, 0x591, 0xFB2A, 0xFB2C, 0x710, 0x712, 0x715, 0x730, 0x7CA, 0x7CB, 0x7EB, 0x10ED9, 0xA0,
+    0x2011, 0x2010, 0x780, 0x7A6, 0x2208,
+};
+static_assert(std::size(kShapedCharacters) == 64, "a character takes six bits");
+
+struct ShapedFont {
+    std::unique_ptr<uint8_t[]> tables[3];
+    size_t sizes[3] = {};
+    bool presentation = false;
+    bool changes = false;       // a byte of a table with every question
+    mutable uint32_t asked = 1;
+
+    void Ask() const {
+        if (!changes) return;
+        asked = asked * 1664525u + 1013904223u;
+        const size_t table = asked >> 28 & 1;
+        if (sizes[table] != 0) tables[table][(asked >> 8) % sizes[table]] = static_cast<uint8_t>(asked >> 20);
+    }
+};
+
+TinyPdf::Internal::ShapeFont ShapeFontOf(const ShapedFont& font, uint8_t flags) {
+    const auto view = [&font](size_t table) {
+        return std::string_view(reinterpret_cast<const char*>(font.tables[table].get()), font.sizes[table]);
+    };
+    TinyPdf::Internal::ShapeFont out;
+    out.gsub = view(0);
+    out.gpos = view(1);
+    out.gdef = view(2);
+    out.glyphCount = 512;
+    out.language = (flags & 0x10) != 0 ? 0x46415220 : 0;     // 'FAR '
+    out.font = &font;
+    out.glyph = [](const void* asked, uint32_t character) -> uint16_t {
+        const ShapedFont& own = *static_cast<const ShapedFont*>(asked);
+        own.Ask();
+        for (size_t index = 0; index < std::size(kShapedCharacters); index++) {
+            if (kShapedCharacters[index] == character) return static_cast<uint16_t>(index + 1);
+        }
+        return own.presentation && character >= 0xFE70 && character <= 0xFEFC ? static_cast<uint16_t>(character - 0xFE70 + 100) : uint16_t(0);
+    };
+    out.advance = [](const void* asked, uint16_t glyph) -> uint16_t {
+        static_cast<const ShapedFont*>(asked)->Ask();
+        if (glyph >= 512) Fail("an advance of a glyph the font has not");
+        return static_cast<uint16_t>(glyph * 129);
+    };
+    if ((flags & 4) != 0) {
+        out.box = [](const void*, uint16_t glyph, int16_t (&box)[4]) {
+            if (glyph >= 512) Fail("a box of a glyph the font has not");
+            for (int side = 0; side < 4; side++) box[side] = static_cast<int16_t>((glyph + side) * 7919);
+            return glyph % 5 != 0;
+        };
+    }
+    return out;
+}
+
+} // namespace
+
+int Shaping(const uint8_t* data, size_t size) {
+    using namespace TinyPdf::Internal;
+    if (size < 2) return 0;
+    const uint8_t flags = data[0];
+    const size_t characters = (data[1] & 63) + 1;
+    constexpr size_t kTimes[] = { 1, 1, 2, 16 };
+    const size_t times = kTimes[data[1] >> 6];
+    if (size < 2 + characters + 4) return 0;
+    std::vector<uint32_t> text;
+    for (size_t index = 0; index < characters * times; index++) text.push_back(kShapedCharacters[data[2 + index % characters] & 63]);
+    const uint8_t* const sizes = data + 2 + characters;
+    const uint8_t* at = sizes + 4;
+    size_t left = size - (2 + characters + 4);
+    ShapedFont font;
+    font.presentation = (flags & 2) != 0;
+    for (size_t table = 0; table < 3; table++) {
+        const size_t own = table < 2 ? std::min<size_t>(left, static_cast<size_t>(sizes[table * 2] << 8 | sizes[table * 2 + 1])) : left;
+        font.tables[table] = std::make_unique<uint8_t[]>(own);      // of its very size: a read past its end is an overflow
+        std::copy(at, at + own, font.tables[table].get());
+        font.sizes[table] = own;
+        at += own;
+        left -= own;
+    }
+
+    const bool fromRight = (flags & 1) == 0;
+    const uint32_t before = (flags & 0x40) != 0 ? 0x628 : 0, after = (flags & 0x80) != 0 ? 0x628 : 0;
+    std::vector<ShapedGlyph> glyphs, other, again;
+    {
+        Shaper shaper(ShapeFontOf(font, flags));
+        shaper.Shape(text.data(), text.size(), before, after, fromRight, glyphs);
+        shaper.Shape(text.data() + text.size() / 2, text.size() - text.size() / 2, 0, 0, !fromRight, other);
+        shaper.Shape(text.data(), text.size(), before, after, fromRight, again);
+    }
+    uint32_t last = 0;
+    for (size_t index = 0; index < glyphs.size(); index++) {
+        const ShapedGlyph& glyph = glyphs[fromRight ? glyphs.size() - 1 - index : index];
+        if (glyph.glyph >= 512) Fail("a shaped glyph the font has not");
+        if (glyph.cluster < last || glyph.cluster >= text.size() || (index == 0 && glyph.cluster != 0)) Fail("clusters out of order");
+        last = glyph.cluster;
+    }
+    const auto same = [](const ShapedGlyph& one, const ShapedGlyph& two) {
+        return one.glyph == two.glyph && one.cluster == two.cluster && one.advance == two.advance && one.x == two.x && one.y == two.y;
+    };
+    if (!std::equal(glyphs.begin(), glyphs.end(), again.begin(), again.end(), same)) Fail("a word shaped otherwise the second time");
+
+    if ((flags & 0x20) != 0) {
+        font.changes = true;
+        Shaper shaper(ShapeFontOf(font, flags));
+        for (int round = 0; round < 3; round++) shaper.Shape(text.data(), text.size(), before, after, fromRight, other);
     }
     return 0;
 }

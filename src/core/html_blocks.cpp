@@ -42,6 +42,13 @@ uint8_t HtmlState::Align() const {
     return 0;
 }
 
+uint8_t HtmlState::Way() const {
+    for (size_t index = depth; index-- > 0;) {
+        if (open[index].way != 0) return open[index].way;
+    }
+    return 0;
+}
+
 namespace {
 
 constexpr std::string_view::size_type kNone = std::string_view::npos;
@@ -442,6 +449,7 @@ private:
         anchors.clear();
         if (visible && paragraph.size() > contentStart) {
             const uint8_t align = paragraphAlign != 0 ? paragraphAlign : state.Align();
+            const uint8_t way = paragraphWay != 0 ? paragraphWay : state.Way();
             const size_t first = out.size();
             if (heading != 0) {
                 Block& block = Append(BlockType::Heading);
@@ -453,7 +461,9 @@ private:
                 Append(BlockType::Paragraph).text = std::move(paragraph);
             }
             for (size_t index = first; index < out.size(); index++) {
-                if (out[index].type != BlockType::Anchor) out[index].align = align;
+                if (out[index].type == BlockType::Anchor) continue;
+                out[index].align = align;
+                out[index].way = way;
             }
         }
         paragraph.clear();
@@ -461,20 +471,28 @@ private:
         contentStart = 0;
         space = false;
         paragraphAlign = 0;
+        paragraphWay = 0;
     }
 
     Block& Append(BlockType type) {
         out.emplace_back();
         out.back().type = type;
+        out.back().way = state.Way();
         return out.back();
+    }
+
+    // Block::way of an element: `around` what it holds, or its own.
+    static uint8_t WayOf(const TagToken& token, bool around) {
+        const uint8_t way = EqualsNoCase(token.dir, "ltr") ? 1 : EqualsNoCase(token.dir, "rtl") ? 2 : 0;
+        return way == 0 || around ? way : static_cast<uint8_t>(way + 2);
     }
 
     void Anchor(std::string_view id) {
         if (!id.empty()) out.push_back(AnchorBlock(DecodeAscii(id)));
     }
 
-    void Push(Tag tag, uint8_t align, bool breakAfter = false) {
-        if (state.depth < HtmlState::kMaxOpen) state.open[state.depth++] = { tag, align, breakAfter };
+    void Push(const TagToken& token, uint8_t align, bool breakAfter = false) {
+        if (state.depth < HtmlState::kMaxOpen) state.open[state.depth++] = { token.tag, align, breakAfter, WayOf(token, token.tag != Tag::P) };
     }
 
     // Closes the innermost open `tag` and those inside it; a page break if one of them asked for
@@ -526,7 +544,7 @@ private:
                 const uint8_t breaks = PageBreaks(token);
                 if (breaks & kBreakBefore) Append(BlockType::PageBreak);
                 Anchor(token.id);
-                if (opens) Push(tag, tag == Tag::Center ? 2 : AlignOf(token.align), (breaks & kBreakAfter) != 0);
+                if (opens) Push(token, tag == Tag::Center ? 2 : AlignOf(token.align), (breaks & kBreakAfter) != 0);
                 else if (breaks & kBreakAfter) Append(BlockType::PageBreak);
             }
             return end;
@@ -543,6 +561,7 @@ private:
                 Anchor(token.id);
                 heading = static_cast<int>(tag) - static_cast<int>(Tag::H1) + 1;
                 if (AlignOf(token.align) != 0) paragraphAlign = AlignOf(token.align);
+                paragraphWay = WayOf(token, false);
             }
             return end;
         case Tag::Hr: {
@@ -569,13 +588,16 @@ private:
             const char* closeEnd = nullptr;
             if (nesting >= kMaxNesting ||
                 !containers.Close(html.data() + at, html.data() + html.size(), closeBegin, closeEnd)) {
-                Push(tag, AlignOf(token.align));   // left open: its content shows where it stands
+                Push(token, AlignOf(token.align));   // left open: its content shows where it stands
                 return end;
             }
             const std::string_view inner = html.substr(end, static_cast<size_t>(closeBegin - html.data()) - end);
+            const uint8_t way = WayOf(token, false);
+            const size_t first = out.size();
             if (tag == Tag::Blockquote) Quote(inner);
             else if (tag == Tag::Table) Table(inner, AlignOf(token.align));
             else List(inner, tag == Tag::Ol, token.start);
+            for (size_t index = first; way != 0 && index < out.size(); index++) out[index].way = way;
             return static_cast<size_t>(closeEnd - html.data());
         }
         case Tag::Dt: case Tag::Summary:
@@ -659,6 +681,7 @@ private:
         HtmlState local;
         Block quote;
         quote.type = BlockType::Quote;
+        quote.way = state.Way();
         BlockMapper(local, quote.children, nesting + 1, containers).Map(inner);
         if (!quote.children.empty()) out.push_back(std::move(quote));
     }
@@ -816,6 +839,7 @@ private:
     int heading = 0;                // the level of an h1-h6 being read
     bool headingBreakAfter = false; // the h1-h6 being read asked for a page break after it
     uint8_t paragraphAlign = 0;     // the alignment of the element the paragraph is, over state's
+    uint8_t paragraphWay = 0;       // and its way
     std::vector<std::string> anchors;   // ids of <a> met in the paragraph, for blocks before it
     uint64_t linkBits = 0;              // of the <a> elements open, the outermost 64: whether each has an href
     size_t links = 0;                   // how many are open
@@ -855,16 +879,18 @@ size_t MapBlockLines(const std::vector<std::string_view>& lines, size_t start, i
     }
     const size_t mapStart = out.size();
     MapBlock(joining ? std::string_view(joined) : html, state, out);
-    alignments.push_back({ mapStart, out.size(), state.Align() });
+    alignments.push_back({ mapStart, out.size(), state.Align(), state.Way() });
     return end + 1;
 }
 
 void ApplyAlignments(std::vector<Block>& blocks, const std::vector<Alignment>& alignments) {
     for (size_t index = 0; index < alignments.size(); index++) {
         const uint8_t align = alignments[index].align;
+        const uint8_t way = alignments[index].way;
         const size_t end = index + 1 < alignments.size() ? alignments[index + 1].mapStart : blocks.size();
-        for (size_t block = alignments[index].mapEnd; align != 0 && block < end; block++) {
+        for (size_t block = alignments[index].mapEnd; (align | way) != 0 && block < end; block++) {
             if (blocks[block].align == 0) blocks[block].align = align;
+            if (blocks[block].way == 0) blocks[block].way = way;
         }
     }
 }

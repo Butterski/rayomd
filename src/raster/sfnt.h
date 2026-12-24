@@ -64,5 +64,7 @@ private:
 // nested at most 8 deep (point-matched components are skipped). An empty glyph is an empty path
 // and true; a malformed one false, with `out` empty. With `m` the points it maps font units to.
 bool GlyphOutline(const FontFace& face, uint16_t glyph, Path& out, const Matrix& m = Matrix());
+// The same behind what `out` has; on false perhaps with a part of it.
+bool AddGlyphOutline(const FontFace& face, uint16_t glyph, Path& out, const Matrix& m);
 
 } // namespace RayoMd::Raster

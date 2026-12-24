@@ -247,6 +247,17 @@ below 0.5) over the same bytes, padded with spaces, so no offset or length moves
 `Mermaid::kPrintPalette` (the cache keys on the palette) and their form's colours the same pass;
 images keep theirs. A new paint needs nothing: its colour operator is rewritten with the rest.
 Without the flag nothing runs and the bytes stay as they are.
+Text from the right (Persian, Arabic, Hebrew, Urdu; contract: `docs/development/native_rtl.md`) in PDF, PNG and slides:
+nothing of it runs in a document without such a letter. The first one painted stops the layout (`UsedCidSet::fromRight`,
+`NeedsRight`), and `BuildUnicodePdfBytes` lays the document out again with a `RightLayout`, for which the Unicode renderer's
+`rtl` stands. Its text becomes codes, one for each character, that wrap, measure and paint as any others (`RightText`): paragraphs
+in `WrapRightInline`, the general path in `ShapeSpans` and `OrderSpans`, plain lines in `WrapRightLines`, code in `RenderRightCode`.
+A block from the right is laid out as if on the left in the mirrored column (`Turn`), and each paint call puts what it paints on the
+page's other side (`PlaceOf`): a new paint call must take its x through `PlaceOf` with its width where `special` is not 0,
+and a new layout state that depends on the way of a block goes into `RightLayout`. A test of `rtl` belongs outside the hot
+paint and wrap functions, or into the byte `special` they test already (`tags` and mirroring in one). Which way a block runs is
+`text_way.h`'s for every format: no second rule. References to joiners and direction marks (`&zwnj;`, `&lrm;`) stay in text near
+such letters only (`DropsReference`), so other documents keep their bytes.
 Books (`--book`, `BuildBookPdf`) make one PDF of the files a SUMMARY.md lists (mdBook,
 GitBook), of a folder, or of the files given. Each file is parsed on its own (its link
 definitions, footnotes and heading anchors are its own) and begins on a new page, so the
@@ -940,6 +951,54 @@ Important image/link details:
   splits a line of highlighted code into runs of one colour sixteen characters a step (AVX2, else
   the loop `SplitColorRunsScalar`) for both renderers' `PaintCodeLine`; core check 134.
 
+- `src/core/bidi.h` and `src/core/bidi.cpp`
+  The Unicode Bidirectional Algorithm (UAX #9, complete: explicit embeddings, overrides and isolates to depth 125,
+  bracket pairs): `Bidi::Resolve` gives a paragraph's levels, `LineLevels` rule L1 for a line of it, `Order` rule L2. Linear in
+  the text, whatever it is. Three passes a sequence: W1 to W4, W5 to W7, N1 to I2, with N0 between where there are neutrals.
+  Core check 161: a digest of every sequence of up to four classes, pinned where it was equal to `BidiTest.txt` line by line,
+  picked lines of `BidiCharacterTest.txt`, the standard's examples, sentences. A changed digest is a broken rule, not a
+  new pin. Built at `-Os`.
+
+- `src/core/shaping.h` and `src/core/shaping.cpp`
+  Shaping: the glyphs a word of Arabic, Hebrew, Syriac, Thaana, N'Ko and the scripts like them is set with, by the font's
+  GSUB, GPOS and GDEF, after HarfBuzz: `Shaper::Shape` normalizes a word and orders its marks (shadda first, UAX #53's
+  modifiers), joins its letters, runs the lookups of the features in thirteen stages and one for GPOS, in reading order,
+  and gives the glyphs from left to right. A font without forms gets Unicode's presentation forms, one without GPOS
+  Hebrew's composed points and marks placed by the boxes of outlines. The text comes mirrored; its script is that of its
+  first letter. Left out: GSUB 3 and 8, device tables, FeatureVariations, the `kern` table, `stch`, fractions, dotted
+  circles, contexts more than 8 deep, letters that hang on others by lookups of different flags at once.
+  Tables are untrusted and may change while they are read (a mapped file): every read is checked against its table, an
+  offset of 0 leads to `kNull`, where all reads give 0, and what is remembered (`Table::subtables`, `answers_`) says where
+  to look or what an index was, never that a read is safe. A word has a budget of steps and of glyphs; when one runs
+  out, its lookups end and it keeps the glyphs it has. The budget goes by the word alone, so that a word's glyphs do not
+  depend on the words before it.
+  Speed: a `Digest` of its first coverage passes over a lookup or subtable that no glyph of the word is in, a second one
+  a context whose neighbours the word lacks; answers of coverages and ClassDefs are kept (32 KB a `Shaper`). A shaper is
+  made in 10 to 250 us; a word takes 0.7 us in DejaVu Sans, 15 in Noto Nastaliq Urdu. Built at `-Os` (20 KB; `-O2` is a
+  third faster for 9 KB more). `RightText` calls it, once for each different word of a build.
+  Core check 162 (`tests/shaping_tests.inc`): fonts made of a few lookups in the test, what each case expects taken from
+  HarfBuzz 15.2.0 with the same tables; cases of its own where this shaper goes another way on purpose; DejaVu Sans 2.37
+  by a digest where the machine has it; broken tables, circles, growth and 100,000 characters in bounded time. Fuzz
+  target `shaping`.
+
+- `src/core/right_text.h` and `src/core/right_text.cpp`
+  Text from the right as codes for the Unicode renderer, `SlideFlow` and SVG text: a paragraph's pieces (`Add`, `AddBox`), their
+  levels (`Resolve`: code and links in Latin letters are isolates, `C++` keeps its signs), each word shaped once a build
+  (`KeyIndex`), and its lines in the order they are seen in (`Put`, `EndLine`). A code stands for one character; the cluster's
+  leftmost letter draws all of it, as a glyph built of the font's (`GlyphsOf`: a composite in a TrueType subset, one charstring in
+  a CFF one), the others are empty. Codes come from ranges the document shows nothing of, low ones first, as a CIDToGIDMap
+  goes up to the highest (`kRanges`, `NextCode`). `FaceFor` gives a letter its font: the script's, the text's own, others.
+  Built at `-Os`; core check 163 (`tests/right_text_tests.inc`: orders held to the algorithm on random paragraphs, pages read back).
+
+- `src/core/unicode_props.h` and `src/core/unicode_props.cpp`
+  What right-to-left text needs to know of characters: `Bidi_Class`, `Joining_Type` (one lookup in three small tables, no
+  search), mirrors, brackets, combining classes, the compositions of Hebrew and Arabic and Arabic's presentation forms.
+  The tables, `src/core/unicode_props.inc` (9 KB), are generated.
+
+- `scripts/generate_unicode_props.py`
+  Makes them from the Unicode Character Database (version and SHA-256 of each file in the script; `--fetch` downloads them);
+  `--check` compiles the lookups and compares every code point with the database. The Unicode License is in `NOTICE`.
+
 - `src/common/file_io.cpp`
   Whole-file reads and writes through C stdio (`RayoMd::File`), wide paths on Windows. On POSIX,
   `WriteAll` overwrites an existing file in place and cuts it to size (no `O_TRUNC`): truncating
@@ -1225,6 +1284,12 @@ Important image/link details:
   lines break (`Lines`, `PlaceWord`, `CutWord`) needs its twin there (`CheckFlow`). Built at `-Os`; core checks 145
   and 153.
 
+- `src/core/slide_right.cpp`
+  `SlideFlow`'s text from the right (`docs/development/native_rtl.md`): which side a block stands on (`Turned`), words as
+  the codes of `RightText` with their levels, and lines, also of code, in the order they are seen in (`OrderLine`). Nothing of
+  it runs without `SlideFonts::right`, which a PPTX's layout never has; keep the path of other decks to one test of `ofRight_`.
+  Built at `-Os`; core check 164 (`tests/right_slides_tests.inc`).
+
 - `src/core/font_families.h` and `src/core/font_families.cpp`
   Where the common systems keep sans, serif and monospaced families that look like the standard fonts
   (`NextSystemFamily`): what a deck is set in that those cannot show (`DeckFonts` in `tiny_pdf.cpp`), and what PNG
@@ -1506,9 +1571,10 @@ Important image/link details:
   `tests/page_look_tests.inc` how code, quotes, lists, tables and headings stand on the pages (places
   and colours read from the operators),
   and `tests/print_tests.inc` print output (`--black-text` against the default PDF in both
-  renderers, `--hide-tags`); `tests/epub_tests.inc` and `tests/docx_tests.inc` the EPUB and DOCX
+  renderers, `--hide-tags`); `tests/bidi_tests.inc`, `tests/shaping_tests.inc` and `tests/right_text_tests.inc` text
+  from the right, from the algorithm and the fonts' tables to the places of letters on a page; `tests/epub_tests.inc` and `tests/docx_tests.inc` the EPUB and DOCX
   writers, `tests/deck_tests.inc` how a deck is read (syntaxes, directives, limits), `tests/slides_tests.inc`
-  slides as PDF (places, sizes, colours, PDF/UA), `tests/pptx_tests.inc`, `tests/odt_tests.inc`,
+  slides as PDF (places, sizes, colours, PDF/UA), `tests/right_slides_tests.inc` those with text from the right, `tests/pptx_tests.inc`, `tests/odt_tests.inc`,
   `tests/html_export_tests.inc` and `tests/png_tests.inc` the writers of those formats, `tests/palette_tests.inc`
   drawings in a palette and in bands with their encoder, `tests/packed_parts_tests.inc` the parts deflated ahead.
   DOCX, PPTX, ODT and HTML
@@ -1522,8 +1588,8 @@ Important image/link details:
   format that takes them (`buildbook`: files split at NUL bytes, every third in a subfolder, parts),
   `PdfSource::Inspect`, `ParseTheme`
   and builds with its theme, TrueType and OpenType fonts loaded and subset as a theme's font,
-  bare CFF, image decoding, JPEG files through PNG pages' decoder (`jpeg`), SVG through both hosts, Mermaid
-  diagrams through `Mermaid::ToSvg`
+  bare CFF, image decoding, JPEG files through PNG pages' decoder (`jpeg`), a word in a font of any tables (`shaping`),
+  SVG through both hosts, Mermaid diagrams through `Mermaid::ToSvg`
   and `ConvertSvg`, and `--serve --json`'s request lines (`serve_request`, `fuzz_serve.cpp`).
   `fuzz_internal.cpp` compiles `tiny_pdf.cpp` inside itself to reach its internal names (and reads fonts into memory instead of
   mapping them, so ASan sees overreads); each target runs on a 2 MiB stack. `-DRAYOMD_FUZZ=ON` with

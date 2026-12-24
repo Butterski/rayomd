@@ -137,8 +137,8 @@ either side of.
 
 ## Text from the right
 
-A document whose language, or else whose first letter, runs from the right has `dir="rtl"` on each `<body>` and
-`page-progression-direction="rtl"` in the spine, so its pages turn that way; what begins the other way in either
+A document that runs from the right by its front matter (`dir`, else `lang`) or else its first letter has `dir="rtl"` on each `<body>` and
+`page-progression-direction="rtl"` in the spine, so its pages turn that way; what goes the other way in either
 kind of document has its own `dir`, as in [HTML](native_html.md#style). The style sheet then has the logical
 properties that turn lists and quote bars; any other EPUB has the older physical ones, which every reader knows.
 

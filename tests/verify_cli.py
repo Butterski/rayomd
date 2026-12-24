@@ -224,6 +224,26 @@ def verify_footnotes(binary: Path, root: Path) -> None:
         raise AssertionError("footnotes: expected a link to the note and one back")
 
 
+def verify_right_to_left(binary: Path, root: Path) -> None:
+    """Persian, Arabic and English in one line (issue 67) in a PDF: pdftotext, which puts letters in the order they are read by
+    where they stand, finds the line as it was written; joined letters are the letters, not forms of them."""
+    font = Path("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf")
+    if not font.is_file() or shutil.which("pdftotext") is None:
+        return
+    theme = root / "right.theme"
+    theme.write_text(f"font = {font}\n", encoding="utf-8")
+    for name, line in (("mixed", "This line mixes English with \u0641\u0627\u0631\u0633\u06cc and \u0627\u0644\u0639\u0631\u0628\u064a\u0629."),
+                       ("joined", "\u0633\u0644\u0627\u0645 \u06a9\u0644\u0627\u0633 \u0644\u0627\u0644\u0647")):
+        note = root / f"right-{name}.md"
+        note.write_text(line + "\n", encoding="utf-8")
+        pdf = note.with_suffix(".pdf")
+        run(binary, "--export", str(note), str(pdf), f"--theme={theme}")
+        shown = subprocess.run(["pdftotext", str(pdf), "-"], capture_output=True, check=True, timeout=60).stdout.decode("utf-8")
+        # Without the signs of direction it adds, and blanks, which it may move past a change of direction.
+        if re.sub(r"[\s\u200e\u200f\u202a-\u202e\u2066-\u2069]", "", shown) != line.replace(" ", ""):
+            raise AssertionError(f"{line!r} reads as {shown!r}")
+
+
 def verify_highlight(binary: Path, root: Path) -> None:
     """Fenced code in a language GitHub knows takes its token colours, each run after its colour in
     one text object; --no-highlight shows it in one colour, as is a block in no known language."""
@@ -1560,6 +1580,15 @@ def verify_png(binary: Path, root: Path, formats: set[str]) -> None:
         theme.write_text(f"font = {fonts / 'DejaVuSans.ttf'}\nfont-bold = {fonts / 'DejaVuSans-Bold.ttf'}\n", encoding="utf-8")
         for document in (source / "tester.md", deck):
             compare_with_poppler(binary, folder, document, f"--theme={theme}", "--page-numbers")
+        # Text from the right on slides and on pages.
+        text = ("---\n%slang: fa\n---\n\n# \u0627\u0631\u0627\u0626\u0647\u0654 RayoMD\n\n\u0645\u062a\u0646 **\u067e\u0631\u0631\u0646\u06af** `x = 5` "
+                "[\u067e\u06cc\u0648\u0646\u062f](https://example.com/) $x^2$ \u05e9\u05dc\u05d5\u05dd \u0628\u0650\u0633\u0652\u0645\u0650\n\n1. \u06cc\u06a9\n2. two\n\n%s\n\n"
+                "| \u0646\u0627\u0645 | b |\n|---|--:|\n| \u06a9\u062a\u0627\u0628 | 2 |\n\n> \u0633\u0644\u0627\u0645\n\n"
+                "```mermaid\nflowchart LR\n  A[\u0633\u0644\u0627\u0645] --> B[\u062f\u0646\u06cc\u0627 2]\n```\n")
+        for name, front, between in (("right-slides", "marp: true\n", "---"), ("right-pages", "", "\\pagebreak")):
+            right = folder / f"{name}.md"
+            right.write_text(text % (front, between), encoding="utf-8")
+            compare_with_poppler(binary, folder, right, f"--theme={theme}")
     # The standard fonts where poppler takes the face for them that RayoMD takes.
     helvetica = subprocess.run(["fc-match", "-f", "%{file}", "Helvetica"], capture_output=True, check=False).stdout if shutil.which("fc-match") else b""
     if helvetica.endswith(b"/LiberationSans-Regular.ttf"):
@@ -2206,6 +2235,7 @@ def verify(binary: Path, keep: Path | None) -> None:
         verify_pdfa(binary, root)
         verify_serve_json(binary, root)
         verify_footnotes(binary, root)
+        verify_right_to_left(binary, root)
         verify_highlight(binary, root)
         verify_contents(binary, root)
         verify_book(binary, root)

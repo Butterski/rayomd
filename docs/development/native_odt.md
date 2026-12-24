@@ -219,6 +219,8 @@ PDF only, ignored for ODT: `--compress`, `--fast-images`, `--pdfa`, `--pdfua`, `
 
 ## What it leaves
 
+Text from the right stands at the left, as in the DOCX: no style has `style:writing-mode`.
+
 Task boxes are characters without a click, and `--number-headings` writes text, not Writer's outline numbering, both as in the DOCX.
 
 ## Limits

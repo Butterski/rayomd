@@ -47,7 +47,7 @@ static_assert(sizeof(Block) == 96, "a new field of Block: compare it in SameBloc
 bool SameBlock(const Block& a, const Block& b) {
     if (a.type != b.type || a.level != b.level || a.number != b.number || a.task != b.task || a.alert != b.alert ||
         a.notesPending != b.notesPending || a.codeLanguage != b.codeLanguage || a.hasMath != b.hasMath ||
-        a.align != b.align || (a.sourceLine == kNoSourceLine) != (b.sourceLine == kNoSourceLine) || a.text != b.text ||
+        a.align != b.align || a.way != b.way || (a.sourceLine == kNoSourceLine) != (b.sourceLine == kNoSourceLine) || a.text != b.text ||
         a.rows != b.rows ||
         (a.image == nullptr) != (b.image == nullptr) || (a.image != nullptr && !SameImage(*a.image, *b.image)) ||
         a.children.size() != b.children.size()) {

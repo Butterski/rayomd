@@ -41,12 +41,14 @@
 #include "pdfa.h"
 #include "png_filter.h"
 #include "print_colors.h"
+#include "right_text.h"
 #include "font_families.h"
 #include "slides.h"
 #include "shared_url.h"
 #include "svg.h"
 #include "table_columns.h"
 #include "tagged.h"
+#include "text_way.h"
 #include "theme.h"
 #include "vault.h"
 #include "word_bounds.h"
@@ -413,6 +415,13 @@ public:
         mapped_ = false;
     }
 
+    // Those of `of`, which outlives this.
+    RAYOMD_COLD void View(const FileBytes& of) {
+        clear();
+        data_ = of.data_;
+        size_ = of.size_;
+    }
+
 #ifdef _WIN32
     bool Load(const std::wstring& path) {
         clear();
@@ -529,6 +538,9 @@ struct TtfFont {
     std::unique_ptr<Internal::Cff::CffFont> cff;
     bool loaded = false;
     bool glyphTableWritten = false;   // by a ParseCmap since the table was last cleared
+    // A copy that one build of right-to-left text writes its codes into (TakeFrom), and which of its faces it is.
+    uint8_t rightFace = 0;
+    const Internal::RightText* right = nullptr;
     // Glyph index by BMP code point, 0 = no glyph. Zero to begin with, as the width cache is, so
     // a load writes only the code points the font maps and touches only their pages: assigning
     // 64K entries zeroed 128 KB, a twentieth of a short Unicode export (2026-10-13).
@@ -630,8 +642,9 @@ struct TtfFont {
 #endif
     }
 
+    // `script`: also a font without Latin letters, of another script.
     template <typename Path>
-    bool TryLoad(const Path& path) {
+    bool TryLoad(const Path& path, bool script = false) {
         cff.reset();
         bytes.clear();
         tables.clear();
@@ -645,12 +658,77 @@ struct TtfFont {
         if (loaded) {
             for (auto& width : widthCache) width.store(0, std::memory_order_relaxed);
         }
-        loaded = bytes.Load(path) && Parse();
+        loaded = bytes.Load(path) && Parse() && (script || (GlyphFor('A') != 0 && GlyphFor(' ') != 0));
         // Unique to this load in the process: the font objects' caches (MakeCidKey) know a font by
         // it, never by its address, which a theme font loaded again may take over.
-        static std::atomic<uint64_t> loads{ 0 };
-        if (loaded) loadId = ++loads;
+        if (loaded) loadId = NextLoad();
         return loaded;
+    }
+    static uint64_t NextLoad() {
+        static std::atomic<uint64_t> loads{ 0 };
+        return ++loads;
+    }
+
+    // As `of`, which outlives this, but with a glyph table of its own: for codes of `text` (right_text.h), whose face
+    // `face` this is.
+    RAYOMD_COLD void TakeFrom(const TtfFont& of, Internal::RightText& text, uint8_t face) {
+        bytes.View(of.bytes);
+        tables = of.tables;
+        hmtxOffset = of.hmtxOffset;
+        locaOffset = of.locaOffset;
+        glyfOffset = of.glyfOffset;
+        glyfLength = of.glyfLength;
+        loadId = of.loadId;
+        locaEntries = of.locaEntries;
+        metricGlyphs = of.metricGlyphs;
+        advanceCount = of.advanceCount;
+        unitsPerEm = of.unitsPerEm;
+        glyphCount = of.glyphCount;
+        metricCount = of.metricCount;
+        indexToLocFormat = of.indexToLocFormat;
+        ascent = of.ascent;
+        descent = of.descent;
+        xMin = of.xMin;
+        yMin = of.yMin;
+        xMax = of.xMax;
+        yMax = of.yMax;
+        sfntVersion = of.sfntVersion;
+        memcpy(postScriptName, of.postScriptName, sizeof(postScriptName));
+        if (of.cff != nullptr) cff = std::make_unique<Internal::Cff::CffFont>(*of.cff);
+        loaded = glyphTableWritten = true;
+        glyphForBmp = of.glyphForBmp;
+        right = &text;
+        rightFace = face;
+        const auto table = [&](const char* tag) {
+            const auto found = tables.find(tag);
+            return found == tables.end() ? std::string_view()
+                : std::string_view(reinterpret_cast<const char*>(bytes.data()) + found->second.offset, found->second.length);
+        };
+        Internal::RightText::Face shown;
+        shown.shape.gsub = table("GSUB");
+        shown.shape.gpos = table("GPOS");
+        shown.shape.gdef = table("GDEF");
+        shown.shape.glyphCount = glyphCount;
+        shown.shape.font = &of;    // whose table keeps the characters that codes take the place of
+        shown.shape.glyph = [](const void* font, uint32_t codePoint) {
+            const TtfFont& self = *static_cast<const TtfFont*>(font);
+            return codePoint < 0x10000 ? self.glyphForBmp[codePoint] : static_cast<uint16_t>(0);
+        };
+        shown.shape.advance = [](const void* font, uint16_t glyph) {
+            const TtfFont& self = *static_cast<const TtfFont*>(font);
+            return glyph < self.metricGlyphs ? self.MetricAdvance(glyph) : static_cast<uint16_t>(0);
+        };
+        shown.shape.box = [](const void* font, uint16_t glyph, int16_t (&box)[4]) {
+            const TtfFont& self = *static_cast<const TtfFont*>(font);
+            if ((size_t)glyph + 1 >= self.locaEntries) return false;
+            const size_t start = self.Loca(glyph);
+            if (self.Loca((size_t)glyph + 1) < start + 10) return false;
+            for (size_t side = 0; side < 4; side++) box[side] = ReadS16(self.bytes, self.glyfOffset + start + 2 + side * 2);
+            return true;
+        };
+        shown.unitsPerEm = shown.shape.unitsPerEm = unitsPerEm;
+        shown.glyphs = glyphForBmp.data();
+        text.SetFace(face, shown);
     }
 
 #ifndef _WIN32
@@ -659,47 +737,10 @@ struct TtfFont {
     // regular before bold, italic, light, condensed, monospaced, emoji or symbol faces, and
     // TrueType outlines (.ttf) before PostScript ones (.otf) among equals.
     RAYOMD_COLD bool LoadFromFontDirectories() {
-        std::vector<std::string> roots = { "/usr/share/fonts", "/usr/local/share/fonts", "/System/Library/Fonts",
-            "/Library/Fonts" };
-        if (const char* home = std::getenv("HOME")) {
-            for (const char* sub : { "/.local/share/fonts", "/.fonts", "/Library/Fonts" }) roots.push_back(std::string(home) + sub);
-        }
-        std::vector<std::string> paths;
-        std::vector<int> scores;
-        size_t visited = 0;
-        for (const std::string& root : roots) {
-            // As the standard library's filesystem::recursive_directory_iterator with skip_permission_denied: each
-            // entry, folders entered (not through links), unreadable ones passed over.
-            RayoMd::File::Walk(root, [&](const RayoMd::File::Entry& entry) {
-                if (visited++ >= 20000) return RayoMd::File::WalkStep::Stop;
-                std::string name(entry.name);
-                for (char& ch : name) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-                if (name.size() < 5) return RayoMd::File::WalkStep::Enter;
-                const bool trueType = name.compare(name.size() - 4, 4, ".ttf") == 0;
-                if (!trueType && name.compare(name.size() - 4, 4, ".otf") != 0) return RayoMd::File::WalkStep::Enter;
-                int score = trueType ? 1 : 0;
-                if (name.find("sans") != std::string::npos) score += 4;
-                if (name.find("regular") != std::string::npos) score += 2;
-                for (const char* face : { "bold", "italic", "oblique", "light", "thin", "black", "heavy", "medium",
-                         "condensed", "narrow", "mono", "emoji", "symbol", "math" }) {
-                    if (name.find(face) != std::string::npos) score -= 10;
-                }
-                paths.push_back(*entry.path);
-                scores.push_back(score);
-                return RayoMd::File::WalkStep::Enter;
-            });
-        }
-        // The best remaining candidate, the first found among equals, up to 32 attempts. Scores
-        // lie between -140 and 7, so kTried marks a file that failed to load.
-        const int kTried = -1000000;
-        for (int attempt = 0; attempt < 32; attempt++) {
-            size_t best = paths.size();
-            for (size_t index = 0; index < paths.size(); index++) {
-                if (scores[index] != kTried && (best == paths.size() || scores[index] > scores[best])) best = index;
-            }
-            if (best == paths.size()) break;
-            if (TryLoad(paths[best])) return true;
-            scores[best] = kTried;
+        Internal::FontFolders fonts({ "sans" });
+        const std::string* path = nullptr;
+        for (int attempt = 0; attempt < 32 && (path = fonts.Next()) != nullptr; attempt++) {
+            if (TryLoad(*path)) return true;
         }
         return false;
     }
@@ -762,7 +803,7 @@ struct TtfFont {
         if (!ParseCmap()) return false;
         if (trueTypeOutlines ? !ParseLoca() : !ParseCffTable()) return false;
         ParseName();
-        return GlyphFor('A') != 0 && GlyphFor(' ') != 0;
+        return true;
     }
 
     RAYOMD_COLD bool ParseCffTable() {
@@ -988,6 +1029,13 @@ struct TtfFont {
     uint16_t WidthForCid(uint16_t cid) const {
         uint16_t cached = widthCache[cid].load(std::memory_order_relaxed);
         if (cached != 0) return cached;
+        if (right != nullptr) {
+            // Codes of other faces are measured in this one too; marks have no width, which the cache does not hold.
+            if (const Internal::RightText::Code* const code = right->Find(cid)) {
+                widthCache[cid].store(code->width, std::memory_order_relaxed);
+                return code->width;
+            }
+        }
         uint16_t glyph = GlyphFor(cid);
         uint16_t width = (uint16_t)500;
         if (glyph < metricGlyphs) {
@@ -1007,6 +1055,7 @@ struct TtfFont {
     }
 
     RAYOMD_COLD uint16_t CacheCodepointWidth(uint32_t key) const {
+        if (right != nullptr && right->Find((uint16_t)key) != nullptr) return WidthForCid((uint16_t)key);
         const uint16_t width = WidthForCid(GlyphFor(key) != 0 ? (uint16_t)key : (uint16_t)'?');
         widthCache[key].store(width, std::memory_order_relaxed);
         return width;
@@ -1852,6 +1901,7 @@ public:
         sorted = true;
         missing = 0;
         missingBmp = 0;
+        fromRight = 0;
     }
 
     // Characters shown without a glyph of their own, as '?': those the font lacks and those
@@ -1859,6 +1909,8 @@ public:
     uint32_t missing = 0;
     // Those of them in the BMP, which a fallback font may have.
     uint32_t missingBmp = 0;
+    // Whether one that runs from the right was met: the document is then laid out by RightLayout.
+    uint32_t fromRight = 0;
 
 private:
     static constexpr size_t kSortFromBits = 256;
@@ -1878,6 +1930,69 @@ private:
     mutable CidList values;
     mutable bool sorted = true;
 };
+
+// What a build has to show text that runs from the right (docs/development/native_rtl.md): the codes for it, for each of the
+// document's faces a copy of its font that has them, by RightText's numbers, and which way what is being laid out goes. A
+// document without such text has none.
+struct RightLayout {
+    RAYOMD_COLD explicit RightLayout(std::string_view source) : text(source) {}
+    RAYOMD_COLD ~RightLayout() {}
+    RightLayout(const RightLayout&) = delete;
+    RightLayout& operator=(const RightLayout&) = delete;
+
+    Internal::RightText text;
+    std::unique_ptr<TtfFont> fonts[4];
+    // Fonts for the letters that those lack, the first of them for all from the right that it has: /F6 and /F7.
+    struct Script {
+        std::shared_ptr<const TtfFont> original;
+        std::unique_ptr<TtfFont> font;
+        std::unique_ptr<UsedCidSet> cids;
+    };
+    static constexpr size_t kScripts = 2;
+    static constexpr uint8_t kScriptFaces[kScripts] = { Internal::RightText::kScriptFace, Internal::RightText::kOtherFace };
+    Script scripts[kScripts];
+    const Script& ScriptOf(uint8_t face) const { return scripts[face != kScriptFaces[0]]; }
+    static bool IsScript(uint8_t face) { return face >= kScriptFaces[0]; }
+    Internal::TextWay declared = Internal::TextWay::None;    // the document's by its front matter, and by that or its first letter
+    bool fromRight = false;
+
+    // The blocks being drawn: those of the document, a quote or a list item.
+    struct Ways {
+        bool around = false;       // what holds them runs from the right, and so do those of them without a letter
+        bool list = false;         // the block before was an item of kind `kind`, in a list that stands on the right with `listRight`
+        bool listRight = false;
+        Internal::BlockType kind = Internal::BlockType::Bullet;
+        bool mirrored = false;     // where they began: the side, and the way of the block that holds them
+        bool textRight = false;
+    };
+    Ways ways;
+    std::vector<Ways> outer;
+    bool textRight = false;        // the text of the block being drawn runs from the right
+    bool childrenRight = false;    // what holds the blocks in it does: for an item its list
+    bool cells = false;            // texts are cells of a table, each of which goes its own way
+    // What the letters of a table's row take over a line's usual place, above its text and below (NoteRightCell).
+    struct Row {
+        double above = 0.0, below = 0.0;
+    };
+    Row row;
+    std::vector<uint8_t> codeWays; // of a line being painted, tagged (RightText::WaysOf)
+    std::wstring shown;            // words of it in one of `scripts`
+    // Tagged, the pieces of a line are painted as they are read: of those next to each other on the page (StyledRun, StyledSpan)
+    // where each stands, by its first code; and the way of the one being painted, 2 where a text goes both.
+    struct Read {
+        uint32_t first;
+        uint32_t index;
+        double x;
+    };
+    uint8_t paintWay = 2;
+    struct {
+        Ways ways;
+        bool textRight = false, cells = false, mirrored = false;
+    } foot;                        // the same for the notes at the foot of the page, or of the text while they are set
+};
+
+// The names of the fonts in a page's text by the numbers of RightText's faces.
+constexpr char kFaceFonts[][5] = { "/F1 ", "/F2 ", "/F4 ", "/F5 ", "/F6 ", "", "/F7 " };
 
 // The Unicode renderer's CID set, kept by each thread (see KeptBuffer): clearing the words of the
 // CIDs a document used costs less than the 16 KB of zeros of a new set. A renderer made while
@@ -1968,6 +2083,10 @@ static RAYOMD_SHARED CidWritten WriteNewCid(char* out, const wchar_t* at, const 
         usedCids.missing += cp >= 0x20;
         usedCids.missingBmp += cp >= 0x20 && cp <= 0xffff;
     }
+    if (cp >= 0x0590 && (cp <= 0x08FF || cp >= 0xFB1D)) {
+        // Hebrew to Arabic Extended-A, and the presentation forms.
+        if (cp <= 0xFDFF || (cp >= 0xFE70 && cp <= 0xFEFC)) usedCids.fromRight = 1;
+    }
     usedCids.Add(cid);
     if (own && !high && !NeedsLiteralEscape((uint8_t)(cid >> 8)) && !NeedsLiteralEscape((uint8_t)cid)) {
         usedCids.MarkPlain(cid);
@@ -2007,10 +2126,40 @@ static std::string CidText(const TtfFont& font, const std::wstring& text, UsedCi
     return out;
 }
 
+// Codes of a line of `right` as the operand of Tj, in a text object in `font` with the CIDs `cids`, face `face`; what other
+// faces show after the name of their font at `size`.
+RAYOMD_COLD static void AppendRightCodes(std::string& out, std::wstring_view line, const RightLayout& right, uint8_t face, const TtfFont& font,
+    UsedCidSet& cids, double size) {
+    // A face that a bold one takes a letter from is no other here: it has none of the CIDs' sets at hand.
+    const auto faceOf = [&](size_t index) {
+        const uint8_t shown = right.text.FaceOf(line[index], face);
+        return RightLayout::IsScript(shown) ? shown : face;
+    };
+    uint8_t named = face;
+    size_t at = 0;
+    do {
+        const uint8_t shown = at < line.size() ? faceOf(at) : face;
+        size_t end = at;
+        while (end < line.size() && faceOf(end) == shown) end++;
+        if (at != 0) out += " Tj ";
+        if (shown != named) {
+            out += kFaceFonts[shown];
+            AppendF(out, size);
+            out += " Tf ";
+            named = shown;
+        }
+        const bool script = RightLayout::IsScript(shown);
+        out += CidText(script ? *right.ScriptOf(shown).font : font, std::wstring(line.substr(at, end - at)), script ? *right.ScriptOf(shown).cids : cids);
+        at = end;
+    } while (at < line.size());
+}
+
 // The TrueType fonts of a deck of slides (BuildDeck), /F1 to /F8 by their number: a family's faces and a
 // monospaced one, each loaded when text first asks for it, and up to three fonts for the characters those
 // lack, chosen when the first is met (Internal::kDocumentFonts). A style without a face of its own is drawn
 // from the nearest. A character beyond the BMP has a code of the private use area, as codes have two bytes.
+// With text from the right (SetRight) they are copies of those, which have its codes, and /F6 is the font for the
+// letters that the regular one lacks, where there is one.
 class DeckFonts {
 public:
     enum : uint8_t { kRegular, kBold, kMono, kItalic, kBoldItalic, kSpare, kCount = Internal::kDocumentFonts };
@@ -2039,8 +2188,26 @@ public:
     uint32_t Missing() const {
         uint32_t missing = regularCids_->missing;
         for (const Slot& slot : fonts_) missing += slot.cids != nullptr ? slot.cids->missing : 0;
-        return missing;
+        return missing + (right_ != nullptr ? right_->missing : 0);
     }
+    // Whether a layout without SetRight has shown a letter from the right.
+    RAYOMD_COLD bool NeedsRight() const {
+        return right_ == nullptr && (regularCids_->fromRight != 0 || std::any_of(std::begin(fonts_), std::end(fonts_),
+            [](const Slot& slot) { return slot.cids != nullptr && slot.cids->fromRight != 0; }));
+    }
+    // The deck is laid out again with `layout`, whose script font becomes one of these.
+    RAYOMD_COLD void SetRight(RightLayout& layout);
+    bool Right() const { return right_ != nullptr; }
+    // Whether font `number` may show text.
+    bool Loaded(uint8_t number) const { return fonts_[number].cids != nullptr; }
+    // The number RightText has for the font of a style.
+    RAYOMD_COLD uint8_t RightFace(unsigned face) { return RightFaceOf(Choose(face).font); }
+    // A line of `text` alone in the codes that show it, in the order it is seen in.
+    RAYOMD_COLD std::wstring Shown(std::string_view text, unsigned face) {
+        std::wstring wide = Utf8ToWide(text);
+        return right_ != nullptr ? right_->Line(wide, RightFace(face), Internal::Bidi::kAuto) : wide;
+    }
+    const std::string& Text() const { return text_; }
     // The font of a style (kFaceBold, kFaceItalic, kFaceCode of slide_flow.h), loaded.
     RAYOMD_COLD Choice Choose(unsigned face) {
         if ((face & 4) != 0) return { Load(kMono) ? kMono : kRegular, false, false };
@@ -2059,7 +2226,7 @@ public:
     RAYOMD_COLD void ForEachPart(std::wstring_view text, unsigned face, const Fn& fn) {
         const Choice own = Choose(face);
         const TtfFont& font = *Font(own.font);
-        if (std::all_of(text.begin(), text.end(), [&font](wchar_t unit) { return font.HasGlyph((uint16_t)unit); })) {
+        if (right_ == nullptr && std::all_of(text.begin(), text.end(), [&font](wchar_t unit) { return font.HasGlyph((uint16_t)unit); })) {
             if (!text.empty()) fn(own, text);
             return;
         }
@@ -2067,7 +2234,11 @@ public:
         Choice shown = own;
         ForEachCodepoint(text, [&](uint32_t cp) {
             Choice choice = own;
-            if (cp > 0xffff || !font.HasGlyph(cp)) {
+            const Internal::RightText::Code* const made = right_ != nullptr && cp <= 0xffff ? right_->Find((uint16_t)cp) : nullptr;
+            if (made != nullptr) {
+                const uint8_t number = FontOf(made->face);
+                if (number != own.font) choice = { number, (face & 5) == 1, (face & 6) == 2 };
+            } else if (cp > 0xffff || !font.HasGlyph(cp)) {
                 choice = Other(own, face, cp);
                 if (choice.font == own.font && ((cp >= 0x200B && cp <= 0x200F) || (cp >= 0xFE00 && cp <= 0xFE0F))) return;
             }
@@ -2085,14 +2256,15 @@ public:
         });
         if (!part.empty()) fn(shown, std::wstring_view(part));
     }
-    RAYOMD_COLD double Width(std::string_view text, unsigned face) {
+    RAYOMD_COLD double Width(std::wstring_view text, unsigned face) {
         double width = 0.0;
-        ForEachPart(Utf8ToWide(text), face, [&](const Choice& choice, std::wstring_view codes) { width += TextWidth(*Font(choice.font), codes, 1.0); });
+        ForEachPart(text, face, [&](const Choice& choice, std::wstring_view codes) { width += TextWidth(*Font(choice.font), codes, 1.0); });
         return width;
     }
-    // Whether the regular and the bold font have all of `text`.
+    // Whether the regular and the bold font have all of `text`, and it is shown as it is.
     RAYOMD_COLD bool Covers(std::string_view text) {
         const std::wstring wide = Utf8ToWide(text);
+        if (right_ != nullptr && !right_->Plain(wide)) return false;
         return std::all_of(wide.begin(), wide.end(), [this](wchar_t unit) {
             const uint16_t code = (uint16_t)unit;
             return code < 0x20 || (Font(kRegular)->HasGlyph(code) && (Font(kBold) == nullptr || Font(kBold)->HasGlyph(code)));
@@ -2108,8 +2280,20 @@ private:
         bool tried = false;
         std::shared_ptr<const TtfFont> font;
         std::unique_ptr<UsedCidSet> cids;
+        std::shared_ptr<const TtfFont> original;    // what `font` is a copy of, with SetRight
     };
     bool Load(uint8_t number);
+    void Copy(uint8_t number);
+    // RightText's number for font `number`, and the other way round: a font of characters that others lack has one that no
+    // document has, but for the script font.
+    uint8_t RightFaceOf(uint8_t number) const {
+        static constexpr uint8_t kFaces[kCount] = { 0, 1, Internal::RightText::kMonoFace, 2, 3, 7, 6, 0 };
+        return number == kSpare && script_ ? Internal::RightText::kScriptFace : kFaces[number];
+    }
+    static uint8_t FontOf(uint8_t face) {
+        static constexpr uint8_t kNumbers[Internal::RightText::kFaces] = { kRegular, kBold, kItalic, kBoldItalic, kSpare, kMono, kSpare + 1, kSpare };
+        return kNumbers[face];
+    }
     void Prepare();
     // The font for `cp`, which that of `own` lacks; for one beyond the BMP `cp` becomes its code. `own` when none has it.
     Choice Other(const Choice& own, unsigned face, uint32_t& cp);
@@ -2119,6 +2303,8 @@ private:
     UsedCidSet* regularCids_ = nullptr;
     bool prepared_ = false;
     std::vector<uint32_t> astral_;
+    Internal::RightText* right_ = nullptr;
+    bool script_ = false;     // kSpare is the script font
 };
 
 static void AppendU16(std::string& out, uint16_t v) {
@@ -2170,6 +2356,7 @@ static uint32_t ChecksumBytes(const char* data, size_t size) {
 
 // The key of the font objects of a document: the font, then the CIDs it shows, high byte first.
 static std::string MakeCidKey(const TtfFont& font, const CidList& used) {
+    if (font.right != nullptr) return {};    // its codes are this build's own: nothing of it is kept
     const uint64_t identity = font.loadId;
     std::string key(sizeof(identity) + used.size() * 2, '\0');
     memcpy(&key[0], &identity, sizeof(identity));
@@ -2198,6 +2385,24 @@ RAYOMD_COLD static std::string TaggedFontName(std::string_view name, std::string
     return tagged;
 }
 
+// What the codes among `used` stand for in this build, as they are others' in another.
+RAYOMD_COLD static void AppendCodeMeanings(const Internal::RightText& text, const CidList& used, std::string& out) {
+    const auto add = [&out](uint32_t value) {
+        for (int shift = 0; shift < 32; shift += 8) out += (char)(value >> shift);
+    };
+    for (const uint16_t cid : used) {
+        const Internal::RightText::Code* const code = text.Find(cid);
+        if (code == nullptr) continue;
+        add(code->character);
+        add((uint32_t)code->width << 16 | code->glyphCount);
+        const Internal::RightText::Glyph* const glyphs = text.GlyphsOf(*code);
+        for (size_t part = 0; part < code->glyphCount; part++) {
+            add(glyphs[part].id);
+            add((uint32_t)(uint16_t)glyphs[part].x << 16 | (uint16_t)glyphs[part].y);
+        }
+    }
+}
+
 // The name of a TrueType or OpenType font's subset: its PostScript name, tagged for the CIDs it
 // shows, each high byte first.
 RAYOMD_COLD static std::string SubsetFontName(const TtfFont& font, const CidList& used) {
@@ -2206,6 +2411,7 @@ RAYOMD_COLD static std::string SubsetFontName(const TtfFont& font, const CidList
         cids[index * 2] = (char)(used[index] >> 8);
         cids[index * 2 + 1] = (char)used[index];
     }
+    if (font.right != nullptr) AppendCodeMeanings(*font.right, used, cids);
     return TaggedFontName(font.postScriptName, cids);
 }
 
@@ -3677,6 +3883,8 @@ public:
     }
     // A deck's fonts, which show what those of SetFont lack.
     void SetDeckFonts(DeckFonts* fonts) { deckFonts = fonts; }
+    // The document has text from the right, as its SVG images may: their text in codes of `layout`.
+    void SetRight(RightLayout* layout) { right = layout; }
 
     // A raster image of an SVG (a data: URI): its index among this build's images, with its size in
     // pixels; -1 when it cannot be decoded, or, one more failed image, when the build's decode
@@ -4082,7 +4290,12 @@ private:
     const TtfFont* svgBoldFont = nullptr;   // a theme's bold face (SetFont), /F2 of the forms, or none
     UsedCidSet* svgBoldCids = nullptr;
     DeckFonts* deckFonts = nullptr;         // a deck's (SetDeckFonts), or none
-    bool borrowed = false;                  // the last SVG's text took characters from other fonts than those
+    RightLayout* right = nullptr;           // SetRight
+    bool borrowed = false;                  // the last SVG's text took characters from other fonts than those, or codes of this build
+    // Whether a layout without a RightLayout met text from the right: what it drew is not for other builds.
+    RAYOMD_COLD bool MetRight() const {
+        return right == nullptr && ((svgCids != nullptr && svgCids->fromRight != 0) || (svgBoldCids != nullptr && svgBoldCids->fromRight != 0));
+    }
     static constexpr int kNoLogo = -2;
     int themeLogo = kNoLogo;            // ResolveThemeLogo's, -1 for one that cannot be shown
     bool svgAttempted = false;          // ConvertSvgImage ran: an SVG's text may be in the document's font
@@ -4213,17 +4426,26 @@ private:
 class UnicodeSvgHost : public Internal::SvgHost {
 public:
     UnicodeSvgHost(const TtfFont& textFont, UsedCidSet& usedCids, ImageRegistry& registry, const TtfFont* boldFont,
-        UsedCidSet* boldCids, std::vector<Internal::SvgTextRun>* textRuns = nullptr)
-        : font(textFont), cids(usedCids), images(registry), bold(boldFont), boldSet(boldCids), runs(textRuns) {}
+        UsedCidSet* boldCids, bool& took, RightLayout* rightLayout, std::vector<Internal::SvgTextRun>* textRuns = nullptr)
+        : borrowed(took), font(textFont), cids(usedCids), images(registry), bold(boldFont), boldSet(boldCids), runs(textRuns), right(rightLayout) {}
 
     double TextWidth(std::string_view text, double size, bool isBold) override {
-        return TinyPdf::TextWidth(isBold && bold != nullptr ? *bold : font, Utf8ToWide(text), size);
+        const bool face = isBold && bold != nullptr;
+        std::wstring wide = Utf8ToWide(text);
+        if (right != nullptr) wide = right->text.Line(wide, face ? 1 : 0, Internal::Bidi::kAuto);
+        return TinyPdf::TextWidth(face ? *bold : font, wide, size);
     }
 
-    void AppendText(std::string& out, std::string_view text, bool isBold, double) override {
+    void AppendText(std::string& out, std::string_view text, bool isBold, double size) override {
         const std::wstring wide = Utf8ToWide(text);
         const size_t start = out.size();
         const bool face = isBold && bold != nullptr;
+        if (right != nullptr && !right->text.Plain(wide)) {
+            borrowed = true;
+            const std::wstring line = right->text.Line(wide, face ? 1 : 0, Internal::Bidi::kAuto);
+            AppendRightCodes(out, line, *right, face ? 1 : 0, face ? *bold : font, face ? *boldSet : cids, size);
+            return;
+        }
         out.resize(start + CidTextBytes(wide));
         out.resize((size_t)(WriteCidText(&out[start], face ? *bold : font, wide, face ? *boldSet : cids) - out.data()));
         if (runs != nullptr) Internal::NoteSvgTextRun(*runs, face, wide);
@@ -4233,6 +4455,9 @@ public:
     bool Cancelled() const override { return BuildCancelled(); }
     int AddImage(std::string_view bytes, int& width, int& height) override { return images.AddDecoded(bytes, width, height); }
 
+protected:
+    bool& borrowed;     // whether text took more than the document's fonts have in any build
+
 private:
     const TtfFont& font;
     UsedCidSet& cids;
@@ -4240,6 +4465,7 @@ private:
     const TtfFont* bold;
     UsedCidSet* boldSet;
     std::vector<Internal::SvgTextRun>* runs;   // AppendText's runs, when noted (ImageRegistry::AddDiagram)
+    RightLayout* right;
 };
 
 // The same in a deck's fonts: what the regular or bold one lacks comes from others (DeckFonts::ForEachPart), after
@@ -4248,10 +4474,10 @@ class DeckSvgHost final : public UnicodeSvgHost {
 public:
     DeckSvgHost(const TtfFont& textFont, UsedCidSet& usedCids, ImageRegistry& registry, const TtfFont* boldFont, UsedCidSet* boldCids,
         std::vector<Internal::SvgTextRun>* textRuns, DeckFonts& deckFonts, bool& took)
-        : UnicodeSvgHost(textFont, usedCids, registry, boldFont, boldCids, textRuns), fonts(deckFonts), borrowed(took) {}
+        : UnicodeSvgHost(textFont, usedCids, registry, boldFont, boldCids, took, nullptr, textRuns), fonts(deckFonts) {}
 
     double TextWidth(std::string_view text, double size, bool isBold) override {
-        return fonts.Covers(text) ? UnicodeSvgHost::TextWidth(text, size, isBold) : fonts.Width(text, isBold ? 1 : 0) * size;
+        return fonts.Covers(text) ? UnicodeSvgHost::TextWidth(text, size, isBold) : fonts.Width(fonts.Shown(text, isBold ? 1 : 0), isBold ? 1 : 0) * size;
     }
     void AppendText(std::string& out, std::string_view text, bool isBold, double size) override {
         if (fonts.Covers(text)) {
@@ -4272,7 +4498,7 @@ public:
             AppendF(out, size);
             out += " Tf\n";
         };
-        fonts.ForEachPart(Utf8ToWide(text), isBold ? 1 : 0, [&](const DeckFonts::Choice& choice, std::wstring_view codes) {
+        fonts.ForEachPart(fonts.Shown(text, isBold ? 1 : 0), isBold ? 1 : 0, [&](const DeckFonts::Choice& choice, std::wstring_view codes) {
             choose(choice.font);
             out += CidText(*fonts.Font(choice.font), std::wstring(codes), fonts.Cids(choice.font));
         });
@@ -4281,7 +4507,6 @@ public:
 
 private:
     DeckFonts& fonts;
-    bool& borrowed;
 };
 
 bool ImageRegistry::ConvertSvgImage(std::string_view svg, PdfImage& image, std::vector<Internal::SvgTextRun>* runs) {
@@ -4289,12 +4514,12 @@ bool ImageRegistry::ConvertSvgImage(std::string_view svg, PdfImage& image, std::
     auto form = std::make_shared<Internal::SvgForm>();
     const size_t rasters = images.size();   // its data: images go after them (AddDecoded)
     bool converted = false;
+    borrowed = false;
     if (deckFonts != nullptr) {
-        borrowed = false;
         DeckSvgHost host(*svgFont, *svgCids, *this, svgBoldFont, svgBoldCids, runs, *deckFonts, borrowed);
         converted = Internal::ConvertSvg(svg, host, *form);
     } else if (svgFont != nullptr) {
-        UnicodeSvgHost host(*svgFont, *svgCids, *this, svgBoldFont, svgBoldCids, runs);
+        UnicodeSvgHost host(*svgFont, *svgCids, *this, svgBoldFont, svgBoldCids, borrowed, right, runs);
         converted = Internal::ConvertSvg(svg, host, *form);
     } else {
         StandardSvgHost host(*this);
@@ -4334,7 +4559,7 @@ bool ImageRegistry::ConvertSvgFile(const std::string& key, const RayoMd::File::S
         kept->images.push_back(images[index]);
         bytes += ImageCacheCost(*images[index]);
     }
-    if (borrowed) return true;   // its fonts are this deck's
+    if (borrowed || MetRight()) return true;   // its fonts are this deck's, its codes this build's
     kept->image = shared;
     kept->base = base;
     kept->stamp = stamp;
@@ -4374,7 +4599,9 @@ bool ImageRegistry::AddDiagram(std::string_view source, int& index, const PdfThe
     const Internal::Mermaid::Palette palette = Internal::Mermaid::PaletteFor(colors != nullptr ? theme : options.theme, options.blackText);
     const Internal::DiagramKey key{ svgFont != nullptr, svgFont != nullptr ? svgFont->loadId : 0,
         svgBoldFont != nullptr ? svgBoldFont->loadId : 0, &palette, source };
-    const bool borrows = deckFonts != nullptr && (source.find_first_of("&#") != std::string_view::npos || !deckFonts->Covers(source));   // perhaps in other fonts of this deck
+    // Perhaps in other fonts of this deck, or in codes of this build.
+    const bool borrows = (deckFonts != nullptr || right != nullptr) && (source.find_first_of("&#") != std::string_view::npos ||
+        (deckFonts != nullptr ? !deckFonts->Covers(source) : !right->text.Plain(Utf8ToWide(source))));
     if (const std::shared_ptr<const Internal::DrawnDiagram> cached = borrows ? nullptr : Internal::FindDrawnDiagram(key)) {
         // What ConvertSvgImage left behind for the first build: the flag, and the glyphs in the sets.
         svgAttempted = true;
@@ -4389,7 +4616,7 @@ bool ImageRegistry::AddDiagram(std::string_view source, int& index, const PdfThe
         DeckSvgHost host(*svgFont, *svgCids, *this, svgBoldFont, svgBoldCids, nullptr, *deckFonts, borrowed);
         made = Internal::Mermaid::ToSvg(source, host, palette, svg);
     } else if (svgFont != nullptr) {
-        UnicodeSvgHost host(*svgFont, *svgCids, *this, svgBoldFont, svgBoldCids);
+        UnicodeSvgHost host(*svgFont, *svgCids, *this, svgBoldFont, svgBoldCids, borrowed, right);
         made = Internal::Mermaid::ToSvg(source, host, palette, svg);
     } else {
         StandardSvgHost host(*this);
@@ -4407,7 +4634,7 @@ bool ImageRegistry::AddDiagram(std::string_view source, int& index, const PdfThe
     index = (int)images.size();
     images.push_back(std::move(shared));
     // A form of the document's own images stays its own.
-    if (form.images.empty() && !BuildCancelled() && !borrows) {
+    if (form.images.empty() && !BuildCancelled() && !borrows && !MetRight()) {
         Internal::KeepDrawnDiagram(key, drawn, form.content.size() + form.extGStates.size() + form.shadings.size());
     }
     return true;
@@ -5482,6 +5709,27 @@ public:
     // 1 for a <sup>, 2 for a <sub>, 0 for anything else.
     int Script(int index) const { return items[(size_t)index].script; }
     const std::string& ScriptText(int index) const { return items[(size_t)index].scriptText; }
+    // What one counts as where the text around it is put in order (RightText::AddBox): a note's number as a digit, a script
+    // as its first letter or digit, a formula as an object.
+    RAYOMD_COLD uint32_t CharacterOf(int index) const {
+        const Item& item = items[(size_t)index];
+        if (item.note != 0) return '1';
+        for (size_t at = 0; at < item.scriptText.size();) {
+            uint32_t c = 0;
+            size_t length = 1;
+            if (!RayoMd::Text::DecodeUtf8(item.scriptText, at, c, length)) c = 0;
+            at += std::max<size_t>(length, 1);
+            switch (Internal::BidiClassOf(c)) {
+            case Internal::BidiClass::L:
+            case Internal::BidiClass::R:
+            case Internal::BidiClass::AL:
+            case Internal::BidiClass::EN:
+            case Internal::BidiClass::AN: return c;
+            default: break;
+            }
+        }
+        return 0xFFFC;
+    }
 
     double Width(int index) const {
         const Item& item = items[(size_t)index];
@@ -5573,6 +5821,8 @@ struct MathTableCell {
     std::vector<std::vector<Span>> formulaLines;   // when the cell has a formula
     Plain plain;                                   // otherwise
     bool formula = false;
+    bool fromRight = false;                        // its text runs from the right
+    MathLineExtent letters;                        // what its letters then take over the usual pitch
     size_t Count() const { return formula ? formulaLines.size() : plain.Count(); }
 };
 
@@ -5778,8 +6028,8 @@ RAYOMD_COLD static double MathTableRowHeight(RendererType& renderer, const Inter
     for (size_t c = 0; c < columns.size(); c++) {
         renderer.WrapMathCell(rows[row][c], columns[c].text, kCellSize, row == 0, cells[0]);
         double height = static_cast<double>(cells[0].Count()) * kCellLine;
-        for (size_t line = 0; cells[0].formula && line < cells[0].Count(); line++) {
-            const MathLineExtent extent = MeasureMathLine(renderer.math, cells[0].formulaLines[line], kCellSize, kCellLine);
+        for (size_t line = 0; (cells[0].formula || renderer.HasRight()) && line < cells[0].Count(); line++) {
+            const MathLineExtent extent = renderer.MathCellExtent(cells[0], line);
             height += extent.above + extent.below;
         }
         tallest = std::max(tallest, height);
@@ -5803,9 +6053,10 @@ RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& b
     auto& cells = renderer.mathTableCells;
     if (cells.size() < columns) cells.resize(columns);
 
-    // A plain line keeps the line box; a formula line may grow it.
-    auto extentOf = [&](const auto& cell, size_t li) {
-        return cell.formula ? MeasureMathLine(renderer.math, cell.formulaLines[li], size, lh) : MathLineExtent{};
+    // A plain line keeps the line box; a formula line, or letters from the right, may grow it.
+    const bool right = renderer.HasRight();
+    auto extentOf = [&](const auto& cell, size_t li) RAYOMD_HOT_LAMBDA {
+        return cell.formula || right ? renderer.MathCellExtent(cell, li) : MathLineExtent{};
     };
     // The text colours of header and other cells, as the renderer gives them.
     const std::string_view headerColor = renderer.TableTextColor(true);
@@ -5888,6 +6139,7 @@ RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& b
                 for (size_t c = 0; c < columns; c++) {
                     renderer.TableStroke(layout[c], border);
                     int align = rows.Align(c);
+                    if (right && align < 0 && cells[c].fromRight) align = 1;
                     renderer.TagCell(c, true);
                     paintLines(cells[c], next[c], end[c], layout[c], top, align, r == 0);
                     renderer.TagCell(c, false);
@@ -5930,6 +6182,7 @@ RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& b
         for (size_t c = 0; c < columns; c++) {
             renderer.TableStroke(layout[c], border);
             int align = rows.Align(c);
+            if (right && align < 0 && cells[c].fromRight) align = 1;
             renderer.TagCell(c, true);
             paintLines(cells[c], 0, cells[c].Count(), layout[c], top, align, r == 0);
             renderer.TagCell(c, false);
@@ -6199,19 +6452,19 @@ static void RenderBlockRange(RendererType& renderer, const Block* first, const B
         if (renderer.StopRender() || BuildCancelled()) break;
         if (block.type == BlockType::PageBreak) { pageBreakPending = true; continue; }
         if (pageBreakPending) { renderer.RenderPageBreak(); pageBreakPending = false; }
-        renderer.TagBlock(block);
+        renderer.TagBlock(block, end);
         const bool mapped = renderer.sourceMap != nullptr && block.sourceLine != Internal::kNoSourceLine;
         SourceStart start{};
         if (mapped) start = { renderer.pageStarts.size() - 1, renderer.y, renderer.content.size() };
         switch (block.type) {
         case BlockType::Heading: {
             const double keep = HeadingKeep(renderer, block, &block + 1, end);
-            if (block.align >= 2 || renderer.numbers != nullptr || renderer.panel != nullptr) renderer.RenderAlignedHeading(block, keep, renderer.NumberOf(block));
+            if (block.align >= 2 || renderer.numbers != nullptr || renderer.panel != nullptr || renderer.FromRight()) renderer.RenderAlignedHeading(block, keep, renderer.NumberOf(block));
             else renderer.RenderHeading(block, keep);
             break;
         }
         case BlockType::Paragraph:
-            if (block.align >= 2) renderer.RenderAlignedParagraph(block.text, block.align);
+            if (const uint8_t align = renderer.AlignOf(block.align); align >= 2) renderer.RenderAlignedParagraph(block.text, align);
             else renderer.RenderParagraph(block.text);
             break;
         case BlockType::Bullet:
@@ -6258,7 +6511,8 @@ RAYOMD_COLD static void RenderFootnoteSection(RendererType& renderer, const Inte
     renderer.Ensure(renderer.lineHeight * 2.0 + 18.0);
     renderer.y -= 8.0;
     renderer.TagArtifact();
-    AppendFootnoteRule(renderer.content, renderer.ruleColor, renderer.margin, renderer.y,
+    renderer.TurnForNotes();
+    AppendFootnoteRule(renderer.content, renderer.ruleColor, renderer.PlaceOf(renderer.margin, renderer.textW / 3.0), renderer.y,
         renderer.textW / 3.0);
     renderer.y -= 10.0;
     const double bodySize = renderer.bodySize;
@@ -6272,6 +6526,7 @@ RAYOMD_COLD static void RenderFootnoteSection(RendererType& renderer, const Inte
         renderer.noteMarks.notes[index] = { renderer.pageStarts.size() - 1, renderer.y };
         const Block& note = footnotes.notes[index];
         const int tagged = renderer.TagBeginNote();
+        renderer.TurnForNote(note);
         renderer.RenderParagraph(note.text);
         if (!note.children.empty()) {
             const auto column = renderer.Indent(kNoteIndent);
@@ -6280,6 +6535,7 @@ RAYOMD_COLD static void RenderFootnoteSection(RendererType& renderer, const Inte
         }
         renderer.TagEnd(tagged);
     }
+    renderer.TurnBack();
     renderer.bodySize = bodySize;
     renderer.lineHeight = lineHeight;
 }
@@ -6388,12 +6644,14 @@ struct PageNoteLayout {
         case NoteCall::Note: {
             const Block& note = r.footnotes->notes[index];
             const int tagged = r.TagBeginFootNote();
+            r.TurnForNote(note);
             r.RenderParagraph(note.text);
             if (!note.children.empty()) {
                 const auto column = r.Indent(kNoteIndent);
                 RenderBlocks(r, note.children);
                 r.RestoreColumn(column);
             }
+            r.TurnBack();
             r.TagEndFootNote(tagged);
             break;
         }
@@ -6461,7 +6719,7 @@ struct PageNoteLayout {
         const NoteHost host{ &r, r.y, r.margin, r.textW, r.textBottom, r.bodySize, r.lineHeight, r.pageW, r.pageH, r.fullH, r.listDepth,
             r.ruleColor, r.sourceMap, r.content, r.pageLinks, r.headings, r.ids, r.noteMarks,
             r.pageStarts, r.pageBottoms, RendererType::kTagged, &Call, &SetNotesAside, &NoteImageMark, &AppendFootnoteRule,
-            g_cancel, r.footnotes->notes };
+            g_cancel, r.footnotes->notes, r.PageFromRight() };
         decltype(r.mathTableCells) mathTableCells;
         RenderPageNotes(host, blocks, footnotes, { r.images, r.contentsLines, &mathTableCells, &Break }, r.pageNotes);
     }
@@ -6733,8 +6991,9 @@ constexpr RunColors kQuoteRunColors{ "0.18 0.22 0.25", "0.16 0.16 0.15", "0.88 0
 struct QuotePanel {
     QuotePanel* outer = nullptr;
     void (*newPage)(void* renderer) = nullptr;   // NewPageInQuote, which the renderers' NewPage takes
-    double left = 0.0;
+    double left = 0.0;       // on the page, as that of its bar
     double width = 0.0;
+    double barLeft = 0.0;
     std::string_view bar;
     double textTop = 0.0;    // where its text begins on this page
     double top = 0.0;        // of the panel, and where its operators lie in the content
@@ -6751,10 +7010,10 @@ RAYOMD_COLD static void BeginQuotePanel(std::string& content, QuotePanel& panel,
     panel.top = top;
     panel.begin = content.size();
     panel.operandCount = 0;
-    const auto rectangle = [&](std::string_view color, double width) {
+    const auto rectangle = [&](std::string_view color, double left, double width) {
         content += color;
         content += " rg ";
-        AppendF(content, panel.left);
+        AppendF(content, left);
         content += ' ';
         panel.operands[panel.operandCount++] = content.size() - panel.begin;
         content.append(kPanelOperand + 1, ' ');
@@ -6765,8 +7024,8 @@ RAYOMD_COLD static void BeginQuotePanel(std::string& content, QuotePanel& panel,
         content += " re f ";
     };
     content += "q ";
-    if (panel.outer == nullptr) rectangle("0.94 0.95 0.96", panel.width);
-    rectangle(panel.bar, 3.0);
+    if (panel.outer == nullptr) rectangle("0.94 0.95 0.96", panel.left, panel.width);
+    rectangle(panel.bar, panel.barLeft, 3.0);
     content += "Q\n";
     panel.end = content.size();
 }
@@ -6870,8 +7129,9 @@ RAYOMD_COLD static void RenderQuote(RendererType& renderer, const Block& block) 
     QuotePanel panel;
     panel.outer = renderer.panel;
     panel.newPage = &NewPageInQuote<RendererType>;
-    panel.left = renderer.margin;
+    panel.left = renderer.PlaceOf(renderer.margin, renderer.textW);
     panel.width = renderer.textW;
+    panel.barLeft = renderer.PlaceOf(renderer.margin, 3.0);
     panel.bar = alert ? QuoteBar(block.alert) : renderer.quoteBar;
     renderer.TagArtifact();
     BeginQuotePanel(renderer.content, panel, renderer.y + 2.0);
@@ -6953,17 +7213,18 @@ struct LeadRoom {
         const Internal::TableRows& rows = block.rows;
         const size_t count = std::min<size_t>(rows.size(), 2);
         double most = 3.0 + 5.0;
-        bool wraps = block.hasMath;
+        const double line = r.MostCellLine();
+        bool wraps = block.hasMath || line != kCellLine;
         for (size_t row = 0; row < count; row++) {
             // No byte is wider than an em, most are much less, and lines are more than half full.
             double filled = 0.0;
             for (size_t c = 0; c < columns.size(); c++) {
                 filled = std::max(filled, static_cast<double>(rows[row][c].size()) * kCellSize / columns[c].text);
             }
-            most += kCellLine + kCellPad * 2.0;
+            most += line + kCellPad * 2.0;
             if (filled <= 1.0) continue;
             wraps = true;
-            most += filled * 1.4 * kCellLine;
+            most += filled * 1.4 * line;
         }
         if (!wraps || (!block.hasMath && r.y - r.textBottom > most + 80.0)) return most;
         double height = 3.0 + 5.0;
@@ -7122,7 +7383,16 @@ public:
     // PdfOptions::sourceMap: where RenderBlocks notes each top-level block; none without it.
     void SetSourceMap(std::vector<SourceBlock>* map) { sourceMap = map; }
     // PDF/UA: the structure tree the pages' marked content goes into (tagged.h); none untagged.
-    void SetTags(Internal::StructTree* tree) { tags = tree; }
+    void SetTags(Internal::StructTree* tree) {
+        tags = tree;
+        special = (uint8_t)(tree != nullptr ? special | kTaggedBit : special & ~kTaggedBit);
+    }
+    // Text runs from the right somewhere in the document: `layout` has its codes and fonts, `font` and the faces among them.
+    RAYOMD_COLD void SetRight(RightLayout& layout) {
+        rtl = &layout;
+        special |= kRightBit;
+        layout.textRight = layout.childrenRight = layout.ways.around = layout.fromRight;
+    }
     // A theme's own bold, italic and bold italic faces, each of them optional; with any, every
     // styled text takes the face ChooseFace gives its style. Set before rendering.
     RAYOMD_COLD void SetFaces(const TtfFont* bold, const TtfFont* italic, const TtfFont* boldItalic) {
@@ -7155,14 +7425,17 @@ public:
             const bool top = (*contents)[line.entry].level == 1;
             const double numberLeft = pageW - margin - TextWidth(SpanFont(top, false), number, bodySize);
             std::string& out = overlays[line.page];
+            // Laid out as the entries: on a document's page from the right all of it is mirrored.
+            const bool mirrored = rtl != nullptr && rtl->fromRight;
+            const auto place = [&](double x, double width) { return mirrored ? pageW - x - width : x; };
             // The dots stand on a grid from the left margin, so that those of all entries line up.
             const double first = margin + RayoMd::ExactMath::Ceil((line.end + em * 0.3 - margin) / pitch) * pitch;
             const double limit = numberLeft - em * 0.3 - dotWidth;
             if (!top && first <= limit) {
                 const std::wstring dots((size_t)((limit - first) / pitch) + 1, L'.');
-                AppendOverlayText(out, first, line.baseline, dots, documentColors.leaders, false, pitch - dotWidth);
+                AppendOverlayText(out, place(first, (double)(dots.size() - 1) * pitch + dotWidth), line.baseline, dots, documentColors.leaders, false, pitch - dotWidth);
             }
-            AppendOverlayText(out, numberLeft, line.baseline, number, documentColors.body.text, top, 0.0);
+            AppendOverlayText(out, place(numberLeft, pageW - margin - numberLeft), line.baseline, number, documentColors.body.text, top, 0.0);
         }
     }
 
@@ -7178,6 +7451,10 @@ public:
     uint32_t MissingCharacters() const {
         uint32_t missing = usedCids.missing;
         for (const std::unique_ptr<UsedCidSet>& set : faceCids) missing += set ? set->missing : 0;
+        if (rtl != nullptr) {
+            missing += rtl->text.missing;
+            for (const RightLayout::Script& script : rtl->scripts) missing += script.cids ? script.cids->missing : 0;
+        }
         return missing;
     }
     // A layout in the primary font of a document that may be drawn in a guessed fallback font
@@ -7188,7 +7465,14 @@ public:
         probeSource = source;
         probing = true;
     }
-    bool StopRender() { return probing && usedCids.missingBmp != 0 && ProbeGuess(); }
+    bool StopRender() { return (usedCids.missingBmp | usedCids.fromRight) != 0 && StopForFonts(); }
+    RAYOMD_COLD bool StopForFonts() { return NeedsRight() || (probing && usedCids.missingBmp != 0 && ProbeGuess()); }
+    // Text from the right was met in a layout that knows of none: the document is laid out again with a RightLayout.
+    bool NeedsRight() const { return (usedCids.fromRight != 0 || multiFace) && MetRight(); }
+    RAYOMD_COLD bool MetRight() const {
+        return rtl == nullptr && (usedCids.fromRight != 0 || std::any_of(std::begin(faceCids), std::end(faceCids),
+            [](const std::unique_ptr<UsedCidSet>& set) { return set != nullptr && set->fromRight != 0; }));
+    }
     const TtfFont* Guess() const { return guess; }
     RAYOMD_COLD bool ProbeGuess() {
         if (guess == nullptr) guess = GuessFallbackFont(font, probeSource);
@@ -7322,18 +7606,22 @@ private:
     const std::vector<Internal::HeadingNumber>* numbers = nullptr;
     size_t nextNumber = 0;
     std::vector<ContentsLine> contentsLines;
-    // PDF/UA's structure tree, or none: every hook below tests it before anything else.
+    // PDF/UA's structure tree, or none.
     Internal::StructTree* tags = nullptr;
+    // What the paint calls and blocks test before anything else, 0 in most documents: a structure tree (`tags`), text that
+    // runs from the right (`rtl`), and blocks laid out on the right side of the page (Turn).
+    enum : uint8_t { kTaggedBit = 1, kRightBit = 2, kMirroredBit = 4 };
+    uint8_t special = 0;
+    RightLayout* rtl = nullptr;
 
     // A theme's faces by index bold | italic << 1 (SetFaces); [0] is `font`. With `multiFace`
     // false there are none: every style is drawn from `font`, bold twice and italic slanted, by
     // the code paths that do not look at faces.
     struct FaceChoice {
-        uint8_t face;     // 0 .. 3, the font resources /F1, /F2, /F4 and /F5
+        uint8_t face;     // 0 .. 3, the font resources /F1, /F2, /F4 and /F5; 4, /F6, letters from the right that those lack
         bool fauxBold;    // drawn twice, a little apart
         bool skew;        // slanted
     };
-    static constexpr char kFaceFonts[4][5] = { "/F1 ", "/F2 ", "/F4 ", "/F5 " };
     const TtfFont* faces[4] = {};
     bool multiFace = false;
     bool probing = false;          // ProbeFallback
@@ -7353,17 +7641,132 @@ private:
         }
         return { 0, bold, italic };
     }
-    const TtfFont& FaceFont(uint8_t face) const { return face == 0 ? font : *faces[face]; }
+    const TtfFont& FaceFont(uint8_t face) const {
+        return face == 0 ? font : RightLayout::IsScript(face) ? *rtl->ScriptOf(face).font : *faces[face];
+    }
     // The font text in a style is measured with: `font` without faces.
     const TtfFont& SpanFont(bool bold, bool italic) const { return multiFace ? FaceFont(ChooseFace(bold, italic).face) : font; }
-    UsedCidSet& FaceCids(uint8_t face) { return face == 0 ? usedCids : *faceCids[face - 1]; }
+    UsedCidSet& FaceCids(uint8_t face) {
+        return face == 0 ? usedCids : RightLayout::IsScript(face) ? *rtl->ScriptOf(face).cids : *faceCids[face - 1];
+    }
+    // The number of the face a style is measured with, as RightText has it.
+    uint8_t StyleFace(bool bold, bool italic) const { return multiFace ? ChooseFace(bold, italic).face : (uint8_t)0; }
+
+    // ---- Text that runs from the right. Nothing of this runs in a document without any (`rtl` null).
+
+    bool Mirrored() const { return (special & kMirroredBit) != 0; }
+    // Whether blocks go to RenderAlignedHeading and the like, which put lines in their order.
+    bool FromRight() const { return rtl != nullptr; }
+    bool PageFromRight() const { return rtl != nullptr && rtl->fromRight; }
+    // Blocks from here on stand on the right side with `mirrored`: they are laid out as on the left, in the column as the
+    // page's mirror image has it, and what paints them mirrors its place. Letters and pictures stay as they are.
+    RAYOMD_COLD void Turn(bool mirrored) {
+        if (mirrored == Mirrored()) return;
+        special ^= kMirroredBit;
+        margin = pageW - margin - textW;
+    }
+    // Where on the page something `width` wide stands that was laid out at `x`.
+    double PlaceOf(double x, double width) const { return Mirrored() ? pageW - x - width : x; }
+    // An HTML alignment, which means a side of the page, where the block is laid out.
+    uint8_t AlignOf(uint8_t align) const { return Mirrored() && (align & 1) != 0 ? (uint8_t)(4 - align) : align; }
+
+    // The way of `text` where what is around it goes `around`.
+    static bool RunsFromRight(std::string_view text, bool around) {
+        const Internal::TextWay way = Internal::WayOf(text, around);
+        return way == Internal::TextWay::None ? around : way == Internal::TextWay::Right;
+    }
+    // Text that is no block of its own goes its own way, on its side.
+    RAYOMD_COLD void TurnFor(std::string_view text) {
+        rtl->cells = false;
+        rtl->textRight = RunsFromRight(text, rtl->ways.around);
+        Turn(rtl->textRight);
+    }
+    // A block goes the way of its text, and stands on that side; the items of a list all on the list's. Code, tables,
+    // pictures, formulas and rules are laid out where the page has them. `end` ends the blocks it is one of.
+    RAYOMD_COLD void ChooseWay(const Block& block, const Block* end) {
+        RightLayout::Ways& ways = rtl->ways;
+        const Internal::TextWay way = Internal::WayOf(block, ways.around);
+        const bool own = way == Internal::TextWay::None ? ways.around : way == Internal::TextWay::Right;
+        const bool item = block.type == BlockType::Bullet || block.type == BlockType::Numbered;
+        bool side = own;
+        if (item) {
+            if (!ways.list || ways.kind != block.type) {
+                const Block* last = &block + 1;
+                while (last != end && last->type == block.type) last++;
+                const Internal::TextWay list = Internal::WayOfList(&block, last, ways.around);
+                ways.listRight = list == Internal::TextWay::None ? ways.around : list == Internal::TextWay::Right;
+            }
+            ways.kind = block.type;
+            side = ways.listRight;
+        }
+        ways.list = item;
+        rtl->textRight = own;
+        rtl->childrenRight = side;
+        if (tags != nullptr) tags->SetWay(own == rtl->fromRight ? 0 : own ? 2 : 1);
+        rtl->cells = block.type == BlockType::Table;
+        switch (block.type) {
+        case BlockType::Contents:
+            side = rtl->textRight = rtl->fromRight;
+            break;
+        case BlockType::Code:
+        case BlockType::MathBlock:
+        case BlockType::Table:
+        case BlockType::Image:
+        case BlockType::Rule:
+        case BlockType::PageBreak:
+        case BlockType::Anchor:
+            side = false;
+            break;
+        default:
+            break;
+        }
+        Turn(side);
+    }
+    // The footnotes stand on the side of the document, each going its own way.
+    void TurnForNotes() {
+        if (rtl != nullptr) Turn(rtl->fromRight);
+    }
+    void TurnForNote(const Block& note) {
+        if (rtl == nullptr) return;
+        rtl->ways = RightLayout::Ways{ rtl->fromRight };
+        ChooseWay(note, &note + 1);
+    }
+    void TurnBack() {
+        if (rtl != nullptr) Turn(false);
+    }
+    // Page footnotes, set while a paragraph or a table goes on: the way of either set aside for the other's.
+    RAYOMD_COLD void SwapWays() {
+        const bool mirrored = std::exchange(rtl->foot.mirrored, Mirrored());
+        special = (uint8_t)(mirrored ? special | kMirroredBit : special & ~kMirroredBit);
+        rtl->foot.textRight = std::exchange(rtl->textRight, rtl->foot.textRight);
+        std::swap(rtl->foot.cells, rtl->cells);
+        std::swap(rtl->foot.ways, rtl->ways);
+    }
+    // Around the blocks of a quote, an item, a note or the document.
+    RAYOMD_COLD void EnterBlocks() {
+        if (tags != nullptr) tags->EnterBlocks();
+        if (rtl == nullptr) return;
+        rtl->ways.mirrored = Mirrored();
+        rtl->ways.textRight = rtl->textRight;
+        rtl->outer.push_back(rtl->ways);
+        rtl->ways = RightLayout::Ways{ rtl->childrenRight };
+    }
+    RAYOMD_COLD void LeaveBlocks() {
+        if (tags != nullptr) tags->LeaveBlocks();
+        if (rtl == nullptr) return;
+        rtl->ways = rtl->outer.back();
+        rtl->outer.pop_back();
+        rtl->textRight = rtl->ways.textRight;
+        rtl->cells = false;
+        Turn(rtl->ways.mirrored);
+    }
 
     // Text the standard math fonts cannot show (\text{...} in another script) is
     // measured and painted with the embedded document font, at the text size the
     // formula stands in (the module works at kMathSizeFactor times that size).
     static double MeasureMathFallback(void* context, std::string_view utf8, double size) {
         const Renderer* self = static_cast<const Renderer*>(context);
-        return TextWidth(self->font, Utf8ToWide(utf8), size / kMathSizeFactor);
+        return TextWidth(self->font, self->ShownText(utf8), size / kMathSizeFactor);
     }
 
     static void EmitMathFallback(void* context, std::string& content, std::string_view utf8, double x,
@@ -7378,7 +7781,9 @@ private:
         content += " ";
         AppendF(content, baseline);
         content += " Tm ";
-        content += CidText(self->font, Utf8ToWide(utf8), self->usedCids);
+        const std::wstring shown = self->ShownText(utf8);
+        if (self->rtl == nullptr) content += CidText(self->font, shown, self->usedCids);
+        else AppendRightCodes(content, shown, *self->rtl, 0, self->font, self->usedCids, size / kMathSizeFactor);
         content += " Tj ET Q\n";
     }
 
@@ -7402,20 +7807,34 @@ private:
     void DrawItemMarker(const Block& item, double x) {
         if (item.task == 0 && item.type == BlockType::Bullet) {
             const int depth = listDepth + item.level;
-            if (tags != nullptr) tags->LabelContent(depth == 0 ? u"\u2022" : depth == 1 ? u"\u25E6" : u"\u25AA");
-            AppendBulletMarker(content, x - bodySize * 0.75, y - bodySize, bodySize, depth, documentColors.bullet);
+            double left = x - bodySize * 0.75;
+            if (special != 0) left = SpecialBullet(left, depth);
+            AppendBulletMarker(content, left, y - bodySize, bodySize, depth, documentColors.bullet);
         } else {
             DrawNumberOrCheckbox(item, x);
         }
+    }
+    // The label of a bullet at `left`, and where its shape begins: its middle is 0.22 em further (MakeBulletMarker).
+    RAYOMD_COLD double SpecialBullet(double left, int depth) {
+        if (tags != nullptr) tags->LabelContent(depth == 0 ? u"\u2022" : depth == 1 ? u"\u25E6" : u"\u25AA");
+        return PlaceOf(left, bodySize * 0.44);
     }
     RAYOMD_COLD void DrawNumberOrCheckbox(const Block& item, double x) {
         if (item.task != 0) {
             const double side = bodySize * 0.7;
             if (tags != nullptr) tags->LabelContent(item.task == 2 ? u"\u2611" : u"\u2610");
-            AppendCheckbox(content, x - side - 5.0, y - bodySize - 0.4, side, item.task == 2);
+            AppendCheckbox(content, PlaceOf(x - side - 5.0, side), y - bodySize - 0.4, side, item.task == 2);
             return;
         }
-        const std::wstring number = ItemNumber(item);
+        std::wstring number = ItemNumber(item);
+        if (Mirrored()) {
+            // " .1", which begins where the item's text ends: with the blank a reader of the PDF finds the text apart.
+            number.pop_back();
+            number = std::wstring(L" .") + number;
+            if (tags != nullptr) tags->Label(number.size());
+            PaintText(x - TextWidth(font, number, bodySize), y - bodySize, bodySize, number, textColors->text);
+            return;
+        }
         if (tags != nullptr) tags->Label(number.size());
         PaintText(x - TextWidth(font, number + L' ', bodySize), y - bodySize, bodySize, number, textColors->text);
     }
@@ -7459,7 +7878,9 @@ private:
         bool strike = false;
         bool code = false;
         uint8_t decor = 0;  // Internal::kDecor* bits: HTML's underline and mark
+        bool fromRight = false;   // RightText::Part's, as `first`
         int math = -1;   // index into `math` when the span is a formula; text is empty then
+        uint32_t first = 0;
     };
 
     // A word of formula-bearing text: a view into the text of its span, which outlives it, and
@@ -7469,6 +7890,105 @@ private:
         const StyledSpan* span = nullptr;
         int math = -1;
     };
+
+    // Shapes the pieces of `spans` (RightText), formulas and the like as boxes; `bold` text is all in the bold face.
+    RAYOMD_COLD void ShapeSpans(std::vector<StyledSpan>& spans, bool fromRight, bool bold) {
+        Internal::RightText& text = rtl->text;
+        text.Begin(fromRight);
+        const SharedUrl* link = nullptr;
+        for (const StyledSpan& span : spans) {
+            if (span.math >= 0) {
+                text.AddBox(math.CharacterOf(span.math));
+                link = nullptr;
+                continue;
+            }
+            uint8_t kind = span.code ? (uint8_t)Internal::RightText::kCode : (uint8_t)0;
+            if (!span.url.empty()) kind = (uint8_t)(kind | (link != nullptr && *link == span.url ? (uint8_t)Internal::RightText::kGoesOn : (uint8_t)Internal::RightText::kLink));
+            link = span.url.empty() ? nullptr : &span.url;
+            text.Add(span.text, StyleFace(bold || span.bold, span.italic), kind);
+        }
+        text.Resolve();
+        for (size_t index = 0; index < spans.size(); index++) {
+            if (spans[index].math < 0) spans[index].text = text.Codes(index);
+        }
+    }
+    // The lines that ShapeSpans' spans were broken into, in the order they are painted.
+    RAYOMD_COLD void OrderSpans(std::vector<std::vector<StyledSpan>>& lines) {
+        Internal::RightText& text = rtl->text;
+        std::vector<StyledSpan> ordered;
+        for (std::vector<StyledSpan>& line : lines) {
+            for (size_t index = 0; index < line.size(); index++) {
+                const StyledSpan& span = line[index];
+                if (span.math >= 0) text.PutBox((uint32_t)index);
+                else text.Put(span.text, (uint32_t)index, span.code || !span.url.empty() || span.decor != 0);
+            }
+            ordered.clear();
+            for (const Internal::RightText::Part& part : text.EndLine(Mirrored(), tags != nullptr)) {
+                const StyledSpan& span = line[part.tag];
+                ordered.emplace_back();
+                StyledSpan& piece = ordered.back();
+                piece.math = span.math;
+                piece.fromRight = part.fromRight;
+                piece.first = part.first;
+                piece.bold = span.bold;
+                piece.italic = span.italic;
+                if (span.math >= 0) continue;
+                piece.text = text.Shown(part);
+                if (part.blank) continue;
+                piece.url = span.url;
+                piece.strike = span.strike;
+                piece.code = span.code;
+                piece.decor = span.decor;
+            }
+            line.swap(ordered);
+        }
+    }
+    // WrapText of text in one style, each line as it is seen from the left.
+    RAYOMD_COLD std::vector<std::wstring> WrapRightLines(std::wstring_view plain, double width, double size, bool bold, bool fromRight) {
+        Internal::RightText& text = rtl->text;
+        text.Begin(fromRight);
+        text.Add(plain, StyleFace(bold, false));
+        text.Resolve();
+        std::vector<std::wstring> lines = WrapText(SpanFont(bold, false), text.Codes(0), width, size);
+        for (std::wstring& line : lines) {
+            text.Put(line, 0);
+            line.clear();
+            for (const Internal::RightText::Part& part : text.EndLine(false)) line += text.Shown(part);
+        }
+        return lines;
+    }
+    // WrapText in the document's font, or its bold face; each line as it is seen.
+    std::vector<std::wstring> WrapLines(std::wstring_view text, double width, double size, bool bold) {
+        if (rtl != nullptr) return WrapRightLines(text, width, size, bold, rtl->textRight);
+        return WrapText(SpanFont(bold, false), text, width, size);
+    }
+    // The pitch of lines of `size` that are `pitch` apart: more where the letters of the paragraph shaped last, as with
+    // vowel signs, or in Nastaliq, are higher than that and a tenth of an em.
+    double RightPitch(double pitch, double size) const {
+        return std::max(pitch, std::min(rtl->text.Height() * 0.001 + 0.1, 4.0) * size);
+    }
+    // How far these letters rise over the first line's place, whose baseline is `size` under its top.
+    double RightRise(double size) const { return std::clamp(rtl->text.Top() * 0.001 - 1.2, 0.0, 2.0) * size; }
+    // RightPitch, with the first line moved down by that.
+    double RightLines(double pitch, double size) {
+        y -= RightRise(size);
+        return RightPitch(pitch, size);
+    }
+    // What a line of a table's row takes over its usual pitch: the most of the cells laid out since the last call.
+    RAYOMD_COLD MathLineExtent TakeRightRow() {
+        const RightLayout::Row row = std::exchange(rtl->row, {});
+        return { row.above, row.below };
+    }
+    RAYOMD_COLD void NoteRightCell() {
+        const double above = RightRise(kCellSize);
+        rtl->row.above = std::max(rtl->row.above, above);
+        rtl->row.below = std::max(rtl->row.below, RightPitch(kCellLine, kCellSize) - kCellLine - above);
+    }
+    // A short text on a line of its own, as it is seen: `utf8` in the document's font.
+    std::wstring ShownText(std::string_view utf8) const {
+        std::wstring wide = Utf8ToWide(utf8);
+        return rtl != nullptr ? rtl->text.Line(wide, 0, Internal::Bidi::kAuto) : wide;
+    }
 
     void PushSpan(std::vector<StyledSpan>& spans, std::string_view text, bool bold, bool italic, bool strike,
         SharedUrl&& url, bool code, uint8_t decor = 0) {
@@ -7529,7 +8049,7 @@ private:
 
     // <sup> or <sub>: its text as one box in the pool, at the size of a note's number.
     RAYOMD_MATH_COLD void PushScriptSpan(std::vector<StyledSpan>& spans, const Internal::InlineSpan& span, double size) {
-        const double width = TextWidth(font, Utf8ToWide(span.text), size * kNoteSizeFactor);
+        const double width = TextWidth(font, ShownText(span.text), size * kNoteSizeFactor);
         MathAppend(spans).math = math.AddScript(span.text, width, size, span.math == Internal::InlineMath::Sub);
     }
 
@@ -7538,7 +8058,7 @@ private:
         const double size = math.NoteSize(index);
         const double shift = math.Script(index) == 2 ? -size * kScriptDropFactor : size * kNoteRiseFactor;
         if (tags != nullptr) tags->LinkRun({});
-        PaintText(x, baseline + shift, size * kNoteSizeFactor, Utf8ToWide(math.ScriptText(index)), color);
+        PaintText(x, baseline + shift, size * kNoteSizeFactor, ShownText(math.ScriptText(index)), color);
         return math.Width(index);
     }
 
@@ -7783,8 +8303,11 @@ private:
     // Wraps heading or table-cell text that carries formulas (Block::hasMath).
     RAYOMD_MATH_COLD std::vector<std::vector<StyledSpan>> WrapMathText(const std::string& text, double width, double size, bool bold) {
         std::vector<StyledSpan> spans = MathTextSpans(text, size, width, bold);
+        if (rtl != nullptr) ShapeSpans(spans, rtl->textRight, false);
         std::vector<StyledWord> words = SplitMathWords(spans);
-        return WrapMathWords(words, MarkWordJoins(spans, words.size()), width, size);
+        std::vector<std::vector<StyledSpan>> lines = WrapMathWords(words, MarkWordJoins(spans, words.size()), width, size);
+        if (rtl != nullptr) OrderSpans(lines);
+        return lines;
     }
 
     using MathCell = MathTableCell<StyledSpan, WideLines>;
@@ -7794,6 +8317,10 @@ private:
     // exactly as RenderTable wraps it. Not cold: it runs for every cell of such a table.
     RAYOMD_SHARED void WrapMathCell(std::string_view cell, double width, double size, bool bold, MathCell& out) {
         out.formula = memchr(cell.data(), Internal::kMathTextOpen, cell.size()) != nullptr;
+        if (rtl != nullptr) {
+            WrapRightCell(cell, width, size, bold, out);
+            return;
+        }
         if (out.formula) {
             out.formulaLines = WrapMathText(std::string(cell), width, size, bold);
             return;
@@ -7807,6 +8334,36 @@ private:
             plain.text.append(line.data(), line.size());
             MathAppend(plain.ends) = static_cast<uint32_t>(plain.text.size());
         });
+    }
+
+    // The same in a document with text from the right, where a cell goes its own way.
+    RAYOMD_COLD void WrapRightCell(std::string_view cell, double width, double size, bool bold, MathCell& out) {
+        const bool table = rtl->textRight;
+        out.fromRight = RunsFromRight(cell, table);
+        if (out.formula) {
+            rtl->textRight = out.fromRight;
+            out.formulaLines = WrapMathText(std::string(cell), width, size, bold);
+            rtl->textRight = table;
+            NoteRightCell();
+            out.letters = TakeRightRow();
+            return;
+        }
+        out.plain.text.clear();
+        out.plain.ends.clear();
+        for (const std::wstring& line : WrapRightLines(Utf8ToWide(cell), width, size, bold, out.fromRight)) {
+            out.plain.text += line;
+            out.plain.ends.push_back(static_cast<uint32_t>(out.plain.text.size()));
+        }
+        NoteRightCell();
+        out.letters = TakeRightRow();
+    }
+
+    bool HasRight() const { return rtl != nullptr; }
+    // What a cell's line takes over the usual pitch: for a formula, and for letters from the right that need it.
+    RAYOMD_NOINLINE MathLineExtent MathCellExtent(const MathCell& cell, size_t i) const {
+        MathLineExtent extent = cell.formula ? MeasureMathLine(math, cell.formulaLines[i], kCellSize, kCellLine) : MathLineExtent{};
+        if (rtl == nullptr) return extent;
+        return { std::max(extent.above, cell.letters.above), std::max(extent.below, cell.letters.below) };
     }
 
     double MathCellLineWidth(const MathCell& cell, size_t i, double size, bool bold) const {
@@ -7835,7 +8392,7 @@ private:
         for (const StyledSpan& span : line) {
             if (span.math >= 0) {
                 cursor += math.Note(span.math) != 0 ? PaintNote(span.math, cursor, baseline)
-                    : math.Emit(span.math, content, cursor, baseline, color);
+                    : math.Emit(span.math, content, PlaceOf(cursor, math.Width(span.math)), baseline, color);
                 continue;
             }
             PaintSpanText(cursor, baseline, size, span.text, color, bold || span.bold, span.italic, false);
@@ -7861,6 +8418,8 @@ private:
         bool strike = false;
         bool code = false;
         uint8_t decor = 0;          // Internal::kDecor* bits: HTML's underline and mark
+        bool fromRight = false;     // RightText::Part's, as `first`
+        uint32_t first = 0;
     };
 
     // The wrapped lines of one paragraph, kept flat: the text of every run lies in one
@@ -7874,6 +8433,7 @@ private:
         std::wstring text;
         std::vector<StyledRun> runs;
         std::vector<uint32_t> lineEnds;     // one past the last run of each line
+        int align = -1;                     // of a table's cell, as TableRows::Align
 
         std::wstring_view Text(const StyledRun& run) const {
             return std::wstring_view(text.data() + run.begin, run.end - run.begin);
@@ -7892,6 +8452,7 @@ private:
             text.swap(other.text);
             runs.swap(other.runs);
             lineEnds.swap(other.lineEnds);
+            std::swap(align, other.align);
         }
     };
     StyledRuns paragraphRuns;
@@ -7916,6 +8477,7 @@ private:
         const double skip = spaces != 0 ? TextWidth(font, text.substr(0, spaces), size) : 0.0;
         if (width <= skip) return;
         if (mark) DrawRect(x + skip, baseline + size * 0.88, width - skip, size * 1.10, kMarkFill);
+        else if (rtl != nullptr && rtl->text.ShowsFromRight(text)) DrawRect(x, baseline - size * (std::max(rtl->text.Depth(text), 80) * 0.001 + 0.05), width, size * 0.055, color);   // below all of its letters
         else DrawRect(x + skip, baseline - size * 0.0825, width - skip, size * 0.055, color);
     }
 
@@ -7925,11 +8487,67 @@ private:
     RAYOMD_SHARED void PaintStyledRuns(const StyledRuns& runs, size_t begin, size_t end, double x, double top,
         double baseline, double size, double lh, const RunColors& colors, bool bold = false) {
         if (tags != nullptr || multiFace) {
-            if (multiFace) PaintFaceRuns(runs, begin, end, x, top, baseline, size, lh, colors, bold);
+            if (rtl != nullptr && tags != nullptr) PaintReadRuns(runs, begin, end, x, top, baseline, size, lh, colors, bold);
+            else if (multiFace) PaintFaceRuns(runs, begin, end, x, top, baseline, size, lh, colors, bold);
             else PaintTaggedRuns(runs, begin, end, x, top, baseline, size, lh, colors, bold);
             return;
         }
         PaintRuns<false>(runs, begin, end, x, top, baseline, size, lh, colors, bold);
+    }
+
+    // PDF/UA with text from the right: the runs of a line one by one as they are read, each where it stands.
+    RAYOMD_COLD void PaintReadRuns(const StyledRuns& runs, size_t begin, size_t end, double x, double top, double baseline, double size,
+        double lh, const RunColors& colors, bool bold) {
+        std::vector<RightLayout::Read> read;
+        for (size_t index = begin; index < end; index++) {
+            const StyledRun& run = runs.runs[index];
+            read.push_back({ run.first, static_cast<uint32_t>(index), x });
+            x += TextWidth(SpanFont(run.bold || bold, run.italic), runs.Text(run), size);
+        }
+        SortRead(read);
+        for (const RightLayout::Read& at : read) {
+            rtl->paintWay = runs.runs[at.index].fromRight;
+            if (multiFace) PaintFaceRuns(runs, at.index, at.index + 1, at.x, top, baseline, size, lh, colors, bold);
+            else PaintRuns<true>(runs, at.index, at.index + 1, at.x, top, baseline, size, lh, colors, bold);
+        }
+        rtl->paintWay = 2;
+    }
+    static void SortRead(std::vector<RightLayout::Read>& read) {
+        std::sort(read.begin(), read.end(), [](const RightLayout::Read& a, const RightLayout::Read& b) { return a.first < b.first; });
+    }
+    // The same for the spans of a line of the general path.
+    RAYOMD_COLD void PaintReadSpans(const std::vector<StyledSpan>& line, double x, double baseline) {
+        std::vector<RightLayout::Read> read;
+        for (size_t index = 0; index < line.size(); index++) {
+            read.push_back({ line[index].first, static_cast<uint32_t>(index), x });
+            x += SpanWidth(line[index]);
+        }
+        SortRead(read);
+        for (const RightLayout::Read& at : read) {
+            rtl->paintWay = line[at.index].fromRight;
+            PaintSpan(line[at.index], at.x, baseline);
+        }
+        rtl->paintWay = 2;
+    }
+    double SpanWidth(const StyledSpan& span) const {
+        return span.math >= 0 ? math.Width(span.math) : TextWidth(SpanFont(span.bold, span.italic), span.text, bodySize);
+    }
+    // A span of a paragraph, what the loops of RenderMathLines and RenderParagraph paint of it.
+    RAYOMD_COLD void PaintSpan(const StyledSpan& span, double x, double baseline) {
+        if (span.math >= 0) {
+            if (math.Script(span.math) != 0) PaintScript(span.math, x, baseline, textColors->text);
+            else if (math.Note(span.math) != 0) PaintNote(span.math, x, baseline);
+            else math.Emit(span.math, content, PlaceOf(x, math.Width(span.math)), baseline, textColors->text);
+            return;
+        }
+        TagLinkRun(span.url);
+        const double width = SpanWidth(span);
+        if (span.code) CodeBackground(x, baseline + bodySize, width, lineHeight, span.text, bodySize, textColors->codeFill);
+        const std::string_view color = span.url.empty() ? (span.code ? textColors->code : textColors->text) : linkColor;
+        if (span.decor & Internal::kDecorMark) PaintDecor(x, baseline, width, bodySize, span.text, true, color);
+        PaintSpanText(x, baseline, bodySize, span.text, color, span.bold, span.italic, span.strike);
+        if (span.decor & Internal::kDecorUnderline) PaintDecor(x, baseline, width, bodySize, span.text, false, color);
+        AddLink(x, baseline, width, bodySize, span.url);
     }
 
     // PDF/UA: the same, with each link run in a Link element.
@@ -8100,6 +8718,7 @@ private:
             out.lineEnds.push_back(0);
             return false;
         }
+        if (rtl != nullptr) return WrapRightInline(text, width, size, out, recognizeMath, maySymbols);
         unsigned char seen = 0;
         if (!Internal::NeedsInlineParse(text, 0, &seen)) {
             // No inline syntax: every line is one unstyled run, also when it is empty.
@@ -8140,6 +8759,72 @@ private:
             out.runs.clear();
             out.lineEnds.clear();
             PlaceStyledWords<true>(out, width, size);
+        }
+        return true;
+    }
+
+    // WrapStyledInline in a document with text from the right: the runs of its lines in the order they are painted.
+    RAYOMD_COLD bool WrapRightInline(std::string_view source, double width, double size, StyledRuns& out, bool recognizeMath,
+        bool maySymbols) {
+        Internal::ParseInlineRuns(source, out.parsed, recognizeMath, Internal::kDefaultLookaheadBudget, maySymbols);
+        out.parse = NextRunsParse();
+        const std::vector<Internal::InlineRun>& parsed = out.parsed.runs;
+        bool fromRight = rtl->textRight;
+        if (rtl->cells) {
+            fromRight = RunsFromRight(source, fromRight);
+            if (fromRight && out.align < 0) out.align = 1;
+        }
+        Internal::RightText& text = rtl->text;
+        text.Begin(fromRight);
+        std::string_view link;
+        for (const Internal::InlineRun& run : parsed) {
+            const std::string_view url = out.parsed.Url(run);
+            uint8_t kind = run.code ? (uint8_t)Internal::RightText::kCode : (uint8_t)0;
+            if (!url.empty()) kind = (uint8_t)(kind | (url.data() == link.data() && url.size() == link.size() ? (uint8_t)Internal::RightText::kGoesOn : (uint8_t)Internal::RightText::kLink));
+            link = url;
+            text.Add(Utf8ToWide(out.parsed.Text(run)), StyleFace(run.bold || wrapBold, run.italic), kind);
+        }
+        text.Resolve();
+        if (rtl->cells) NoteRightCell();
+        out.wide.clear();
+        if (out.wideEnds.size() < parsed.size()) out.wideEnds.resize(parsed.size());
+        for (size_t index = 0; index < parsed.size(); index++) {
+            out.wide += text.Codes(index);
+            out.wideEnds[index] = static_cast<uint32_t>(out.wide.size());
+        }
+        if (multiFace || !PlaceStyledWords<false>(out, width, size)) {
+            out.text.clear();
+            out.runs.clear();
+            out.lineEnds.clear();
+            PlaceStyledWords<true>(out, width, size);
+        }
+        // Each line's runs again, as pieces that stand next to each other.
+        std::vector<StyledRun> runs;
+        runs.swap(out.runs);
+        std::wstring codes;
+        codes.swap(out.text);
+        uint32_t first = 0;
+        for (uint32_t& lineEnd : out.lineEnds) {
+            for (uint32_t index = first; index < lineEnd; index++) {
+                const StyledRun& run = runs[index];
+                text.Put(std::wstring_view(codes).substr(run.begin, run.end - run.begin), index, run.code || !run.url.empty() || run.decor != 0);
+            }
+            for (const Internal::RightText::Part& part : text.EndLine(Mirrored(), tags != nullptr)) {
+                StyledRun run = runs[part.tag];
+                if (part.blank) {
+                    run.url = {};
+                    run.code = run.strike = false;
+                    run.decor = 0;
+                }
+                run.fromRight = part.fromRight;
+                run.first = part.first;
+                run.begin = static_cast<uint32_t>(out.text.size());
+                out.text += text.Shown(part);
+                run.end = static_cast<uint32_t>(out.text.size());
+                out.runs.push_back(run);
+            }
+            first = lineEnd;
+            lineEnd = static_cast<uint32_t>(out.runs.size());
         }
         return true;
     }
@@ -8349,7 +9034,7 @@ private:
             }
             return explicitLines;
         }
-        if (!Internal::NeedsInlineParse(text)) {
+        if (rtl == nullptr && !Internal::NeedsInlineParse(text)) {
             std::vector<std::vector<StyledSpan>> lines;
             std::wstring wide = Utf8ToWide(NormalizeSymbols(text));
             std::vector<std::wstring> wrapped = WrapText(font, std::wstring_view(wide), width, size);
@@ -8364,11 +9049,14 @@ private:
         }
 
         std::vector<StyledSpan> spans = ParseInlineStyled(text, size, width);
+        if (rtl != nullptr) ShapeSpans(spans, rtl->textRight, false);
+        std::vector<std::vector<StyledSpan>> lines;
         if (math.Active()) {
             std::vector<StyledWord> mathWords = SplitMathWords(spans);
-            return WrapMathWords(mathWords, MarkWordJoins(spans, mathWords.size()), width, size);
+            lines = WrapMathWords(mathWords, MarkWordJoins(spans, mathWords.size()), width, size);
+            if (rtl != nullptr) OrderSpans(lines);
+            return lines;
         }
-        std::vector<std::vector<StyledSpan>> lines;
         lines.reserve(std::max<size_t>(1, text.size() / 72));
         std::vector<StyledSpan> line;
         line.reserve(16);
@@ -8473,6 +9161,7 @@ private:
 
         if (!line.empty()) lines.push_back(std::move(line));
         if (lines.empty()) lines.push_back({});
+        if (rtl != nullptr) OrderSpans(lines);
         return lines;
     }
 
@@ -8508,8 +9197,8 @@ private:
 
     void PaintText(double x, double baseline, double size, std::wstring_view line, std::string_view color,
         bool fauxBold = false, bool italic = false, bool strike = false) {
-        if (tags != nullptr) {
-            PaintTaggedText(x, baseline, size, line, color, fauxBold, italic, strike);
+        if (special != 0) {
+            PaintSpecialText(x, baseline, size, line, color, fauxBold, italic, strike);
             return;
         }
         const size_t textBytes = CidTextBytes(line);
@@ -8570,7 +9259,7 @@ private:
     }
 
     void DrawRect(double x, double top, double w, double h, std::string_view color) {
-        if (tags != nullptr) tags->Artifact();
+        if (special != 0) x = SpecialRect(x, w);
         TailWriter out(content, 24 + color.size() + kOperandBytes * 4);
         out.Lit("q ");
         out.Short(color);
@@ -8587,8 +9276,8 @@ private:
 
     void AddLink(double x, double baseline, double width, double size, const SharedUrl& url) {
         if (url.empty() || width <= 0.0 || pageLinks.empty()) return;
-        if (tags != nullptr) {
-            TagLinkRect(x, baseline, width, size, url);
+        if (special != 0) {
+            AddSpecialLink(x, baseline, width, size, url);
             return;
         }
         AddLinkRect(pageLinks.back(), x, baseline, width, size, url);
@@ -8603,11 +9292,86 @@ private:
         AddLink(x, baseline, width, size, runLinkUrls.Get(url, runs.parse));
     }
 
-    // PDF/UA: the same, noting the Link of a new rectangle; one that extends the last is its.
-    RAYOMD_COLD void TagLinkRect(double x, double baseline, double width, double size, const SharedUrl& url) {
+    // The same where blocks are mirrored, and for PDF/UA, which notes the Link of a new rectangle; one that extends the
+    // last is its.
+    RAYOMD_COLD void AddSpecialLink(double x, double baseline, double width, double size, const SharedUrl& url) {
         const size_t before = pageLinks.back().size();
-        AddLinkRect(pageLinks.back(), x, baseline, width, size, url);
-        if (pageLinks.back().size() != before) tags->LinkRect();
+        AddLinkRect(pageLinks.back(), PlaceOf(x, width), baseline, width, size, url);
+        if (tags != nullptr && pageLinks.back().size() != before) tags->LinkRect();
+    }
+    // Where a rectangle goes, an artifact when tagged.
+    RAYOMD_COLD double SpecialRect(double x, double width) {
+        if (tags != nullptr) tags->Artifact();
+        return PlaceOf(x, width);
+    }
+
+    // PaintText in a tagged document, and in one with text from the right.
+    RAYOMD_COLD void PaintSpecialText(double x, double baseline, double size, std::wstring_view line, std::string_view color,
+        bool fauxBold, bool italic, bool strike) {
+        if (rtl != nullptr) PaintRightText({ 0, fauxBold, italic }, x, baseline, size, line, color, strike);
+        else PaintTaggedText(x, baseline, size, line, color, fauxBold, italic, strike);
+    }
+
+    // Codes of right-to-left text (RightText), or any others, in face `choice` and at their place in the page: what other
+    // faces show in text objects of their own. Tagged, a list item's label is its label's content, bold is drawn once
+    // (PaintTaggedText), and the stretches of a line that run one way follow each other as they are read; one from the right,
+    // whose codes are written from the left, is in ReversedChars.
+    RAYOMD_COLD void PaintRightText(FaceChoice choice, double x, double baseline, double size, std::wstring_view line,
+        std::string_view color, bool strike) {
+        if (line.empty()) return;
+        const TtfFont& measured = FaceFont(choice.face);
+        const bool tagged = tags != nullptr;
+        const double width = tagged || Mirrored() ? TextWidth(measured, line, size) : 0.0;
+        x = PlaceOf(x, width);
+        if (!tagged && !multiFace && rtl->scripts[0].font == nullptr) {
+            WriteFaceText(choice, x, baseline, size, line, color, strike, false);
+            return;
+        }
+        const bool label = tagged && tags->TakeLabel() != 0;
+        if (tagged) {
+            if (rtl->paintWay == 2) rtl->text.WaysOf(line, rtl->codeWays);
+            else rtl->codeWays.assign(line.size(), rtl->paintWay);
+        }
+        const bool bold = (choice.face & 1) != 0 || choice.fauxBold;
+        const bool italic = (choice.face & 2) != 0 || choice.skew;
+        const bool backwards = tagged && (rtl->paintWay == 2 ? rtl->textRight : rtl->paintWay != 0);
+        if (backwards) x += width;
+        for (size_t done = 0; done < line.size();) {
+            // The next stretch of one face, and tagged of one way: from the left, or from the right.
+            const auto at = [&](size_t index) { return backwards ? line.size() - 1 - index : index; };
+            const uint8_t face = rtl->text.FaceOf(line[at(done)], choice.face);
+            size_t end = done + 1;
+            const auto goesOn = [&](size_t index) { return !tagged || rtl->codeWays[at(index)] == rtl->codeWays[at(done)]; };
+            const auto alike = [&](size_t index) { return rtl->text.FaceOf(line[at(index)], choice.face) == face && goesOn(index); };
+            while (end < line.size() && alike(end)) end++;
+            // Another face's words with the blanks between them, as wide as this one's.
+            wchar_t blank = L' ';
+            while (face != choice.face) {
+                size_t next = end;
+                while (next < line.size() && line[at(next)] == L' ' && goesOn(next)) next++;
+                if (next == end || next == line.size() || !alike(next)) break;
+                if (blank == L' ') blank = rtl->text.Blank(face, choice.face);
+                if (blank == L' ') break;
+                for (end = next + 1; end < line.size() && alike(end);) end++;
+            }
+            const std::wstring_view part = line.substr(backwards ? line.size() - end : done, end - done);
+            const double partWidth = TextWidth(measured, part, size);
+            if (backwards) x -= partWidth;
+            const bool reversed = tagged && !label && rtl->codeWays[at(done)] != 0 && part.size() > 1;
+            if (reversed) tags->BeginReversed();
+            if (label) tags->LabelContent();
+            else if (tagged) tags->Content(rtl->text.Read(part));
+            std::wstring_view shown = part;
+            if (blank != L' ') {
+                rtl->shown = part;
+                std::replace(rtl->shown.begin(), rtl->shown.end(), L' ', blank);
+                shown = rtl->shown;
+            }
+            WriteFaceText(face == choice.face ? choice : FaceChoice{ face, bold, italic }, x, baseline, size, shown, color, strike, tagged);
+            if (reversed) tags->EndReversed();
+            if (!backwards) x += partWidth;
+            done = end;
+        }
     }
 
     // PDF/UA: `line` as content of the open element, painted by PaintText with the tree set aside
@@ -8625,9 +9389,9 @@ private:
             if (fauxBold) {
                 PaintStrokedBold(x, baseline, size, text, color, italic, strike);
             } else {
-                tags = nullptr;
+                SetTags(nullptr);
                 PaintText(x, baseline, size, text, color, false, italic, strike);
-                tags = tree;
+                SetTags(tree);
             }
             if (part == 0) {
                 x += TextWidth(font, text, size);
@@ -8687,6 +9451,10 @@ private:
             PaintText(x, baseline, size, line, color, choice.fauxBold, choice.skew, strike);
             return;
         }
+        if (rtl != nullptr) {
+            PaintRightText(choice, x, baseline, size, line, color, strike);
+            return;
+        }
         if (tags == nullptr) {
             WriteFaceText(choice, x, baseline, size, line, color, strike, false);
             return;
@@ -8704,7 +9472,7 @@ private:
         }
     }
 
-    // The text object of PaintFaceText: in /F2, /F4 or /F5, slanted with `skew`, bold drawn twice
+    // The text object of PaintFaceText: in the face's font, slanted with `skew`, bold drawn twice
     // (or `once`, filled and outlined, as PaintStrokedBold draws it) with `fauxBold`.
     RAYOMD_COLD void WriteFaceText(FaceChoice choice, double x, double baseline, double size, std::wstring_view line,
         std::string_view color, bool strike, bool once) {
@@ -8803,15 +9571,19 @@ private:
         return width;
     }
 
-    // PDF/UA hooks of the block loops the renderers share (RenderBlocks, RenderFootnoteSection):
-    // each tests `tags`, so that untagged documents pay one comparison.
+    // Hooks of the block loops the renderers share (RenderBlocks, RenderFootnoteSection), for PDF/UA and for text
+    // from the right: other documents pay one comparison each.
     void TagEnterBlocks() {
-        if (tags != nullptr) tags->EnterBlocks();
+        if (special != 0) EnterBlocks();
     }
     void TagLeaveBlocks() {
-        if (tags != nullptr) tags->LeaveBlocks();
+        if (special != 0) LeaveBlocks();
     }
-    void TagBlock(const Block& block) {
+    void TagBlock(const Block& block, const Block* end) {
+        if (special != 0) BeginBlock(block, end);
+    }
+    RAYOMD_COLD void BeginBlock(const Block& block, const Block* end) {
+        if (rtl != nullptr) ChooseWay(block, end);
         if (tags == nullptr || block.type == BlockType::Anchor) return;
         const bool item = block.type == BlockType::Bullet || block.type == BlockType::Numbered;
         tags->Block(item, block.task != 0 ? Internal::ListKind::Task
@@ -8906,8 +9678,10 @@ private:
         const Internal::ImageSource& image = *block.image;
         std::string fallback = block.text.empty() ? image.src : block.text;
         if (fallback.empty()) fallback = "image";
+        if (rtl != nullptr) TurnFor(fallback);
+        const uint8_t align = AlignOf(block.align);
         if (image.link.empty()) {
-            if (block.align >= 2) RenderAlignedParagraph(fallback, block.align);
+            if (align >= 2) RenderAlignedParagraph(fallback, align);
             else RenderParagraph(fallback);
             return;
         }
@@ -8915,7 +9689,7 @@ private:
         const int tagged = TagBegin(Internal::StructType::P);
         TagLinkRun(image.link);
         const SharedUrl link(image.link);
-        for (const std::wstring& line : WrapText(font, Utf8ToWide(fallback), textW, bodySize)) {
+        for (const std::wstring& line : WrapLines(Utf8ToWide(fallback), textW, bodySize, false)) {
             Ensure(lh);
             PaintText(margin, y - bodySize, bodySize, line, linkColor);
             AddLink(margin, y - bodySize, TextWidth(font, line, bodySize), bodySize, link);
@@ -8944,7 +9718,8 @@ private:
             lines = std::max(lines, tableCells[c].lineEnds.size());
         }
         wrapBold = false;
-        return static_cast<double>(lines) * kCellLine + kCellPad * 2.0;
+        const MathLineExtent more = rtl != nullptr ? TakeRightRow() : MathLineExtent{};
+        return static_cast<double>(lines) * (kCellLine + more.above + more.below) + kCellPad * 2.0;
     }
     // The height a page has for a picture and the 10 points after it, in a quote less what its panel takes; less
     // for one after a heading that would else have a page to itself (LeadRoom::After).
@@ -9003,7 +9778,8 @@ private:
 
     // A paragraph of only images (ImageSource::row): left to right 6 points apart, on as many
     // lines as the text width needs, each line placed as the block's alignment says (at the
-    // margin without one), each image with its link and, when tagged, its figure. When one of
+    // margin without one), each image with its link and, when tagged, its figure; from the right where
+    // the text around it runs from there. When one of
     // them cannot be shown, the row is a paragraph of their alt texts.
     RAYOMD_COLD void RenderImageRow(const Block& block) {
         struct Placed {
@@ -9029,7 +9805,9 @@ private:
         }
         if (!shown) {
             const std::string text = ImageRowText(block);
-            if (block.align >= 2) RenderAlignedParagraph(text, block.align);
+            if (rtl != nullptr) TurnFor(text);
+            const uint8_t align = AlignOf(block.align);
+            if (align >= 2) RenderAlignedParagraph(text, align);
             else RenderParagraph(text);
             return;
         }
@@ -9042,7 +9820,9 @@ private:
                 tall = std::max(tall, placed[last].h);
             }
             Ensure(tall + 10.0);
-            double x = margin + AlignShift(maxW, used, block.align);
+            const bool fromRight = rtl != nullptr && rtl->textRight;
+            double x = margin + AlignShift(maxW, used, fromRight && block.align == 0 ? 3 : block.align);
+            if (fromRight) x += used - placed[first].w;
             for (size_t item = first; item < last; item++) {
                 const Placed& image = placed[item];
                 const double top = y - (tall - image.h);    // the images of a line stand on one bottom
@@ -9057,7 +9837,8 @@ private:
                     tags->End(tagged);
                     tags->SetArtifacts(false);
                 }
-                x += image.w + 6.0;
+                if (!fromRight) x += image.w + 6.0;
+                else if (item + 1 < last) x -= placed[item + 1].w + 6.0;
             }
             y -= tall + (last < placed.size() ? 6.0 : 10.0);
             first = last;
@@ -9109,8 +9890,11 @@ private:
             if (number.empty()) AssignUtf8ToWide(headingText, block.text);
             else AssignUtf8ToWide(headingText, NumberedText(number, block.text));
             const TtfFont& face = SpanFont(bold, false);
-            for (const auto& line : WrapText(face, headingText, width, size)) {
-                DrawTextLine(margin + AlignShift(width, TextWidth(face, line, size), block.align), size, line, color, bold);
+            const std::vector<std::wstring> lines = WrapLines(headingText, width, size, bold);
+            const double more = rtl != nullptr ? RightLines(size * 1.35, size) - size * 1.35 : 0.0;
+            for (const auto& line : lines) {
+                DrawTextLine(margin + AlignShift(width, TextWidth(face, line, size), AlignOf(block.align)), size, line, color, bold);
+                y -= more;
             }
         }
         y -= level <= 2 ? 8.0 : 5.0;
@@ -9133,10 +9917,13 @@ private:
     RAYOMD_MATH_COLD void RenderMathTextLines(const std::string& text, int level, double x, double width, double size,
         std::string_view color, bool bold, const std::string* markText = nullptr) {
         math.Clear();
-        double lh = size * 1.35;
+        const double lh = size * 1.35;
         bool marked = false;
-        for (const auto& line : WrapMathText(text, width, size, bold)) {
+        const std::vector<std::vector<StyledSpan>> lines = WrapMathText(text, width, size, bold);
+        const double more = rtl != nullptr ? RightLines(lh, size) - lh : 0.0;
+        for (const auto& line : lines) {
             MathLineExtent extent = MeasureMathLine(math, line, size, lh);
+            extent.below += more;
             double extra = extent.above + extent.below;
             EnsureNotes(line, lh + extra);
             if (!marked) {
@@ -9157,8 +9944,10 @@ private:
         const std::string_view textColor = textColors->text;
         const std::string_view codeColor = textColors->code;
         const std::string_view codeFill = textColors->codeFill;
+        const double more = rtl != nullptr ? RightLines(lineHeight, bodySize) - lineHeight : 0.0;   // between lines
         for (const auto& line : lines) {
             MathLineExtent extent = MeasureMathLine(math, line, bodySize, lineHeight);
+            extent.below += more;
             double extra = extent.above + extent.below;
             EnsureNotes(line, lineHeight + extra);
             y -= extent.above;
@@ -9170,11 +9959,16 @@ private:
                 cursor = x + AlignShift(width, MathLineWidth(line, bodySize, false), align);
             }
             double baseline = y - bodySize;
+            if (rtl != nullptr && tags != nullptr) {
+                PaintReadSpans(line, cursor, baseline);
+                y -= lineHeight + extent.below;
+                continue;
+            }
             for (const StyledSpan& span : line) {
                 if (span.math >= 0) {
                     cursor += math.Script(span.math) != 0 ? PaintScript(span.math, cursor, baseline, textColor)
                         : math.Note(span.math) != 0 ? PaintNote(span.math, cursor, baseline)
-                        : math.Emit(span.math, content, cursor, baseline, textColor);
+                        : math.Emit(span.math, content, PlaceOf(cursor, math.Width(span.math)), baseline, textColor);
                     continue;
                 }
                 TagLinkRun(span.url);
@@ -9203,6 +9997,7 @@ private:
         if (math.Active()) math.Clear();
         const int tagged = tags != nullptr ? tags->BeginParagraph() : -1;
         if (WrapStyledRuns(text, width, bodySize, paragraphRuns)) {
+            if (rtl != nullptr) lh = RightLines(lh, bodySize);
             if (item != nullptr) {
                 Ensure(lh);
                 DrawItemMarker(*item, x);
@@ -9225,6 +10020,7 @@ private:
             TagEndParagraph(tagged);
             return;
         }
+        if (rtl != nullptr) lh = RightLines(lh, bodySize);
         if (item != nullptr) {
             Ensure(lh);
             DrawItemMarker(*item, x);
@@ -9233,6 +10029,11 @@ private:
             Ensure(lh);
             double cursor = x;
             double baseline = y - bodySize;
+            if (rtl != nullptr && tags != nullptr) {
+                PaintReadSpans(line, cursor, baseline);
+                y -= lh;
+                continue;
+            }
             for (const auto& span : line) {
                 TagLinkRun(span.url);
                 double spanWidth = TextWidth(SpanFont(span.bold, span.italic), span.text, bodySize);
@@ -9258,10 +10059,11 @@ private:
     RAYOMD_COLD void RenderAlignedParagraph(const std::string& text, uint8_t align) {
         const double x = margin;
         const double width = textW;
-        const double lh = bodySize * 1.35;
+        double lh = bodySize * 1.35;
         if (math.Active()) math.Clear();
         const int tagged = tags != nullptr ? tags->BeginParagraph() : -1;
         if (WrapStyledRuns(text, width, bodySize, paragraphRuns)) {
+            if (rtl != nullptr) lh = RightLines(lh, bodySize);
             size_t index = 0;
             for (const uint32_t lineEnd : paragraphRuns.lineEnds) {
                 double used = 0.0;
@@ -9283,10 +10085,16 @@ private:
         if (math.Active()) {
             RenderMathLines(lines, x, width, align);
         } else {
+            if (rtl != nullptr) lh = RightLines(lh, bodySize);
             for (const auto& line : lines) {
                 Ensure(lh);
                 double cursor = x + AlignShift(width, MathLineWidth(line, bodySize, false), align);
                 const double baseline = y - bodySize;
+                if (rtl != nullptr && tags != nullptr) {
+                    PaintReadSpans(line, cursor, baseline);
+                    y -= lh;
+                    continue;
+                }
                 for (const StyledSpan& span : line) {
                     TagLinkRun(span.url);
                     const double spanWidth = TextWidth(SpanFont(span.bold, span.italic), span.text, bodySize);
@@ -9312,11 +10120,15 @@ private:
     RAYOMD_COLD void RenderAlertTitle(const Block& block) {
         const std::string_view title = kAlertTitles[block.alert];
         const int tagged = TagBegin(Internal::StructType::P);
-        for (const std::wstring& line : WrapText(SpanFont(true, false),
-                 block.text.empty() ? std::wstring(title.begin(), title.end()) : Utf8ToWide(block.text), textW, bodySize)) {
-            Ensure(lineHeight);
+        double pitch = lineHeight;
+        if (rtl != nullptr) rtl->textRight = RunsFromRight(block.text, rtl->textRight);     // on the panel's side in any case
+        const std::vector<std::wstring> lines =
+            WrapLines(block.text.empty() ? std::wstring(title.begin(), title.end()) : Utf8ToWide(block.text), textW, bodySize, true);
+        if (rtl != nullptr) pitch = RightLines(lineHeight, bodySize);
+        for (const std::wstring& line : lines) {
+            Ensure(pitch);
             PaintSpanText(margin, y - bodySize, bodySize, line, panel->bar, true, false, false);
-            y -= lineHeight;
+            y -= pitch;
         }
         TagEnd(tagged);
     }
@@ -9364,6 +10176,7 @@ private:
     double CodeAdvance(wchar_t ch, double size) const { return CodepointWidth(font, (uint16_t)ch, size * 0.001); }
     // Code without tabs (ExpandCodeTabs) or the last line's end (CodeLines).
     void RenderCodeText(std::string_view text, uint8_t language) {
+        if (rtl != nullptr && RenderRightCode(text, language)) return;
         if (Highlighted(language) && highlightCode) {
             RenderHighlightedCode(text, language);
             return;
@@ -9408,6 +10221,97 @@ private:
             start = end + 1;
         }
         y -= 8.0;
+    }
+
+    // Code with text from the right in it, else false: the lines, rows and colours that RenderCodeText and
+    // RenderHighlightedCode give it, each row put in order, from the left.
+    RAYOMD_COLD bool RenderRightCode(std::string_view source, uint8_t language) {
+        if (source.size() >= 3 && memcmp(source.data(), "\xEF\xBB\xBF", 3) == 0) source.remove_prefix(3);
+        const std::wstring wide = Utf8ToWide(source);
+        Internal::RightText& text = rtl->text;
+        if (text.Plain(wide)) return false;
+        std::vector<uint8_t> classes(wide.size(), (uint8_t)Internal::kCodePlain);
+        const bool coloured = Highlighted(language) && highlightCode;
+        if (coloured) {
+            std::string narrow(wide.size(), '\x80');
+            for (size_t at = 0; at < wide.size(); at++) {
+                if (wide[at] < 0x80) narrow[at] = (char)wide[at];
+            }
+            Internal::ClassifyCode(language, narrow, classes.data());
+        }
+        const double size = 9.5;
+        const double lh = size * 1.35;
+        const double width = textW - 16.0;
+        const double blank = CodeAdvance(L' ', size);
+        const CodeBlockText blockText(margin, textW, lh, margin + 8.0);
+        bool first = true;
+        std::wstring line;
+        std::vector<uint8_t> lineClasses;
+        for (size_t start = 0;;) {
+            size_t end = wide.find(L'\n', start);
+            const bool last = end == std::wstring::npos;
+            if (last) end = wide.size();
+            const size_t lineEnd = end > start && wide[end - 1] == L'\r' ? end - 1 : end;
+            const std::string_view tile = Internal::CodeLineTile(lineEnd > start ? classes[start] : (uint8_t)Internal::kCodePlain);
+            // Each token a piece, whose codes keep its class, and on its own: tokens follow each other from the left, whatever
+            // letters they have (rule HL4 of the algorithm), but the words of a comment or a string as in any text. Where
+            // no token is known the whole line is such text.
+            text.Begin(false);
+            std::vector<uint8_t> pieces;
+            const auto letter = [](wchar_t ch) { return ch >= 0x80 || ch == L'_' || (ch >= L'0' && ch <= L'9') || (((ch | 0x20) >= L'a') && ((ch | 0x20) <= L'z')); };
+            for (size_t at = start; at < lineEnd;) {
+                const uint8_t kind = classes[at];
+                const bool words = !coloured || kind == Internal::kCodeComment || kind == Internal::kCodeString;
+                size_t to = at + 1;
+                while (to < lineEnd && classes[to] == kind && (words || letter(wide[to]) == letter(wide[at]))) to++;
+                text.Add(std::wstring_view(wide).substr(at, to - at), 0, coloured ? (uint8_t)Internal::RightText::kCode : (uint8_t)0);
+                pieces.push_back(kind);
+                at = to;
+            }
+            text.Resolve();
+            line.clear();
+            lineClasses.clear();
+            for (size_t piece = 0; piece < pieces.size(); piece++) {
+                line += text.Codes(piece);
+                lineClasses.resize(line.size(), pieces[piece]);
+            }
+            size_t indent = 0;
+            while (indent < line.size() && line[indent] == L' ') indent++;
+            if ((double)indent * blank > width * 0.5) indent = 0;
+            for (size_t from = 0; from < line.size() || from == 0;) {
+                const size_t before = from == 0 ? 0 : indent;
+                double used = (double)before * blank;
+                size_t to = from;
+                for (; to < line.size(); to++) {
+                    const double advance = CodeAdvance(line[to], size);
+                    if (to > from && used + advance > width) break;
+                    used += advance;
+                }
+                if (to < line.size()) to = CodeRowEnd(line.data(), from, to);
+                text.PutBlanks(before, line.empty() ? (uint8_t)0 : lineClasses[from]);
+                for (size_t at = from; at < to;) {
+                    size_t next = at + 1;
+                    while (next < to && lineClasses[next] == lineClasses[at]) next++;
+                    text.Put(std::wstring_view(line).substr(at, next - at), lineClasses[at]);
+                    at = next;
+                }
+                CodeTile(lh, first, !tile.empty() ? tile : documentColors.codeTile, blockText);
+                Ensure(lh);
+                double x = blockText.xValue;
+                for (const Internal::RightText::Part& part : text.EndLine(false)) {
+                    const std::wstring_view shown = text.Shown(part);
+                    PaintText(x, y - size, size, shown, Internal::CodeColor(Internal::kCodeColorOfClass[part.tag]));
+                    x += TextWidth(font, shown, size);
+                }
+                y -= lh;
+                for (from = to; from < line.size() && line[from] == L' ';) from++;
+                if (line.empty() || BuildCancelled()) break;
+            }
+            if (last || BuildCancelled()) break;
+            start = end + 1;
+        }
+        y -= 8.0;
+        return true;
     }
 
     // Makes room for a line of code `lh` high and draws its tile. The first line of a block on a
@@ -9568,7 +10472,8 @@ private:
         RenderPageBreak();
         const double size = kHeadingSizes[1];
         const TtfFont& titleFont = SpanFont(multiFace, false);
-        const std::vector<std::wstring> lines = WrapText(titleFont, Utf8ToWide(text), textW, size);
+        if (rtl != nullptr) rtl->textRight = RunsFromRight(text, rtl->fromRight);
+        const std::vector<std::wstring> lines = WrapLines(Utf8ToWide(text), textW, size, multiFace);
         // A long page puts the nominal page at its top and keeps it whole; `top` is 0 on others.
         const double top = pageH - fitH;
         y = top + std::min(fitH - margin, fitH * 0.6 + (double)lines.size() * size * 1.35 * 0.5);
@@ -9644,20 +10549,23 @@ private:
             TagBegin(Internal::StructType::Reference);
             TagBegin(Internal::StructType::Link);
             const double width = margin + textW - x - 2.55 * em;
+            if (rtl != nullptr) rtl->textRight = RunsFromRight(entry.text, rtl->fromRight);   // on the document's side
             if (HasFormulas(entry.text) && !math.Disabled()) {
                 RenderContentsFormulas(entry.text, x, width, top, link, last);
                 TagEnd(item);
                 continue;
             }
             const TtfFont& entryFont = SpanFont(top, false);
-            for (const std::wstring& line : WrapText(entryFont, HasFormulas(entry.text) ? PlainFormulas(entry.text) : Utf8ToWide(entry.text), width, bodySize)) {
+            const std::vector<std::wstring> lines = WrapLines(HasFormulas(entry.text) ? PlainFormulas(entry.text) : Utf8ToWide(entry.text), width, bodySize, top);
+            if (rtl != nullptr && index == 0) y -= RightRise(bodySize);
+            for (const std::wstring& line : lines) {
                 Ensure(lh);
                 const double baseline = y - bodySize;
                 const double used = TextWidth(entryFont, line, bodySize);
                 PaintSpanText(x, baseline, bodySize, line, documentColors.body.text, top, false, false);
                 AddLink(x, baseline, used, bodySize, link);
                 last = { index, pageStarts.size() - 1, baseline, x + used };
-                y -= lh;
+                y -= rtl != nullptr ? RightPitch(lh, bodySize) : lh;
             }
             TagEnd(item);
         }
@@ -9749,7 +10657,7 @@ private:
                 // One tile per line, flush with its neighbours, so the tint never covers text.
                 double pad = first ? 4.0 : 0.0;
                 DrawRect(margin, y + pad, textW, pitch + pad, documentColors.sourceTile);
-                DrawTextLine(x, size, line, "0.10 0.10 0.10");
+                DrawTextLine(x, size, rtl != nullptr ? rtl->text.Line(line, 0, 0) : line, "0.10 0.10 0.10");
                 first = false;
             }
         }
@@ -9759,6 +10667,8 @@ private:
 
     // How wide text is beside Helvetica, which TableColumns measures with: by the letters and digits.
     static constexpr bool kByteText = false;
+    // The most a line of a cell takes.
+    double MostCellLine() const { return rtl != nullptr ? kCellSize * 4.0 : kCellLine; }
     double textScale = 0.0;
     double TextScale() { return textScale != 0.0 ? textScale : MeasureTextScale(); }
     RAYOMD_COLD double MeasureTextScale() {
@@ -9773,9 +10683,19 @@ private:
     std::vector<TableColumn> measuredColumns;
     const Block* measuredTable = nullptr;
     std::vector<TableColumn> TakeTableColumns(const Block& block) {
+        if (rtl != nullptr) return RightTableColumns(block);
         if (measuredTable != &block) return MeasureTableColumns(*this, block.rows);
         measuredTable = nullptr;
         return std::move(measuredColumns);
+    }
+    // The first column of a table that runs from the right stands there.
+    RAYOMD_COLD std::vector<TableColumn> RightTableColumns(const Block& block) {
+        measuredTable = nullptr;
+        std::vector<TableColumn> columns = MeasureTableColumns(*this, block.rows);
+        for (TableColumn& column : columns) {
+            if (rtl->textRight) column = TableColumn(margin * 2.0 + textW - column.x - column.width, column.width, column.text);
+        }
+        return columns;
     }
 
     void RenderTable(const Block& block) {
@@ -9786,7 +10706,8 @@ private:
 
         const std::vector<TableColumn> layout = TakeTableColumns(block);
         double tableWidth = textW;
-        constexpr double size = kCellSize, lh = kCellLine, pad = kCellPad;
+        constexpr double size = kCellSize, pad = kCellPad;
+        double lh = kCellLine, above = 0.0;     // more in a row from the right whose letters need it
         // Grows rarely (to the widest table); a new vector keeps resize code out of the binary.
         if (tableCells.size() < columns) tableCells = std::vector<StyledRuns>(columns);
 
@@ -9802,10 +10723,16 @@ private:
             size_t maxLines = 1;
             wrapBold = multiFace && r == 0;     // a theme's bold face draws the header row
             for (size_t c = 0; c < columns; c++) {
+                tableCells[c].align = rows.Align(c);
                 WrapStyledInline(rows[r][c], layout[c].text, size, tableCells[c]);
                 maxLines = std::max(maxLines, tableCells[c].lineEnds.size());
             }
             wrapBold = false;
+            if (rtl != nullptr) {
+                const MathLineExtent more = TakeRightRow();
+                above = more.above;
+                lh = kCellLine + above + more.below;
+            }
 
             // A row taller than a page is drawn in slices, each with cell borders of its own.
             size_t first = 0;
@@ -9836,8 +10763,8 @@ private:
                     TableStroke(column, border);
 
                     TagCell(c, true);
-                    int align = rows.Align(c);
                     const StyledRuns& cellRuns = tableCells[c];
+                    const int align = cellRuns.align;
                     const size_t end = std::min(cellRuns.lineEnds.size(), first + count);
                     for (size_t lineIdx = first; lineIdx < end; lineIdx++) {
                         const size_t runBegin = lineIdx == 0 ? 0 : cellRuns.lineEnds[lineIdx - 1];
@@ -9853,9 +10780,9 @@ private:
                             else tx = column.x + column.width - pad - lineWidth;
                         }
 
-                        double baseline = top - pad - size - (lineIdx - first) * lh;
-                        PaintStyledRuns(cellRuns, runBegin, runEnd, tx, top - pad - (lineIdx - first) * lh, baseline, size,
-                            lh, r == 0 ? documentColors.headerCell : documentColors.cell, r == 0);
+                        double baseline = top - above - pad - size - (lineIdx - first) * lh;
+                        PaintStyledRuns(cellRuns, runBegin, runEnd, tx, top - above - pad - (lineIdx - first) * lh, baseline, size,
+                            kCellLine, r == 0 ? documentColors.headerCell : documentColors.cell, r == 0);
                     }
                     TagCell(c, false);
                 }
@@ -9950,6 +10877,7 @@ private:
         codeClasses.swap(spare.codeClasses);
         codeRuns.swap(spare.codeRuns);
         std::swap(runLinkUrls, spare.runLinkUrls);
+        if (rtl != nullptr) SwapWays();
     }
     // The notes' measuring layout (PageNoteCore::Measure) is untagged, counts no missing glyph
     // and starts no fallback probe: what it changes there goes back.
@@ -9957,11 +10885,11 @@ private:
     RAYOMD_COLD void BeginMeasure(NoteMeasure& state) {
         state = { tags, probing, { usedCids.missing, 0, 0, 0 }, usedCids.missingBmp };
         for (int face = 1; face < 4; face++) state.missing[face] = faceCids[face - 1] ? faceCids[face - 1]->missing : 0;
-        tags = nullptr;
+        SetTags(nullptr);
         probing = false;
     }
     RAYOMD_COLD void EndMeasure(const NoteMeasure& state) {
-        tags = state.tags;
+        SetTags(state.tags);
         probing = state.probing;
         usedCids.missing = state.missing[0];
         usedCids.missingBmp = state.missingBmp;
@@ -10044,6 +10972,22 @@ static bool CanSubset(const TtfFont& font) {
         sized("glyf", 0) && sized("hmtx", 0) && sized("head", 54) && sized("hhea", 36) && sized("maxp", 6);
 }
 
+// The code of right-to-left text whose glyph `glyph` is, one the font does not have (RightText::Built); null for its own.
+static const Internal::RightText::Code* BuiltGlyph(const TtfFont& font, uint16_t glyph) {
+    return glyph < font.glyphCount || font.right == nullptr ? nullptr : font.right->Built(font.rightFace, glyph);
+}
+
+// Those of `used`, with the glyphs that draw them.
+RAYOMD_COLD static void AddBuiltGlyphs(const TtfFont& font, const CidList& used, std::vector<uint8_t>& include, std::vector<uint16_t>& glyphs) {
+    for (const uint16_t cid : used) {
+        const uint16_t glyph = font.glyphForBmp[cid];
+        const Internal::RightText::Code* const code = BuiltGlyph(font, glyph);
+        if (code == nullptr) continue;
+        glyphs.push_back(glyph);
+        for (size_t part = 0; part < code->glyphCount; part++) AddGlyphClosure(font, font.right->GlyphsOf(*code)[part].id, include, glyphs);
+    }
+}
+
 // The glyphs of the subset for `used`, by their ids in the font, which is also the order of
 // their ids in the subset: .notdef, '?', the space, the glyph of every used CID and the
 // components of composite glyphs. Listed as they are marked and then sorted: a document shows
@@ -10056,6 +11000,7 @@ static std::vector<uint16_t> SubsetGlyphs(const TtfFont& font, const CidList& us
     AddGlyphClosure(font, font.GlyphFor('?'), include, glyphs);
     AddGlyphClosure(font, font.GlyphFor(' '), include, glyphs);
     for (uint16_t cid : used) AddGlyphClosure(font, font.GlyphFor(cid), include, glyphs);
+    if (font.right != nullptr) AddBuiltGlyphs(font, used, include, glyphs);
     std::sort(glyphs.begin(), glyphs.end());
     return glyphs;
 }
@@ -10084,6 +11029,69 @@ struct SubsetFontPlan {
     size_t size = 0;
 };
 
+// What the composite glyphs built for right-to-left text need of maxp.
+struct CompositeNeeds {
+    uint32_t points = 0, contours = 0, parts = 0, depth = 0;
+};
+
+// A built glyph (BuiltGlyph) of a subset: a composite of the font's glyphs, or an empty one, with the width of its code.
+RAYOMD_COLD static void AppendBuiltGlyph(const TtfFont& font, const Internal::RightText::Code& code, const std::vector<uint16_t>& glyphs,
+    std::string& glyfData, std::string& hmtxData, CompositeNeeds& needs) {
+    const size_t at = glyfData.size();
+    const size_t glyf = font.glyfOffset;
+    int box[4] = { INT16_MAX, INT16_MAX, INT16_MIN, INT16_MIN };
+    uint32_t points = 0, contours = 0, parts = 0;
+    size_t flags = 0;    // where those of the last part are
+    for (size_t index = 0; index < code.glyphCount; index++) {
+        const Internal::RightText::Glyph& part = font.right->GlyphsOf(code)[index];
+        const size_t start = glyf + font.Loca(part.id), end = glyf + font.Loca((size_t)part.id + 1);
+        if (end < start + 12) continue;    // nothing to draw
+        if (parts == 0) glyfData.append(10, '\0');
+        else glyfData[flags + 1] |= 0x20;    // more follow
+        flags = glyfData.size();
+        AppendU16(glyfData, 0x0003);         // offsets, as words
+        AppendU16(glyfData, SubsetGlyphId(glyphs, part.id));
+        AppendU16(glyfData, (uint16_t)part.x);
+        AppendU16(glyfData, (uint16_t)part.y);
+        parts++;
+        for (int side = 0; side < 4; side++) {
+            const int edge = ReadS16(font.bytes, start + 2 + (size_t)side * 2) + (side % 2 == 0 ? part.x : part.y);
+            box[side] = side < 2 ? std::min(box[side], edge) : std::max(box[side], edge);
+        }
+        const int16_t own = ReadS16(font.bytes, start);
+        if (own < 0) {
+            needs.depth = 2;
+            points = contours = 0xFFFF;    // of a composite: what the font's own take at most is not less
+        } else if (own > 0) {
+            contours += (uint32_t)own;
+            points += (uint32_t)ReadU16(font.bytes, start + 10 + ((size_t)own - 1) * 2) + 1;
+        }
+    }
+    AppendU16(hmtxData, (uint16_t)((code.width * (uint32_t)font.unitsPerEm + 500) / 1000));
+    AppendU16(hmtxData, parts != 0 ? (uint16_t)std::clamp(box[0], (int)INT16_MIN, (int)INT16_MAX) : (uint16_t)0);
+    if (parts == 0) return;
+    SetU16(glyfData, at, 0xFFFF);
+    for (size_t side = 0; side < 4; side++) SetU16(glyfData, at + 2 + side * 2, (uint16_t)std::clamp(box[side], (int)INT16_MIN, (int)INT16_MAX));
+    needs.points = std::max(needs.points, points);
+    needs.contours = std::max(needs.contours, contours);
+    needs.parts = std::max(needs.parts, parts);
+    needs.depth = std::max(needs.depth, 1u);
+}
+
+// maxp with room for them.
+RAYOMD_COLD static void RaiseCompositeLimits(std::string& maxp, const CompositeNeeds& needs) {
+    if (needs.parts == 0 || maxp.size() < 32) return;
+    const auto raise = [&](size_t at, uint32_t least) {
+        const uint32_t has = (uint32_t)(uint8_t)maxp[at] << 8 | (uint8_t)maxp[at + 1];
+        SetU16(maxp, at, (uint16_t)std::min<uint32_t>(std::max(has, least), 0xFFFF));
+    };
+    raise(10, needs.points);
+    raise(12, needs.contours);
+    raise(28, needs.parts);
+    const uint32_t depth = (uint32_t)(uint8_t)maxp[30] << 8 | (uint8_t)maxp[31];
+    SetU16(maxp, 30, (uint16_t)std::min<uint32_t>(needs.depth > 1 ? depth + 1 : std::max(depth, 1u), 0xFFFF));
+}
+
 // A TrueType font of `glyphs` (SubsetGlyphs) only, numbered from 0 in that order: loca and
 // hmtx hold those glyphs, a composite glyph points at the new ids of its components, post
 // keeps no glyph names, and the cmap maps nothing, since the PDF's CIDToGIDMap does. The
@@ -10092,7 +11100,10 @@ static bool PlanSubsetFont(const TtfFont& font, const std::vector<uint16_t>& gly
     const TtfFont::Table& oldGlyf = font.tables.at("glyf");
     const TtfFont::Table& oldHmtx = font.tables.at("hmtx");
     size_t glyfBytes = 0;
-    for (uint16_t glyph : glyphs) {
+    size_t fontGlyphs = glyphs.size();    // built ones (BuiltGlyph) come after the font's
+    while (fontGlyphs > 0 && glyphs[fontGlyphs - 1] >= font.glyphCount) fontGlyphs--;
+    for (size_t index = 0; index < fontGlyphs; index++) {
+        const uint16_t glyph = glyphs[index];
         const uint32_t start = font.Loca(glyph);
         const uint32_t end = font.Loca((size_t)glyph + 1);
         if (end > start) glyfBytes += ((size_t)(end - start) + 3) & ~(size_t)3;
@@ -10107,7 +11118,8 @@ static bool PlanSubsetFont(const TtfFont& font, const std::vector<uint16_t>& gly
     glyfData.reserve(glyfBytes);
     locaData.reserve((glyphs.size() + 1) * 4);
     hmtxData.reserve(glyphs.size() * 4);
-    for (uint16_t glyph : glyphs) {
+    for (size_t index = 0; index < fontGlyphs; index++) {
+        const uint16_t glyph = glyphs[index];
         AppendU32(locaData, (uint32_t)glyfData.size());
         // Every glyph gets a full metric; past numberOfHMetrics the font lists only bearings.
         const size_t bearing = glyph < font.metricCount ? (size_t)glyph * 4 + 2
@@ -10133,6 +11145,12 @@ static bool PlanSubsetFont(const TtfFont& font, const std::vector<uint16_t>& gly
                 if (!(flags & 0x0020)) break;
             }
         }
+        while (glyfData.size() & 3) glyfData.push_back('\0');
+    }
+    CompositeNeeds needs;
+    for (size_t index = fontGlyphs; index < glyphs.size(); index++) {
+        AppendU32(locaData, (uint32_t)glyfData.size());
+        AppendBuiltGlyph(font, *BuiltGlyph(font, glyphs[index]), glyphs, glyfData, hmtxData, needs);
         while (glyfData.size() & 3) glyfData.push_back('\0');
     }
     AppendU32(locaData, (uint32_t)glyfData.size());
@@ -10171,6 +11189,7 @@ static bool PlanSubsetFont(const TtfFont& font, const std::vector<uint16_t>& gly
                     SetU16(table.owned, 34, (uint16_t)glyphs.size());
                 } else if (tagString == "maxp") {
                     SetU16(table.owned, 4, (uint16_t)glyphs.size());
+                    RaiseCompositeLimits(table.owned, needs);
                 } else {
                     if (table.owned.size() < 32) continue;
                     table.owned.resize(32);
@@ -10297,9 +11316,10 @@ public:
         return it == values.end() ? nullptr : it->second;
     }
 
+    // Not kept with an empty key.
     std::shared_ptr<const std::string> Insert(const std::string& key, std::string value) {
         auto candidate = std::make_shared<const std::string>(std::move(value));
-        if (candidate->size() > maxBytes) return candidate;
+        if (candidate->size() > maxBytes || key.empty()) return candidate;
         std::lock_guard<std::mutex> lock(mutex);
         auto existing = values.find(key);
         if (existing != values.end()) return existing->second;
@@ -10314,6 +11334,7 @@ public:
 
     // Whether `key` was asked about before. The last 64 keys asked about are remembered, as hashes.
     bool SeenBefore(const std::string& key) {
+        if (key.empty()) return false;
         const size_t hash = std::hash<std::string>()(key);
         std::lock_guard<std::mutex> lock(mutex);
         if (std::find(seen.begin(), seen.end(), hash) != seen.end()) return true;
@@ -10398,8 +11419,29 @@ RAYOMD_COLD static std::shared_ptr<const std::string> CachedCffFontFileObject(
 
     std::vector<Internal::Cff::CidGlyph> glyphs;
     glyphs.reserve(used.size());
+    std::vector<Internal::Cff::GlyphPart> parts;    // of built glyphs, one after another
+    if (font.right != nullptr) {
+        size_t count = 0;
+        for (const uint16_t cid : used) {
+            const Internal::RightText::Code* const code = BuiltGlyph(font, font.GlyphFor(cid));
+            count += code != nullptr ? code->glyphCount : 0;
+        }
+        parts.reserve(count);
+    }
     for (uint16_t cid : used) {
-        if (cid != 0) glyphs.push_back({ cid, font.GlyphFor(cid) });
+        if (cid == 0) continue;
+        glyphs.push_back({ cid, font.GlyphFor(cid) });
+        const Internal::RightText::Code* const code = BuiltGlyph(font, glyphs.back().glyph);
+        if (code == nullptr) continue;
+        Internal::Cff::CidGlyph& built = glyphs.back();
+        built.joined = true;
+        built.width = code->width * (double)font.unitsPerEm / 1000.0;
+        built.partCount = code->glyphCount;
+        built.parts = parts.data() + parts.size();
+        for (size_t part = 0; part < code->glyphCount; part++) {
+            const Internal::RightText::Glyph& glyph = font.right->GlyphsOf(*code)[part];
+            parts.push_back({ glyph.id, glyph.x, glyph.y });
+        }
     }
     std::string program;
     Internal::Cff::WriteCidKeyedSubset(*font.cff, font.postScriptName, glyphs, program);
@@ -10437,7 +11479,8 @@ static std::shared_ptr<const std::string> MakeCidToGidMap(
     std::string map((size_t)(maxCid + 1) * 2, char(0));
     const bool subset = CanSubset(font);
     for (uint16_t cid : used) {
-        const uint16_t glyph = subset ? SubsetGlyphId(glyphs.Get(), font.GlyphFor(cid)) : font.GlyphFor(cid);
+        uint16_t glyph = subset ? SubsetGlyphId(glyphs.Get(), font.GlyphFor(cid)) : font.GlyphFor(cid);
+        if (!subset && glyph >= font.glyphCount) glyph = font.GlyphFor(' ');    // no glyph can be built into the whole font
         map[(size_t)cid * 2] = (char)((glyph >> 8) & 0xff);
         map[(size_t)cid * 2 + 1] = (char)(glyph & 0xff);
     }
@@ -10445,7 +11488,7 @@ static std::shared_ptr<const std::string> MakeCidToGidMap(
 }
 
 static std::shared_ptr<const std::string> MakeToUnicodeCMap(
-    const CidList& used, const std::string& key) {
+    const TtfFont& font, const CidList& used, const std::string& key) {
     static BoundedStringCache cache(64, 8u * 1024u * 1024u);
     if (auto cached = cache.Get(key)) return cached;
     std::string out;
@@ -10470,7 +11513,15 @@ endcodespacerange
             out.push_back('<');
             AppendHex4(out, *it);
             out += "> <";
-            AppendHex4(out, *it);
+            const Internal::RightText::Code* const code = font.right != nullptr ? font.right->Find(*it) : nullptr;
+            if (code == nullptr) {
+                AppendHex4(out, *it);
+            } else if (code->character < 0x10000) {
+                AppendHex4(out, (uint16_t)code->character);
+            } else {
+                AppendHex4(out, (uint16_t)(0xD800 + ((code->character - 0x10000) >> 10)));
+                AppendHex4(out, (uint16_t)(0xDC00 + (code->character & 0x3ff)));
+            }
             out += ">";
             out.push_back(char(10));
             count++;
@@ -11160,10 +12211,18 @@ private:
     // The standard fonts are not embedded, so these documents are never tagged (PDF/UA): the
     // hooks of the block loops the renderers share do nothing here.
     void TagEnterBlocks() {}
+    // Text from the right is the Unicode renderer's: in the standard fonts all of it runs from the left.
+    static constexpr bool FromRight() { return false; }
+    static constexpr bool PageFromRight() { return false; }
+    static constexpr uint8_t AlignOf(uint8_t align) { return align; }
+    static constexpr double PlaceOf(double x, double) { return x; }
+    static constexpr void TurnForNotes() {}
+    static constexpr void TurnForNote(const Block&) {}
+    static constexpr void TurnBack() {}
     // The block loop's test for a layout cut short (the Unicode renderer's ProbeFallback).
     static constexpr bool StopRender() { return false; }
     void TagLeaveBlocks() {}
-    void TagBlock(const Block&) {}
+    void TagBlock(const Block&, const Block*) {}
     void TagArtifact() {}
     int TagBeginNote() { return -1; }
     int TagBeginFootNote() { return -1; }
@@ -11631,6 +12690,11 @@ private:
         out.formula = memchr(cell.data(), Internal::kMathTextOpen, cell.size()) != nullptr;
         if (out.formula) out.formulaLines = WrapMathText(std::string(cell), width, size, bold);
         else WrapAsciiTextCold(cell, width, size, bold ? StandardTextFont::Bold : StandardTextFont::Regular, out.plain);
+    }
+
+    static constexpr bool HasRight() { return false; }
+    MathLineExtent MathCellExtent(const MathCell& cell, size_t i) const {
+        return cell.formula ? MeasureMathLine(math, cell.formulaLines[i], kCellSize, kCellLine) : MathLineExtent{};
     }
 
     // A plain line's width as the font shows it: not the wrapped width, which counts bytes
@@ -12947,6 +14011,7 @@ private:
     }
 
     static constexpr bool kByteText = true;   // ASCII or WinAnsi: a byte a character
+    static constexpr double MostCellLine() { return kCellLine; }
     static constexpr double TextScale() { return 1.0; }
     // The columns of a table, which a heading right before it may have measured already (LeadRoom).
     std::vector<TableColumn> measuredColumns;
@@ -13154,44 +14219,56 @@ private:
 
 // ---- A deck's text in the document's TrueType fonts ------------------------------------------
 
+// Appends the text objects that show `text` in style `face` from (x, baseline), with the space `letters` at each letter.
+RAYOMD_COLD static void ShowInDeck(DeckFonts& fonts, std::string& out, unsigned face, std::wstring_view text, double x, double baseline, double size, double letters) {
+    fonts.ForEachPart(text, face, [&](const DeckFonts::Choice& choice, std::wstring_view codes) {
+        const TtfFont& font = *fonts.Font(choice.font);
+        const auto place = [&](double left) {
+            if (choice.slanted) AppendLit(out, " 1 0 0.18 1 ");
+            else AppendLit(out, " 1 0 0 1 ");
+            AppendF(out, left);
+            out += ' ';
+            AppendF(out, baseline);
+            AppendLit(out, " Tm ");
+        };
+        AppendLit(out, "BT /F");
+        out += (char)('1' + choice.font);
+        out += ' ';
+        AppendF(out, size);
+        AppendLit(out, " Tf");
+        place(x);
+        const size_t at = out.size();
+        out.resize(at + CidTextBytes(codes));
+        out.resize((size_t)(WriteCidText(&out[at], font, codes, fonts.Cids(choice.font)) - out.data()));
+        const std::string shown = choice.twice ? out.substr(at) : std::string();
+        AppendLit(out, " Tj");
+        if (choice.twice) {
+            place(x + size * 0.025);
+            out += shown;
+            AppendLit(out, " Tj");
+        }
+        AppendLit(out, " ET\n");
+        x += TextWidth(font, codes, size);
+        if (letters != 0.0) ForEachCodepoint(codes, [&](uint32_t) { x += letters; });
+    });
+}
+
 class UnicodeSlideFonts final : public Internal::SlideFonts {
 public:
-    // `formulas`: what the document's font is to a formula (MathFallbackFont).
-    RAYOMD_COLD UnicodeSlideFonts(DeckFonts& deckFonts, const Internal::MathFallbackFont& formulas) : fonts(deckFonts), fallback(TextOfFormulas(formulas)) {
+    // `formulas`: what the document's font is to a formula (MathFallbackFont). `layout`: of text from the right, or null.
+    RAYOMD_COLD UnicodeSlideFonts(DeckFonts& deckFonts, const Internal::MathFallbackFont& formulas, RightLayout* layout)
+        : fonts(deckFonts), fallback(TextOfFormulas(formulas)) {
         math = &fallback;
+        if (layout == nullptr) return;
+        right = &layout->text;
+        fromRight = layout->fromRight;
     }
-    RAYOMD_COLD double Width(std::string_view text, uint8_t face) override { return fonts.Width(text, face); }
+    RAYOMD_COLD double Width(std::string_view text, uint8_t face) override { return fonts.Width(Utf8ToWide(text), face); }
     RAYOMD_COLD void Show(std::string& out, uint8_t face, std::string_view text, double x, double baseline, double size, double letters) override {
-        fonts.ForEachPart(Utf8ToWide(text), face, [&](const DeckFonts::Choice& choice, std::wstring_view codes) {
-            const TtfFont& font = *fonts.Font(choice.font);
-            const auto place = [&](double left) {
-                out += choice.slanted ? " 1 0 0.18 1 " : " 1 0 0 1 ";
-                AppendF(out, left);
-                out += ' ';
-                AppendF(out, baseline);
-                out += " Tm ";
-            };
-            out += "BT /F";
-            out += (char)('1' + choice.font);
-            out += ' ';
-            AppendF(out, size);
-            out += " Tf";
-            place(x);
-            const size_t at = out.size();
-            out.resize(at + CidTextBytes(codes));
-            out.resize((size_t)(WriteCidText(&out[at], font, codes, fonts.Cids(choice.font)) - out.data()));
-            const std::string shown = choice.twice ? out.substr(at) : std::string();
-            out += " Tj";
-            if (choice.twice) {
-                place(x + size * 0.025);
-                out += shown;
-                out += " Tj";
-            }
-            out += " ET\n";
-            x += TextWidth(font, codes, size);
-            if (letters != 0.0) ForEachCodepoint(codes, [&](uint32_t) { x += letters; });
-        });
+        ShowInDeck(fonts, out, face, Utf8ToWide(text), x, baseline, size, letters);
     }
+    RAYOMD_COLD uint8_t RightFace(uint8_t face) override { return fonts.RightFace(face); }
+    RAYOMD_COLD bool MetRight() const override { return fonts.NeedsRight(); }
     std::string_view Ellipsis() const override { return fonts.Font(DeckFonts::kRegular)->HasGlyph(0x2026) ? "\xE2\x80\xA6" : "..."; }
 
 private:
@@ -13246,14 +14323,20 @@ private:
 class UnicodeThemeText final : public Internal::ThemeTextFont {
 public:
     UnicodeThemeText(const TtfFont& documentFont, UsedCidSet& usedCids, const TtfFont* boldFont = nullptr,
-        UsedCidSet* boldCids = nullptr)
-        : font(documentFont), cids(usedCids), bold(boldFont), boldSet(boldCids) {}
+        UsedCidSet* boldCids = nullptr, RightLayout* rightLayout = nullptr, DeckFonts* deckFonts = nullptr)
+        : font(documentFont), cids(usedCids), bold(boldFont), boldSet(boldCids), right(rightLayout), deck(deckFonts) {}
     double Width(std::string_view utf8, double size, bool isBold) const override {
-        return TextWidth(isBold && bold != nullptr ? *bold : font, Utf8ToWide(utf8), size);
+        if (deck != nullptr) return deck->Width(deck->Shown(utf8, isBold), isBold) * size;
+        const bool face = isBold && bold != nullptr;
+        return TextWidth(face ? *bold : font, Shown(utf8, face), size);
     }
     void Emit(std::string& out, std::string_view utf8, double x, double baseline, double size, bool isBold) const override {
-        const std::wstring text = Utf8ToWide(utf8);
+        if (deck != nullptr) {
+            ShowInDeck(*deck, out, isBold, deck->Shown(utf8, isBold), x, baseline, size, 0.0);
+            return;
+        }
         const bool face = isBold && bold != nullptr;
+        const std::wstring text = Shown(utf8, face);
         out += face ? "BT /F2 " : "BT /F1 ";
         AppendF(out, size);
         out += " Tf 1 0 0 1 ";
@@ -13262,8 +14345,12 @@ public:
         AppendF(out, baseline);
         out += " Tm ";
         const size_t at = out.size();
-        out.resize(at + CidTextBytes(text));
-        out.resize((size_t)(WriteCidText(&out[at], face ? *bold : font, text, face ? *boldSet : cids) - out.data()));
+        if (right != nullptr) {
+            AppendRightCodes(out, text, *right, face ? 1 : 0, face ? *bold : font, face ? *boldSet : cids, size);
+        } else {
+            out.resize(at + CidTextBytes(text));
+            out.resize((size_t)(WriteCidText(&out[at], face ? *bold : font, text, face ? *boldSet : cids) - out.data()));
+        }
         const size_t textBytes = out.size() - at;
         out += " Tj";
         if (isBold && !face) {
@@ -13281,10 +14368,18 @@ public:
     std::string_view Ellipsis() const override { return font.HasGlyph(0x2026) ? "\xE2\x80\xA6" : "..."; }
 
 private:
+    // A field with text from the right, as it is seen.
+    std::wstring Shown(std::string_view utf8, bool face) const {
+        const std::wstring text = Utf8ToWide(utf8);
+        return right != nullptr ? right->text.Line(text, face ? 1 : 0, Internal::Bidi::kAuto) : text;
+    }
+
     const TtfFont& font;
     UsedCidSet& cids;
     const TtfFont* bold;
     UsedCidSet* boldSet;
+    RightLayout* right;
+    DeckFonts* deck;    // of one with text from the right
 };
 
 // The theme's logo registered with the document's images, when the theme has one.
@@ -13744,12 +14839,27 @@ RAYOMD_COLD static Internal::DocumentFont SceneFont(const TtfFont* font) {
     scene.glyphs = font->glyphForBmp.data();
     scene.width = [](const void* of, uint16_t cid) { return static_cast<const TtfFont*>(of)->WidthForCid(cid); };
     scene.load = font->loadId;
+    if (font->right != nullptr) {
+        // Its built glyphs mean something else in every build, so the letters kept from page to page are this one's own.
+        scene.load = TtfFont::NextLoad();
+        scene.right = font->right;
+        scene.rightFace = font->rightFace;
+        scene.glyphCount = font->glyphCount;
+    }
     return scene;
 }
 
 static const TtfFont* GetCachedFont();
 struct FallbackCheck;
 RAYOMD_COLD static bool NeedsRebuild(FallbackCheck& check, const TtfFont& font, const CidList& used, bool formulas, bool svg);
+RAYOMD_COLD static CidList CharactersOf(const CidList& used, const RightLayout& right);
+
+// Whether a layout that knows nothing of text from the right (RightLayout) has met some and is to be made again; a PPTX's is
+// not, as PowerPoint orders its text.
+RAYOMD_COLD static bool NeedsRight(const Renderer& renderer, const BuildExtras* extras) {
+    if (extras == nullptr || extras->fonts == nullptr) return renderer.NeedsRight();
+    return extras->geometry == nullptr && extras->fonts->NeedsRight();
+}
 
 // What the end of a build without a PDF (BuildExtras::geometry, pages) takes from its builder.
 struct LaidOut {
@@ -13766,6 +14876,8 @@ struct LaidOut {
     const TtfFont* const* fonts;                              // the regular, bold, italic and bold italic, or null; a deck's are its own
     std::string& content;                                     // of the pages, from the renderer's PageStarts on
     BuildResult& stats;
+    const TtfFont* documentFont;                              // the regular one, not its copy for text from the right, or null
+    const RightLayout* right;                                 // or null
 };
 
 // The end of such a build: the pages, with what a PDF puts on them after the layout (a theme's bands and
@@ -13794,7 +14906,9 @@ RAYOMD_COLD static bool FinishWithoutPdf(RendererType& renderer, const LaidOut& 
         }
     }
     if constexpr (std::is_same<RendererType, Renderer>::value) {
-        if (check != nullptr && NeedsRebuild(*check, *b.fonts[0], renderer.UsedCids(), renderer.FormulasLaidOut(), b.images.SvgAttempted())) {
+        if (NeedsRight(renderer, &b.extras)) return true;
+        if (check != nullptr && NeedsRebuild(*check, *b.documentFont, b.right != nullptr ? CharactersOf(renderer.UsedCids(), *b.right) : renderer.UsedCids(),
+                renderer.FormulasLaidOut(), b.images.SvgAttempted())) {
             return true;
         }
         *missing = b.extras.fonts != nullptr ? b.extras.fonts->Missing() : renderer.MissingCharacters();
@@ -13831,6 +14945,9 @@ RAYOMD_COLD static bool FinishWithoutPdf(RendererType& renderer, const LaidOut& 
     for (const SharedPdfImage& image : b.images.Images()) scene.images.push_back({ image->width, image->height, image->stream, image->svg.get() });
     static constexpr int kNumbers[4] = { 0, 1, 3, 4 };   // /F1, /F2, /F4 and /F5
     for (int face = 0; b.fonts != nullptr && face < 4; face++) scene.fonts[kNumbers[face]] = SceneFont(b.fonts[face]);
+    for (size_t script = 0; b.right != nullptr && script < RightLayout::kScripts; script++) {
+        scene.fonts[5 + script] = SceneFont(b.right->scripts[script].font.get());    // /F6 and /F7
+    }
     if (b.extras.fonts != nullptr) {
         for (uint8_t number = 0; number < DeckFonts::kCount; number++) {
             if (b.extras.fonts->Used(number)) scene.fonts[number] = SceneFont(b.extras.fonts->Font(number));
@@ -13939,7 +15056,7 @@ static bool BuildStandardPdfBytes(const std::string& text, const std::string& so
     if (BuildCancelled()) return CancelBuild();
     if (extras != nullptr && (extras->geometry != nullptr || extras->pages != nullptr)) {
         return FinishWithoutPdf(renderer, LaidOut{ options, *extras, source, book, !footnotes.notes.empty() || (bookParse && bookParse->files.notes),
-            contents, palette, imageRegistry, StandardThemeText(), winAnsi, nullptr, pdfBytes, stats }, nullptr, nullptr);
+            contents, palette, imageRegistry, StandardThemeText(), winAnsi, nullptr, pdfBytes, stats, nullptr, nullptr }, nullptr, nullptr);
     }
     if (session != nullptr) session->calls.endLayout[0](&renderer, *session, options.sourceMap);
 #ifdef RAYOMD_BUILD_SESSION
@@ -14132,13 +15249,13 @@ static const TtfFont* GetCachedFont() {
 // StampOf): a font file replaced or rewritten is loaded again, and one that could not be loaded
 // is tried again once it changes. Shared: a build on another thread may still use the one before.
 // Null when it cannot be read or is no TrueType or OpenType font.
-RAYOMD_COLD static std::shared_ptr<const TtfFont> ThemeFont(const std::string& pathUtf8) {
+RAYOMD_COLD static std::shared_ptr<const TtfFont> ThemeFont(const std::string& pathUtf8, bool script = false) {
     struct Entry {
         RayoMd::File::Stamp stamp;
         std::shared_ptr<const TtfFont> font;
     };
     static std::mutex mutex;
-    static std::map<std::string, Entry> fonts;
+    static std::map<std::string, Entry> loaded[2];    // with `script` apart: a theme's font has to show Latin text
 #ifdef _WIN32
     // Theme fonts are local files, as ResolveThemeFile's logo is: checked before the stamp, whose
     // stat would already reach a share.
@@ -14146,14 +15263,15 @@ RAYOMD_COLD static std::shared_ptr<const TtfFont> ThemeFont(const std::string& p
 #endif
     const RayoMd::File::Stamp stamp = RayoMd::File::StampOf(PathFromUtf8(pathUtf8));
     std::lock_guard<std::mutex> lock(mutex);
+    std::map<std::string, Entry>& fonts = loaded[script];
     auto found = fonts.find(pathUtf8);
     if (found != fonts.end() && found->second.stamp == stamp) return found->second.font;
     // TtfFont's own operator new (calloc): its width cache must start zeroed, so no make_shared.
     std::shared_ptr<TtfFont> font(new TtfFont());
 #ifdef _WIN32
-    if (!font->TryLoad(Utf8ToWide(pathUtf8))) font.reset();
+    if (!font->TryLoad(Utf8ToWide(pathUtf8), script)) font.reset();
 #else
-    if (!font->TryLoad(pathUtf8)) font.reset();
+    if (!font->TryLoad(pathUtf8, script)) font.reset();
 #endif
     Entry& entry = fonts[pathUtf8];
     entry = { stamp, std::move(font) };
@@ -14318,14 +15436,50 @@ RAYOMD_COLD static FallbackChoice ChooseFallbackFont(const TtfFont& primary, con
     return { chosen.font.get(), stable };
 }
 
+// Whether `c` is a letter that runs from the right.
+static bool IsRightLetter(uint16_t c) {
+    const Internal::BidiClass kind = Internal::BidiClassOf(c);
+    return kind == Internal::BidiClass::R || kind == Internal::BidiClass::AL;
+}
+
 bool DeckFonts::Load(uint8_t number) {
     Slot& slot = fonts_[number];
     if (!slot.tried) {
         slot.tried = true;
         if (slot.font == nullptr && !slot.path.empty()) slot.font = ThemeFont(slot.path);
-        if (slot.font != nullptr) slot.cids.reset(new UsedCidSet());
+        if (slot.font != nullptr) {
+            slot.cids.reset(new UsedCidSet());
+            if (right_ != nullptr) Copy(number);
+        }
     }
     return slot.font != nullptr;
+}
+
+// Font `number` becomes a copy that has the codes of text from the right.
+RAYOMD_COLD void DeckFonts::Copy(uint8_t number) {
+    Slot& slot = fonts_[number];
+    std::shared_ptr<TtfFont> copy(new TtfFont());    // of zeros: no make_shared
+    copy->TakeFrom(*slot.font, *right_, RightFaceOf(number));
+    slot.original = std::move(slot.font);
+    slot.font = std::move(copy);
+}
+
+RAYOMD_COLD void DeckFonts::SetRight(RightLayout& layout) {
+    right_ = &layout.text;
+    // What the layout before this one showed is forgotten.
+    for (uint8_t number = kBold; number < kCount; number++) {
+        if (number >= kSpare) fonts_[number].font.reset();
+        fonts_[number].cids.reset();
+        fonts_[number].tried = false;
+    }
+    script_ = layout.scripts[0].font != nullptr;
+    if (script_) {
+        fonts_[kSpare].font = std::move(layout.scripts[0].font);
+        fonts_[kSpare].cids = std::move(layout.scripts[0].cids);
+    }
+    prepared_ = false;
+    astral_.clear();
+    Prepare();    // RightText asks the others for characters that have no code of their own
 }
 
 // Fonts with characters beyond the BMP (emoji, ancient scripts), as outlines; a system's fallback fonts are
@@ -14362,10 +15516,13 @@ RAYOMD_COLD void DeckFonts::Prepare() {
     };
     drop(*Font(kRegular));
     uint8_t next = kSpare;
+    if (script_) drop(*Font(next++));
     const auto take = [&](const TtfFont* font) {
         if (font == nullptr || font == Font(kRegular) || !drop(*font)) return false;
         fonts_[next].font = std::shared_ptr<const TtfFont>(std::shared_ptr<const TtfFont>(), font);
-        fonts_[next++].cids.reset(new UsedCidSet());
+        fonts_[next].cids.reset(new UsedCidSet());
+        if (right_ != nullptr) Copy(next);
+        next++;
         return true;
     };
     if (!wanted.empty()) take(GetCachedFont());
@@ -14590,7 +15747,7 @@ static void SetTextFontObjects(PdfObjects& pdf, const TtfFont& font, const CidLi
     const bool cff = font.cff != nullptr;
     SubsetGlyphList subsetGlyphs(font, used);
     keep.cidMap = cff ? nullptr : MakeCidToGidMap(font, used, subsetGlyphs, cidKey);
-    keep.toUnicode = MakeToUnicodeCMap(used, cidKey);
+    keep.toUnicode = MakeToUnicodeCMap(font, used, cidKey);
     if (astral != nullptr) keep.toUnicode = AstralCMap(*keep.toUnicode, *astral);
 
     // The cached font objects are referenced, not copied: the shared pointers keep them alive
@@ -14691,15 +15848,18 @@ RAYOMD_COLD static void AttachDeckFonts(DeckFonts& fonts, const TtfFont& font, U
 }
 
 // The deck's theme text (its cover) in its regular and bold fonts.
-RAYOMD_COLD static UnicodeThemeText DeckThemeText(const DeckFonts& fonts) {
+RAYOMD_COLD static UnicodeThemeText DeckThemeText(DeckFonts& fonts) {
     const TtfFont* const bold = fonts.Font(DeckFonts::kBold);
-    return UnicodeThemeText(*fonts.Font(DeckFonts::kRegular), fonts.Cids(DeckFonts::kRegular), bold, bold != nullptr ? &fonts.Cids(DeckFonts::kBold) : nullptr);
+    return UnicodeThemeText(*fonts.Font(DeckFonts::kRegular), fonts.Cids(DeckFonts::kRegular), bold, bold != nullptr ? &fonts.Cids(DeckFonts::kBold) : nullptr,
+        nullptr, fonts.Right() ? &fonts : nullptr);
 }
 
-// Ids for the fonts that have shown text, and for the bold one where a cover will be in it; the bold one's, or 0.
+// Ids for the fonts that have shown text, and for those a cover will be in, the bold one and with text from the right any;
+// the bold one's, or 0.
 RAYOMD_COLD static int ReserveDeckFonts(PdfObjects& pdf, const DeckFonts& fonts, bool cover, DeckFontObjects& ids) {
     for (uint8_t number = 1; number < DeckFonts::kCount; number++) {
-        if (!fonts.Used(number) && !(cover && number == DeckFonts::kBold && fonts.Font(number) != nullptr)) continue;
+        const bool covers = cover && (number == DeckFonts::kBold || fonts.Right()) && fonts.Loaded(number);
+        if (!fonts.Used(number) && !covers) continue;
         ids.type0[number] = pdf.Reserve();
         if (number == DeckFonts::kBold) continue;
         ids.names += " /F";
@@ -14739,13 +15899,206 @@ RAYOMD_COLD static void AddDeckFonts(PdfObjects& pdf, const DeckFonts& fonts, bo
     resources += ids.names;
 }
 
+// ---- Fonts for text from the right (RightLayout) ---------------------------------------------
+
+// How many of `letters` a font lacks.
+RAYOMD_COLD static size_t LackedBy(const TtfFont& font, const CidList& letters) {
+    return (size_t)std::count_if(letters.begin(), letters.end(), [&font](uint16_t letter) { return !font.HasGlyph(letter); });
+}
+
+#ifndef _WIN32
+// Fonts by other names and in other places, as a user's own folder, with letters from the right: looked for once in a process,
+// when a document has some that none of those has (NextScriptFont).
+struct FoundScriptFonts {
+    std::vector<std::string> paths;
+    std::vector<uint32_t> ends;     // of the letters of each among `letters`, ascending
+    CidList letters;
+    RAYOMD_COLD FoundScriptFonts() {
+        Internal::FontFolders fonts({ "arab", "naskh", "persian", "farsi", "vazir", "urdu", "nastaliq", "amiri", "hebrew", "syriac", "thaana", "nko" });
+        const std::unique_ptr<TtfFont> font(new TtfFont());
+        const std::string* path = nullptr;
+        for (int attempt = 0; attempt < 48 && (path = fonts.Next()) != nullptr; attempt++) {
+            const size_t before = letters.size();
+            if (!font->TryLoad(*path, true)) continue;
+            for (uint32_t c = 0x0590; c <= 0x08FF; c++) {
+                if (IsRightLetter((uint16_t)c) && font->HasGlyph(c)) letters.push_back((uint16_t)c);
+            }
+            if (letters.size() == before) continue;
+            paths.push_back(*path);
+            ends.push_back((uint32_t)letters.size());
+        }
+    }
+    // The one that lacks fewer than `fewest` of `wanted`, the fewest of them; null for none.
+    RAYOMD_COLD const std::string* For(const CidList& wanted, size_t fewest) const {
+        const std::string* best = nullptr;
+        auto begin = letters.begin();
+        for (size_t index = 0; index < paths.size(); index++) {
+            const auto end = letters.begin() + ends[index];
+            const size_t missing = (size_t)std::count_if(wanted.begin(), wanted.end(), [&](uint16_t letter) { return !std::binary_search(begin, end, letter); });
+            begin = end;
+            if (missing >= fewest) continue;
+            fewest = missing;
+            best = &paths[index];
+        }
+        return best;
+    }
+};
+#endif
+
+// The font for `letters`, which a build lacks `fewest` of in the fonts it has: the first of those with the fewest of all, or null
+// where that is no fewer. With `named` the one that RAYOMD_FONT names, where it is no document's font for want of Latin letters
+// and has some of these; then RAYOMD_FALLBACK_FONT's before the others.
+RAYOMD_COLD static std::shared_ptr<const TtfFont> FindScriptFont(const CidList& letters, size_t fewest, bool named) {
+    std::shared_ptr<const TtfFont> best;
+    size_t next = 0;
+    for (int index = named ? 0 : 1; fewest != 0 || index == 0; index++) {
+        std::string path;
+        if (index < 2) {
+#ifdef _WIN32
+            const wchar_t* const variable = _wgetenv(index == 0 ? L"RAYOMD_FONT" : L"RAYOMD_FALLBACK_FONT");
+            if (variable != nullptr) path = PathToUtf8(variable);
+#else
+            const char* const variable = std::getenv(index == 0 ? "RAYOMD_FONT" : "RAYOMD_FALLBACK_FONT");
+            if (variable != nullptr) path = variable;
+#endif
+            if (path.empty()) continue;
+        } else {
+            path = Internal::NextScriptFont(next);
+            if (path.empty()) break;
+        }
+        std::shared_ptr<const TtfFont> found = ThemeFont(path, true);
+        if (found == nullptr) continue;
+        const size_t missing = LackedBy(*found, letters);
+        if (index == 0) {
+            if (!found->HasGlyph('A') && missing < letters.size()) return found;
+            continue;
+        }
+        if (missing >= fewest) continue;
+        fewest = missing;
+        best = std::move(found);
+    }
+#ifndef _WIN32
+    if (fewest == 0) return best;
+    static const FoundScriptFonts others;
+    if (const std::string* const path = others.For(letters, fewest)) {
+        if (std::shared_ptr<const TtfFont> found = ThemeFont(*path, true)) return found;
+    }
+#endif
+    return best;
+}
+
+// What a document with text from the right is laid out with, in `font` and a theme's `faces`, or a deck in its fonts `slides`.
+// A theme's font shows all of a document's text; another gets one or two for the letters it lacks, a deck's one, as it has others.
+RAYOMD_COLD static std::unique_ptr<RightLayout> MakeRightLayout(const std::string& markdown, const DocumentMetadata& metadata, const TtfFont& font,
+    const ThemeFaces* faces, const PdfOptions& options, const DeckFonts* slides) {
+    const Internal::EmbedSet* const embeds = Internal::CurrentEmbeds();
+    const std::string& source = slides != nullptr ? slides->Text() : embeds != nullptr ? embeds->all : markdown;
+    std::unique_ptr<RightLayout> right(new RightLayout(source));
+    right->declared = Internal::WayOf(metadata);
+    right->text.SetLanguage(metadata.lang);
+    const TtfFont* const own[4] = { &font, faces ? faces->bold : nullptr, faces ? faces->italic : nullptr, faces ? faces->boldItalic : nullptr };
+    for (uint8_t face = 0; face < 4; face++) {
+        if (own[face] == nullptr) continue;
+        right->fonts[face].reset(new TtfFont());
+        right->fonts[face]->TakeFrom(*own[face], right->text, face);
+    }
+    if (!options.theme.fontPath.empty() && slides == nullptr) return right;
+    CidList letters;
+    Internal::NonAsciiCodepoints(source, letters);
+    letters.erase(std::remove_if(letters.begin(), letters.end(), [](uint16_t c) { return !IsRightLetter(c); }), letters.end());
+    size_t lacked = LackedBy(font, letters);
+    for (size_t script = 0; script < (slides != nullptr ? 1 : RightLayout::kScripts); script++) {
+        RightLayout::Script& to = right->scripts[script];
+        to.original = FindScriptFont(letters, lacked, script == 0 && options.theme.fontPath.empty());
+        if (to.original == nullptr) break;
+        to.font.reset(new TtfFont());
+        to.font->TakeFrom(*to.original, right->text, RightLayout::kScriptFaces[script]);
+        to.cids.reset(new UsedCidSet());
+        // What is left for the second.
+        letters.erase(std::remove_if(letters.begin(), letters.end(), [&](uint16_t c) { return font.HasGlyph(c) || to.original->HasGlyph(c); }),
+            letters.end());
+        lacked = letters.size();
+    }
+    return right;
+}
+
+// Whether the document runs from the right, as EPUB and HTML find it (export_parse.cpp): by its front matter, else the first
+// letter of its blocks.
+RAYOMD_COLD static bool DocumentRunsFromRight(Internal::TextWay declared, const std::vector<Block>& blocks, const BookParse* book) {
+    if (declared != Internal::TextWay::None) return declared == Internal::TextWay::Right;
+    if (book == nullptr) return Internal::WayOf(blocks, false) == Internal::TextWay::Right;
+    for (const std::vector<Block>& file : book->files.blocks) {
+        const Internal::TextWay way = Internal::WayOf(file, false);
+        if (way != Internal::TextWay::None) return way == Internal::TextWay::Right;
+    }
+    return false;
+}
+
+// Of the CIDs `used` those that are characters, and the others the font lacks, which another may have.
+RAYOMD_COLD static CidList CharactersOf(const CidList& used, const RightLayout& right) {
+    CidList characters(right.text.lacked.begin(), right.text.lacked.end());
+    for (const uint16_t cid : used) {
+        if (right.text.Find(cid) == nullptr) characters.push_back(cid);
+    }
+    std::sort(characters.begin(), characters.end());
+    characters.erase(std::unique(characters.begin(), characters.end()), characters.end());
+    return characters;
+}
+
+// Those fonts' ids and what has to outlive BuildInto.
+struct ScriptFontObjects {
+    int type0[RightLayout::kScripts] = {};
+    std::unique_ptr<TextFontObjects> objects[RightLayout::kScripts];
+};
+
+RAYOMD_COLD static void AppendScriptName(std::string& names, size_t script, int id) {
+    names += ' ';
+    names += kFaceFonts[RightLayout::kScriptFaces[script]];
+    AppendInt(names, id);
+    names += " 0 R";
+}
+
+// Ids for them, and their names among those of a form.
+RAYOMD_COLD static void ReserveScriptFonts(PdfObjects& pdf, const RightLayout& right, ScriptFontObjects& fonts, std::string& names) {
+    for (size_t script = 0; script < RightLayout::kScripts; script++) {
+        if (right.scripts[script].cids == nullptr) continue;
+        fonts.type0[script] = pdf.Reserve();
+        AppendScriptName(names, script, fonts.type0[script]);
+    }
+}
+
+RAYOMD_COLD static void AddScriptFonts(PdfObjects& pdf, const RightLayout& right, bool compress, ScriptFontObjects& fonts, std::string& resources) {
+    for (size_t script = 0; script < RightLayout::kScripts; script++) {
+        if (fonts.type0[script] == 0) continue;
+        UsedCidSet& cids = *right.scripts[script].cids;
+        const bool shown = !cids.Values().empty();
+        if (!shown) cids.Add(0x20);
+        const TtfFont& font = *right.scripts[script].font;
+        int flags = 32, italicAngle = 0, stemV = 80;
+        ThemeFaceStyle(font, flags, italicAngle, stemV);
+        TextFontIds ids;
+        ids.file = pdf.Reserve();
+        ids.cidMap = pdf.Reserve();
+        ids.toUnicode = pdf.Reserve();
+        ids.descriptor = pdf.Reserve();
+        ids.cidFont = pdf.Reserve();
+        ids.type0 = fonts.type0[script];
+        fonts.objects[script] = std::make_unique<TextFontObjects>();
+        SetTextFontObjects(pdf, font, cids.Values(), compress, ids, flags, italicAngle, stemV, *fonts.objects[script]);
+        if (shown) AppendScriptName(resources, script, ids.type0);
+    }
+}
+
 // With `check`, a document laid out in a font that is not the one it should be drawn in is not
 // built: `check` says what to build instead (NeedsRebuild).
 // With `book`, the book's files instead of `markdown`, which then has all of their text. With
 // `faces`, a theme's bold and italic faces, which draw the text in their styles.
-static bool BuildUnicodePdfBytes(const std::string& markdown, const TtfFont& font, const PdfOptions& options,
+// With `right` it has text from the right, laid out with that; without, a layout that meets such text stops, and
+// `needsRight` asks for one.
+static bool LayOutUnicodePdf(const std::string& markdown, const TtfFont& documentFont, const PdfOptions& options,
     std::string& pdfBytes, FallbackCheck* check, size_t& missingCharacters, BuildResult& stats,
-    const BookSource* book = nullptr, const ThemeFaces* faces = nullptr, const BuildExtras* extras = nullptr) {
+    const BookSource* book, const ThemeFaces* faces, const BuildExtras* extras, RightLayout* right, bool& needsRight) {
+    const TtfFont& font = right != nullptr ? *right->fonts[0] : documentFont;
 #ifdef RAYOMD_BUILD_SESSION
     // A BuildSession's builds parse into its blocks, which its next build's parse reuses.
     std::vector<Block> ownBlocks;
@@ -14805,8 +16158,15 @@ static bool BuildUnicodePdfBytes(const std::string& markdown, const TtfFont& fon
         renderer.SetTags(tags.get());
     }
     // A theme's bold and italic faces, which the renderer draws those styles in and the SVG text its bold.
-    const TtfFont* const faceFonts[4] = { &font, faces ? faces->bold : nullptr, faces ? faces->italic : nullptr,
+    const TtfFont* faceFonts[4] = { &font, faces ? faces->bold : nullptr, faces ? faces->italic : nullptr,
         faces ? faces->boldItalic : nullptr };
+    if (right != nullptr) {
+        for (int face = 1; face < 4; face++) faceFonts[face] = right->fonts[face].get();
+        right->fromRight = DocumentRunsFromRight(right->declared, deck != nullptr ? *extras->blocks : blocks, bookParse.get());
+        renderer.SetRight(*right);
+        imageRegistry.SetRight(right);
+        if (tags && right->fromRight) tags->SetWritingMode(0, true);
+    }
     if (faces != nullptr) renderer.SetFaces(faceFonts[1], faceFonts[2], faceFonts[3]);
     imageRegistry.SetFont(&font, &renderer.Cids(), faceFonts[1], faceFonts[1] ? renderer.FaceCidSet(1) : nullptr);
     DeckFonts* const deckFonts = extras != nullptr ? extras->fonts : nullptr;
@@ -14818,11 +16178,11 @@ static bool BuildUnicodePdfBytes(const std::string& markdown, const TtfFont& fon
         options.sourceMap->clear();
         renderer.SetSourceMap(options.sourceMap);
     }
-    if (check != nullptr && check->stopEarly) renderer.ProbeFallback(markdown);
+    if (check != nullptr && check->stopEarly && right == nullptr) renderer.ProbeFallback(markdown);
     // A build of a BuildSession lays its blocks out one at a time and takes those it can from the last;
     // a tagged one is laid out whole, as the tape does not hold the structure tree.
     Internal::LayoutSession* session = book == nullptr ? Internal::CurrentLayoutSession() : nullptr;
-    if (session != nullptr && tags) {
+    if (session != nullptr && (tags || right != nullptr)) {
         session->Forget();
         session = nullptr;
     }
@@ -14832,23 +16192,26 @@ static bool BuildUnicodePdfBytes(const std::string& markdown, const TtfFont& fon
         if (book != nullptr) RenderBook(renderer, imageRegistry, *book, *bookParse, !book->title.empty() && !options.theme.cover, notesAtFoot);
         else if (session != nullptr) session->calls.render[1](&renderer, blocks, footnotes, contents, numbers, notesAtFoot, *session, 2);
         else if (deck != nullptr) {
-            UnicodeSlideFonts fonts(*deckFonts, renderer.MathFallback());
+            UnicodeSlideFonts fonts(*deckFonts, renderer.MathFallback(), right);
             DeckLayout<Renderer>::Render(renderer, *extras, fonts);
         }
         else if (footnotes.notes.empty()) renderer.Render(blocks);
         else RenderWithFootnotes(renderer, blocks, footnotes, notesAtFoot);
     }
     if (BuildCancelled()) return CancelBuild();
+    if (NeedsRight(renderer, extras)) return needsRight = true;
     // Laid out to find a fallback font to draw the document in: it was found.
     if (renderer.Guess() != nullptr) {
         check->guess = renderer.Guess();
         return true;
     }
     if (extras != nullptr && (extras->geometry != nullptr || extras->pages != nullptr)) {
-        return FinishWithoutPdf(renderer, LaidOut{ options, *extras, markdown, book, !footnotes.notes.empty() || (bookParse && bookParse->files.notes),
+        const bool finished = FinishWithoutPdf(renderer, LaidOut{ options, *extras, markdown, book, !footnotes.notes.empty() || (bookParse && bookParse->files.notes),
             contents, palette, imageRegistry, deckFonts != nullptr ? DeckThemeText(*deckFonts)
-                : UnicodeThemeText(font, renderer.Cids(), faceFonts[1], faceFonts[1] ? renderer.FaceCidSet(1) : nullptr),
-            false, faceFonts, pdfBytes, stats }, check, &missingCharacters);
+                : UnicodeThemeText(font, renderer.Cids(), faceFonts[1], faceFonts[1] ? renderer.FaceCidSet(1) : nullptr, right),
+            false, faceFonts, pdfBytes, stats, &documentFont, right }, check, &missingCharacters);
+        needsRight = NeedsRight(renderer, extras);
+        return finished;
     }
     if (session != nullptr) session->calls.endLayout[1](&renderer, *session, options.sourceMap);
 #ifdef RAYOMD_BUILD_SESSION
@@ -14872,6 +16235,8 @@ static bool BuildUnicodePdfBytes(const std::string& markdown, const TtfFont& fon
     }
     DeckFontObjects deckObjects;
     if (deckFonts != nullptr) faceType0[1] = ReserveDeckFonts(pdf, *deckFonts, options.theme.cover, deckObjects);
+    ScriptFontObjects scriptObjects;
+    if (right != nullptr) ReserveScriptFonts(pdf, *right, scriptObjects, deckObjects.names);
     std::vector<int> imageObjectIds = AddImageObjects(pdf, imageRegistry.Images(), type0FontId, faceType0[1], options.compress, deckObjects.names);
     // The table of contents' page numbers, before the font subset is made, which then has their glyphs.
     std::vector<size_t> contentsTargets;   // the heading of each entry of the table of contents
@@ -14902,14 +16267,15 @@ static bool BuildUnicodePdfBytes(const std::string& markdown, const TtfFont& fon
     std::string cover;
     if (Internal::HasThemeBands(options.theme) || options.theme.cover || ((options.pdfa || options.pdfua) && options.pageNumbers)) {
         LayOutTheme(options, deckFonts != nullptr ? DeckThemeText(*deckFonts)
-            : UnicodeThemeText(font, renderer.Cids(), faceFonts[1], faceFonts[1] ? renderer.FaceCidSet(1) : nullptr), metadata, headings, false,
+            : UnicodeThemeText(font, renderer.Cids(), faceFonts[1], faceFonts[1] ? renderer.FaceCidSet(1) : nullptr, right), metadata, headings, false,
             renderer.PageStarts().size(), { renderer.PageWidth(), renderer.PageHeight(), renderer.Margin(), bottoms },
             renderer.FitHeight(), logo, palette, bands, cover);
     }
+    if (NeedsRight(renderer, extras)) return needsRight = true;    // in a theme's header, footer or cover
     if (tags) MarkArtifacts(bands, cover, contentsOverlays);
     const CidList& used = renderer.UsedCids();
-    if (check != nullptr &&
-        NeedsRebuild(*check, font, used, renderer.FormulasLaidOut(), imageRegistry.SvgAttempted())) {
+    if (check != nullptr && NeedsRebuild(*check, documentFont, right != nullptr ? CharactersOf(used, *right) : used,
+            renderer.FormulasLaidOut(), imageRegistry.SvgAttempted())) {
         return true;
     }
     missingCharacters = deckFonts != nullptr ? deckFonts->Missing() : renderer.MissingCharacters();
@@ -14950,6 +16316,7 @@ static bool BuildUnicodePdfBytes(const std::string& markdown, const TtfFont& fon
     }
 
     if (deckFonts != nullptr) AddDeckFonts(pdf, *deckFonts, options.compress, deckObjects, faceResources);
+    if (right != nullptr) AddScriptFonts(pdf, *right, options.compress, scriptObjects, faceResources);
 
     // Helvetica for the page numbers; a theme's header and footer, and PDF/A's numbers, use the document's font.
     const int numberFontId = options.pageNumbers && bands.empty()
@@ -15071,6 +16438,23 @@ static bool BuildUnicodePdfBytes(const std::string& markdown, const TtfFont& fon
     stats.failedImages = imageRegistry.FailedImages();
     if (session != nullptr) session->calls.commit[1](&renderer, *session, blocks, contents, numbers);
     return true;
+}
+
+// The document in TrueType font `font` (LayOutUnicodePdf), again with a RightLayout once text from the right is met.
+static bool BuildUnicodePdfBytes(const std::string& markdown, const TtfFont& font, const PdfOptions& options,
+    std::string& pdfBytes, FallbackCheck* check, size_t& missingCharacters, BuildResult& stats,
+    const BookSource* book = nullptr, const ThemeFaces* faces = nullptr, const BuildExtras* extras = nullptr) {
+    bool needsRight = false;
+    if (!LayOutUnicodePdf(markdown, font, options, pdfBytes, check, missingCharacters, stats, book, faces, extras, nullptr, needsRight)) {
+        return false;
+    }
+    if (!needsRight) return true;
+    if (check != nullptr) check->guess = nullptr;
+    DeckFonts* const slides = extras != nullptr ? extras->fonts : nullptr;
+    const std::unique_ptr<RightLayout> right = MakeRightLayout(markdown, extras != nullptr && extras->deck != nullptr ? extras->deck->meta
+            : FrontMatterMetadata(book == nullptr ? markdown : book->texts.front()), font, faces, options, slides);
+    if (slides != nullptr) slides->SetRight(*right);
+    return LayOutUnicodePdf(markdown, font, options, pdfBytes, check, missingCharacters, stats, book, faces, extras, right.get(), needsRight);
 }
 
 // The fonts that show a document's text (BuildPdf, BuildBookPdf): the standard fonts for ASCII,

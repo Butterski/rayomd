@@ -335,7 +335,8 @@ double PaintPending(PageNoteBase& notes, double y) {
     const size_t page = h.pageStarts.size() - 1;
     y -= 8.0;
     if (h.tagged) h.call(h.renderer, NoteCall::Artifact, 0, nullptr);
-    h.rule(h.content, h.ruleColor, notes.margin, y, (h.pageW - notes.margin * 2.0) / 3.0);
+    const double length = (h.pageW - notes.margin * 2.0) / 3.0;
+    h.rule(h.content, h.ruleColor, h.fromRight ? h.pageW - notes.margin - length : notes.margin, y, length);
     y -= 10.0;
     for (const int note : notes.Pending()) {
         if (notes.Replayed(note)) {

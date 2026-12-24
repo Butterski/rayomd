@@ -159,7 +159,8 @@ New, DejaVu Sans Mono, Noto Sans Mono, FreeMono). A face is read when text first
 when it has shown some. A character that face lacks comes from the first of these that has it: the family's regular
 face, the font other documents get, up to two fallback fonts, those with the most of what is missing first; one beyond
 the BMP (emoji) from the font that has most of the deck's, with codes of the private use area whose ToUnicode is the
-character. What no font has is `?` and is reported. A diagram's text takes its characters the same way.
+character. What no font has is `?` and is reported. A diagram's text takes its characters the same way. In a deck with
+text from the right the first fallback font is the one for its letters (`FindScriptFont`), where the regular face lacks some.
 
 Alerts are GitHub's in every theme, with the theme's bar or marks in their colour. The colours of code and of
 alerts' titles have a contrast of 4.5 on gaia's grounds; on its blue (`class: gaia`), where no colour has, the
@@ -189,6 +190,10 @@ ways must give the same heights: core check 145 compares them (`CheckFlow`).
 Lines break at blanks, behind a hyphen between letters and between brackets `](`, as browsers break them; a word wider
 than its line is cut. A blank before code is the text's. Code whose lines are too long for its column is drawn
 smaller, to half its size at most, before its lines break (`Source`), as Marp's themes shrink it.
+
+Persian, Arabic, Hebrew and other text from the right stands at the right, in PDFs and PNGs ([native_rtl.md](native_rtl.md),
+*Slides*): where this file says that a block begins at the left, such a one begins at the right, its markers, bars and first
+column there.
 
 Where the slide is as wide as its content (Slidev's `center`) and for lists in centred text, what was laid out at the
 left is moved by half of what its widest line leaves (`Extent`). What depends on that width itself waits for it

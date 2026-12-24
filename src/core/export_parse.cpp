@@ -120,7 +120,7 @@ void ExportParse::Number(const std::vector<HeadingNumber>& headingNumbers) {
 
 void ExportParse::Describe(const std::string& fallbackTitle) {
     title = HasText(front.title) ? front.title : fallbackTitle;
-    TextWay way = RunsFromRight(front.lang) ? TextWay::Right : TextWay::None;
+    TextWay way = WayOf(front);
     for (size_t index = 0; index < files.size() && way == TextWay::None; index++) way = WayOf(*files[index].blocks, false);
     fromRight = way == TextWay::Right;
 }

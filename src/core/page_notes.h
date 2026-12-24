@@ -267,6 +267,7 @@ struct NoteHost {
     // pointer, nullptr for none): a note's measuring layout points it at PageNoteBase::stop.
     const std::atomic<bool>*& cancel;
     const std::vector<Internal::Block>& noteBlocks;   // note N at [N - 1]
+    bool fromRight;                                   // the document runs from the right: the rule stands there
 };
 
 // A document's page footnotes: their account, the stash of their measuring layouts, the renderer.

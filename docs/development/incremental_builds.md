@@ -64,7 +64,8 @@ It does depend on, and a session checks or lays out again:
 - the table of contents' entries: a `Contents` block is reused only when every entry is the same;
 - image XObject names (the order the image registry met the images in) and the image files
   themselves, which may change between builds: image and diagram blocks are always laid out;
-- PDF/UA's marked content and structure tree: tagged builds are laid out whole.
+- PDF/UA's marked content and structure tree: tagged builds are laid out whole;
+- the codes of text from the right, which a build gives out as it meets the letters: a document with such text is laid out whole.
 
 ## Design
 
@@ -137,8 +138,8 @@ the sets, which hold at least what the last build's did (they were compared as s
 end as the fresh layout's would; the formula pool keeps the previous block's boxes, of which only
 whether there are any is read (`MathPool::Active`), and that is set as after the run.
 
-What a session lays out whole (as `BuildPdf`, and keeps no tape): documents with footnotes,
-PDF/UA, books (`BuildBookPdf` has no session), empty documents. What it never replays: image and
+What a session lays out whole (as `BuildPdf`, and keeps no tape): documents with footnotes or text from
+the right, PDF/UA, books (`BuildBookPdf` has no session), empty documents. What it never replays: image and
 diagram blocks, a block that drew a character the font lacks while a fallback font is probed. What
 starts without a tape: other options (all of `PdfOptions` but `cancel` and `sourceMap` compared),
 another renderer or font (ASCII, WinAnsi, a TrueType font, a theme's faces, a fallback font).

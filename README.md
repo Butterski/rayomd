@@ -371,6 +371,7 @@ says otherwise. What each format makes of them:
 | [Markdown](#markdown), [HTML](#html-in-markdown), [Obsidian notes](#obsidian-notes), [code highlighting](#code-highlighting) | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Headings | bookmarks | the navigation | GitHub's anchors | Word's navigation pane | the Navigator |
 | Footnotes | after the text, or at the foot of the page | pop-up notes | after the text | endnotes, or footnotes | endnotes, or footnotes |
+| [Persian, Arabic, Hebrew, Urdu](#persian-arabic-hebrew-and-urdu) | from the right, joined and ordered | from the right | from the right | ordered by Word, paragraphs from the left | ordered by LibreOffice, paragraphs from the left |
 | [Diagrams](#diagrams) | vector graphics | SVG images | inline SVG | SVG pictures, with a PNG | SVG pictures, with a PNG |
 | Math | typeset, fonts embedded | inline SVG | inline SVG | Word equations | LibreOffice Math formulas |
 | [Images](#images) | PNG, JPEG, SVG | PNG, JPEG, GIF, WebP, SVG | PNG, JPEG, GIF, WebP, SVG | PNG, JPEG, GIF, SVG | PNG, JPEG, GIF, SVG |
@@ -460,6 +461,36 @@ Press <kbd>Ctrl</kbd>+<kbd>C</kbd>, then <mark>paste</mark>: H<sub>2</sub>O, E =
 
 <p align="right"><a href="#top">back to top</a></p>
 ```
+
+### Persian, Arabic, Hebrew and Urdu
+
+Text from the right is set as it is read, on the pages of a PDF, in PNG images and on slides as in EPUB
+and HTML: letters join as the font asks, vowel signs stand where they belong, and English words, numbers,
+links and `code` keep their own order inside the sentence (the Unicode Bidirectional Algorithm). A
+heading, paragraph, list, quote or table that begins with such a letter stands at the right, with its
+bullets, numbers, bar and first column. The document goes by `dir: rtl` or a `lang` such as `fa`, `ar`,
+`he` or `ur` in its front matter, else by its first letter, and `dir` on an HTML element sets one block:
+
+```markdown
+---
+lang: fa
+---
+
+# گزارش فصل
+
+این خط فارسی را با English، `code` و عدد ۱۲۳ در یک خط می‌آورد.
+
+1. نخستین مورد
+2. مورد دوم با [پیوند](https://example.com)
+
+<p dir="ltr">This paragraph runs from the left, with سلام in it.</p>
+```
+
+The text's font draws the letters it has and an installed one the others (DejaVu Sans, Noto Naskh Arabic,
+Noto Sans Hebrew, Arial and so on). `RAYOMD_FONT` names one, a Nastaliq font too, whose lines then stand
+further apart; Latin letters it lacks are in the system's. A [theme](#themes)'s font draws all text. What the
+PDF shows can be searched and copied as it was written. How it works, and what is left out, is in
+[`native_rtl.md`](docs/development/native_rtl.md).
 
 ### Obsidian notes
 
@@ -615,7 +646,8 @@ rayomd --export notes.md notes-screen.pdf --page-size=210mmxauto
 The YAML front matter fills the document's properties (a PDF's document information, an EPUB's
 package metadata, an Office document's properties, an HTML page's `<title>` and `<meta>`) and is not
 shown. Without a `title` the first heading
-is the title; `description` stands in for `subject`. A PDF's Producer names the RayoMD version
+is the title; `description` stands in for `subject`; `dir: rtl` or `ltr` is the way the text runs where its
+language does not say it. A PDF's Producer names the RayoMD version
 that made the file, as in `RayoMD Native Standard PDF` followed by the version.
 
 ```yaml
@@ -1015,13 +1047,14 @@ rayomd --bench report.md bench-out 200 modern normal
 
 It does not promise full CommonMark/Pandoc compatibility, complete LaTeX math (packages,
 macros, automatic numbering), highlighting for every language, citations, filters, templates,
-right-to-left layout (HTML and EPUB have it), complete SVG (radial gradients and patterns are
-approximated; markers, filters and masks are not drawn), all of Mermaid (fifteen of its diagram
-types are drawn, a subset of each; Mermaid's own layout is not copied exactly), or HTML/CSS layout
-(inline styles, classes and style sheets are read only for page breaks). Missing or unsupported
-images and malformed math degrade to readable fallbacks instead of failing the export. By format:
+paragraphs from the right in DOCX, ODT and PPTX (their programs join and order the letters),
+complete SVG (radial gradients and patterns are approximated; markers, filters and masks are not drawn),
+all of Mermaid (fifteen of its diagram types are drawn, a subset of each; Mermaid's own layout is not
+copied exactly), or HTML/CSS layout (inline styles, classes and style sheets are read only for page
+breaks). Missing or unsupported images and malformed math degrade to readable fallbacks instead of
+failing the export. By format:
 
-- **PDF**: Arabic and Hebrew are drawn left to right, unshaped. Under `--pdfua` a theme's cover
+- **PDF**: lines are not justified, nor Arabic letters stretched to fill them (kashida). Under `--pdfua` a theme's cover
   page is tagged as decoration and an inline formula is text showing its TeX source.
 - **EPUB**: fonts and pages are the reading system's; formulas and diagrams are SVG images, not
   MathML.

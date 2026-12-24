@@ -22,7 +22,7 @@ within the lists below and the output looks as intended.
   an EPUB each starts a chapter.
 - A paragraph `[TOC]` or `[[_TOC_]]`: a table of contents there.
 - `<br>`, character references (`&copy;`), HTML comments (hidden).
-- YAML front matter (`title`, `author`, `subject` or `description`, `keywords`, `lang`): the
+- YAML front matter (`title`, `author`, `subject` or `description`, `keywords`, `lang`, `dir`): the
   output's metadata, not printed. Without `title` the first heading is the title.
 - Unicode text in an embedded subset of a system font (or `RAYOMD_FONT`), with fallback fonts
   for other scripts; Noto Sans CJK first for Chinese, Japanese and Korean.
@@ -50,6 +50,20 @@ within the lists below and the output looks as intended.
   Markdown counterparts.
 - Other tags are removed and their text kept; `<script>`, `<style>` and the like are left out
   with their content.
+
+### Persian, Arabic, Hebrew, Urdu
+
+- Text from the right is set from the right in PDF, PNG and slides (releases after 6.2.1), EPUB and HTML: joined
+  letters, vowel signs, English words, numbers, links and `` `code` `` in their own order within the line. Nothing to
+  switch on.
+- A block that begins with such a letter stands at the right: heading, paragraph, list with its bullets or numbers,
+  quote with its bar, table from its first column on.
+- `dir: rtl` (or `lang: fa`, `ar`, `he`, `ur`) in the front matter for a document that begins with a Latin word;
+  `dir="rtl"` or `dir="ltr"` on an HTML element for one block.
+- `&lrm;`, `&rlm;` and `&zwnj;` (or the characters themselves) work as in a browser; `C++`, `C#` and `.NET` keep their
+  signs without one.
+- A font with the letters must be installed (DejaVu Sans, Noto Naskh Arabic, Noto Sans Hebrew, Arial) or named by
+  `RAYOMD_FONT` or a theme; else the report's `missing_characters` counts them.
 
 ### Code
 
@@ -233,7 +247,8 @@ October
 | An SVG that needs scripts or HTML (an SVG exported from Mermaid) | Its alt text. Use a ```` ```mermaid ```` block instead. |
 | SVG radial gradients and patterns; markers, filters and masks | Approximated; not drawn. |
 | Code in a language not in the table | One colour. |
-| Arabic and Hebrew | Drawn left to right, unshaped. |
+| Paragraphs from the right in a DOCX, an ODT or a PPTX | From the left: Word and LibreOffice join and order the letters of Persian, Arabic, Hebrew and Urdu, but no paragraph is marked as running from the right. PDF, PNG, slides, EPUB and HTML set them from the right. |
+| Justified lines | Lines end where their words do, in every script. |
 | Page layout in an EPUB (`--format=epub`): page size, margins, page numbers, headers and footers | Left to the e-reader, which reflows the text. Formulas and diagrams are SVG images with their source as alt text. |
 | Page layout in a DOCX (`--format=docx`) | Left to Word: the table of contents gets its page numbers when Word updates fields, a page breaks where Word fills it. Formulas are Word equations; diagrams and SVG images are SVG pictures with a PNG for Word 2016 and older, whose text is set in a system font. |
 | Page layout in an ODT (`--format=odt`) | Left to LibreOffice. Formulas are LibreOffice Math objects with MathML; diagrams and SVG images are SVG pictures with a PNG beside them. |

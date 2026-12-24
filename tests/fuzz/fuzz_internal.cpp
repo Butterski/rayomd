@@ -85,6 +85,7 @@ constexpr const char kFontText[] =
     "Greek αβγδ ΩΣ, Cyrillic Привет, Hebrew שלום, Arabic مرحبا, CJK 中文字 かな 한글, emoji 😀 ✅.\n\n"
     "| Column | Другой |\n|---|---|\n| ﬁ ligature | ẞ |\n\n"
     "- [ ] task ☐\n- [x] done ☑\n\n"
+    "Joined: السَّلَام **لا إله** (بِسْمِ ۱۲) `كتاب` שָׁלוֹם fi.\n\n"
     "Combining: e\xCC\x81 a\xCC\x8A, zero width: a\xE2\x80\x8B" "b, private use \xEE\x80\x80.\n";
 
 } // namespace
@@ -170,7 +171,8 @@ int Svg(const uint8_t* data, size_t size) {
     if (const TinyPdf::TtfFont* font = TinyPdf::GetCachedFont()) {
         TinyPdf::ImageRegistry registry(options);
         TinyPdf::KeptCidSet cids;
-        TinyPdf::UnicodeSvgHost host(*font, cids.Get(), registry, font, &cids.Get());
+        bool borrowed = false;
+        TinyPdf::UnicodeSvgHost host(*font, cids.Get(), registry, font, &cids.Get(), borrowed, nullptr);
         TinyPdf::Internal::SvgForm form;
         if (TinyPdf::Internal::ConvertSvg(svg, host, form) && form.content.empty() && form.images.empty()) {
             Fail("an SVG converted to a form that draws nothing");

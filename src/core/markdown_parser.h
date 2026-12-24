@@ -13,7 +13,7 @@
 
 namespace TinyPdf::Internal {
 
-enum class BlockType {
+enum class BlockType : uint8_t {
     Heading,
     Paragraph,
     Bullet,
@@ -52,6 +52,9 @@ constexpr uint32_t kNoSourceLine = 0xFFFFFFFFu;
 
 struct Block {
     BlockType type = BlockType::Paragraph;
+    // The way of text that an HTML dir attribute gives: 1 from the left, 2 from the right, of what is around the block
+    // (<div dir="rtl">), and 3 and 4 of the block itself (<p dir="rtl">); 0 for none. text_way.h reads it.
+    uint8_t way = 0;
     int level = 0;
     int number = 0;
     // Bullet and Numbered only: 1 for a task list item "[ ]", 2 for a done one "[x]". In the

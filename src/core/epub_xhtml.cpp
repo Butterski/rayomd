@@ -517,7 +517,7 @@ public:
         case BlockType::Bullet:
         case BlockType::Numbered: return WriteList(blocks, at);
         case BlockType::Heading: WriteHeading(block); break;
-        case BlockType::Paragraph: WriteParagraph(block.text, block.align); break;
+        case BlockType::Paragraph: WriteParagraph(block.text, block.align, block.way == 0 ? nullptr : &block); break;
         case BlockType::Quote: WriteQuote(block); break;
         case BlockType::Code: WriteCode(block); break;
         case BlockType::MathBlock: WriteMathBlock(block); break;
@@ -568,7 +568,7 @@ public:
         const auto target = headingTargets.find(block.text.data());
         if (target != headingTargets.end()) Place(target->second);
         out->Bytes(AlignClass(block.align));
-        const bool around = Direct(block.text);
+        const bool around = block.way == 0 ? Direct(block.text) : Direct(WayOf(block, fromRight));
         out->Byte('>');
         const auto number = parse.numbers.find(block.text.data());
         if (number != parse.numbers.end()) {
@@ -584,10 +584,11 @@ public:
         fromRight = around;
     }
 
-    void WriteParagraph(std::string_view text, uint8_t align) {
+    // `declared`: the block it is, where that has a way of its own.
+    void WriteParagraph(std::string_view text, uint8_t align, const Block* declared = nullptr) {
         out->Lit("<p");
         out->Bytes(AlignClass(align));
-        const bool around = Direct(text);
+        const bool around = declared == nullptr ? Direct(text) : Direct(WayOf(*declared, fromRight));
         out->Byte('>');
         WriteInlineText(text);
         out->Lit("</p>\n");
@@ -595,8 +596,7 @@ public:
     }
 
     void WriteQuote(const Block& block) {
-        const TextWay way = block.alert == 0 && block.children.empty() ? WayOf(std::string_view(block.text), fromRight)
-                                                                       : WayOf(block.children, fromRight);
+        const TextWay way = WayOf(block, fromRight);
         if (block.alert == 0) {
             out->Lit("<blockquote");
             const bool around = Direct(way);
@@ -632,7 +632,7 @@ public:
         size_t end = begin + 1;
         while (end < blocks.size() && blocks[end].type == first.type && numbered(blocks[end]) == ordered) end++;
         out->Bytes(ordered ? "<ol" : "<ul");
-        const bool around = Direct(OfThisWay(first.text) ? TextWay::None : WayOf(first, fromRight));
+        const bool around = Direct(first.way == 0 && OfThisWay(first.text) ? TextWay::None : WayOfList(&first, &first + (end - begin), fromRight));
         if (!ordered) {
             out->Lit(">\n");
         } else {
@@ -662,19 +662,28 @@ public:
                 out->Int(item.number);
                 out->Byte('"');
             }
-            const bool list = Direct(at == begin || OfThisWay(item.text) ? TextWay::None : WayOf(item, fromRight));
             out->Byte('>');
             expected = static_cast<long long>(item.number) + 1;
             // The box hangs where a bullet stands.
             if (item.task == 2) out->Lit("<span class=\"box\">\xE2\x98\x91 </span>");
             else if (item.task != 0) out->Lit("<span class=\"box\">\xE2\x98\x90 </span>");
-            WriteInlineText(item.text);
+            const TextWay way = item.way == 0 && OfThisWay(item.text) ? TextWay::None : WayOf(item, fromRight);
+            if (way != TextWay::None && (way == TextWay::Right) != fromRight && !item.text.empty()) {
+                // Its text alone goes the other way: an <li> of that way would lose the list's indent, and its marker.
+                out->Lit("<bdi");
+                const bool list = Direct(way);
+                out->Byte('>');
+                WriteInlineText(item.text);
+                out->Lit("</bdi>");
+                fromRight = list;
+            } else {
+                WriteInlineText(item.text);
+            }
             if (!item.children.empty()) {
                 out->Byte('\n');
                 WriteBlocks(item.children);
             }
             out->Lit("</li>\n");
-            fromRight = list;
         }
         out->Bytes(ordered ? "</ol>\n" : "</ul>\n");
         fromRight = around;
@@ -822,7 +831,7 @@ public:
         }
         out->Lit("<table");
         const std::string_view text = block.rows.Text();
-        const bool ways = fromRight || (words.Foreign() && MayRunFromRight(text));   // whether a cell may run another way
+        const bool ways = fromRight || block.way != 0 || (words.Foreign() && MayRunFromRight(text));   // whether a cell may run another way
         const bool breaks = text.find('\n') != std::string_view::npos;
         const bool around = Direct(ways ? WayOf(block, fromRight) : TextWay::None);
         out->Lit(">\n<thead><tr>");

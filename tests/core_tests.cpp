@@ -40,6 +40,10 @@
 #include "../src/core/theme.h"
 #include "../src/core/word_bounds.h"
 #include "../src/core/text_way.h"
+#include "../src/core/bidi.h"
+#include "../src/core/right_text.h"
+#include "../src/core/shaping.h"
+#include "../src/core/unicode_props.h"
 #include "../src/core/xml_check.h"
 #include "../src/core/zip_writer.h"
 #include "../src/core/epub.h"
@@ -89,6 +93,7 @@
 #include <functional>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <random>
 #include <set>
 #include <string>
@@ -4799,6 +4804,10 @@ bool CheckSourceMap() {
 #include "pieces_tests.inc"
 #include "look_tests.inc"
 #include "page_look_tests.inc"
+#include "bidi_tests.inc"
+#include "shaping_tests.inc"
+#include "right_text_tests.inc"
+#include "right_slides_tests.inc"
 
 } // namespace
 
@@ -4904,6 +4913,10 @@ int main(int argc, char** argv) {
     if (!pieces_tests::Check()) return 155;
     if (!look_tests::Check()) return 154;
     if (!page_look_tests::Check()) return 160;
+    if (!bidi_tests::Check()) return 161;
+    if (!shaping_tests::Check()) return 162;
+    if (!right_text_tests::Check()) return 163;
+    if (!right_slides_tests::Check()) return 164;
 #ifdef _WIN32
     if (!CheckDirectImageLinks()) return 123;
 #endif

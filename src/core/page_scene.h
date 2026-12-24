@@ -16,6 +16,7 @@
 namespace TinyPdf::Internal {
 
 struct SvgForm;   // svg.h
+class RightText;  // right_text.h
 namespace Cff {
 struct CffFont;   // cff.h
 }
@@ -29,6 +30,9 @@ struct DocumentFont {
     const uint16_t* glyphs = nullptr;          // by code point below 65,536; 0 for one it lacks, shown as '?'
     uint16_t (*width)(const void* font, uint16_t codePoint) = nullptr;   // in 1/1000 em
     uint64_t load = 0;                         // which load of a font in this process it is
+    const RightText* right = nullptr;          // a build's own copy, for text from the right: its face there, and the
+    uint8_t rightFace = 0;                     // first of the glyphs that are not in the file (RightText::Built)
+    uint16_t glyphCount = 0;
 };
 
 // An image of the pages: /Im<index + 1>.

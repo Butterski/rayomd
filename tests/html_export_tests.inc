@@ -226,7 +226,7 @@ bool CheckWays() {
     std::string html;
     if (!Page("# Title\n\n" + alef + " one\n\n- " + shin + "\n  - " + alef + "\n- item\n\n> " + shin + "\n>\n> a\n\n| " + alef + " | b |\n|---|---|\n| 1 | c |\n\n`x`\n", html) ||
         !Has(html, "<html>") || !Has(html, "<p dir=\"rtl\">" + alef + " one</p>") ||
-        !Has(html, "<ul dir=\"rtl\">\n<li>" + shin + "\n<ul>\n<li>" + alef + "</li>\n</ul>\n</li>\n<li dir=\"ltr\">item</li>") ||
+        !Has(html, "<ul dir=\"rtl\">\n<li>" + shin + "\n<ul>\n<li>" + alef + "</li>\n</ul>\n</li>\n<li><bdi dir=\"ltr\">item</bdi></li>") ||
         !Has(html, "<blockquote dir=\"rtl\">\n<p>" + shin + "</p>\n<p dir=\"ltr\">a</p>") ||
         !Has(html, "<table dir=\"rtl\">\n<thead><tr><th>" + alef + "</th><th dir=\"ltr\">b</th></tr></thead>\n<tbody>\n<tr><td>1</td><td dir=\"ltr\">c</td>") ||
         !Has(html, "<p><code>x</code></p>") || !Has(html, "svg { direction: ltr;")) {

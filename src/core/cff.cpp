@@ -794,6 +794,68 @@ bool ReadOutline(std::string_view charstring, OutlineSink& sink) {
     return OutlineReader(sink).Run(charstring);
 }
 
+namespace {
+
+// Writes an outline as a charstring, whose first operator has its width before its operands.
+class CharstringSink final : public OutlineSink {
+public:
+    CharstringSink(std::string& target, double width) : out(target) { Number(width); }
+    void Move(double x, double y) override { Point(x, y, 21); }
+    void Line(double x, double y) override { Point(x, y, 5); }
+    void Curve(double x1, double y1, double x2, double y2, double x3, double y3) override {
+        Delta(x1, y1);
+        Delta(x2, y2);
+        Point(x3, y3, 8);
+    }
+    void Close() override {}
+    void End() { out += '\x0E'; }
+
+    double left = 0.0, bottom = 0.0;    // where the glyph being written begins
+
+private:
+    void Number(double value) {
+        const double fixed = value * 65536.0;
+        const int32_t bits = static_cast<int32_t>(fixed < 0 ? std::max(fixed - 0.5, -2147483648.0) : std::min(fixed + 0.5, 2147483647.0));
+        const int32_t whole = bits >> 16;
+        if ((bits & 0xFFFF) != 0) {
+            out += '\xFF';
+            for (int shift = 24; shift >= 0; shift -= 8) out += static_cast<char>(bits >> shift);
+        } else if (whole >= -107 && whole <= 107) {
+            out += static_cast<char>(whole + 139);
+        } else {
+            out += '\x1C';
+            out += static_cast<char>(whole >> 8);
+            out += static_cast<char>(whole);
+        }
+    }
+    void Delta(double x, double y) {
+        Number(left + x - penX);
+        Number(bottom + y - penY);
+        penX = left + x;
+        penY = bottom + y;
+    }
+    void Point(double x, double y, char op) {
+        Delta(x, y);
+        out += op;
+    }
+
+    std::string& out;
+    double penX = 0.0, penY = 0.0;
+};
+
+// nominalWidthX of a private DICT, which a charstring's width counts from.
+double NominalWidth(std::string_view privateDict) {
+    std::vector<DictEntry> entries(64);
+    size_t count = 0;
+    if (!ParseDict(privateDict, entries.data(), entries.size(), count)) return 0.0;
+    for (size_t index = 0; index < count; index++) {
+        if (entries[index].op == 21 && entries[index].operandCount == 1) return entries[index].operands[0];
+    }
+    return 0.0;
+}
+
+} // namespace
+
 bool WriteCidKeyedSubset(const CffFont& font, const char* fontName, const std::vector<CidGlyph>& glyphs,
     std::string& out) {
     out.clear();
@@ -810,7 +872,9 @@ bool WriteCidKeyedSubset(const CffFont& font, const char* fontName, const std::v
     charSelect.reserve(glyphCount);
     const std::unique_ptr<char[]> program(new char[Flattener::kCapacity]);
     for (size_t index = 0; index < glyphCount; index++) {
-        const uint16_t source = index == 0 ? 0 : glyphs[index - 1].glyph;
+        const CidGlyph* const joined = index != 0 && glyphs[index - 1].joined ? &glyphs[index - 1] : nullptr;
+        const uint16_t source = index == 0 ? 0 : joined == nullptr ? glyphs[index - 1].glyph
+            : joined->partCount != 0 ? joined->parts->glyph : static_cast<uint16_t>(0);
         uint8_t fd = source < font.glyphCount ? font.FdFor(source) : 0;
         if (fd >= font.fds.size()) fd = 0;
         if (fdOrder[fd] < 0) {
@@ -819,8 +883,19 @@ bool WriteCidKeyedSubset(const CffFont& font, const char* fontName, const std::v
         }
         charSelect.push_back((char)fdOrder[fd]);
         size_t length = 0;
-        if (FlattenGlyph(font, source, program.get(), length)) charData.append(program.get(), length);
-        else charData.append("\x8B\x0E", 2);
+        if (joined != nullptr) {
+            CharstringSink sink(charData, joined->width - NominalWidth(font.fds[fd].privateDict));
+            for (size_t part = 0; part < joined->partCount && charData.size() <= kMaxSubsetCharStringBytes; part++) {
+                sink.left = joined->parts[part].x;
+                sink.bottom = joined->parts[part].y;
+                if (FlattenGlyph(font, joined->parts[part].glyph, program.get(), length)) ReadOutline(std::string_view(program.get(), length), sink);
+            }
+            sink.End();
+        } else if (FlattenGlyph(font, source, program.get(), length)) {
+            charData.append(program.get(), length);
+        } else {
+            charData.append("\x8B\x0E", 2);
+        }
         if (charData.size() > kMaxSubsetCharStringBytes) return false;
         charEnds.push_back((uint32_t)charData.size());
     }

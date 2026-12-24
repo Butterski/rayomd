@@ -25,6 +25,7 @@
 namespace TinyPdf::Internal {
 
 struct Footnotes;
+class RightText;
 
 // A face of a slide's text: bold and italic bits, or code.
 constexpr uint8_t kFaceBold = 1;
@@ -53,14 +54,38 @@ public:
     }
     const MathFallbackFont* math = nullptr;    // for what the formula fonts lack
 
+    // ---- Text from the right (slide_right.cpp). Null in a deck without any and in a PPTX's layout: nothing of it runs then.
+    // What makes the codes such text is shown in (right_text.h): with it `Width` and `Show` take those, as UTF-8, each line
+    // in the order it is seen in.
+    RightText* right = nullptr;
+    bool fromRight = false;                    // the deck runs from there
+    // The number `right` has for the font of `face`.
+    virtual uint8_t RightFace(uint8_t) { return 0; }
+    // Whether a deck without `right` has shown a letter from the right: it is laid out again.
+    virtual bool MetRight() const { return false; }
+    // `text`, a line of its own, as `Width` and `Show` take it, until the next one is asked for; in codes it has no space at
+    // each letter (`letters`).
+    RAYOMD_HOT_INLINE std::string_view LineOf(std::string_view text, uint8_t face, double& letters) {
+        return right == nullptr ? text : RightLine(text, face, letters);
+    }
+    std::string_view LineOf(std::string_view text, uint8_t face) {
+        double letters = 0.0;
+        return LineOf(text, face, letters);
+    }
+    // How wide it is in the regular face at `size`, with the space `letters` at each letter.
+    double LineWidth(std::string_view text, double size, double letters);
+
 protected:
     // Those of a face text asks for the first time: a deck without italics loads no italic font.
     virtual const uint16_t* LoadAdvances(uint8_t face) = 0;
     // `like` with its text measured and shown by this.
     MathFallbackFont TextOfFormulas(const MathFallbackFont& like);
 
+    std::string_view RightLine(std::string_view text, uint8_t face, double& letters);
+
 private:
     const uint16_t* advances_[kSlideFaces] = {};
+    std::string line_;    // LineOf's codes
 };
 
 // The standard fonts in WinAnsiEncoding: Helvetica's or Times' faces, /F1, /F2, /F4 and /F5 or /S1, /S2, /S4
@@ -134,13 +159,15 @@ struct FlowHold {
         Stretch,   // it goes on to `taken` before the column's right edge
         Middle,    // the room beside it is shared, or is all at its left; `taken` is where it ends and what lies
         Right,     // between its own box and the column's right edge
-    };
+        Mirror,    // it is on the other side of its box (SlideFlow::Turned), which ends at the column's right edge less
+    };             // `taken` and its left
     Kind kind = Kind::None;
     double taken = 0.0;
 
     // The place of what begins at `x`, in a column that ends at `right`.
     void Apply(double right, double& x, double& width) const {
         if (kind == Kind::Stretch) width = std::max(right - taken - x, 0.0);
+        else if (kind == Kind::Mirror) x = right - taken - x - width;
         else if (kind != Kind::None) x += std::max(right - taken, 0.0) * (kind == Kind::Middle ? 0.5 : 1.0);
     }
 };
@@ -185,6 +212,7 @@ struct FlowBox {
     uint32_t rgb = 0;         // of its text
     uint8_t align = 1;        // of text without one of its own
     uint8_t depth = 0;        // the lists around it
+    bool sided = false;       // `align` is a side of the slide, also of text from the right, else 1 is where text begins
     double line = 0.0;        // the height of its lines in points, 0 for the style's
 };
 
@@ -193,7 +221,7 @@ public:
     // `plainMath`: appends a formula as plain text, where columns are to have room for that too (a PPTX's), or null.
     SlideFlow(SlideFonts& fonts, SlidePictures& pictures, const Footnotes& notes, const PdfOptions& options,
         void (*plainMath)(std::string& out, std::string_view tex))
-        : fonts_(fonts), pictures_(pictures), notes_(notes), highlight_(options.highlightCode), plainMath_(plainMath) {}
+        : fonts_(fonts), pictures_(pictures), notes_(notes), highlight_(options.highlightCode), ofRight_(fonts.right != nullptr), plainMath_(plainMath) {}
 
     // Forgets all for a slide of `frame` in `colors`, both kept by the caller while it is laid out.
     void Begin(const Deck& deck, const SlideFrame& frame, const DeckColors& colors);
@@ -202,7 +230,7 @@ public:
     void Again(bool draw);
     bool Drawing() const { return draw_; }
 
-    // Lays a block out from `y` on, without the spaces around it.
+    // Lays a block out from `y` on, without the spaces around it; on the side SideOf gives it once it is Turned there.
     void Add(const Block& block, const FlowBox& box);
     // Blocks below one another.
     void Add(const std::vector<Block>& blocks, const FlowBox& box);
@@ -227,6 +255,38 @@ public:
     void Place(const Point& from, const Point& to, double scale, double dx, double dy);
     // The column that `fitRight` was set for, laid out since `from`, ends at `right`.
     void Fit(const Point& from, double right);
+
+    // ---- Text from the right. A block that stands on the right is laid out as if on the left, and then all of it goes to
+    // the other side of its box; what in it stands on the left goes there twice.
+    // Whether the deck has any.
+    bool OfRight() const { return ofRight_; }
+    // The side of `block`, an item's being its list's, and the way its text runs.
+    bool SideOf(const Block& block) { return ofRight_ && ChooseSide(block); }
+    bool SideOfNote(const Block& note) { return ofRight_ && (ChooseSide(note), textRight_); }
+    // That of the list [first, end).
+    bool SideOfList(const Block* first, const Block* end) const { return ofRight_ && ChooseList(first, end); }
+    // An alignment that is a side of the slide, where it is laid out.
+    uint8_t AlignOf(uint8_t align) const { return right_ && (align & 1) != 0 ? static_cast<uint8_t>(4 - align) : align; }
+    // While what is in `box` is laid out on the side `right`.
+    class Turned {
+    public:
+        RAYOMD_HOT_INLINE Turned(SlideFlow& flow, bool right, FlowBox& box) : flow_(flow), turned_(right != flow.right_) {
+            if (turned_) flow_.Turn(box, *this);
+        }
+        RAYOMD_HOT_INLINE ~Turned() { End(); }
+        RAYOMD_HOT_INLINE void End() {
+            if (turned_) flow_.TurnBack(*this);
+        }
+        Turned(const Turned&) = delete;
+        Turned& operator=(const Turned&) = delete;
+
+    private:
+        friend class SlideFlow;
+        SlideFlow& flow_;
+        bool turned_;
+        size_t items_, links_;     // where it began, and the box, once it is turned
+        double left_, width_;
+    };
 
     double y = 0.0;                        // down from the column's top
     double cap = 0.0;                      // how high a picture may be
@@ -286,6 +346,7 @@ private:
         Size size = kText;
         bool spaced = false;      // with the theme's space at each letter
         bool display = false;
+        uint8_t level = 0;        // a formula's among text from the right (Bidi)
     };
     struct Word {
         enum : uint8_t { kTouches = 1, kWhole = 2, kBreak = 4, kLead = 8, kTrail = 16, kWide = 32 };
@@ -351,6 +412,10 @@ private:
     static constexpr uint32_t kNoBlank = (1u << 26) - 1;
     static constexpr uint32_t kSplit = kNoBlank - 1;   // none, but a line may end there (BreakIn)
     static constexpr uint32_t kMaxRuns = kSplit;
+    static constexpr double kSame = 1e-6;              // sums of the same widths in another order differ by less
+
+    // Where a line may end inside of `word`, as in browsers and office programs; 0 for nowhere.
+    static size_t BreakIn(std::string_view word);
 
     double Measure(std::string_view text, uint8_t face) const;
     double MeasureFirst(std::string_view text, uint8_t face) const;
@@ -374,6 +439,39 @@ private:
     bool FormulasAgain(const Piece& piece, const Look& look, double width);
     void AddReference(int note, std::string_view label, const Look& look);
     int Url(std::string_view url);
+    RAYOMD_HOT_INLINE void AddText(std::string_view shown, const Run& like) {
+        if (shaped_) AddShaped(like);
+        else AddWords(shown, like);
+    }
+    // ---- text from the right (slide_right.cpp)
+    bool ChooseSide(const Block& block);
+    bool ChooseList(const Block* first, const Block* end) const;
+    void SetWay(std::string_view text);
+    void Turn(FlowBox& box, Turned& turned);
+    void TurnBack(Turned& turned);
+    void Mirror(size_t firstItem, size_t firstLink, double left, double width);
+    void AddTurned(const std::vector<Block>& blocks, const Block& block, const FlowBox& box, const Block*& listEnd, bool& list);
+    // The codes of a line of a text: its pieces, in the order AddText and AddFormula ask for them.
+    void BeginShapes();
+    void AddShape(std::string_view text, uint8_t face, uint8_t kind);
+    void EndShapes();
+    void ShapeRuns(const InlineRuns& runs, size_t first, const Look& look);
+    uint8_t NextLevel();
+    void AddShaped(const Run& like);
+    void AddSource(std::string_view source, const Run& run, uint8_t level);
+    void LevelBlank(size_t word);
+    void NoteSigns(uint32_t begin, uint32_t place);
+    void NotePiece(size_t index);
+    void RightLines(size_t piece, Look look, double left, double width);
+    // The height of the lines of a table's row, whose texts are those from `first` on: `line`, or what the highest needs.
+    double RowLine(size_t first, size_t count, double size, double line) const;
+    void OrderLine();
+    // How far below the baseline a line under SlideFlow::text[begin, end) is, to its size: `under`, or below all letters.
+    double Under(uint32_t begin, uint32_t end, double under) const { return ofRight_ ? std::max(under, Depth(begin, end)) : under; }
+    double Depth(uint32_t begin, uint32_t end) const;
+    void ShapeCode(CodePiece& piece);
+    bool HasRightCode(uint32_t begin, uint32_t end) const;
+    uint32_t RightCodeLine(const CodePiece& piece, uint32_t at, double left, double right, double line, double size);
     // ---- lines
     Sized SizeOf(const Run& run, const Look& look) const;
     void SizeRuns(const Piece& piece, const Look& look);
@@ -415,6 +513,7 @@ private:
     SlidePictures& pictures_;
     const Footnotes& notes_;
     const bool highlight_;
+    const bool ofRight_;
     void (*const plainMath_)(std::string& out, std::string_view tex);
     const Deck* deck_ = nullptr;
     const DeckStyle* style_ = nullptr;
@@ -450,6 +549,50 @@ private:
     uint32_t blank_ = kNoBlank;            // the run of the space before the next word, or kSplit
     bool broken_ = true;                   // the next word begins a line
     uint32_t tile_ = 0;
+
+    // Of text from the right, all empty without any.
+    bool right_ = false;                   // OnRight
+    bool textRight_ = false;               // the text laid out next runs from the right
+    bool shaped_ = false;                  // the line being read has codes: shapes_
+    struct Shape {
+        uint32_t end;                      // of its codes in shapedText_
+        bool letters;                      // some run from the right
+    };
+    std::vector<Shape> shapes_;
+    size_t nextShape_ = 0;
+    std::string shapedText_;
+    std::vector<uint8_t> shapedLevels_;    // of each byte
+    // Of the texts with the same number in pieces_: whether it runs from the right, and the height the lines need for its
+    // letters from there, in 1/1000 of its size.
+    struct RightPiece {
+        bool right = false;
+        uint16_t high = 0;
+    };
+    std::vector<RightPiece> rightPieces_;
+    uint16_t high_ = 0;                    // of the text being read
+    uint8_t blankLevel_ = 0;               // of the blank `blank_`
+    std::vector<uint8_t> levels_;          // of the bytes of SlideFlow::text; 0 where it ends before those
+    // Signs of direction, which show nothing but stand between what is beside them (RightText::Sign): the byte each stands
+    // before, in shapedText_, and in SlideFlow::text.
+    struct Sign {
+        uint32_t before;
+        uint8_t level;
+    };
+    std::vector<Sign> shapedSigns_;
+    size_t nextSign_ = 0;
+    std::vector<Sign> signs_;
+    // The characters of a line, blanks between its words and signs too.
+    struct Cell {
+        uint32_t at;                       // in SlideFlow::text
+        uint32_t bytes;                    // 0: a formula, or a sign, which has no run (kNoBlank)
+        uint32_t placed;                   // of line_
+        uint32_t run;
+    };
+    std::vector<Cell> cells_;
+    std::vector<uint8_t> cellLevels_;
+    std::vector<uint32_t> order_;
+    std::vector<Placed> ordered_;
+    std::string orderedText_;
 };
 
 // Writes what a flow holds, or a line of a slide's own, as a page's operators; one a page, which it leaves
