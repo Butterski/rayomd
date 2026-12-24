@@ -3,7 +3,8 @@
 #pragma once
 
 // The properties of characters that right-to-left text is laid out by, of the Unicode version named in unicode_props.inc:
-// for the Bidirectional Algorithm (bidi.h), and for the shaping of Arabic, Hebrew and the scripts like them.
+// for the Bidirectional Algorithm (bidi.h), and for the shaping of Arabic, Hebrew and the scripts like them. Also which
+// characters are emoji (emoji.h).
 
 #include <cstdint>
 
@@ -44,5 +45,11 @@ uint32_t PresentationForm(uint32_t letter, unsigned form);
 
 // The ligature of two presentation forms, as U+FEFB for U+FEDF U+FE8E, or of a shadda and a vowel; 0 for none.
 uint32_t PresentationLigature(uint32_t first, uint32_t second);
+
+// Emoji (emoji-data.txt): Text for one that is shown as text unless U+FE0F follows, as U+2764, a digit or U+00A9; Picture for
+// one shown in colour by itself (Emoji_Presentation).
+enum class EmojiKind : uint8_t { None, Text, Picture };
+
+EmojiKind EmojiKindOf(uint32_t codePoint);
 
 } // namespace TinyPdf::Internal

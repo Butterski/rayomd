@@ -113,6 +113,16 @@ bool DecomposePair(uint32_t codePoint, uint32_t& base, uint32_t& mark) {
     return true;
 }
 
+EmojiKind EmojiKindOf(uint32_t codePoint) {
+    // A run: its first character from bit 8 on, the number of characters after it in 7 bits, whether they are pictures.
+    if (codePoint > 0x10FFFF) return EmojiKind::None;
+    const uint32_t* const after = std::upper_bound(std::begin(kEmoji), std::end(kEmoji), codePoint << 8 | 0xFF);
+    if (after == std::begin(kEmoji)) return EmojiKind::None;
+    const uint32_t run = after[-1];
+    if (codePoint - (run >> 8) > (run >> 1 & 0x7F)) return EmojiKind::None;
+    return (run & 1) != 0 ? EmojiKind::Picture : EmojiKind::Text;
+}
+
 uint32_t PresentationForm(uint32_t letter, unsigned form) {
     for (const uint32_t run : kForms) {
         const unsigned index = form - (run >> 22 & 3);
