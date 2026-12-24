@@ -354,14 +354,14 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     # rasterizer's sweep and the canvas's span sinks run per operator, cell and row: diagrams.md
     # 11 % faster for 17 KB (the stroker, flattener and glyph readers at -O2: 1 % for 11 KB more).
     # An HTML page has its images as base64: every byte of them. PNG pages paint their operators, blend
-    # their letters' masks and decode their JPEGs a pixel at a time.
+    # their letters' masks and decode their JPEGs a pixel at a time. A page of a PDF file is scanned 64 bytes a step.
     set_source_files_properties(src/core/flate.cpp src/core/flate_block.cpp src/core/part_deflate.cpp src/core/inflate.cpp src/core/highlight.cpp
         src/core/html.cpp src/core/table_rows.cpp
         src/core/dialect_rewrite.cpp src/core/print_colors.cpp src/core/png_filter.cpp src/common/crc32.cpp
         src/core/xml_check.cpp src/raster/kernels.cpp src/core/form_raster.cpp src/core/png_codec.cpp src/raster/raster.cpp
         src/raster/canvas.cpp src/raster/display_list.cpp src/raster/palette.cpp src/common/base64.cpp src/core/content_painter.cpp src/core/page_text.cpp
         src/core/page_raster.cpp src/core/page_png.cpp src/core/indexed_png.cpp src/raster/glyph_masks.cpp src/raster/jpeg.cpp src/raster/jpeg_kernels.cpp src/raster/plane_scale.cpp src/core/table_columns.cpp
-        src/core/table_words.cpp src/core/text_way.cpp
+        src/core/table_words.cpp src/core/text_way.cpp src/core/pdf_operators.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-O2>")
     # The command lines' terminate handler rethrows the exception it reports.
     set_source_files_properties(src/cli/terminate.cpp PROPERTIES COMPILE_OPTIONS "-fexceptions;$<$<CONFIG:Release>:-Os>")
@@ -460,6 +460,7 @@ set(RAYOMD_CORE_SOURCES
     src/core/shaping.cpp
     src/core/pdf_page.cpp
     src/core/pdf_page_row.cpp
+    src/core/pdf_operators.cpp
     src/core/pdf_read/document.cpp
     src/core/pdf_read/filters.cpp
     src/core/pdf_read/syntax.cpp
@@ -505,6 +506,7 @@ set(RAYOMD_PDF_ONLY_SOURCES
     src/core/shaping.cpp
     src/core/pdf_page.cpp
     src/core/pdf_page_row.cpp
+    src/core/pdf_operators.cpp
     src/core/pdf_read/document.cpp
     src/core/pdf_read/filters.cpp
     src/core/pdf_read/syntax.cpp

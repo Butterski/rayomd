@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Needs <algorithm>, <cmath>, <ctime>, <filesystem>, <fstream>, <iostream>, <string>, <vector>, rayomd/tiny_pdf.h, src/common/file_io.h,
-// src/core/flate.h, src/core/inflate.h, src/core/pdf_page.h and src/core/rayomd_pdf_source.h; uses ValidPdf and
-// CountOccurrences.
+// Needs <algorithm>, <cmath>, <cstdlib>, <ctime>, <filesystem>, <fstream>, <iostream>, <string>, <vector>, rayomd/tiny_pdf.h,
+// src/common/file_io.h, src/core/flate.h, src/core/inflate.h, src/core/pdf_operators.h,
+// src/core/pdf_page.h and src/core/rayomd_pdf_source.h; uses ValidPdf and CountOccurrences.
 // Pages of PDF files as images (pdf_page.cpp, docs/development/pdf_pages.md): what is copied and where it stands, what is
 // left out, what is refused, and "#pages=". The files are written here. Included inside the anonymous namespace of
 // tests/core_tests.cpp.
@@ -258,7 +258,7 @@ bool CheckPageTree() {
     source.objects[1] = "<</Type/Pages/Kids" + nodes + "4 0 R]>>";
     const std::string bytes = source.Write();
     const auto account = PdfFile::NewAccount();
-    const auto file = PdfFile::Open(std::string(bytes), PdfPageRule::Any, account);
+    const auto file = PdfFile::Open(std::vector<uint8_t>(bytes.begin(), bytes.end()), PdfPageRule::Any, account);
     double width = 0.0, height = 0.0;
     if (file == nullptr || !file->Look(0, width, height)) return Fail("the first page of a large tree");
     for (const int page : { 7, 1234, 1229, 0 }) {
@@ -593,6 +593,50 @@ bool CheckBalanced(Folder& folder) {
     return true;
 }
 
+// However the pass over the operators finds the bytes it stops at, it does the same to a text and charges as much for it.
+bool CheckScanForms() {
+    using namespace TinyPdf::Internal;
+    const char* const parts[] = { "q", "Q", " ", "\n", "BT", "ET", "BX", "EX", "BMC", "BDC", "EMC", "BI", "ID", " ID ", "EI", " EI ", "(", ")",
+        "\\", "<", ">", "<<", ">>", "[", "]", "%", "/", "1", "-.5", "F", "Tj", "k", "K", "PS", "Do", "I", "/I true", "/Artifact", "/Device#43MYK",
+        "\xFF", "Y", "_", "\r", "{", "}", "x", "1 0 0 1 72 720 cm", "(a longer text without a way out of it, nor any need for one) Tj" };
+    uint32_t state = 1;
+    const auto next = [&state](size_t below) {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        return state % below;
+    };
+    size_t changed = 0, refused = 0;
+    for (int i = 0; i < 40000; i++) {
+        std::string text;
+        for (size_t left = next(i % 4 == 0 ? 120 : 12); left-- > 0;) text += parts[next(sizeof(parts) / sizeof(parts[0]))];
+        for (const PdfPageRule rule : { PdfPageRule::Any, PdfPageRule::Archive, PdfPageRule::ArchiveTagged }) {
+            const auto scan = [&](std::string& content, ScanForm form, uint64_t& work) {
+                RayoPdf::Account account{ UINT64_MAX, SIZE_MAX, SIZE_MAX };
+                RayoPdf::Budget budget(UINT64_MAX, SIZE_MAX, account, nullptr);
+                const ScannedOperators scanned = ScanOperators(content, rule, budget, form);
+                work = account.work;
+                return scanned;
+            };
+            std::string expected = text;
+            uint64_t expectedWork = 0;
+            const ScannedOperators one = scan(expected, ScanForm::Scalar, expectedWork);
+            changed += one.changed;
+            refused += one.refused;
+            for (const ScanForm form : { ScanForm::Sse2, ScanForm::Avx2 }) {
+                if (form > BestScanForm()) break;
+                std::string content = text;
+                uint64_t work = 0;
+                const ScannedOperators other = scan(content, form, work);
+                if (content != expected || other.changed != one.changed || other.refused != one.refused || work != expectedWork) {
+                    return Fail("the operators " + text + " read " + std::to_string(static_cast<int>(form)));
+                }
+            }
+        }
+    }
+    return (changed > 10000 && refused > 10000) || Fail("operators that need nothing");
+}
+
 // PDF/A and PDF/UA take a page only from a file that says it is PDF/A, and only what they allow.
 bool CheckArchive(Folder& folder) {
     struct Case {
@@ -624,6 +668,9 @@ bool CheckArchive(Folder& folder) {
         { "an inline image that is not", a, "BI /W 1 /I false /H 1 ID x EI /I true " + plain, "", "", true, true },
         { "an operator right behind its number", a, "1 0 0 0k " + plain, "", "", false, false },
         { "colours that look like an image's data", a, "ID 1 0 0 0 k 9 9 9 9 re f EI " + plain, "", "", false, false },
+        { "an image's end that some see sooner", a, "/P <</X BI>> BDC EMC ID 1 0 0 0 k 9 9 9 9 re f EI " + plain, "", "", false, false },
+        { "an image in an array", a, "[BI] ID 1 0 0 0 k 9 9 9 9 re f EI " + plain, "", "", false, false },
+        { "an image's data with an end in it", a, "BI /W 1 /H 1 ID xEI 1 0 0 0 k 9 9 9 9 re f EI " + plain, "", "", false, false },
         { "artifacts that look like an image's data", a, "ID /Artifact BMC EMC EI " + plain, "", "", true, false },
     };
     for (const Case& item : cases) {
@@ -640,7 +687,11 @@ bool CheckArchive(Folder& folder) {
             options.pdfua = kind == 2;
             const Built built = Build(markdown, options);
             const bool expected = kind == 0 || (kind == 1 ? item.archive : item.tagged);
-            if (built.error == TinyPdf::BuildError::PdfaFontUnavailable) return true;
+            if (built.error == TinyPdf::BuildError::PdfaFontUnavailable) {
+                if (std::getenv("CI") != nullptr) return Fail("no font for PDF/A");
+                std::cerr << "skipped the pages in a PDF/A: no font for it here" << std::endl;
+                return true;
+            }
             if (!built.ok) return Fail(std::string("no PDF/A or PDF/UA with ") + item.what);
             if (built.Shows("(painted)") != expected || built.failed != (expected ? 0u : 1u)) return Fail(std::string("PDF/A and ") + item.what);
         }
@@ -857,13 +908,16 @@ bool CheckAccount(Folder& folder) {
 
     // Files that use up their work: the account ends before they do, and an honest one brings what it needs.
     using TinyPdf::Internal::PdfFile;
+    const auto openFile = [](const std::string& bytesOf, const std::shared_ptr<RayoPdf::Account>& on) {
+        return PdfFile::Open(std::vector<uint8_t>(bytesOf.begin(), bytesOf.end()), TinyPdf::Internal::PdfPageRule::Any, on);
+    };
     const auto account = PdfFile::NewAccount();
     Source spender = OnePage("", "");
     spender.objects[2] = "<</Type/Page/MediaBox[0 0 9 9]/Contents[" + Repeated(12000, "5 0 R ") + "]>>";
     spender.AddStream("/Filter/ASCII85Decode", std::string(3000, ' ') + "~>");
     double width = 0.0, height = 0.0;
     for (int i = 0; i < 30; i++) {
-        const auto spent = PdfFile::Open(spender.Write(), TinyPdf::Internal::PdfPageRule::Any, account);
+        const auto spent = openFile(spender.Write(), account);
         if (spent != nullptr && spent->Look(0, width, height)) return Fail("a file that uses up its work");
     }
     if (account->work > uint64_t(1) << 27) return Fail("the work of many files");
@@ -873,7 +927,7 @@ bool CheckAccount(Folder& folder) {
     Source again = OnePage("", "");
     again.objects[2] = "<</Type/Page/MediaBox[0 0 9 9]/Contents[" + Repeated(1000, "5 0 R ") + "]>>";
     again.AddStream("/Filter[/FlateDecode/FlateDecode]", Deflated(std::string(8 << 20, '\0')));
-    const auto failing = PdfFile::Open(again.Write(), TinyPdf::Internal::PdfPageRule::Any, third);
+    const auto failing = openFile(again.Write(), third);
     if (failing != nullptr) failing->Look(0, width, height);
     if (third->work + (uint64_t(1) << 25) < whole) return Fail("the work of a small file");
     // So does each byte the scan of operators stops at, long before it is through with them.
@@ -881,16 +935,16 @@ bool CheckAccount(Folder& folder) {
     noted.objects[3] = "<</Filter/FlateDecode/Length ";
     const std::string brackets = Deflated(std::string(5 << 20, '['));
     noted.objects[3] += std::to_string(brackets.size()) + ">>\nstream\n" + brackets + "\nendstream";
-    const auto scanned = PdfFile::Open(noted.Write(), TinyPdf::Internal::PdfPageRule::Any, PdfFile::NewAccount());
+    const auto scanned = openFile(noted.Write(), PdfFile::NewAccount());
     if (scanned == nullptr || scanned->Look(0, width, height)) return Fail("the work of reading operators");
     // Values cost work, also those of an array that is given up: a byte is one here.
     const auto second = PdfFile::NewAccount();
     for (int i = 0; i < 20; i++) {
-        const auto reader = PdfFile::Open(bytes(open, i), TinyPdf::Internal::PdfPageRule::Any, second);
+        const auto reader = openFile(bytes(open, i), second);
         if (reader != nullptr) reader->Look(0, width, height);
     }
     if (second->work > uint64_t(1) << 27) return Fail("the work of reading many values");
-    const auto honest = PdfFile::Open(Pages(20).Write(), TinyPdf::Internal::PdfPageRule::Any, account);
+    const auto honest = openFile(Pages(20).Write(), account);
     for (int page = 0; page < 20; page++) {
         if (honest == nullptr || !honest->Look(page, width, height)) return Fail("an honest file after many that used up their work");
     }
@@ -989,7 +1043,7 @@ bool CheckInflate() {
 bool Check() {
     Folder folder;
     return CheckInflate() && CheckPlaces(folder) && CheckShared(folder) && CheckPageTree() && CheckRanges(folder) && CheckKept(folder) && CheckLeftOut(folder) &&
-        CheckAppearances(folder) && CheckRefused(folder) && CheckBalanced(folder) && CheckArchive(folder) && CheckHostile(folder) && CheckAccount(folder) &&
+        CheckAppearances(folder) && CheckRefused(folder) && CheckBalanced(folder) && CheckScanForms() && CheckArchive(folder) && CheckHostile(folder) && CheckAccount(folder) &&
         CheckElsewhere(folder);
 }
 

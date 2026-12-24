@@ -9,17 +9,15 @@
 #include <algorithm>
 #include <charconv>
 #include <initializer_list>
-#include <unordered_map>
 #include <utility>
-#include <vector>
 
 namespace TinyPdf::Internal {
 
+using RayoPdf::Account;
 using RayoPdf::Budget;
 using RayoPdf::Document;
 using RayoPdf::PdfDictEntry;
 using RayoPdf::PdfRect;
-using RayoPdf::Account;
 using RayoPdf::PdfSpan;
 using RayoPdf::PdfValue;
 using RayoPdf::StreamStatus;
@@ -30,8 +28,8 @@ namespace {
 // kMostMemory for their values, and copies of kSpareBytes and twice their bytes, as streams may lie in one another, while an
 // honest file has each byte once. A file, over all its pages: about half a second and kMostMemory at most, less for a small
 // one, whose bytes can hardly need it, so that it ends soon and leaves enough to the others: its bytes bring all an honest one
-// needs, and kLeastWork is to spare. Of 67,877 files, the largest 32 MiB
-// (kMaxImageBytes), none took more than 56 units of work and 15 bytes of values for a byte.
+// needs, and kLeastWork is to spare. Of 67,877 files, the largest 32 MiB (kMaxImageBytes), none took more than 56 units of
+// work and 15 bytes of values for a byte.
 constexpr uint64_t kLeastWork = uint64_t(1) << 25;
 constexpr uint64_t kWorkForAByte = 64;
 constexpr uint64_t kMostWork = uint64_t(1) << 29;
@@ -45,10 +43,6 @@ constexpr uint64_t kCopiedEntry = 128;
 constexpr uint64_t kCopiedItem = 32;
 constexpr uint64_t kCopiedObject = 256;
 constexpr uint64_t kCopiedByte = 2;
-// A byte of operators, one that Balance stops at, and one that is looked at for what PDF/A forbids.
-constexpr uint64_t kScannedByte = 1;
-constexpr uint64_t kNotedByte = 8;
-constexpr uint64_t kArchiveByte = 4;
 // Values nest at most this deep; what is deeper is copied as null.
 constexpr int kMaxDepth = 64;
 constexpr int kMaxAppearances = 10000;
@@ -106,16 +100,17 @@ void AppendReals(std::string& out, std::initializer_list<double> values) {
 void AppendName(std::string& out, std::string_view name) {
     static const char kHex[] = "0123456789ABCDEF";
     out += '/';
-    for (const char ch : name) {
-        const unsigned char byte = static_cast<unsigned char>(ch);
-        if (byte > ' ' && byte < 127 && byte != '#' && !RayoPdf::Syntax::IsDelimiter(byte)) {
-            out += ch;
-        } else {
-            out += '#';
-            out += kHex[byte >> 4];
-            out += kHex[byte & 15];
-        }
+    size_t from = 0;    // what is not written yet: nearly every name goes out whole
+    for (size_t at = 0; at < name.size(); at++) {
+        const unsigned char byte = static_cast<unsigned char>(name[at]);
+        if (byte > ' ' && byte < 127 && byte != '#' && !RayoPdf::Syntax::IsDelimiter(byte)) continue;
+        out.append(name.data() + from, at - from);
+        out += '#';
+        out += kHex[byte >> 4];
+        out += kHex[byte & 15];
+        from = at + 1;
     }
+    out.append(name.data() + from, name.size() - from);
 }
 
 void AppendString(std::string& out, std::string_view text) {
@@ -195,17 +190,49 @@ constexpr std::string_view kPaintingKeys =
     "Solidities StemH StemV Style Subtype Supplement TK TR TR2 TilingType ToUnicode Type UCR UCR2 UseBlackPtComp "
     "UseCMap VerticesPerRow W W2 WMode WhitePoint Width Widths XHeight XObject XStep YStep ca op";
 
+// Where each key begins in kPaintingKeys, by its hash; the slots after one that is taken are tried in turn.
+class PaintingKeys {
+public:
+    constexpr PaintingKeys() {
+        for (size_t start = 0; start < kPaintingKeys.size();) {
+            const size_t end = std::min(kPaintingKeys.find(' ', start), kPaintingKeys.size());
+            size_t slot = Slot(kPaintingKeys.substr(start, end - start));
+            while (begins[slot] != 0) slot = (slot + 1) % kSlots;
+            begins[slot] = static_cast<uint16_t>(start + 1);
+            start = end + 1;
+        }
+    }
+    bool Has(std::string_view key) const {
+        for (size_t slot = Slot(key); begins[slot] != 0; slot = (slot + 1) % kSlots) {
+            const std::string_view known = kPaintingKeys.substr(begins[slot] - 1u);
+            if (known.substr(0, known.find(' ')) == key) return true;
+        }
+        return false;
+    }
+
+private:
+    static constexpr size_t kSlots = 512;    // for some 190 keys
+    static constexpr size_t Slot(std::string_view key) {
+        uint32_t hash = 0;
+        for (const char ch : key) hash = hash * 31 + static_cast<unsigned char>(ch);
+        return (hash ^ hash >> 9) % kSlots;
+    }
+
+    uint16_t begins[kSlots] = {};    // and one, 0 for none
+};
+constexpr PaintingKeys kPaintingKeyIndex;
+
+bool IsPaintingKey(std::string_view key) { return kPaintingKeyIndex.Has(key); }
+
+// The keys that tell how the data of a stream is encoded.
+constexpr std::string_view kFilterKeys = "Filter DecodeParms DP";
+
 // Objects that are no part of a page's painting, whatever key led to them.
 bool IsOfDocument(std::string_view type) {
     return IsOneOf(type, "Page Pages Catalog StructElem StructTreeRoot Action Annot Filespec EmbeddedFile");
 }
 
 // ---------------------------------------------------------------- what PDF/A allows
-
-// Colours an sRGB output intent does not explain, and filters that PDF/A forbids or binds to rules not checked here.
-bool IsNameOutsideArchive(std::string_view name) {
-    return IsOneOf(name, "DeviceCMYK CMYK LZWDecode LZW JPXDecode Crypt");
-}
 
 // Whether XMP gives `property` one of the one-character `values`: <pdfaid:part>2</pdfaid:part> or pdfaid:part="2".
 bool MetadataSays(std::string_view xmp, std::string_view property, std::string_view values) {
@@ -218,185 +245,6 @@ bool MetadataSays(std::string_view xmp, std::string_view property, std::string_v
     return false;
 }
 
-// The position after the string that starts at content[at], npos for one that does not end.
-size_t SkipString(std::string_view content, size_t at) {
-    int open = 0;
-    for (; at < content.size(); at++) {
-        if (content[at] == '\\') at++;
-        else if (content[at] == '(') open++;
-        else if (content[at] == ')' && --open == 0) return at + 1;
-    }
-    return std::string_view::npos;
-}
-
-// A name of a content stream without its '/', its #xx escapes decoded in `storage`.
-std::string_view DecodedName(std::string_view name, std::string& storage) {
-    if (name.find('#') == std::string_view::npos) return name;
-    storage.clear();
-    for (size_t i = 0; i < name.size(); i++) {
-        const auto digit = [&](size_t at) { return RayoPdf::Syntax::kHexValues.of[static_cast<unsigned char>(name[at])]; };
-        if (name[i] == '#' && i + 2 < name.size() && digit(i + 1) >= 0 && digit(i + 2) >= 0) {
-            storage += static_cast<char>(digit(i + 1) << 4 | digit(i + 2));
-            i += 2;
-        } else {
-            storage += name[i];
-        }
-    }
-    return storage;
-}
-
-// The position after the data of an inline image, whose ID operator ends at `at`: after an EI that stands alone.
-size_t SkipInlineImage(std::string_view content, size_t at) {
-    const auto white = [&](size_t i) {
-        return i >= content.size() || RayoPdf::Syntax::IsWhite(static_cast<unsigned char>(content[i]));
-    };
-    for (size_t end = content.find("EI", at + 1); end != std::string_view::npos; end = content.find("EI", end + 1)) {
-        if (white(end - 1) && white(end + 2)) return end + 2;
-    }
-    return content.size();
-}
-
-// Whether PDF/A allows what a content stream does: no colour in CMYK, no PostScript and no interpolated inline image; with
-// tags (`tagged`) no artifacts either, which may not stand inside of the figure the page becomes.
-bool IsArchiveContent(std::string_view content, bool tagged) {
-    std::string storage;
-    bool inImage = false;         // between BI and ID
-    bool interpolated = false;    // after its key /I
-    size_t at = 0;
-    while (at < content.size()) {
-        const char ch = content[at];
-        if (ch == '(') {
-            at = std::min(SkipString(content, at), content.size());
-        } else if (ch == '%') {
-            at = std::min(content.find_first_of("\r\n", at), content.size());
-        } else if (ch == '/' || RayoPdf::Syntax::IsRegular(static_cast<unsigned char>(ch))) {
-            const size_t start = at++;
-            while (at < content.size() && RayoPdf::Syntax::IsRegular(static_cast<unsigned char>(content[at]))) at++;
-            const std::string_view word = content.substr(start, at - start);
-            if (word[0] == '/') {
-                const std::string_view name = DecodedName(word.substr(1), storage);
-                if (IsNameOutsideArchive(name) || (tagged && name == "Artifact")) return false;
-                interpolated = inImage && (name == "I" || name == "Interpolate");
-                continue;
-            }
-            // An operator may follow its last number without a blank: "0 0 0 1k".
-            const size_t number = std::min(word.find_first_not_of("+-.0123456789"), word.size());
-            const std::string_view action = word.substr(number);
-            if (IsOneOf(action, "k K PS BX") || (interpolated && word == "true")) return false;
-            interpolated = false;
-            if (action == "BI") inImage = true;
-            if (action == "ID" && inImage) {
-                at = SkipInlineImage(content, at);
-                inImage = false;
-            }
-        } else {
-            at++;
-        }
-    }
-    return true;
-}
-
-// The bytes Balance looks at: what begins a string, a comment, a name, an array or a dictionary, ends one of these, or begins
-// one of its operators.
-struct NotedBytes {
-    bool of[256] = {};
-    constexpr NotedBytes() {
-        for (const char ch : { '(', '<', '>', '[', ']', '%', '/', 'q', 'Q', 'B', 'E', 'I' }) {
-            of[static_cast<unsigned char>(ch)] = true;
-        }
-    }
-};
-constexpr NotedBytes kNoted;
-
-// Closes what a content stream leaves open, and blanks what closes something it did not open: on a page viewers pass over
-// that, but in a form it could act on the state around it, in our document. Whether anything changed. States, text,
-// compatibility sections and marked content are held to this. No operator stands in an array, a dictionary or the head of
-// an inline image, so one of theirs is blanked there, whatever a viewer would make of it. It ends with the budget.
-bool Balance(std::string& content, Budget& budget) {
-    enum Pair { State, Text, Section, Marked, kPairs };
-    static constexpr std::string_view kClosing[kPairs] = { "Q", "ET", "EX", "EMC" };
-    size_t open[kPairs] = {};
-    std::string brackets;    // what closes the arrays and dictionaries that are open, the innermost last
-    size_t image = std::string::npos;    // where a BI stands whose ID has not come
-    bool changed = false;
-    size_t at = 0;
-    const auto cut = [&](size_t end) {
-        content.resize(end);
-        changed = true;
-    };
-    const auto regular = [&](size_t i) { return RayoPdf::Syntax::IsRegular(static_cast<unsigned char>(content[i])); };
-    while (true) {
-        const char* const bytes = content.data();
-        const size_t size = content.size();
-        while (at < size && !kNoted.of[static_cast<unsigned char>(bytes[at])]) at++;
-        if (at >= size) break;
-        if (!budget.Spend(kNotedByte)) return false;
-        const char ch = bytes[at];
-        if (ch == '(') {
-            const size_t end = SkipString(content, at);
-            if (end == std::string::npos) cut(at);
-            else at = end;
-        } else if (ch == '<' && content.compare(at, 2, "<<") != 0) {
-            const size_t end = content.find('>', at);
-            if (end == std::string::npos) cut(at);
-            else at = end + 1;
-        } else if (ch == '%') {
-            at = std::min(content.find_first_of("\r\n", at), content.size());
-        } else if (ch == '[' || ch == '<') {
-            brackets += ch == '[' ? ']' : '>';
-            at += ch == '[' ? 1 : 2;
-        } else if (ch == ']' || ch == '>') {
-            if (!brackets.empty() && brackets.back() == ch && (ch == ']' || content.compare(at, 2, ">>") == 0)) brackets.pop_back();
-            at += content.compare(at, 2, ">>") == 0 ? 2 : 1;
-        } else {
-            const size_t start = at++;
-            while (at < size && regular(at)) at++;
-            if (ch == '/') continue;
-            // An operator begins a word, or follows its last number without a blank: "0 0 0 1k", as above.
-            size_t before = start;
-            while (before > 0 && std::string_view("+-.0123456789").find(content[before - 1]) != std::string_view::npos) before--;
-            if (before > 0 && regular(before - 1)) continue;
-            const std::string_view action = std::string_view(content).substr(start, at - start);
-            const bool operand = !brackets.empty() || image != std::string::npos;
-            if (action == "BI" && !operand) image = start;
-            if (action == "ID" && image != std::string::npos) {
-                image = std::string::npos;
-                brackets.clear();
-                at = SkipInlineImage(content, at);
-                if (at == content.size() && content.compare(at - 2, 2, "EI") != 0) {
-                    content += "\nEI";
-                    at = content.size();
-                    changed = true;
-                }
-                continue;
-            }
-            const int opened = action == "q" ? State : action == "BT" ? Text : action == "BX" ? Section :
-                action == "BMC" || action == "BDC" ? Marked : kPairs;
-            const int closed = static_cast<int>(std::find(kClosing, kClosing + kPairs, action) - kClosing);
-            if (opened == kPairs && closed == kPairs) continue;
-            if (operand || (closed != kPairs && open[closed] == 0)) {
-                content.replace(start, at - start, at - start, ' ');
-                changed = true;
-            } else if (closed != kPairs) {
-                open[closed]--;
-            } else {
-                open[opened] = opened == Text ? 1 : open[opened] + 1;    // text does not nest
-            }
-        }
-    }
-    if (image != std::string::npos) {
-        cut(image);
-        brackets.clear();
-    }
-    std::string closing;
-    for (size_t i = brackets.size(); i-- > 0;) closing += brackets[i] == ']' ? " ]" : " >>";
-    for (const Pair pair : { Text, Marked, Section, State }) {
-        for (size_t i = 0; i < open[pair]; i++) (closing += ' ') += kClosing[pair];
-    }
-    if (!closing.empty()) content += '\n' + closing;    // on a line of its own, as a comment may stand before it
-    return changed || !closing.empty();
-}
-
 // By number: of an object of the file, of one in a role, or of a page.
 using Numbers = std::unordered_map<uint64_t, int>;
 
@@ -405,7 +253,7 @@ using Numbers = std::unordered_map<uint64_t, int>;
 // ---------------------------------------------------------------- the file
 
 struct PdfFile::Impl {
-    Impl(std::string&& data, PdfPageRule asked, std::shared_ptr<Account> shared, Budget::Cancelled cancelled)
+    Impl(std::vector<uint8_t>&& data, PdfPageRule asked, std::shared_ptr<Account> shared, Budget::Cancelled cancelled)
         : bytes(std::move(data)), rule(asked), account(std::move(shared)),
           budget(std::min(kLeastWork + kWorkForAByte * bytes.size(), kMostWork),
               std::min(kLeastMemory + kMemoryForAByte * bytes.size(), kMostMemory), *account, cancelled) {
@@ -413,7 +261,7 @@ struct PdfFile::Impl {
         account->copies += 2 * bytes.size();
     }
 
-    const std::string bytes;    // `document` reads them where they lie
+    const std::vector<uint8_t> bytes;    // `document` reads them where they lie
     const PdfPageRule rule;
     const std::shared_ptr<Account> account;    // of the build
     Budget budget;
@@ -422,7 +270,7 @@ struct PdfFile::Impl {
     // The objects of the pages that were looked at and found good, with all they name (PdfPageCopier::NumberOf): of another
     // page they need no second look. 0 for an object no page can need.
     Numbers good;
-    // The streams of operators that Balance changes, by where their data begins: they are not copied as they lie.
+    // The streams that ScanOperators changes, by where their data begins: they are not copied as they lie.
     Numbers unbalanced;
 
     static constexpr int kOff = 1;
@@ -577,11 +425,11 @@ public:
     // `entries`: those of the stream's dictionary but /Length. `filtered`: the data is encoded as their /Filter says.
     void Stream(int id, std::string&& entries, std::string_view data, bool filtered) {
         if (filtered || !compress || !Pack(data)) sink.Stream(id, Head(entries, data.size()), data);
-        else WritePacked(id, entries);
+        else WritePacked(id, std::move(entries));
     }
     // Data that lies in no file, always compressed.
     void OwnStream(int id, std::string&& entries, const std::string& data) {
-        if (Pack(data)) WritePacked(id, entries);
+        if (Pack(data)) WritePacked(id, std::move(entries));
         else sink.Object(id, Head(entries, data.size()) + data + "\nendstream");
     }
 
@@ -599,16 +447,17 @@ private:
         AppendInteger(head, static_cast<int64_t>(length));
         return head + " >>\nstream\n";
     }
-    // Whether `data` is smaller compressed, in `packed`.
+    // Whether `data` is smaller compressed, in `packed`, though its filter has to be named.
     bool Pack(std::string_view data) {
         if (data.size() > RayoMd::Flate::kMaxInput) return false;
         packed.resize(RayoMd::Flate::ZlibBound(data.size()));
         packed.resize(RayoMd::Flate::ZlibCompress(data, reinterpret_cast<uint8_t*>(&packed[0]), scratch));
-        return packed.size() + 21 < data.size();    // the entry that names the filter
+        return packed.size() + kPackedEntry.size() < data.size();
     }
-    void WritePacked(int id, const std::string& entries) {
-        sink.Object(id, Head(entries + " /Filter /FlateDecode", packed.size()) + packed + "\nendstream");
+    void WritePacked(int id, std::string&& entries) {
+        sink.Object(id, Head(entries.append(kPackedEntry), packed.size()) + packed + "\nendstream");
     }
+    static constexpr std::string_view kPackedEntry = " /Filter /FlateDecode";
 
     const bool compress;
     RayoMd::Flate::Scratch scratch;
@@ -620,7 +469,7 @@ private:
 class PdfPageCopier {
 public:
     PdfPageCopier(PdfFile::Impl& source, Numbers& known, PdfPageCopies::Impl* target)
-        : file(source), document(*source.document), numbers(known), copies(target), examine(target == nullptr) {}
+        : file(source), document(*source.document), numbers(known), copies(target) {}
 
     int Copy(int page, const Placement& placement);
     // After a look: nothing hidden, nothing the rule refuses, no limit passed.
@@ -645,7 +494,7 @@ private:
     };
 
     void AppendValue(std::string& out, const PdfValue& value, int depth, Role role);
-    void AppendEntries(std::string& out, const PdfValue& dictionary, int depth, Role role);
+    void AppendEntries(std::string& out, const PdfValue& dictionary, int depth, Role role, bool unfiltered = false);
     void AppendEntry(std::string& out, const PdfDictEntry& entry, int depth, Role role);
     void AppendResources(std::string& out, const PdfValue& resources);
     int NumberOf(uint32_t source, Role role);
@@ -658,10 +507,8 @@ private:
     Appearances CopyAppearances(int page);
     void AppendAppearance(const PdfValue& annotation, Appearances& all);
 
-    bool AsksForArchive() const { return examine && file.rule != PdfPageRule::Any; }
-    bool IsArchive(std::string_view content) const {
-        return IsArchiveContent(content, file.rule == PdfPageRule::ArchiveTagged);
-    }
+    bool Examines() const { return copies == nullptr; }
+    bool AsksForArchive() const { return Examines() && file.rule != PdfPageRule::Any; }
     void ExamineLayer(const PdfValue* layer);
     void ExamineEntries(const PdfValue& dictionary, Role role);
     void ExamineContent(const PdfValue& stream);
@@ -670,7 +517,7 @@ private:
     void OwnContent(int id, std::string&& entries, const PdfValue& stream);
     // Of a copy, while looking.
     void Count(size_t more) {
-        if (!examine) return;
+        if (!Examines()) return;
         bytes += more;
         if (bytes > file.account->copies) good = false;
     }
@@ -696,10 +543,8 @@ private:
     const Document& document;
     Numbers& numbers;
     PdfPageCopies::Impl* const copies;
-    const bool examine;
     int looked = 0;    // numbers given while there is no target
     bool good = true;
-    bool decoded = false;    // the stream whose entries are copied is written without its filters
     std::vector<Pending> pending;
     std::vector<uint64_t> added;
     size_t bytes = 0;
@@ -745,7 +590,7 @@ void PdfPageCopier::CopyContent(int id, int page, std::string&& entries) {
     const PdfValue& only = parts.size() == 1 ? document.Resolve(parts[0]) : contents;
     if (only.IsStream() && document.Entry(only, "F") == nullptr) {
         // As it lies in the file, unless it has to be balanced.
-        if (examine) ExamineContent(only);
+        if (Examines()) ExamineContent(only);
         Count(entries.size() + only.streamLength);
         if (IsUnbalanced(only)) {
             OwnContent(id, std::move(entries), only);
@@ -767,8 +612,8 @@ void PdfPageCopier::CopyContent(int id, int page, std::string&& entries) {
     // counts is their size, not the content's.
     std::string content;
     const StreamStatus status = document.PageContent(page, content);
-    if (examine) ExamineOperators(content, status);
-    else Balance(content, file.budget);
+    if (Examines()) ExamineOperators(content, status);
+    else ScanOperators(content, PdfPageRule::Any, file.budget);
     size_t packed = entries.size() + contents.streamLength;
     for (const PdfValue& part : parts) packed += document.Resolve(part).streamLength;
     Count(packed);
@@ -881,24 +726,24 @@ void PdfPageCopier::AppendValue(std::string& out, const PdfValue& value, int dep
     }
 }
 
-void PdfPageCopier::AppendEntries(std::string& out, const PdfValue& dictionary, int depth, Role role) {
+// `unfiltered`: those of a stream that is written without its filters.
+void PdfPageCopier::AppendEntries(std::string& out, const PdfValue& dictionary, int depth, Role role, bool unfiltered) {
     if (!Spend(kCopiedEntry * dictionary.Entries().size())) return;
     if (AsksForArchive()) ExamineEntries(dictionary, role);
-    if (examine && !HasChosenKeys(role)) ExamineLayer(document.Entry(dictionary, "OC"));
+    if (Examines() && !HasChosenKeys(role)) ExamineLayer(document.Entry(dictionary, "OC"));
     for (const PdfDictEntry& entry : dictionary.Entries()) {
         if (file.budget.Spent()) return;
-        AppendEntry(out, entry, depth, role);
+        if (!unfiltered || !IsOneOf(entry.key, kFilterKeys)) AppendEntry(out, entry, depth, role);
     }
 }
 
 void PdfPageCopier::AppendEntry(std::string& out, const PdfDictEntry& entry, int depth, Role role) {
     const Role held = RoleOf(role, entry.key);
-    const std::string_view name = entry.value.Name();
-    if (held == Role::PropertyList && examine) ExamineLayer(&entry.value);
+    if (held == Role::PropertyList && Examines()) ExamineLayer(&entry.value);
     if (held != Role::Plain && !Belongs(document.Resolve(entry.value), held)) return;
     if (!HasChosenKeys(role)) {
-        if (decoded && IsOneOf(entry.key, "Filter DecodeParms DP")) return;
-        if (!IsOneOf(entry.key, kPaintingKeys) || (role == Role::Resources && !HasChosenKeys(held))) return;
+        if (!IsPaintingKey(entry.key) || (role == Role::Resources && !HasChosenKeys(held))) return;
+        const std::string_view name = entry.value.Name();
         if (entry.key == "Type" && IsOfDocument(name)) return;
         // The kind of a group or a mask, and of an action.
         if (entry.key == "S" && !IsOneOf(name, "Transparency Alpha Luminosity")) return;
@@ -911,17 +756,18 @@ void PdfPageCopier::AppendEntry(std::string& out, const PdfDictEntry& entry, int
 
 // Whether a value is what its place holds. This, and the keys in kPaintingKeys, decide what of a file can reach a copy.
 bool PdfPageCopier::Belongs(const PdfValue& value, Role role) const {
-    const std::string_view type = document.Get(value, "Type").Name();
-    const std::string_view kind = document.Get(value, "Subtype").Name();
     const bool dictionary = value.type == PdfValue::Type::Dict;
-    const bool stream = value.IsStream() && document.Entry(value, "F") == nullptr;    // its data is not in another file
-    if (value.IsNull() || (value.IsStream() && !stream) || (!HasChosenKeys(role) && IsOfDocument(type))) return false;
+    if (value.IsNull() || HasChosenKeys(role)) return dictionary;
+    const std::string_view type = document.Get(value, "Type").Name();
+    const bool stream = value.IsStream();
+    if (IsOfDocument(type) || (stream && document.Entry(value, "F") != nullptr)) return false;    // or data in another file
+    const auto kind = [&] { return document.Get(value, "Subtype").Name(); };
     switch (role) {
-    case Role::Plain: return kind != "PS" || !stream;
-    case Role::Font: return dictionary && IsOneOf(kind, "Type0 Type1 MMType1 Type3 TrueType");
+    case Role::Plain: return !stream || kind() != "PS";
+    case Role::Font: return dictionary && IsOneOf(kind(), "Type0 Type1 MMType1 Type3 TrueType");
     case Role::FontAndSize: return value.IsArray();
-    case Role::XObject: return stream && (kind == "Image" || kind == "Form");
-    case Role::Appearance: return stream && (kind.empty() || kind == "Form");
+    case Role::XObject: return stream && IsOneOf(kind(), "Image Form");
+    case Role::Appearance: return stream && (kind().empty() || kind() == "Form");
     case Role::ColorSpace: {
         const PdfSpan<PdfValue> parts = value.Array();
         const std::string_view family = parts.empty() ? value.Name() : document.Resolve(parts[0]).Name();
@@ -990,17 +836,15 @@ void PdfPageCopier::CopyPending() {
 void PdfPageCopier::CopyStream(int id, const PdfValue& stream, Role role) {
     const bool drawn = role == Role::Glyph || role == Role::Appearance || document.Get(stream, "Subtype").IsName("Form") ||
         document.Entry(stream, "PatternType") != nullptr;
-    if (examine && drawn) ExamineContent(stream);
+    if (Examines() && drawn) ExamineContent(stream);
+    const bool own = drawn && IsUnbalanced(stream);
     std::string entries;
-    decoded = drawn && IsUnbalanced(stream);
-    AppendEntries(entries, stream, 0, role);
-    const bool named = document.Entry(stream, "Subtype") != nullptr;
-    if (role == Role::Appearance && !named) entries += " /Subtype /Form";
+    AppendEntries(entries, stream, 0, role, own);
+    if (role == Role::Appearance && document.Entry(stream, "Subtype") == nullptr) entries += " /Subtype /Form";
     Count(entries.size() + stream.streamLength);
     Spend(kCopiedByte * entries.size());
-    if (decoded) OwnContent(id, std::move(entries), stream);
+    if (own) OwnContent(id, std::move(entries), stream);
     else Stream(id, std::move(entries), document.Bytes().substr(stream.streamOffset, stream.streamLength), IsEncoded(stream));
-    decoded = false;
 }
 
 // Whether the entries of a stream tell how its data is encoded: also /DecodeParms alone, which would be read as those of a
@@ -1027,7 +871,7 @@ void PdfPageCopier::ExamineEntries(const PdfValue& dictionary, Role role) {
     if (transfers || document.Get(dictionary, "Interpolate").Bool()) good = false;
 }
 
-// Looks at a stream of operators, for what PDF/A forbids and for what is not balanced.
+// Looks at a stream of operators, for what the rule refuses and for what is not balanced.
 void PdfPageCopier::ExamineContent(const PdfValue& stream) {
     std::string content;
     const StreamStatus status = document.StreamData(stream, content);
@@ -1036,21 +880,22 @@ void PdfPageCopier::ExamineContent(const PdfValue& stream) {
     if (ExamineOperators(content, status)) file.unbalanced.emplace(stream.streamOffset, 1);
 }
 
-// Whether `content` had to be balanced, and is now.
+// Whether `content` had to be balanced.
 bool PdfPageCopier::ExamineOperators(std::string& content, StreamStatus status) {
     // What cannot be read cannot be vouched for.
     if (status == StreamStatus::TooLarge || (AsksForArchive() && status != StreamStatus::Ok)) good = false;
-    if (!good || !Spend((AsksForArchive() ? kArchiveByte : kScannedByte) * content.size())) return false;
-    if (AsksForArchive() && !IsArchive(content)) good = false;
-    return good && Balance(content, file.budget);
+    if (!good) return false;
+    const ScannedOperators scanned = ScanOperators(content, file.rule, file.budget);
+    if (scanned.refused) good = false;
+    return scanned.changed;
 }
 
 // Writes a stream of operators balanced, for which it is decoded once more.
 void PdfPageCopier::OwnContent(int id, std::string&& entries, const PdfValue& stream) {
-    if (examine) return;
+    if (Examines()) return;
     std::string content;
     document.StreamData(stream, content);
-    Balance(content, file.budget);
+    ScanOperators(content, PdfPageRule::Any, file.budget);
     OwnStream(id, std::move(entries), content);
 }
 
@@ -1059,10 +904,11 @@ void PdfPageCopier::OwnContent(int id, std::string&& entries, const PdfValue& st
 PdfFile::PdfFile(std::unique_ptr<Impl> state) : impl(std::move(state)) {}
 PdfFile::~PdfFile() = default;
 
-std::shared_ptr<PdfFile> PdfFile::Open(std::string&& bytes, PdfPageRule rule, std::shared_ptr<Account> account,
+std::shared_ptr<PdfFile> PdfFile::Open(std::vector<uint8_t>&& bytes, PdfPageRule rule, std::shared_ptr<Account> account,
     bool (*cancelled)()) {
     std::unique_ptr<Impl> state(new Impl(std::move(bytes), rule, std::move(account), cancelled));
-    if (!Document::Open(state->bytes, state->budget, state->document)) return nullptr;
+    const std::string_view text(reinterpret_cast<const char*>(state->bytes.data()), state->bytes.size());
+    if (!Document::Open(text, state->budget, state->document)) return nullptr;
     if (rule != PdfPageRule::Any && !state->DeclaresArchive()) return nullptr;
     state->ReadLayers();
     return state->budget.Spent() ? nullptr : std::shared_ptr<PdfFile>(new PdfFile(std::move(state)));
@@ -1114,33 +960,25 @@ int PdfPageCopies::Add(const PdfPageForm& form) {
 PdfFiles::PdfFiles(PdfPageRule asked, bool (*asks)()) : rule(asked), cancelled(asks) {}
 PdfFiles::~PdfFiles() = default;
 
-bool PdfFiles::Has(const std::string& name) const {
-    return std::any_of(files.begin(), files.end(), [&](const auto& file) { return file.first == name; });
-}
-
-void PdfFiles::Open(const std::string& name, std::string_view bytes) {
+void PdfFiles::Open(const std::string& name, std::vector<uint8_t>&& bytes) {
     if (account == nullptr) account = PdfFile::NewAccount();
-    files.emplace_back(name, PdfFile::Open(std::string(bytes), rule, account, cancelled));
+    files.emplace(name, PdfFile::Open(std::move(bytes), rule, account, cancelled));
 }
 
 std::shared_ptr<const PdfPageForm> PdfFiles::Show(const std::string& name, int page) {
-    for (auto& [known, file] : files) {
-        if (known != name) continue;
-        double width = 0.0, height = 0.0;
-        if (file == nullptr || !file->Look(page, width, height)) {
-            // One that is spent shows no more pages. Without any, its memory is free for the next.
-            if (file != nullptr && file->IsSpent() && file.use_count() == 1) file = nullptr;
-            return nullptr;
-        }
-        const auto form = std::make_shared<PdfPageForm>();
-        form->pdfPage = true;
-        form->file = file;
-        form->page = page;
-        form->width = width;
-        form->height = height;
-        return form;
+    const auto found = files.find(name);
+    if (found == files.end() || found->second == nullptr) return nullptr;
+    std::shared_ptr<PdfFile>& file = found->second;
+    const auto form = std::make_shared<PdfPageForm>();
+    if (!file->Look(page, form->width, form->height)) {
+        // One that is spent shows no more pages. Without any, its memory is free for the next.
+        if (file->IsSpent() && file.use_count() == 1) file = nullptr;
+        return nullptr;
     }
-    return nullptr;
+    form->pdfPage = true;
+    form->file = file;
+    form->page = page;
+    return form;
 }
 
 bool LooksLikePdf(std::string_view bytes) {

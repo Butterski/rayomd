@@ -4371,12 +4371,11 @@ private:
     // `bytes` as an image: an SVG converted for this document, as its forms name the document's
     // fonts and images (ConvertSvgFile), else a PNG or JPEG decoded and kept for later documents,
     // and a re-encoded PNG in options.imageCacheDirectory for later processes too.
-    bool Decode(const std::string& key, const RayoMd::File::Stamp& stamp, const std::vector<uint8_t>& bytes,
-        SharedPdfImage& shared) {
+    bool Decode(const std::string& key, const RayoMd::File::Stamp& stamp, std::vector<uint8_t>& bytes, SharedPdfImage& shared) {
         PdfImage image;
         const std::string_view view(reinterpret_cast<const char*>(bytes.data()), bytes.size());
         if (pdfPage == 0 && Internal::LooksLikeSvg(view)) return ConvertSvgFile(key, stamp, view, shared);
-        if (pdfPage != 0 || Internal::LooksLikePdf(view)) return ShowPdfPage(key, &view, shared) && shared;
+        if (pdfPage != 0 || Internal::LooksLikePdf(view)) return ShowPdfPage(key, &bytes, shared) && shared;
         if (bytesOf != ImageBytes::Decoded ? !KeepBytes(view, image)
                                            : !DecodeImageBytes(bytes, image, options.imageCacheDirectory, options.fastImages, &budget)) {
             return false;
@@ -4388,13 +4387,17 @@ private:
 
     // Page `pdfPage`, else the first, of the PDF file that `key` names, as an image of the size it has, copied into the document
     // when that is written (AddPdfPages); null when it cannot be shown. A file is read and opened once a build, however many of
-    // its pages the document shows, and not kept between builds. False when it is not open and `bytes` are not given or no PDF.
-    RAYOMD_COLD bool ShowPdfPage(const std::string& key, const std::string_view* bytes, SharedPdfImage& shared) {
+    // its pages the document shows, and not kept between builds. False when it is not open and `bytes`, which the open file
+    // takes, are not given or no PDF.
+    RAYOMD_COLD bool ShowPdfPage(const std::string& key, std::vector<uint8_t>* bytes, SharedPdfImage& shared) {
         // Before what AppendPdfPage put after it.
         const std::string file = key.substr(0, pdfPage != 0 ? key.rfind('#') : key.size());
         if (!pdfFiles.Has(file)) {
-            if (bytes == nullptr || bytesOf != ImageBytes::Decoded || !Internal::LooksLikePdf(*bytes)) return false;
-            pdfFiles.Open(file, *bytes);
+            if (bytes == nullptr || bytesOf != ImageBytes::Decoded ||
+                !Internal::LooksLikePdf(std::string_view(reinterpret_cast<const char*>(bytes->data()), bytes->size()))) {
+                return false;
+            }
+            pdfFiles.Open(file, std::move(*bytes));
         }
         const std::shared_ptr<const Internal::PdfPageForm> form = pdfFiles.Show(file, pdfPage != 0 ? static_cast<int>(pdfPage) - 1 : 0);
         if (form == nullptr) {

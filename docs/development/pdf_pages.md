@@ -36,7 +36,7 @@ and a page shown at two sizes is copied once.
 No operator of a page acts on what stands around it in the document. Every stream of operators, of the page and of the forms,
 field pictures, glyphs and patterns it names, is read once: a `q`, `BT`, `BX` or marked content that is left open is closed at
 its end, and a `Q`, `ET`, `EX` or `EMC` that closes nothing is blanked, which viewers pass over on a page. Only such a stream
-is written anew (`Balance`).
+is written anew (`src/core/pdf_operators.cpp`).
 
 What the content names is followed through seven kinds of resources: fonts, XObjects, graphics states, colour spaces,
 patterns, shadings and properties. Form fields, stamps and other annotations keep what they look like: their normal
@@ -55,8 +55,9 @@ The bytes are the same for the same files. Documents without such an image do no
 A page is shown only when its file's metadata declares PDF/A-1, -2 or -3, and when nothing that is copied breaks a rule
 RayoMD can check: every font embedded, no CMYK colours, no LZW or JPEG 2000 streams, no transfer functions, no
 interpolated images. `--pdfua` also asks for conformance level A or U, or PDF/UA, which have a Unicode value for every
-glyph, and refuses a page that marks parts of itself as artifacts, as these may not stand in a figure. The page is a
-figure with the image's alt text, and the number of the page after it where one image shows several.
+glyph, and refuses a page that marks parts of itself as artifacts, as these may not stand in a figure. A page whose inline
+image some readers would end sooner than others is refused too: what one takes for the image's data the other runs. The
+page is a figure with the image's alt text, and the number of the page after it where one image shows several.
 
 `--pdfua=2` asks the same as `--pdfua`; with `--pdfa` it makes PDF/A-4, which takes the same pages.
 

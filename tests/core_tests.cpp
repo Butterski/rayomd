@@ -51,6 +51,7 @@
 #include "../src/core/emoji.h"
 #include "../src/core/emoji_fonts.h"
 #include "../src/core/shaping.h"
+#include "../src/core/pdf_operators.h"
 #include "../src/core/pdf_page.h"
 #include "../src/core/pdf_read/budget.h"
 #include "../src/core/unicode_props.h"

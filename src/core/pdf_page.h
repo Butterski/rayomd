@@ -6,18 +6,17 @@
 // XObject over the unit square, as an SVG's is (tiny_pdf.cpp's AddSvgForms), with the fonts, pictures and colours
 // its content names. Its content is copied, not drawn, so its text stays text. What leads out of the page is not
 // copied: actions, scripts, links, structure, metadata, attachments, data in other files. The files are read by
-// pdf_read/. Built at -Os.
+// pdf_read/, their operators by pdf_operators.h. Built at -Os.
 
+#include "pdf_operators.h"
 #include "svg.h"
 
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <string_view>
-#include <utility>
+#include <unordered_map>
 #include <vector>
-
-namespace RayoPdf { struct Account; }
 
 namespace TinyPdf::Internal {
 
@@ -32,20 +31,13 @@ public:
     virtual void Stream(int id, std::string&& head, std::string_view data) = 0;
 };
 
-// What the PDF being written promises (PdfOptions::pdfa, pdfua) and so asks of the pages it takes.
-enum class PdfPageRule : uint8_t {
-    Any,
-    Archive,          // PDF/A
-    ArchiveTagged,    // PDF/UA
-};
-
 // A source file, open. Used by one thread at a time.
 class PdfFile {
 public:
     // Null for bytes that are no PDF, damaged beyond repair or encrypted, for a file `rule` refuses whole, and for one that
     // takes more work or memory than its size can ask for, or than `account` has left, which the files of a build share.
     // `cancelled`, if any, is asked now and then whether to give up.
-    static std::shared_ptr<PdfFile> Open(std::string&& bytes, PdfPageRule rule, std::shared_ptr<RayoPdf::Account> account,
+    static std::shared_ptr<PdfFile> Open(std::vector<uint8_t>&& bytes, PdfPageRule rule, std::shared_ptr<RayoPdf::Account> account,
         bool (*cancelled)() = nullptr);
     static std::shared_ptr<RayoPdf::Account> NewAccount();
     ~PdfFile();
@@ -95,9 +87,9 @@ public:
     PdfFiles(PdfPageRule asked, bool (*asks)());
     ~PdfFiles();
     bool HasAny() const { return !files.empty(); }
-    bool Has(const std::string& name) const;
+    bool Has(const std::string& name) const { return files.count(name) != 0; }
     // Opens `bytes` under `name`. One that cannot be used is remembered too.
-    void Open(const std::string& name, std::string_view bytes);
+    void Open(const std::string& name, std::vector<uint8_t>&& bytes);
     // Page `page`, from 0, of the file; null when it cannot be shown.
     std::shared_ptr<const PdfPageForm> Show(const std::string& name, int page);
 
@@ -105,7 +97,7 @@ private:
     const PdfPageRule rule;
     bool (*const cancelled)();
     std::shared_ptr<RayoPdf::Account> account;    // from the first file on
-    std::vector<std::pair<std::string, std::shared_ptr<PdfFile>>> files;
+    std::unordered_map<std::string, std::shared_ptr<PdfFile>> files;
 };
 
 // Whether a PDF's header is in the first 1,024 bytes, as readers take it: servers and mailers write lines before it.

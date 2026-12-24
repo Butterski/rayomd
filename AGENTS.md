@@ -845,10 +845,15 @@ Important image/link details:
   One class does both, `PdfPageCopier`, so what was looked at is what is written. Two things decide what can reach a copy:
   `kPaintingKeys`, all the keys painting needs, and `Belongs`, whether a value is what its place holds (`Role`), also where
   the page chose the names. An object is known by its number and its role (`NumberOf`). Never copy by another way, and
-  add a key only with its entry in `CheckKept` of the tests. `Balance` keeps the operators of every copied
-  stream from the state around the form; only a stream it changes is written anew. In `tiny_pdf.cpp`: `ImageRegistry::ResolvePdfPage` (`#page=`),
+  add a key only with its entry in `CheckKept` of the tests. In `tiny_pdf.cpp`: `ImageRegistry::ResolvePdfPage` (`#page=`),
   `ShowPdfPage` (a file is read once a build, `pdfFiles`; nothing is kept between builds), the page on
   `PdfImage::svg` (`PdfPageForm`), `AddPdfPages` before `AddSvgForms`. Built at `-Os`.
+- `src/core/pdf_operators.h` and `src/core/pdf_operators.cpp`
+  `ScanOperators`, the one pass over the operators of a page: it keeps them from the state around the form, and refuses what
+  a `PdfPageRule` does; only a stream it changes is written anew. The bytes it stops at are found 64 at a time (`FindStops`:
+  AVX2, chosen once, or SSE2, a bit for each) and everything else is one state machine for all forms, `OperatorPass`. A
+  new stop goes into `kBalanceStops` or `kArchiveStops`, the SSE2 form's comparisons, and the parts `CheckScanForms` of the
+  tests makes its texts of, which holds both to the loop over bytes. Built at `-O2`.
 - `src/core/pdf_page_row.h` and `src/core/pdf_page_row.cpp`
   `#pages=` read, and turned into a row of images (`ShowPagesAsRow`) where the block could not be shown as it is
   (`ShowPdfPages` in `tiny_pdf.cpp`), so no other image pays for it. Built at `-Os`.
