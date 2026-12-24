@@ -134,7 +134,7 @@ struct Folder {
     // Under another name each time: what the process keeps of a file goes by its name.
     std::string Put(const std::string& bytes) {
         const std::string name = "f" + std::to_string(++files) + ".pdf";
-        RayoMd::File::WriteAll((path / name).string(), bytes);
+        RayoMd::File::WriteAll((path / name).native(), bytes);
         return name;
     }
     PdfOptions Options() const {
@@ -203,8 +203,8 @@ bool CheckPlaces(Folder& folder) {
         double x0, y0, x1, y1;
         at(b[0], b[1], x0, y0);
         at(b[2], b[3], x1, y1);
-        const auto near = [](double a, double c) { return std::fabs(a - c) < 1e-6; };
-        if (!near(x0, item.x) || !near(y0, item.y) || !near(x1, 1 - item.x) || !near(y1, 1 - item.y)) {
+        const auto equal = [](double a, double c) { return std::fabs(a - c) < 1e-6; };
+        if (!equal(x0, item.x) || !equal(y0, item.y) || !equal(x1, 1 - item.x) || !equal(y1, 1 - item.y)) {
             return Fail(std::string("where a page stands with ") + item.turned);
         }
         // 200 by 100 units of 1.5 points, on its side by a quarter turn.
