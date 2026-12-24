@@ -133,15 +133,15 @@ public:
     // headings' addresses.
     Naming(Names& names, const std::vector<HeadingNumber>* shown) : names_(names), shown_(shown) {}
 
-    void Read(const File& file) {
+    void Number(const File& file) {
         file_ = &file;
-        Read(file.blocks);
+        Number(file.blocks);
     }
 
 private:
     using Blocks = std::vector<Block>;
 
-    void Read(Blocks& blocks) {
+    void Number(Blocks& blocks) {
         Blocks out;
         out.reserve(blocks.size() + 8);
         size_t captioned = 0;   // the size of `out` with a table or code at its end that has its caption
@@ -163,13 +163,12 @@ private:
                 break;
             case BlockType::Anchor:
                 if (block.task == 0) break;
-                Listing(block, out);
-                captioned = out.size() + 1;
+                index += Listing(blocks, index, out, captioned);
                 continue;
             default:
                 break;
             }
-            if (!block.children.empty()) Read(block.children);
+            if (!block.children.empty()) Number(block.children);
             out.push_back(std::move(block));
         }
         blocks = std::move(out);
@@ -275,19 +274,18 @@ private:
     // Whether the paragraph's place is taken: by a figure, by formulas and the text around them, or by its table's or code's
     // caption.
     bool Paragraph(Blocks& blocks, size_t index, Blocks& out, size_t& captioned) {
-        Block& block = blocks[index];
+        const Block& block = blocks[index];
         const std::string_view text = block.text;
-        if (text.find('{') == kNone) return false;
         const Label label = LabelEnds(text);
-        if (FigureOrFormulas(block, label, out)) return true;
+        if (text.find('{') != kNone && FigureOrFormulas(block, label, out)) return true;
         // "Table: caption {#tbl:x}" or ": caption {#tbl:x}" after or before its table, "Listing: caption {#lst:x}" by its code.
-        if (label.kind != Label::Table && label.kind != Label::Listing) return false;
         const bool table = label.kind == Label::Table;
         const std::string_view word = text.substr(0, text.find(':'));
-        if (!word.empty() && (table ? word != "Table" && word != "table" : word != "Listing")) return false;
-        const std::string_view words = text.substr(word.size() + 1, label.begin - word.size() - 1);
+        const bool caption = (table && (word == "Table" || word == "table" || word.empty())) ||
+            (label.kind == Label::Listing && (word == "Listing" || word.empty()));
+        const std::string_view words = caption ? text.substr(word.size() + 1, label.begin - word.size() - 1) : std::string_view();
         const BlockType of = table ? BlockType::Table : BlockType::Code;
-        if (!out.empty() && out.back().type == of && captioned != out.size()) {
+        if (caption && !out.empty() && out.back().type == of && captioned != out.size()) {
             Block owner = std::move(out.back());
             out.pop_back();
             Caption(label.name, label.kind, words, owner, out);
@@ -295,10 +293,44 @@ private:
             captioned = out.size();
             return true;
         }
-        if (index + 1 == blocks.size() || blocks[index + 1].type != of) return false;
+        if (index + 1 == blocks.size()) return false;
+        Block& next = blocks[index + 1];
+        if (next.type == BlockType::Anchor && next.task != 0) {
+            // A listing with a name of its own takes the words: not those behind it, then.
+            const std::string_view given = ListingWords(block);
+            if (given.empty()) return false;
+            next.text.resize(next.text.find(' ') + 1);
+            next.text += given;
+            next.task = 2;
+            return true;
+        }
+        if (!caption || next.type != of) return false;
         Caption(label.name, label.kind, words, block, out);
         captioned = out.size() + 1;
         return true;
+    }
+
+    // ```{#lst:x .python caption="..."}: the parser's anchor before the code (NoteListing), the name, a blank and the caption.
+    // As in pandoc-crossref a caption paragraph beside it gives the words instead, all behind the colon, and the listing keeps
+    // its name; one with neither has no number. Returns how many blocks after the anchor are done with.
+    size_t Listing(Blocks& blocks, size_t index, Blocks& out, size_t& captioned) {
+        const Block& noted = blocks[index];
+        const std::string_view text = noted.text;
+        const size_t blank = text.find(' ');
+        const std::string_view after = noted.task == 1 && index + 2 < blocks.size() ? ListingWords(blocks[index + 2]) : std::string_view();
+        const std::string_view words = after.empty() ? text.substr(blank + 1) : after;
+        if (!words.empty()) Caption(text.substr(0, blank), Label::Listing, words, noted, out);
+        out.push_back(std::move(blocks[index + 1]));
+        if (!words.empty()) captioned = out.size();
+        return after.empty() ? 1 : 2;
+    }
+    // The words of a paragraph "Listing: words" or ": words", unless they name a table.
+    static std::string_view ListingWords(const Block& block) {
+        const std::string_view text = block.text;
+        const size_t colon = text.substr(0, 1) == ":" ? 0 : 7;
+        if (block.type != BlockType::Paragraph || (colon != 0 && text.substr(0, 8) != "Listing:")) return {};
+        if (colon + 1 >= text.size() || !IsBlank(text[colon + 1]) || LabelEnds(text).kind == Label::Table) return {};
+        return Trim(text.substr(colon + 1));
     }
 
     // An item's first paragraph is its text, not a child: a figure or formula there becomes one.
@@ -308,13 +340,6 @@ private:
         auto from = made.begin();
         item.text = from->type == BlockType::Paragraph ? std::move((from++)->text) : std::string();
         item.children.insert(item.children.begin(), std::make_move_iterator(from), std::make_move_iterator(made.end()));
-    }
-
-    // ```{#lst:x .python caption="..."}: the parser's anchor before the code (NoteListing), the name, a blank and the caption.
-    void Listing(const Block& noted, Blocks& out) {
-        const std::string_view text = noted.text;
-        const size_t blank = text.find(' ');
-        Caption(text.substr(0, blank), Label::Listing, text.substr(blank + 1), noted, out);
     }
 
     // The blocks for the text of `block`, a paragraph or an item that ends with `label`, if it is a figure or has formulas with
@@ -807,7 +832,7 @@ private:
         const Target& target = item.target->second;
         if (!link) {
             out += prefix;
-            out += target.number;
+            AppendNumber(target, out);
             return;
         }
         // "!" and a link are an image.
@@ -818,13 +843,17 @@ private:
         }
         out += '[';
         out += prefix;
-        if (target.words) AppendEscaped(target.number, out);
-        else out += target.number;
+        AppendNumber(target, out);
         out += "](";
         if (target.file != file_) out += BookLink(file_->path, target.file->path);
         out += '#';
         out += item.target->first;
         out += ')';
+    }
+    // Words are text and no Markdown, also in the text of another link.
+    void AppendNumber(const Target& target, std::string& out) const {
+        if (target.words && !plain_) AppendEscaped(target.number, out);
+        else out += target.number;
     }
     // Plain text as Markdown; an emoji's mark (emoji.h) is one again.
     static void AppendEscaped(std::string_view text, std::string& out) {
@@ -857,7 +886,7 @@ private:
 
 void Run(Names& names, const std::vector<HeadingNumber>* shown, const std::vector<File>& files) {
     Naming naming(names, shown);
-    for (const File& file : files) naming.Read(file);
+    for (const File& file : files) naming.Number(file);
     Referring referring(names);
     for (const File& file : files) referring.Write(file);
 }

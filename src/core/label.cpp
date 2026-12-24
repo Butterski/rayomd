@@ -58,11 +58,6 @@ size_t WordAt(std::string_view text, size_t at, bool utf8) {
     return IsWordPast(c) ? size : 0;
 }
 
-// The document being parsed, where names count in it.
-ParseBudget* Naming() {
-    ParseBudget* const budget = ParseBudget::Current();
-    return budget != nullptr && budget->names ? budget : nullptr;
-}
 
 } // namespace
 
@@ -199,45 +194,43 @@ size_t SectionLabel(std::string_view markdown) {
 }
 
 RAYOMD_COLD void NoteLabels(std::string_view text) {
-    ParseBudget* const budget = Naming();
-    if (budget == nullptr || budget->named) return;
+    ParseBudget& budget = *ParseBudget::Current();
+    if (!budget.countLabels || budget.hasLabel) return;
     if (text.back() != '}' && EmojiMarkEnd(text, 0) != 0) return;   // the '$' is an emoji's mark, not typed
-    for (size_t at = text.find('{'); at != kNone && !budget->named; at = text.find('{', at + 1)) {
-        budget->named = LabelAt(text, at).kind != Label::None;
+    for (size_t at = text.find('{'); at != kNone && !budget.hasLabel; at = text.find('{', at + 1)) {
+        budget.hasLabel = LabelAt(text, at).kind != Label::None;
     }
 }
 
 RAYOMD_COLD void NoteHeading(Block& heading, std::string_view markdown) {
-    ParseBudget* const budget = Naming();
-    if (budget == nullptr || SectionLabel(markdown) == kNone) return;
+    ParseBudget& budget = *ParseBudget::Current();
+    if (!budget.countLabels || SectionLabel(markdown) == kNone) return;
     const Label label = LabelEnds(markdown);
     heading.task = label.Starting(".unnumbered").empty() && label.Starting("-").empty() ? 1 : kUnnumbered;
-    budget->named = true;
+    budget.hasLabel = true;
 }
 
 RAYOMD_COLD void NoteFormula(Block& formula, std::string_view lastLine) {
-    ParseBudget* const budget = Naming();
-    if (budget == nullptr) return;
+    ParseBudget& budget = *ParseBudget::Current();
+    if (!budget.countLabels) return;
     formula.text += lastLine.substr(LabelEnds(lastLine).begin);
     formula.task = 1;
-    budget->named = true;
+    budget.hasLabel = true;
 }
 
 RAYOMD_COLD void NoteListing(std::vector<Block>& blocks, std::string_view info) {
     const Label label = LabelAt(info, info.find('{'));
     if (label.kind != Label::Listing) return;
     if (const std::string_view language = label.Starting("."); !language.empty()) blocks.back().codeLanguage = FenceLanguage(language);
-    ParseBudget* const budget = Naming();
-    if (budget == nullptr) return;
-    budget->named = true;
-    const std::string_view caption = label.Value("caption");
-    if (caption.empty()) return;
+    ParseBudget& budget = *ParseBudget::Current();
+    if (!budget.countLabels) return;
+    budget.hasLabel = true;
     Block anchor;
     anchor.type = BlockType::Anchor;
     anchor.task = 1;
     anchor.text = label.name;
     anchor.text += ' ';
-    anchor.text += caption;
+    anchor.text += label.Value("caption");
     blocks.insert(std::prev(blocks.end()), std::move(anchor));
 }
 

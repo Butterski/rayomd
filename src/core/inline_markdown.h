@@ -160,8 +160,8 @@ public:
 
     size_t referenceBytes;      // destination bytes reference links may still copy in
     size_t paddedCells = kPaddedCells;  // empty cells short table rows may still get
-    bool names = false;     // labels, "{#fig:x}", name what they stand by (label.h): not in footnotes
-    bool named = false;     // and some block has one
+    bool countLabels = false;   // labels, "{#fig:x}", name what they stand by (label.h): not in footnotes
+    bool hasLabel = false;      // and some block has one
 
 private:
     ParseBudget* previous;

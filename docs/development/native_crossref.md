@@ -22,6 +22,8 @@ A document that names nothing keeps its bytes, `@fig:x` in it included.
   `pt`, a width also in `%`), and a listing's first class, its language.
 - A caption is Markdown, with links, formulas and references.
 - Each kind counts on its own, in the order of the text, through quotes and lists.
+- A caption paragraph, `Listing: Caption` or `: Caption`, right before or after a block with a name in its info string gives the words, instead
+  of `caption=` if there is one; the block keeps its name, and a `{#lst:y}` in the paragraph is text. Read from the top, each block takes one.
 - A name given twice counts twice; references go to the first. The command line warns.
 
 ## References
@@ -82,8 +84,8 @@ An equation's number is said with it ("tagged 1").
 - No subfigures (`<div id="fig:x">`), lists of figures or tables, prefixes by template, `autoEqnLabels`, or numbers that Word
   renumbers: they are text.
 - A document whose only name is on a formula in the middle of a paragraph is taken for one without names. One name elsewhere is enough.
-- An info string's braces are read for a name when they end it. A caption paragraph before a listing with a name and caption there stays text.
-- A caption paragraph between two code blocks belongs to the second when the first has a caption, else to the first.
+- An info string's braces are read for a name when they end it.
+- A caption paragraph between two code blocks belongs to the second when the first has a paragraph before it, else to the first.
 - Headings, and cells of a table with formulas, are plain text when the pass sees them: `` `@fig:x` `` in code there is taken for a reference.
 - A table's caption needs a blank line before it; without one it is a row of the table, as in GitHub's Markdown.
 - A heading's `#anchor` is made of its text without the name in braces, and with references as shown; GitHub's keeps both as typed.

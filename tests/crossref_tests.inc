@@ -133,6 +133,11 @@ bool CheckHeadings() {
     const std::string text = "# One *two*[^1] {#sec:a .unnumbered}\n\nB {#sec:b}\n---\n\n# https://x.org/@sec:b @sec:b\n\n@sec:a @sec:b\n\n[^1]: Note.\n";
     auto blocks = TinyPdf::Internal::ParseMarkdown(text, &notes);
     TinyPdf::Internal::CrossReference(blocks, notes, text, true, TinyPdf::PdfOptions());
+    // Its words are no Markdown in the text of a link either.
+    const std::string words = "# A\\] \\*b* {#sec:x .unnumbered}\n\n[see @sec:x](u) @sec:x\n";
+    auto linked = TinyPdf::Internal::ParseMarkdown(words, &notes);
+    TinyPdf::Internal::CrossReference(linked, notes, words, true, TinyPdf::PdfOptions());
+    if (!Same(linked.back().text, "[see sec.\xC2\xA0" "A&#93; &#42;b&#42;](u) [sec.\xC2\xA0" "A&#93; &#42;b&#42;](#sec:x)")) return false;
     // The only name on a heading that waits for its footnote.
     TinyPdf::Internal::ParseMarkdown("# One[^1] {#sec:a}\n\n[^1]: Note.\n", &notes);
     if (!notes.named) return false;
@@ -299,11 +304,8 @@ bool CheckSession() {
     return true;
 }
 
-// A listing's name in its info string counts wherever the block stands, but for a footnote, and the language is known in all.
-bool CheckListings() {
-    const std::string text = "[^n]: Note\n\n    ```{#lst:e .python caption=\"Five\"}\n    v\n    ```\n\n"
-        "```{#lst:a .python caption=\"One {b} *c*\"}\nx\n```\n\n: Two {#lst:b}\n\n```\ny\n```\n\n- ```python {#lst:c caption=Three}\n  z\n  ```\n\n"
-        "> ```{#lst:d caption=\"Four\"}\n> w\n> ```\n\n[@lst:a; @lst:b; @lst:c; @lst:d] [^n]\n";
+// The texts of a document's blocks and notes with its references written, code of a known language behind "python:".
+std::string Listed(const std::string& text) {
     TinyPdf::Internal::Footnotes notes;
     auto blocks = TinyPdf::Internal::ParseMarkdown(text, &notes);
     TinyPdf::Internal::CrossReference(blocks, notes, text, true, TinyPdf::PdfOptions());
@@ -317,8 +319,21 @@ bool CheckListings() {
     show(blocks, show);
     show(notes.notes, show);
     for (size_t at = 0; (at = shown.find("\xC2\xA0", at)) != std::string::npos;) shown.replace(at, 2, "~");
-    return Same(shown, "lst:a|Listing~1: One {b} *c*|python:x\n|lst:b|Listing~2: Two|y\n||lst:c|Listing~3: Three|python:z\n||lst:d|Listing~4: Four|w\n|"
-        "lsts.~[1](#lst:a)-[4](#lst:d) [^n]|[1.](#^r1) Note|python:v\n|");
+    return shown;
+}
+
+bool CheckListings() {
+    // A name in an info string counts wherever the block stands, but for a footnote, and the language is known in all.
+    if (!Same(Listed("[^n]: Note\n\n    ```{#lst:e .python caption=\"Five\"}\n    v\n    ```\n\n"
+            "```{#lst:a .python caption=\"One {b} *c*\"}\nx\n```\n\nText.\n\n: Two {#lst:b}\n\n```\ny\n```\n\n- ```python {#lst:c caption=Three}\n  z\n  ```\n\n"
+            "> ```{#lst:d caption=\"Four\"}\n> w\n> ```\n\n[@lst:a; @lst:b; @lst:c; @lst:d] [^n]\n"),
+        "lst:a|Listing~1: One {b} *c*|python:x\n|Text.|lst:b|Listing~2: Two|y\n||lst:c|Listing~3: Three|python:z\n||lst:d|Listing~4: Four|w\n|"
+        "lsts.~[1](#lst:a)-[4](#lst:d) [^n]|[1.](#^r1) Note|python:v\n|")) return false;
+    // A caption paragraph beside such a block gives the words, a block takes one, and one without words has no number.
+    return Same(Listed("```{#lst:a caption=A}\na\n```\n\n: Behind {#lst:x}\n\nListing: Before\n\n```{#lst:b caption=B}\nb\n```\n\n: More {#lst:y}\n\n"
+            "```{#lst:c}\nc\n```\n\nText.\n\n```{#lst:d}\nd\n```\n\n:+1: text\n\n@lst:a @lst:b @lst:c @lst:d\n"),
+        "lst:a|Listing~1: Behind {#lst:x}|a\n|lst:b|Listing~2: Before|b\n|lst:c|Listing~3: More {#lst:y}|c\n|Text.|d\n|:+1: text|"
+        "[lst.~1](#lst:a) [lst.~2](#lst:b) [lst.~3](#lst:c) @lst:d|");
 }
 
 bool Check() { return CheckReferences() && CheckFigures() && CheckHeadings() && CheckFormulas() && CheckListings() && CheckBook() && CheckSession() && CheckPages() && CheckMarkers() && CheckTagged() &&

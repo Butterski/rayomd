@@ -58,7 +58,7 @@ std::vector<Span> CodeSpans(std::string_view text);
 size_t SectionLabel(std::string_view markdown);
 
 // What the parser says of names, on the ParseBudget: a document without any must not pay for a look at its blocks. Names
-// do not count in footnotes, nor in text that is parsed for something else (ParseBudget::names).
+// do not count in footnotes, nor in text that is parsed for something else (ParseBudget::countLabels).
 
 // Of a paragraph's or item's Markdown: whether it has a label is looked at only where it ends with '}', as a figure or
 // caption does, or begins with '$', as a formula may with text behind its label.
@@ -74,7 +74,7 @@ constexpr uint8_t kUnnumbered = 2;
 // with Block::task.
 void NoteFormula(Block& formula, std::string_view lastLine);
 // Of the code block at the end of `blocks`, whose info string ends with '}', ```{#lst:x .python caption="..."}: its
-// language, and before it an Anchor with Block::task, the name, a blank and the caption.
+// language, and before it an Anchor with Block::task, the name, a blank and the caption, if it has one.
 void NoteListing(std::vector<Block>& blocks, std::string_view info);
 
 } // namespace TinyPdf::Internal
