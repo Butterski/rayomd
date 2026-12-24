@@ -49,8 +49,10 @@ public:
     int Begin(StructType type);
     // A heading of Markdown `level`: H1 to H6, one level below the previous heading at most, as
     // PDF/UA asks; the first heading is H1.
-    // `marked`: the renderer notes the heading for bookmarks and links (StructTarget::Heading).
-    int BeginHeading(int level, bool marked = true);
+    int BeginHeading(int level);
+    // The open heading is the next of the renderer's marks, for bookmarks and links (StructTarget::Heading): called as it
+    // makes the mark, as the notes of a page that ends before the heading's first line may have headings too.
+    void MarkHeading() { headingElements.push_back(stack.back()); }
     // A paragraph: a P, but the first one of a list item's body is that body's own content, as
     // ISO 32000-1 allows, which saves an element per item. -1 when no P is opened.
     int BeginParagraph();
@@ -78,11 +80,14 @@ public:
     void SetWay(uint8_t value) { way = value; }
     // `note`: the note's number in its file, from 1.
     void MarkNote(int element, int note);
-    // A reference to note `note`, the Reference `element`; an HTML id where the next element begins; and
-    // the file of a book that begins, whose notes are numbered from 1 again.
-    void MarkReference(int element, int note);
+    // Note `note` after the text, a Note in the flow: an id that waits for the next element is at the end of the text.
+    int BeginNote(int note);
+    // A reference to note `note`, the Reference `element`, and whether it is where the renderer has the note's number link
+    // back to (`first`: one of them is); an HTML id where the next element of the flow begins, or the note that it is in, or
+    // with none, on the last content before it; and the file of a book that begins, whose notes are numbered from 1 again.
+    void MarkReference(int element, int note, bool first);
     void MarkId();
-    void BeginFile(size_t index) { file = static_cast<uint32_t>(index); }
+    void BeginFile(size_t index);
 
     // A Formula, opened: its /Alt in words (spoken_math.h; in a language other than English as a line of
     // text, math_plain.h) and its MathML (mathml.h), a file that each Formula of the same TeX names. One with a
@@ -101,8 +106,8 @@ public:
     // The element `target` names, `page` that of a Page; and after Write the object of an element.
     int ElementOf(const StructTarget& target, size_t page) const;
     int ObjectOf(int element) const { return root + 1 + element; }
-    // The page `element` begins on; -1 for one without content.
-    int PageOf(int element) const;
+    // After Write, the page `element` begins on; -1 for one without content.
+    int PageOf(int element) const { return begins[static_cast<size_t>(element)]; }
     // The formulas' MathML, a file each, and the object of the first one's file specification, which its stream follows, then
     // the next one's.
     const std::vector<std::string>& Files() const { return files; }
@@ -115,6 +120,7 @@ public:
     void Content(std::wstring_view text = {});
     void Artifact();
     void SetArtifacts(bool on) { artifacts = on; }
+    bool Artifacts() const { return artifacts; }
     // Around content whose codes are written backwards, from the left where it is read from the right (ReversedChars). It has a
     // sequence of its own in there: a reader that knows no nested one takes the end of another for the end of the content.
     void BeginReversed();
@@ -197,10 +203,12 @@ private:
     };
     struct FormulaText {
         std::string alt;        // its /Alt entry
+        std::u16string words;   // and what that says
         int file = -1;          // of `files`; none past the budget
     };
     struct NoteElements {
         int note = -1;
+        int first = -1;         // the reference its number links back to
         std::vector<int> references;
     };
     struct KeptFormula {
@@ -272,17 +280,24 @@ private:
         int tableSection;
         int tableRow;
         bool tableHead;
+        int heading;
     } flow;
     std::vector<int> flowCells;
     std::vector<KeptFormula> flowFormulas;
 
     NoteElements& NoteOf(int number);
+    void PlaceIds(int element);
+    void FindPages();
+    // The entry in `links` of a link that notes what it says; -1 for another element.
+    int LinkTextOf(int element);
     bool InNote(int element) const;
     void AppendRefs(std::string& refs, const std::vector<int>& targets) const;
 
     std::vector<int> headingElements;
     std::vector<int> idElements;
-    size_t idsPlaced = 0;       // of them, the ids whose element is known
+    std::vector<size_t> waitingIds;        // of them, those that the next element is given to
+    std::vector<size_t> flowIds;           // the flow's, while a note at the foot of the page is open
+    std::vector<int> begins;               // the page each element begins on
     std::vector<std::vector<NoteElements>> noteElements;   // each file's by number
     uint32_t file = 0;
     std::vector<KeptFormula> formulas;                     // KeepFormula

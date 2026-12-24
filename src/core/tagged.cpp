@@ -189,15 +189,18 @@ int StructTree::Begin(StructType type) {
     element.parent = parent;
     AddKid(parent, Kid::Element, index, 0);
     stack.push_back(index);
-    for (; idsPlaced < idElements.size(); idsPlaced++) idElements[idsPlaced] = index;
+    if (!waitingIds.empty()) PlaceIds(index);
     return index;
 }
 
-int StructTree::BeginHeading(int level, bool marked) {
+void StructTree::PlaceIds(int element) {
+    for (const size_t id : waitingIds) idElements[id] = element;
+    waitingIds.clear();
+}
+
+int StructTree::BeginHeading(int level) {
     heading = std::clamp(std::min(level, heading + 1), 1, 6);
-    const int element = BeginBlock(static_cast<StructType>(static_cast<int>(StructType::H1) + heading - 1));
-    if (marked) headingElements.push_back(element);
-    return element;
+    return BeginBlock(static_cast<StructType>(static_cast<int>(StructType::H1) + heading - 1));
 }
 
 int StructTree::BeginBlock(StructType type) {
@@ -209,7 +212,7 @@ int StructTree::BeginBlock(StructType type) {
 int StructTree::BeginParagraph() {
     const Element& top = elements[static_cast<size_t>(stack.back())];
     if (top.type == StructType::LBody && top.firstKid < 0) {
-        for (; idsPlaced < idElements.size(); idsPlaced++) idElements[idsPlaced] = stack.back();
+        PlaceIds(stack.back());
         return -1;
     }
     return BeginBlock(StructType::P);
@@ -238,9 +241,10 @@ void StructTree::End(int element) {
 }
 
 int StructTree::BeginUnder(int parent, StructType type) {
-    flow = { labelCharacters, label, artifacts, table, tableSection, tableRow, tableHead };
+    flow = { labelCharacters, label, artifacts, table, tableSection, tableRow, tableHead, heading };
     flowCells.swap(tableCells);
     flowFormulas.swap(formulas);
+    flowIds.swap(waitingIds);
     labelCharacters = 0;
     label = -1;
     artifacts = false;
@@ -266,6 +270,9 @@ void StructTree::EndUnder(int element) {
     tableHead = flow.tableHead;
     tableCells.swap(flowCells);
     formulas.swap(flowFormulas);
+    waitingIds.clear();
+    waitingIds.swap(flowIds);
+    if (part2) heading = flow.heading;   // a note there has no headings (Write)
 }
 
 StructType StructTree::TypeOf(int element) const {
@@ -335,12 +342,27 @@ void StructTree::MarkNote(int element, int note) {
     NoteOf(note).note = element;
 }
 
-void StructTree::MarkReference(int element, int note) {
-    if (!artifacts) NoteOf(note).references.push_back(element);
+int StructTree::BeginNote(int note) {
+    waitingIds.clear();
+    const int element = Begin(StructType::Note);
+    MarkNote(element, note);
+    return element;
+}
+
+void StructTree::MarkReference(int element, int note, bool first) {
+    NoteElements& marks = NoteOf(note);
+    marks.references.push_back(element);
+    if (first && marks.first < 0) marks.first = element;
 }
 
 void StructTree::MarkId() {
-    idElements.push_back(static_cast<int>(elements.size()) - 1);
+    waitingIds.push_back(idElements.size());
+    idElements.push_back(parentTree.back().empty() ? -1 : parentTree.back().back());
+}
+
+void StructTree::BeginFile(size_t index) {
+    file = static_cast<uint32_t>(index);
+    waitingIds.clear();
 }
 
 int StructTree::BeginFormula(std::string_view tex, bool display) {
@@ -354,11 +376,14 @@ int StructTree::BeginFormula(std::string_view tex, bool display) {
         ParseMath(tex, display, true, parsedFormula);
         const bool source = HasUnknownCommand(parsedFormula);
         std::string words;
-        if (source) words = tex;
-        else if (!english) AppendPlainMath(words, tex);
-        else if (!AppendSpokenMath(words, parsedFormula)) words = tex;
+        if (!source && !english) AppendPlainMath(words, tex);
+        if (source || (english && !AppendSpokenMath(words, parsedFormula))) {
+            words = tex;   // its lines on one: a text string has no line ends (AppendUnit)
+            std::replace_if(words.begin(), words.end(), [](char c) { return c == '\n' || c == '\r' || c == '\t'; }, ' ');
+        }
+        text.words = Utf16(words);
         text.alt = " /Alt ";
-        AppendTextString(text.alt, Utf16(words));
+        AppendTextString(text.alt, text.words);
         std::string mathml;
         if (!source && fileBytes < kMaxFileBytes && AppendPlainMathMl(mathml, parsedFormula, display, starMath)) {
             fileBytes += mathml.size();
@@ -367,7 +392,10 @@ int StructTree::BeginFormula(std::string_view tex, bool display) {
         }
     }
     AppendAttributes(element, text.alt);
-    elements[static_cast<size_t>(element)].file = text.file;
+    Element& formula = elements[static_cast<size_t>(element)];
+    formula.file = text.file;
+    // In a link (of the contents), a part of what that says.
+    if (const int link = LinkTextOf(formula.parent); link >= 0) links[static_cast<size_t>(link)].text += text.words;
     return element;
 }
 
@@ -379,7 +407,9 @@ void StructTree::KeepFormula(int index, std::string_view tex, bool display) {
 }
 
 int StructTree::BeginFormula(int index) {
-    LinkRun({});
+    // A run's link ends before a formula, which is in none; that of an entry of the contents, which has no address, goes on.
+    const Element& around = elements[static_cast<size_t>(stack.back())];
+    if (around.link >= 0 && !links[static_cast<size_t>(around.link)].url.empty()) LinkRun({});
     const KeptFormula& kept = formulas[static_cast<size_t>(index)];
     return BeginFormula(kept.tex, kept.display);
 }
@@ -393,28 +423,27 @@ int StructTree::ElementOf(const StructTarget& target, size_t page) const {
     } else if (target.kind != StructTarget::Page) {
         if (target.file < noteElements.size() && target.index < noteElements[target.file].size()) {
             const NoteElements& note = noteElements[target.file][target.index];
-            found = target.kind == StructTarget::Note ? note.note : note.references.empty() ? -1 : note.references.front();
+            found = target.kind == StructTarget::Note ? note.note : note.first;
         }
     }
     if (found >= 0) return found;
-    // The first of the Document's own elements that has content on the page, or on one after it.
-    for (; page < parentTree.size(); page++) {
-        if (parentTree[page].empty()) continue;
-        found = parentTree[page].front();
-        while (elements[static_cast<size_t>(found)].parent > 0) found = elements[static_cast<size_t>(found)].parent;
-        return found;
-    }
-    return 0;
+    // The first of the Document's own elements that has content on the page; of a blank one the Document.
+    if (page >= parentTree.size() || parentTree[page].empty()) return 0;
+    found = parentTree[page].front();
+    while (elements[static_cast<size_t>(found)].parent > 0) found = elements[static_cast<size_t>(found)].parent;
+    return found;
 }
 
-int StructTree::PageOf(int element) const {
-    for (int at = elements[static_cast<size_t>(element)].firstKid; at >= 0;) {
-        const Kid& kid = kids[static_cast<size_t>(at)];
-        if (kid.kind == Kid::Mcid) return kid.page;
-        const int inside = kid.kind == Kid::Element ? elements[static_cast<size_t>(kid.value)].firstKid : -1;
-        at = inside >= 0 ? inside : kid.next;
+// An element is made after its parent, so from the last to the first each one's kids are known before it.
+void StructTree::FindPages() {
+    begins.assign(elements.size(), -1);
+    for (size_t index = elements.size(); index-- > 0;) {
+        for (int at = elements[index].firstKid; at >= 0 && begins[index] < 0; at = kids[static_cast<size_t>(at)].next) {
+            const Kid& kid = kids[static_cast<size_t>(at)];
+            if (kid.kind == Kid::Mcid) begins[index] = kid.page;
+            else if (kid.kind == Kid::Element) begins[index] = begins[static_cast<size_t>(kid.value)];
+        }
     }
-    return -1;
 }
 
 bool StructTree::InNote(int element) const {
@@ -492,6 +521,15 @@ void StructTree::Close() {
     artifactOpen = false;
 }
 
+int StructTree::LinkTextOf(int element) {
+    Element& target = elements[static_cast<size_t>(element)];
+    if (part2 && target.link < 0 && target.type == StructType::Link) {   // of the contents, of a note's number
+        target.link = static_cast<int>(links.size());
+        links.emplace_back();
+    }
+    return target.link;
+}
+
 void StructTree::Content(std::wstring_view text) {
     if (artifacts) {
         Artifact();
@@ -499,13 +537,9 @@ void StructTree::Content(std::wstring_view text) {
     }
     const int element = stack.back();
     Open(element);
-    Element& target = elements[static_cast<size_t>(element)];
-    if (part2 && target.link < 0 && target.type == StructType::Link) {   // of the contents, of a note's number
-        target.link = static_cast<int>(links.size());
-        links.emplace_back();
-    }
-    if (target.link < 0) return;
-    std::u16string& linkText = links[static_cast<size_t>(target.link)].text;
+    const int link = LinkTextOf(element);
+    if (link < 0) return;
+    std::u16string& linkText = links[static_cast<size_t>(link)].text;
     for (const wchar_t ch : text) {
         // wchar_t is UTF-16 on Windows: a surrogate is kept as it is.
         AppendUnit(linkText, static_cast<uint32_t>(ch));
@@ -715,6 +749,7 @@ void StructTree::Write(int rootId, const std::vector<int>& pageIds) {
     // PDF/UA-2: the /Ref entries of notes, references and entries of a table of contents, by element.
     std::unordered_map<int, std::string> refs;
     if (part2) {
+        FindPages();
         for (const std::vector<NoteElements>& ofFile : noteElements) {
             for (const NoteElements& note : ofFile) {
                 if (note.note < 0 || note.references.empty()) continue;

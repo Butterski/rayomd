@@ -5724,7 +5724,7 @@ RAYOMD_COLD static void AddInternalLinks(PdfObjects& pdf, const std::vector<Inte
             // An HTML id at the foot of a page whose block begins on the next one goes there.
             const int element = tags->ElementOf(internal.target, internal.page);
             const int begins = tags->PageOf(element);
-            const bool later = begins > static_cast<int>(internal.page);
+            const bool later = internal.target.kind == Internal::StructTarget::Id && element != 0 && begins > static_cast<int>(internal.page);
             AppendLit(annot, " /A ");
             AppendStructureGoTo(annot, later ? pageIds[static_cast<size_t>(begins)] : page, later ? pageTop : internal.top,
                 tags->ObjectOf(element));
@@ -7725,6 +7725,7 @@ private:
         if (text.empty()) return;
         if (firstLine > 0.0) Ensure(firstLine);
         headings.push_back({ level, text, pageStarts.size() - 1, y });
+        if (tags != nullptr) tags->MarkHeading();
     }
     // An HTML id: "#id" links go where the next block starts.
     RAYOMD_COLD void MarkAnchor(const std::string& id) {
@@ -8232,17 +8233,20 @@ private:
         const double width = math.Width(index);
         const std::string number = std::to_string(note);
         int reference = -1;
-        if (tags != nullptr) {
+        if (tags != nullptr && !tags->Artifacts()) {   // not in a table's header drawn again
             tags->LinkRun({});
             reference = tags->Begin(Internal::StructType::Reference);
-            tags->MarkReference(reference, note);
             tags->Begin(Internal::StructType::Link);
         }
         PaintText(x, raised, size * kNoteSizeFactor, std::wstring(number.begin(), number.end()), linkColor);
         AddLink(x, raised, width, size * kNoteSizeFactor, SharedUrl("#^" + number));
-        if (tags != nullptr) tags->End(reference);
         if (pageNotes == nullptr) noteMarks.MarkReference(note, pageStarts.size() - 1, baseline + size);
         else NoteReferenced(*pageNotes, noteMarks, note, pageStarts.size() - 1, baseline + size);
+        if (reference >= 0) {
+            tags->End(reference);
+            const std::vector<NoteMarks::Point>& marked = noteMarks.references;
+            tags->MarkReference(reference, note, marked.size() >= (size_t)note && marked[(size_t)note - 1].top != NoteMarks::kUnplaced);
+        }
         return width;
     }
 
@@ -9763,10 +9767,7 @@ private:
         if (tags != nullptr) tags->BeginFile(index);
     }
     int TagBeginNote(size_t index) {
-        if (tags == nullptr) return -1;
-        const int note = tags->Begin(Internal::StructType::Note);
-        tags->MarkNote(note, static_cast<int>(index) + 1);
-        return note;
+        return tags != nullptr ? tags->BeginNote(static_cast<int>(index) + 1) : -1;
     }
     void TagEnd(int element) {
         if (tags != nullptr) tags->End(element);
@@ -10016,7 +10017,7 @@ private:
         double size = kHeadingSizes[level];
         if (y < pageTop - 4.0) y -= level <= 2 ? 12.0 : 8.0;
         Ensure(size * 1.35 + keep);
-        const int tagged = tags != nullptr ? tags->BeginHeading(level, !block.text.empty()) : -1;
+        const int tagged = tags != nullptr ? tags->BeginHeading(level) : -1;
         if (block.hasMath) {
             RenderMathTextLines(block.text, level, margin, textW, size, headingColor, multiFace);
             y -= level <= 2 ? 8.0 : 5.0;
@@ -10046,7 +10047,7 @@ private:
         if (y < (panel != nullptr ? panel->textTop : pageTop) - 4.0) y -= level <= 2 ? 12.0 : 8.0;
         Ensure(size * 1.35 + keep);
         const bool bold = multiFace || panel != nullptr;
-        const int tagged = tags != nullptr ? tags->BeginHeading(level, !block.text.empty()) : -1;
+        const int tagged = tags != nullptr ? tags->BeginHeading(level) : -1;
         if (block.hasMath) {
             if (number.empty()) RenderMathTextLines(block.text, level, margin, width, size, color, bold);
             else RenderMathTextLines(NumberedText(number, block.text), level, margin, width, size, color, bold, &block.text);
@@ -10642,8 +10643,8 @@ private:
         // A long page puts the nominal page at its top and keeps it whole; `top` is 0 on others.
         const double top = pageH - fitH;
         y = top + std::min(fitH - margin, fitH * 0.6 + (double)lines.size() * size * 1.35 * 0.5);
+        const int tagged = tags != nullptr ? tags->BeginHeading(1) : -1;
         if (mark) MarkHeading(1, text, 0.0);
-        const int tagged = tags != nullptr ? tags->BeginHeading(1, mark && !text.empty()) : -1;
         for (const std::wstring& line : lines) {
             DrawTextLine((pageW - TextWidth(titleFont, line, size)) * 0.5, size, line, headingColor, multiFace);
         }

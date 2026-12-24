@@ -4,13 +4,15 @@
 
 // What every tagged PDF RayoMD writes (PdfOptions::pdfua, pdfua2) must be, as the core tests (tagged_two_tests.inc) and the
 // buildpdf and buildbook fuzz targets check it: a cross-reference table that is right, elements whose parents are elements,
-// formulas with an /Alt whose MathML is a well-formed file, and in PDF/UA-2 no destination without the element it goes to and
-// no /Ref to anything else.
+// parts of tables that hold nothing but rows and cells, formulas with an /Alt whose MathML is a well-formed file, and in
+// PDF/UA-2 no destination without the element it goes to, on its page, and no /Ref to anything else.
 
 #include "../src/core/xml_check.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace TaggedChecks {
@@ -68,21 +70,62 @@ inline std::vector<int> Parent(const std::string& body) {
 }
 inline bool IsElement(const std::string& body) { return !Parent(body).empty(); }
 
-// The page an element begins on, by its first content; 0 for one without.
-inline int PageOf(const std::vector<std::string>& objects, int element) {
-    for (size_t steps = 0; steps < objects.size() && element > 0 && static_cast<size_t>(element) < objects.size(); steps++) {
-        const std::string& body = objects[static_cast<size_t>(element)];
-        const size_t kids = body.find(" /K ");
-        if (kids == npos) return 0;
-        const size_t first = body[kids + 4] == '[' ? kids + 5 : kids + 4;
-        const std::vector<int> inside = References(body.substr(first), "");
-        if (inside.empty()) {   // its own: an MCID, or one of another page than most
-            const std::vector<int> page = References(body[first] == '<' ? body.substr(first) : body, "/Pg ");
-            return page.empty() ? 0 : page[0];
+// The type of a structure element.
+inline std::string Type(const std::string& body) { return body.substr(7, body.find(' ', 7) - 7); }
+
+// What an element holds, in order: elements, and the pages of its own marked content as negative object numbers. The
+// annotations of a link are left out.
+inline std::vector<int> Kids(const std::string& body) {
+    std::vector<int> kids;
+    // After the parent, before the attributes; the text of an /Alt is one of those.
+    size_t at = body.find(" /K ", body.find(" /P ", body.find(' ', 7)));
+    if (at == npos) return kids;
+    at += 4;
+    const std::vector<int> own = References(body, " /Pg ");
+    const bool list = body[at] == '[';
+    if (list) at++;
+    while (at < body.size() && body[at] != ']') {
+        if (body[at] == '<') {   // <</Type /MCR /Pg 5 0 R /MCID 3 >>, <</Type /OBJR /Obj 7 0 R >>
+            const size_t end = body.find(">>", at);
+            const std::vector<int> page = References(body.substr(at, end - at), "/Pg ");
+            if (!page.empty()) kids.push_back(-page[0]);
+            at = end + 2;
+        } else {
+            char* after = nullptr;
+            const int number = static_cast<int>(std::strtol(body.c_str() + at, &after, 10));
+            const size_t end = static_cast<size_t>(after - body.c_str());
+            if (end == at) break;
+            const bool element = body.compare(end, 4, " 0 R") == 0;
+            if (element) kids.push_back(number);
+            else if (!own.empty()) kids.push_back(-own[0]);
+            at = element ? end + 4 : end;
         }
-        element = inside[0];
+        if (!list) break;
+        while (at < body.size() && body[at] == ' ') at++;
     }
-    return 0;
+    return kids;
+}
+
+// The first and the last page, as positions in `pages`, that each object that is an element has content on; -1 for none.
+// Elements are written after their parents.
+inline std::vector<std::pair<int, int>> PagesOf(const std::vector<std::string>& objects, const std::vector<int>& pages) {
+    std::vector<int> place(objects.size(), -1);
+    for (size_t index = 0; index < pages.size(); index++) {
+        if (static_cast<size_t>(pages[index]) < place.size()) place[static_cast<size_t>(pages[index])] = static_cast<int>(index);
+    }
+    std::vector<std::pair<int, int>> found(objects.size(), { -1, -1 });
+    for (size_t id = objects.size(); id-- > 1;) {
+        if (!IsElement(objects[id])) continue;
+        for (const int kid : Kids(objects[id])) {
+            const size_t target = static_cast<size_t>(kid < 0 ? -kid : kid);
+            if (target >= objects.size()) continue;
+            const std::pair<int, int> on = kid < 0 ? std::make_pair(place[target], place[target]) : found[target];
+            if (on.first < 0) continue;
+            found[id].first = found[id].first < 0 ? on.first : std::min(found[id].first, on.first);
+            found[id].second = std::max(found[id].second, on.second);
+        }
+    }
+    return found;
 }
 
 inline std::string Problems(const std::string& pdf) {
@@ -94,6 +137,11 @@ inline std::string Problems(const std::string& pdf) {
         return id > 0 && static_cast<size_t>(id) < objects.size() ? objects[static_cast<size_t>(id)] : none;
     };
     size_t roots = 0;
+    std::vector<int> pages;
+    for (const std::string& body : objects) {
+        if (body.compare(0, 16, "<< /Type /Pages ") == 0) pages = References(body, " /Kids ");
+    }
+    const std::vector<std::pair<int, int>> spans = PagesOf(objects, pages);
     for (size_t id = 1; id < objects.size(); id++) {
         const std::string& body = objects[id];
         const std::string where = "object " + std::to_string(id) + ": ";
@@ -102,6 +150,14 @@ inline std::string Problems(const std::string& pdf) {
             const std::string& parent = at(Parent(body)[0]);
             if (!IsElement(parent) && parent.compare(0, 26, "<< /Type /StructTreeRoot /") != 0) {
                 return where + "an element whose parent is none";
+            }
+            const std::string type = Type(body);
+            if (type == "Table" || type == "THead" || type == "TBody" || type == "TR") {
+                for (const int kid : Kids(body)) {
+                    const std::string held = kid > 0 ? Type(at(kid)) : std::string("content");
+                    const bool cell = held == "TH" || held == "TD", row = held == "TR", part = held == "THead" || held == "TBody";
+                    if (!(type == "TR" ? cell : row || (type == "Table" && part))) return where + "a " + type + " that holds " + held;
+                }
             }
             for (const int ref : References(body, " /Ref ")) {
                 if (!IsElement(at(ref))) return where + "a /Ref to no element";
@@ -131,9 +187,14 @@ inline std::string Problems(const std::string& pdf) {
         if (place && link != npos) {
             const std::vector<int> element = References(body, " /SD ");
             if (element.size() != 1 || !IsElement(at(element[0]))) return where + "a destination of no element";
+            // The Document stands for a page without content.
             const std::vector<int> page = References(body.substr(link), " /D ");
-            const int begins = PageOf(objects, element[0]);
-            if (page.size() != 1 || (begins != 0 && begins != page[0])) return where + "a destination on another page than its element";
+            const auto on = page.empty() ? pages.end() : std::find(pages.begin(), pages.end(), page[0]);
+            const std::pair<int, int> span = spans[static_cast<size_t>(element[0])];
+            const int shown = static_cast<int>(on - pages.begin());
+            if (on == pages.end() || (Type(at(element[0])) != "Document" && (shown < span.first || shown > span.second))) {
+                return where + "a destination on another page than its element";
+            }
         }
     }
     return roots == 1 ? std::string() : "not one structure tree";

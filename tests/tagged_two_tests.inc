@@ -44,6 +44,12 @@ Ids RefsOf(const std::vector<std::string>& objects, int element) {
     return References(objects[static_cast<size_t>(element)], " /Ref ");
 }
 
+std::string Lines(int count) {
+    std::string text;
+    for (int line = 0; line < count; line++) text += "line  \n";
+    return text;
+}
+
 bool CheckTargets() {
     // Two headings of one name and an id on one page, a note referenced twice, each linked to; the contents first.
     const std::string document = "[TOC]\n\n# Top\n\n## Same\n\n## Same\n\n[a](#same-1) [b](#same) [c](#spot) [d](#top)\n\n"
@@ -83,10 +89,10 @@ bool CheckTargets() {
     // An id at the foot of a page, whose block is on the next one.
     options.footnotes = TinyPdf::FootnotePlacement::End;
     for (int lines = 30; lines < 60; lines++) {
-        std::string text = "[to](#low)\n\n";
-        for (int line = 0; line < lines; line++) text += "line  \n";
         std::string pdf;
-        if (!TinyPdf::BuildPdf(text + "\n<a id=\"low\"></a>\n\n## Below\n", options, pdf).Ok()) return Fail("an id at the foot of a page");
+        if (!TinyPdf::BuildPdf("[to](#low)\n\n" + Lines(lines) + "\n<a id=\"low\"></a>\n\n## Below\n", options, pdf).Ok()) {
+            return Fail("an id at the foot of a page");
+        }
         if (const std::string problem = TaggedChecks::Problems(pdf); !problem.empty()) return Fail(problem);
     }
     // A book whose files have the same headings and note numbers.
@@ -112,6 +118,99 @@ bool CheckTargets() {
     if (!TinyPdf::BuildPdf(document, options, pdf).Ok() || pdf.find("/SD [") != npos || pdf.find(" /Ref [") != npos ||
         pdf.find("/Namespaces") != npos || pdf.find("/FENote") != npos || Objects(pdf).empty()) {
         return Fail("PDF/UA-1 has parts of PDF/UA-2");
+    }
+    return true;
+}
+
+// What is painted between a place and what stands there: the notes at the foot of a page, which have headings, ids and
+// references of their own, and the end of a file of a book; and what a header row drawn again must leave out.
+bool CheckPlaces() {
+    TinyPdf::PdfOptions options;
+    options.pdfua = options.pdfua2 = true;
+    options.footnotes = TinyPdf::FootnotePlacement::Page;
+    std::string pdf;
+    const auto build = [&](const std::string& markdown, const char* what) {
+        const TinyPdf::BuildResult result = TinyPdf::BuildPdf(markdown, options, pdf);
+        if (!result.Ok()) return Fail(what);
+        const std::string problem = TaggedChecks::Problems(pdf);
+        return problem.empty() || Fail(std::string(what) + ": " + problem);
+    };
+    if (TinyPdf::BuildPdf("a\n", options, pdf).error == TinyPdf::BuildError::PdfaFontUnavailable) return true;
+    const auto type = [&](const std::vector<std::string>& objects, int element) {
+        return element == 0 ? std::string("none") : TaggedChecks::Type(objects[static_cast<size_t>(element)]);
+    };
+    // The number of note 2 goes back to its reference in the text, not to the one that note 1 has on the page before.
+    if (!build("A[^1] x\n\n<div class=\"page-break\"></div>\n\nB[^2]\n\n[^1]: See [^2].\n\n[^2]: Two.\n", "a note that names another")) {
+        return false;
+    }
+    for (int lines = 25; lines < 50; lines++) {
+        // An id whose block begins on the next page, with a note of this one, with an id of its own, painted before it.
+        if (!build("[go](#spot) and a note[^n].\n\n" + Lines(lines) +
+                "\n<a id=\"spot\"></a>\n\n## Target\n\nText.\n\n[^n]: The note.\n\n    <a id=\"inner\"></a>\n", "an id before notes")) {
+            return false;
+        }
+        std::vector<std::string> objects = Objects(pdf);
+        Ids to = Targets(objects, "/Subtype /Link");
+        if (to.empty() || type(objects, to[0]) != "H1") return Fail("an id takes a note for its block");
+        // A heading whose own note moves it to the next page, after a note with a heading, which PDF/UA-2 has as a P.
+        if (!build("First[^a].\n\n" + Lines(lines) + "\n## Flow[^b]\n\nAfter.\n\n[^a]: Note a.\n\n    # In note a\n\n"
+                "[^b]: Note b.\n\n    more\n\n    more\n", "a heading before a note's")) {
+            return false;
+        }
+        objects = Objects(pdf);
+        for (const std::string& body : objects) {
+            if (body.compare(0, 10, "<< /Title ") != 0) continue;
+            const Ids element = References(body, " /SD ");
+            const bool flow = body.compare(0, 16, "<< /Title (Flow)") == 0;
+            if (element.empty() || type(objects, element[0]) != (flow ? "H1" : "P")) return Fail("bookmarks that changed places");
+        }
+        // A table whose header row is empty, on the next page.
+        if (!build("[go](#t)\n\n" + Lines(lines) + "\n<a id=\"t\"></a>\n\n| | |\n|-|-|\n| a | b |\n", "an id before an empty row")) {
+            return false;
+        }
+    }
+    // A reference in a table's header, which is drawn again on the next pages without one, in both parts.
+    std::string table = "| $a$ | b[^n] |\n|---|---|\n";
+    for (int row = 0; row < 100; row++) table += "| x | y |\n";
+    for (const bool two : { false, true }) {
+        options.pdfua2 = two;
+        if (!build(table + "\n[^n]: Note\n", "a reference in a header drawn again")) return false;
+        if (Elements(Objects(pdf), "Reference").size() != 1) return Fail("a reference in a header drawn again, twice");
+        // An entry of the contents with a formula has its link, which the formula is in.
+        options.toc = true;
+        if (!build("# Title\n\n## Area $x^2$ of a square\n\n## $y$\n\n## Plain\n", "contents with formulas")) return false;
+        options.toc = false;
+        const std::vector<std::string> objects = Objects(pdf);
+        const Ids links = Elements(objects, "Link");
+        if (links.size() != 3 || CountOccurrences(pdf, "/Subtype /Link") != 3) return Fail("an entry of the contents without its link");
+        for (const int link : links) {
+            if (objects[static_cast<size_t>(link)].find("/OBJR") == npos) return Fail("an entry's link without an annotation");
+        }
+        if (two && (pdf.find("/Contents (Area x squared of a square)") == npos || pdf.find("/Contents (y)") == npos)) {
+            return Fail("what an entry with a formula says");
+        }
+    }
+    // An id at the end of a text whose notes follow it stays in the text.
+    options.footnotes = TinyPdf::FootnotePlacement::End;
+    if (!build("[go](#end) and[^n].\n\nLast.\n\n<a id=\"end\"></a>\n\n[^n]: The note.\n", "an id before the notes")) return false;
+    const std::vector<std::string> before = Objects(pdf);
+    if (type(before, Targets(before, "/Subtype /Link")[0]) != "P") return Fail("an id before the notes takes one");
+    // An id at the end of a file stays there; one alone in a file, which makes no page, is the next file's first heading, and
+    // one alone in the last file, whose page is blank, the Document.
+    TinyPdf::Book book;
+    for (const char* const text : { "# A\n\n[own](#end) [c](c.md#only) [e](e.md#last)\n\nText.\n\n<a id=\"end\"></a>\n", "# B\n",
+             "<a id=\"only\"></a>\n", "# D\n", "<a id=\"last\"></a>\n" }) {
+        TinyPdf::BookChapter chapter;
+        chapter.path = std::string(1, static_cast<char>('a' + book.chapters.size())) + ".md";
+        chapter.markdown = text;
+        book.chapters.push_back(chapter);
+    }
+    if (!TinyPdf::BuildBookPdf(book, options, pdf).Ok()) return Fail("a book with ids at its files' ends");
+    if (const std::string problem = TaggedChecks::Problems(pdf); !problem.empty()) return Fail(problem);
+    const std::vector<std::string> objects = Objects(pdf);
+    const Ids to = Targets(objects, "/Subtype /Link");
+    if (to.size() != 3 || type(objects, to[0]) != "P" || type(objects, to[1]) != "H1" || type(objects, to[2]) != "Document") {
+        return Fail("an id at the end of a file");
     }
     return true;
 }
@@ -147,6 +246,11 @@ bool CheckFormulas() {
     if (!TinyPdf::BuildPdf("# F\n\n$\\ce{H2O}$ and $\\alpha$\n", options, pdf).Ok() || pdf.find("/Alt (\\\\ce{H2O})") == npos ||
         pdf.find("/Alt (alpha)") == npos || CountOccurrences(pdf, "<math ") != 1) {
         return Fail("a formula with an unknown command");
+    }
+    // The lines of its source are one, with blanks between them.
+    if (!TinyPdf::BuildPdf("$$\n\\ce{H2O}\n+ \\alpha\nx\n$$\n", options, pdf).Ok() ||
+        pdf.find("/Alt (\\\\ce{H2O} + \\\\alpha x)") == npos) {
+        return Fail("the lines of a formula with an unknown command");
     }
     // A letter struck out keeps its stroke.
     if (!TinyPdf::BuildPdf("$\\not{a}$\n", options, pdf).Ok() || pdf.find("/Alt (not a)") == npos ||
@@ -208,7 +312,7 @@ bool CheckLateImages() {
 }
 
 bool Check() {
-    return CheckTargets() && CheckFormulas() && CheckLateImages();
+    return CheckTargets() && CheckPlaces() && CheckFormulas() && CheckLateImages();
 }
 
 } // namespace tagged_two_tests

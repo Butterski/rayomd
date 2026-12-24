@@ -18,7 +18,12 @@ Untagged documents pay one test of `tags` where a formula is painted.
 the height, and `/SD`, the element there. `StructTree` keeps the element of each heading, HTML id, note and reference as it is
 begun; `InternalLink::target` says which of them a link means, by its number and in a book its file. A place on the page is
 never looked up, but for a link to the top of a page, which goes to the first of the `Document`'s own elements on it. An HTML id
-at the foot of a page whose block begins on the next one is a place at the top of that page.
+at the foot of a page whose block begins on the next one is a place at the top of that page; one at the end of a file, or of a
+text that its notes follow, is on the last content before it. What the notes at the foot of a page hold, which are painted in
+between, changes none of this: a heading is counted when the renderer marks it (`MarkHeading`), and ids that wait for a block are
+set aside (`BeginUnder`). The number of a note links back to the reference the renderer marks, not to one in another note.
+
+A table's header row drawn again on a later page is an artifact: a note's number in it has no element and no annotation.
 
 ## Formulas
 
@@ -30,11 +35,13 @@ A formula is typeset and is a `Formula` with
   FlateDecode streams with `--compress` only.
 
 A formula past the parser's limits stays its TeX source as text. One with a command the parser does not know, which the page
-shows as an upright word (`\ce{H2O}` as "ceH2O"), has its TeX as `/Alt` and no MathML: the word would mean nothing.
+shows as an upright word (`\ce{H2O}` as "ceH2O"), has its TeX as `/Alt`, on one line, and no MathML: the word would mean nothing.
+A formula in an entry of the contents is in the entry's `Link`.
 
 **Two formulas that differ are not said alike.** What stands before its operand ends with an end word unless the operand is one
 symbol or number ("the square root of x", "the square root of x plus 1, end root"); what follows its operand has a longer form
-with a start ("B bar", "the bar over A B, end bar"; "x squared", "the group a b, end group, squared"). Capitals are said. Commas,
+with a start ("B bar", "the bar over A B, end bar"; "x squared", "the group a b, end group, squared"). A number ends where its row of digits does: `3\frac{1}{2}` is "3 1 over 2",
+not "31 over 2". Capitals are said. Commas,
 semicolons and colons in `/Alt` are pauses; the formula's own are words. Not said: spacing, size, colour, upright against
 italic letters, rules between a table's rows and columns, and the difference between `\text{pi}` and `\pi`. An `/Alt` is cut
 at 1,000 UTF-16 units; the MathML is not.
@@ -62,6 +69,6 @@ of PDF/UA-2 is not written in pieces: its file identifier is made of all of its 
 - veraPDF 1.30.4: `ua1`, `ua2`, `wt1a`, `wt1r`, `3b`, `4`, `4f`.
 - pdf.js 6.5, the PDF reader of Firefox, run by itself, returns the MathML of every `Formula` (`getStructTree`).
 - Core check 165: a list of formulas that must be said differently, and every formula of a set of forms nested three deep, those said
-  alike compared by their structure; fuzz target `math`. Core check 166: the element of every kind of link, in a document and a book, `/Ref`, shared MathML
-  files, and the cross-reference table of files with a JPEG that is copied late.
+  alike compared by their structure; fuzz target `math`. Core check 166: the element of every kind of link, in a document and a book, with
+  what notes at the foot, the ends of files and header rows drawn again put in between, `/Ref`, shared MathML files, and the cross-reference table of files with a JPEG that is copied late.
 - **No screen reader was tested.** No claim is made about NVDA, JAWS, VoiceOver or Acrobat.
