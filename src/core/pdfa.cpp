@@ -110,7 +110,7 @@ std::string PdfaText(std::string_view utf8) {
 
 std::string PdfaXmpMetadata(const PdfaMetadata& metadata) {
     std::string out;
-    out.reserve(metadata.embedded ? 3584 : 1024);
+    out.reserve(metadata.embedded ? 3584 : 2048);
     out += "<?xpacket begin=\"\" id=\"W5M0MpCehiHzreSzNTczkc9d\"?><x:xmpmeta xmlns:x=\"adobe:ns:meta/\">"
         "<rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">";
     if (metadata.ua2) {
@@ -123,13 +123,14 @@ std::string PdfaXmpMetadata(const PdfaMetadata& metadata) {
             "<rdf:li rdf:parseType=\"Resource\"><pdfd:conformsTo>http://pdfa.org/declarations/wtpdf#accessibility1.0</pdfd:conformsTo></rdf:li>"
             "<rdf:li rdf:parseType=\"Resource\"><pdfd:conformsTo>http://pdfa.org/declarations/wtpdf#reuse1.0</pdfd:conformsTo></rdf:li>"
             "</rdf:Bag></pdfd:declarations></rdf:Description>";
-    }
-    if (metadata.pdfa && !metadata.ua2) {
-        out += "<rdf:Description rdf:about=\"\" xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" pdfaid:part=\"3\" "
-            "pdfaid:conformance=\"B\"/>";
-    }
-    if (metadata.pdfua && !metadata.ua2) {
-        out += "<rdf:Description rdf:about=\"\" xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\" pdfuaid:part=\"1\"/>";
+    } else {
+        if (metadata.pdfa) {
+            out += "<rdf:Description rdf:about=\"\" xmlns:pdfaid=\"http://www.aiim.org/pdfa/ns/id/\" pdfaid:part=\"3\" "
+                "pdfaid:conformance=\"B\"/>";
+        }
+        if (metadata.pdfua) {
+            out += "<rdf:Description rdf:about=\"\" xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\" pdfuaid:part=\"1\"/>";
+        }
     }
     out += "<rdf:Description rdf:about=\"\" xmlns:pdf=\"http://ns.adobe.com/pdf/1.3/\" pdf:Producer=\"";
     AppendXml(out, metadata.producer);
@@ -167,7 +168,7 @@ std::string PdfaXmpMetadata(const PdfaMetadata& metadata) {
         out += "\" rayomd:attachment=\"source.md\"/>";
     }
     if (metadata.pdfa && !metadata.ua2 && (metadata.embedded || metadata.pdfua)) {
-        // The extension schemas that declare to PDF/A the properties it does not know.
+        // The extension schemas that declare to PDF/A-3 the properties it does not know.
         out += "<rdf:Description rdf:about=\"\" xmlns:pdfaExtension=\"http://www.aiim.org/pdfa/ns/extension/\" "
             "xmlns:pdfaSchema=\"http://www.aiim.org/pdfa/ns/schema#\" xmlns:pdfaProperty=\"http://www.aiim.org/pdfa/ns/property#\">"
             "<pdfaExtension:schemas><rdf:Bag>";

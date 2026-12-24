@@ -2541,8 +2541,6 @@ public:
     // that memory alive and unchanged until BuildInto has run: image data and the font file
     // are then written exactly once, straight into the final buffer.
 
-    // The body of an object made of a view.
-    std::string_view View(int id) const { return objects[(size_t)id - 1].view; }
     int Count() const { return (int)objects.size(); }
 
     // The whole object body is `body`.
@@ -5226,12 +5224,36 @@ RAYOMD_COLD static void NoteOutlineEntry(SessionAssembly& assembly, Internal::As
 }
 #endif
 
+// PDF/UA-2: the action that goes to `top` of `page`, and to the structure element `element` there, which
+// it asks every destination in the document to name (ISO 14289-2, 8.8); at most kStructureGoToBytes.
+constexpr size_t kStructureGoToBytes = 96 + 2 * RayoMd::Text::kFixed2MaxChars;
+RAYOMD_COLD static char* WriteStructureGoTo(char* out, int page, double top, int element) {
+    const auto lit = [&out](std::string_view text) {
+        memcpy(out, text.data(), text.size());
+        out += text.size();
+    };
+    const auto destination = [&](std::string_view key, int object) {
+        lit(key);
+        // As size_t, like AddOutline's: one more to_chars of int, and GCC no longer inlines AppendInt's (+0.6 % on small documents).
+        out = std::to_chars(out, out + 20, static_cast<size_t>(object)).ptr;
+        lit(" 0 R /XYZ null ");
+        out = RayoMd::Text::WriteFixed2(out, top);
+        lit(" null]");
+    };
+    lit("<< /S /GoTo");
+    destination(" /D [", page);
+    destination(" /SD [", element);
+    lit(" >>");
+    return out;
+}
+
 // Adds the outline of `headings`, nested by level with every entry open, and its entry to
 // `catalog`. The entries are written one after another into `storage`, which must outlive
 // BuildInto, with one growth instead of a string each.
+// `structure`: PDF/UA-2's tree, whose elements the entries go to.
 // In a session's build (`assembly`), `storage` is its tape's (AssemblyTape::outline).
 RAYOMD_COLD static void AddOutline(PdfObjects& pdf, std::string& catalog, const std::vector<HeadingMark>& headings,
-    const std::vector<int>& pageIds, bool winAnsi, bool deck, std::string& storage
+    const std::vector<int>& pageIds, bool winAnsi, bool deck, const Internal::StructTree* structure, std::string& storage
 #ifdef RAYOMD_BUILD_SESSION
     , SessionAssembly* assembly = nullptr
 #endif
@@ -5239,8 +5261,8 @@ RAYOMD_COLD static void AddOutline(PdfObjects& pdf, std::string& catalog, const 
     if (headings.empty() || pageIds.empty()) return;
     constexpr size_t kNone = std::string::npos;
     constexpr size_t kRootBytes = 128;      // the root's text
-    // An entry's text but its title: five object numbers of up to ten digits, a count and the top.
-    constexpr size_t kEntryBytes = 216;
+    // An entry's text but its title: five object numbers of up to ten digits, a count and the top, or an action.
+    constexpr size_t kEntryBytes = 192 + kStructureGoToBytes;
     struct Entry {
         size_t parent = kNone, first = kNone, last = kNone, previous = kNone, next = kNone;
         size_t descendants = 0;
@@ -5350,11 +5372,19 @@ RAYOMD_COLD static void AddOutline(PdfObjects& pdf, std::string& catalog, const 
             out = lit(out, " 0 R /Count ");
             out = number(out, entry.descendants);
         }
-        out = lit(out, " /Dest [");
-        out = number(out, (size_t)pageIds[std::min(heading.page, pageIds.size() - 1)]);
-        out = lit(out, " 0 R /XYZ null ");
-        out = RayoMd::Text::WriteFixed2(out, heading.top + 4.0);
-        out = lit(out, " null] >>");
+        const int page = pageIds[std::min(heading.page, pageIds.size() - 1)];
+        if (structure != nullptr) {
+            out = lit(out, " /A ");
+            out = WriteStructureGoTo(out, page, heading.top + 4.0,
+                structure->ObjectOf(structure->ElementOf({ Internal::StructTarget::Heading, 0, index }, heading.page)));
+            out = lit(out, " >>");
+        } else {
+            out = lit(out, " /Dest [");
+            out = number(out, (size_t)page);
+            out = lit(out, " 0 R /XYZ null ");
+            out = RayoMd::Text::WriteFixed2(out, heading.top + 4.0);
+            out = lit(out, " null] >>");
+        }
         storage.append(scratch.data(), (size_t)(out - scratch.data()));
         entry.end = storage.size();
 #ifdef RAYOMD_BUILD_SESSION
@@ -5452,8 +5482,13 @@ RAYOMD_COLD static void AddArchivalCatalogEntries(PdfObjects& pdf, std::string& 
         catalog += " 0 R /ViewerPreferences << /DisplayDocTitle true >>";
     }
     catalog += " /Metadata ";
-    const Internal::PdfaMetadata xmp{ producer, metadata.title, metadata.author, metadata.subject, metadata.keywords,
-        source, RAYOMD_VERSION, pdfa, structTreeRoot != 0, source.data() != nullptr, ua2, attached || source.data() != nullptr };
+    Internal::PdfaMetadata xmp{ producer, metadata.title, metadata.author, metadata.subject, metadata.keywords,
+        source, RAYOMD_VERSION };
+    xmp.pdfa = pdfa;
+    xmp.pdfua = structTreeRoot != 0;
+    xmp.embedded = source.data() != nullptr;
+    xmp.ua2 = ua2;
+    xmp.attached = attached || xmp.embedded;
     AppendInt(catalog, pdf.AddStream("/Type /Metadata /Subtype /XML", Internal::PdfaXmpMetadata(xmp)));
     catalog += " 0 R";
 }
@@ -5873,36 +5908,6 @@ static std::vector<std::vector<int>> AddLinkAnnotationObjects(PdfObjects& pdf,
     return idsByPage;
 }
 
-// PDF/UA-2: the action that goes to `top` of `page`, and to the structure element `element` there, which
-// it asks every destination in the document to name (ISO 14289-2, 8.8).
-RAYOMD_COLD static void AppendStructureGoTo(std::string& out, int page, double top, int element) {
-    AppendLit(out, "<< /S /GoTo /D [");
-    AppendInt(out, page);
-    AppendLit(out, " 0 R /XYZ null ");
-    AppendF(out, top);
-    AppendLit(out, " null] /SD [");
-    AppendInt(out, element);
-    AppendLit(out, " 0 R /XYZ null ");
-    AppendF(out, top);
-    AppendLit(out, " null] >>");
-}
-
-// The same for the bookmarks of `headings`, the last objects of `pdf` (AddOutline), whose destinations it replaces.
-RAYOMD_COLD static void AddStructureBookmarks(PdfObjects& pdf, const std::vector<HeadingMark>& headings,
-    const std::vector<int>& pageIds, const Internal::StructTree& tags) {
-    const int first = pdf.Count() - static_cast<int>(headings.size()) + 1;
-    for (size_t index = 0; index < headings.size(); index++) {
-        const int id = first + static_cast<int>(index);
-        const std::string_view body = pdf.View(id);
-        std::string entry(body.substr(0, body.rfind(" /Dest [")));
-        AppendLit(entry, " /A ");
-        AppendStructureGoTo(entry, pageIds[std::min(headings[index].page, pageIds.size() - 1)], headings[index].top + 4.0,
-            tags.ObjectOf(tags.ElementOf({ Internal::StructTarget::Heading, 0, index }, headings[index].page)));
-        AppendLit(entry, " >>");
-        pdf.Set(id, std::move(entry));
-    }
-}
-
 // Writes the annotations of the links to headings, now that the pages they go to exist; tagged,
 // with their place in the structure tree (`tags`, PDF/UA). `pageTop`: the top of a page.
 RAYOMD_COLD static void AddInternalLinks(PdfObjects& pdf, const std::vector<InternalLink>& links,
@@ -5918,8 +5923,10 @@ RAYOMD_COLD static void AddInternalLinks(PdfObjects& pdf, const std::vector<Inte
             const int begins = tags->PageOf(element);
             const bool later = internal.target.kind == Internal::StructTarget::Id && element != 0 && begins > static_cast<int>(internal.page);
             AppendLit(annot, " /A ");
-            AppendStructureGoTo(annot, later ? pageIds[static_cast<size_t>(begins)] : page, later ? pageTop : internal.top,
-                tags->ObjectOf(element));
+            char action[kStructureGoToBytes];
+            const char* const end = WriteStructureGoTo(action, later ? pageIds[static_cast<size_t>(begins)] : page,
+                later ? pageTop : internal.top, tags->ObjectOf(element));
+            annot.append(action, static_cast<size_t>(end - action));
         } else {
             AppendLit(annot, " /Dest [");
             AppendInt(annot, page);
@@ -15802,10 +15809,10 @@ static bool BuildStandardPdfBytes(const std::string& text, const std::string& so
     NumberedMarks numberedMarks;
     AddOutline(pdf, catalog, numbers.empty() ? headings : NumberedHeadings(headings, renderer.Headings(), numbers, numberedMarks),
 #ifdef RAYOMD_BUILD_SESSION
-        pageIds, winAnsi, deck != nullptr, assembly.next != nullptr ? assembly.next->outline : outline.value,
+        pageIds, winAnsi, deck != nullptr, nullptr, assembly.next != nullptr ? assembly.next->outline : outline.value,
         assembly.next != nullptr ? &assembly : nullptr);
 #else
-        pageIds, winAnsi, deck != nullptr, outline.value);
+        pageIds, winAnsi, deck != nullptr, nullptr, outline.value);
 #endif
     if (options.embedSource) AddReversibleSource(pdf, catalog, SourceGiven(source));
     AppendLit(catalog, " >>");
@@ -17059,12 +17066,11 @@ static bool LayOutUnicodePdf(const std::string& markdown, const TtfFont& documen
     NumberedMarks numberedMarks;
     AddOutline(pdf, catalog, numbers.empty() ? headings : NumberedHeadings(headings, renderer.Headings(), numbers, numberedMarks),
 #ifdef RAYOMD_BUILD_SESSION
-        pageIds, false, deck != nullptr, assembly.next != nullptr ? assembly.next->outline : outline.value,
+        pageIds, false, deck != nullptr, ua2 ? tags.get() : nullptr, assembly.next != nullptr ? assembly.next->outline : outline.value,
         assembly.next != nullptr ? &assembly : nullptr);
 #else
-        pageIds, false, deck != nullptr, outline.value);
+        pageIds, false, deck != nullptr, ua2 ? tags.get() : nullptr, outline.value);
 #endif
-    if (ua2) AddStructureBookmarks(pdf, headings, pageIds, *tags);
     const char* const producer = kUnicodeProducer;
     const std::string& source = deck != nullptr ? *extras->source : markdown;
     if (options.pdfa || tags) {
