@@ -417,7 +417,13 @@ bool CheckAppearances(Folder& folder) {
             RayoMd::Inflate::Result::Ok) {
         packed = built.pdf.substr(data, 200);
     }
-    return packed.find("/Page Do\nq 2 0 0 2 90 20 cm /Look0 Do Q\n") != std::string::npos || Fail("where a field stands");
+    if (packed.find("/Page Do\nq 2 0 0 2 90 20 cm /Look0 Do Q\n") == std::string::npos) return Fail("where a field stands");
+    // Viewers draw a field whose picture is not called a form.
+    source.objects[7] = "<</BBox[0 0 10 20]/Length 12>>\nstream\n(ticked) pop\nendstream";
+    const Built unnamed = Build("![p](" + folder.Put(source.Write()) + ")\n", folder.Options());
+    const size_t field = unnamed.pdf.find("(ticked)");
+    return (unnamed.ok && field != std::string::npos && unnamed.pdf.rfind("/Subtype /Form", field) > unnamed.pdf.rfind(" obj", field)) ||
+        Fail("a field whose picture is not called a form");
 }
 
 bool CheckRefused(Folder& folder) {
@@ -453,11 +459,37 @@ bool CheckRefused(Folder& folder) {
     Source automatic = layered("/AS[<</Event/View/Category[/View]/OCGs[5 0 R]>>]", "5 0 R");
     automatic.objects[4] = "<</Type/OCG/Name(one)/Usage<</View<</ViewState/OFF>>>>>>";
     if (shows(automatic)) return Fail("a layer that viewers switch off");
-    Source picture = OnePage("/XObject<</X 7 0 R>>", "(painted) /X Do", "", "/OCProperties<</OCGs[5 0 R]/D<</OFF[5 0 R]>>>>");
-    picture.Add("<</Type/OCG/Name(one)>>");
-    picture.Add("null");
-    picture.AddStream("/Subtype/Form/BBox[0 0 9 9]/OC 5 0 R", "(hidden)");
-    return !shows(picture) || Fail("a picture of a layer that is off");
+    // A picture whose own layer hides it is left out, where that is certain, and the page shown without it.
+    const auto pictured = [](const char* configuration, const char* layer) {
+        Source source = OnePage("/XObject<</X 7 0 R>>", "(painted) /X Do", "",
+            std::string("/OCProperties<</OCGs[5 0 R 6 0 R]/D<<") + configuration + ">>>>");
+        source.Add("<</Type/OCG/Name(one)/Usage<</View<</ViewState/OFF>>>>>>");
+        source.Add("<</Type/OCG/Name(two)>>");
+        source.AddStream(std::string("/Subtype/Form/BBox[0 0 9 9]/OC ") + layer, "(layered)");
+        return source;
+    };
+    const struct { const char* configuration; const char* layer; char expected; } pictures[] = {    // shown, left out, refused
+        { "", "5 0 R", 's' }, { "/OFF[5 0 R]", "5 0 R", 'l' }, { "/OFF[6 0 R]", "5 0 R", 's' },
+        { "", "<</OCGs[5 0 R]/P/AllOff>>", 'l' }, { "/OFF[6 0 R]", "<</OCGs[5 0 R 6 0 R]/P/AllOff>>", 'l' },
+        { "", "<</OCGs 5 0 R/P/AnyOff>>", 'l' }, { "/OFF[6 0 R]", "<</OCGs[5 0 R 6 0 R]/P/AllOn>>", 'l' },
+        { "/OFF[5 0 R 6 0 R]", "<</OCGs[5 0 R 6 0 R]>>", 'l' }, { "/OFF[5 0 R]", "<</OCGs[5 0 R]/P/AllOff>>", 'r' },
+        { "", "<</OCGs[5 0 R]/VE[/Not 5 0 R]>>", 'r' }, { "/AS[<</Event/View>>]", "5 0 R", 'r' }, { "", "<</P/AllOff>>", 'r' },
+    };
+    for (const auto& item : pictures) {
+        const Built built = Build("![p](" + folder.Put(pictured(item.configuration, item.layer).Write()) + ")\n", folder.Options());
+        const char found = built.failed != 0 ? 'r' : built.Shows("(layered)") ? 's' : built.Shows("(painted)") ? 'l' : '?';
+        if (!built.ok || found != item.expected) return Fail(std::string("a picture of the layer ") + item.layer + " with " + item.configuration);
+    }
+    // Lines before the header, as servers write them; and a picture that has the word in it.
+    const std::string whole = OnePage("", "(painted)").Write();
+    for (const size_t before : { size_t(0), size_t(867), size_t(2000) }) {
+        const std::string warning = ("<br />\n<b>Warning</b>: " + std::string(2000, 'x')).substr(0, before);
+        const Built built = Build("![p](" + folder.Put(warning + whole) + ")\n", folder.Options());
+        if (!built.ok || built.Shows("(painted)") != (before < 1000)) return Fail("a file with text before its header");
+    }
+    const std::string drawing = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\"><!-- %PDF-1.7 --><rect width=\"9\" height=\"9\"/></svg>";
+    const Built svg = Build("![p](" + folder.Put(drawing) + ")\n", folder.Options());
+    return (svg.ok && svg.failed == 0) || Fail("an SVG that speaks of a PDF");
 }
 
 // PDF/A and PDF/UA take a page only from a file that says it is PDF/A, and only what they allow.
@@ -489,6 +521,9 @@ bool CheckArchive(Folder& folder) {
         { "a colour space written otherwise", a, "/Device#43MYK cs " + plain, "", "", false, false },
         { "an interpolated inline image", a, "BI /W 1 /H 1 /I true ID x EI " + plain, "", "", false, false },
         { "an inline image that is not", a, "BI /W 1 /I false /H 1 ID x EI /I true " + plain, "", "", true, true },
+        { "an operator right behind its number", a, "1 0 0 0k " + plain, "", "", false, false },
+        { "colours that look like an image's data", a, "ID 1 0 0 0 k 9 9 9 9 re f EI " + plain, "", "", false, false },
+        { "artifacts that look like an image's data", a, "ID /Artifact BMC EMC EI " + plain, "", "", true, false },
     };
     for (const Case& item : cases) {
         Source source = OnePage("/Font<</F1 5 0 R>>/ExtGState<</G<</CA 1" + item.state + ">>>>", item.content + " (painted) pop", "", "/Metadata 6 0 R");
@@ -673,6 +708,93 @@ bool CheckHostile(Folder& folder) {
     return true;
 }
 
+// The files of a document share one account: many small ones cannot take together what one may not, whichever of them a
+// process saw before, in a book too; and the limit on copies is no obstacle to honest text.
+bool CheckAccount(Folder& folder) {
+    // About 13 MiB of values, kept though they are found to be no graphics state, in 2 KB; the page is shown.
+    const std::string index = "5000 0 ";
+    const std::string body = Deflated(index + "[" + std::string(410000, '/') + "]");
+    // An array that does not end, for which nothing is kept.
+    const std::string open = Deflated(index + "[" + std::string(1000000, '/'));
+    const auto bytes = [&](const std::string& values, int number) {
+        Source source = OnePage("/ExtGState<</G 5000 0 R>>", "(file-" + std::to_string(number) + ")");
+        source.Add("<</Type/ObjStm/N 1/First " + std::to_string(index.size()) + "/Filter/FlateDecode/Length " + std::to_string(values.size()) +
+            ">>\nstream\n" + values + "\nendstream");
+        const std::string whole = source.Write();
+        return whole.substr(0, whole.rfind("xref\n0")) + "trailer<</Root 1 0 R>>";
+    };
+    const auto file = [&](const std::string& values, int number) { return folder.Put(bytes(values, number)); };
+    constexpr int kFiles = 30;
+    std::string markdown;
+    std::string last;
+    TinyPdf::Book book;
+    book.directory = folder.path.u8string();
+    for (int i = 1; i <= kFiles; i++) {
+        last = "![p](" + file(body, i) + ")\n\n";
+        markdown += last;
+        TinyPdf::BookChapter chapter;
+        chapter.markdown = last;
+        chapter.path = (folder.path / ("c" + std::to_string(i) + ".md")).u8string();
+        book.chapters.push_back(chapter);
+    }
+    markdown += "![p](" + folder.Put(OnePage("", "(small)").Write()) + ")\n";
+    const Built built = Build(markdown, folder.Options());
+    const int shown = kFiles - static_cast<int>(built.failed);
+    if (!built.ok || shown < 15 || shown > 20 || !built.Shows("(small)")) return Fail("the memory of many files: " + std::to_string(shown) + " shown");
+    for (int i = 1; i <= kFiles; i++) {
+        if (built.Shows("(file-" + std::to_string(i) + ")") != (i <= shown)) return Fail("which of many files are shown");
+    }
+    if (Build(last, folder.Options()).failed != 0) return Fail("a file after a document that had no memory left for it");
+    if (Build(markdown, folder.Options()).pdf != built.pdf) return Fail("many files a second time");
+    std::string pdf;
+    const TinyPdf::BuildResult result = TinyPdf::BuildBookPdf(book, PdfOptions(), pdf);
+    if (!result.Ok() || static_cast<int>(result.failedImages) != kFiles - shown) return Fail("many files in a book");
+
+#if defined(__linux__) && !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+    std::string opened;
+    for (int i = 0; i < 40; i++) opened += "![p](" + file(open, 100 + i) + ")\n\n";
+    PeakSinceLast();
+    const size_t before = PeakSinceLast();
+    const Built many = Build(opened, folder.Options());
+    const size_t after = PeakSinceLast();
+    if (!many.ok || !many.Shows("(file-109)") || after > before + 200) return Fail("arrays without an end: " + std::to_string(after - before) + " MiB");
+#endif
+
+    // Files that use up their work: the account ends before they do, and an honest one brings what it needs.
+    using TinyPdf::Internal::PdfFile;
+    const auto account = PdfFile::NewAccount();
+    Source spender = OnePage("", "");
+    spender.objects[2] = "<</Type/Page/MediaBox[0 0 9 9]/Contents[" + Repeated(6000, "5 0 R ") + "]>>";
+    spender.AddStream("/Filter/ASCII85Decode", std::string(3000, ' ') + "~>");
+    double width = 0.0, height = 0.0;
+    for (int i = 0; i < 30; i++) {
+        const auto spent = PdfFile::Open(spender.Write(), TinyPdf::Internal::PdfPageRule::Any, account);
+        if (spent != nullptr && spent->Look(0, width, height)) return Fail("a file that uses up its work");
+    }
+    if (account->work > uint64_t(1) << 27) return Fail("the work of many files");
+    // Values cost work, also those of an array that is given up: a byte is one here.
+    const auto second = PdfFile::NewAccount();
+    for (int i = 0; i < 20; i++) {
+        const auto reader = PdfFile::Open(bytes(open, i), TinyPdf::Internal::PdfPageRule::Any, second);
+        if (reader != nullptr) reader->Look(0, width, height);
+    }
+    if (second->work > uint64_t(1) << 27) return Fail("the work of reading many values");
+    const auto honest = PdfFile::Open(Pages(20).Write(), TinyPdf::Internal::PdfPageRule::Any, account);
+    for (int page = 0; page < 20; page++) {
+        if (honest == nullptr || !honest->Look(page, width, height)) return Fail("an honest file after many that used up their work");
+    }
+
+    // Pages of text in parts that pack well: 24 MB of it in a file of under a tenth.
+    Source text = Pages(12);
+    for (int i = 0; i < 12; i++) {
+        const std::string part = Deflated("(dense-" + std::to_string(i) + ") pop\n" + Numbered(60000, "1 0 0 1 40 N Tm T*\n", 100));
+        const int first = text.AddStream("/Filter/FlateDecode", part);
+        text.objects[3 + 2 * i] = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 9 9]/Contents[" + std::to_string(first) + " 0 R " + std::to_string(first) + " 0 R]>>";
+    }
+    const Built dense = Build("![p](" + folder.Put(text.Write()) + "#pages=1-)\n", folder.Options());
+    return (dense.ok && dense.failed == 0) || Fail("pages of dense text");
+}
+
 // Only a PDF shows a page. The others show its alt text and count it, a session builds what BuildPdf does, and the
 // Markdown comes back out of a reversible PDF.
 bool CheckElsewhere(Folder& folder) {
@@ -756,7 +878,8 @@ bool CheckInflate() {
 bool Check() {
     Folder folder;
     return CheckInflate() && CheckPlaces(folder) && CheckShared(folder) && CheckRanges(folder) && CheckKept(folder) && CheckLeftOut(folder) &&
-        CheckAppearances(folder) && CheckRefused(folder) && CheckArchive(folder) && CheckHostile(folder) && CheckElsewhere(folder);
+        CheckAppearances(folder) && CheckRefused(folder) && CheckArchive(folder) && CheckHostile(folder) && CheckAccount(folder) &&
+        CheckElsewhere(folder);
 }
 
 } // namespace pdf_pages_tests

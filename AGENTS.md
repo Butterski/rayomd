@@ -842,9 +842,10 @@ Important image/link details:
   dependency, as RayoMD has none, and cut to its use (76 KB of code became 37): no decryption (encrypted files are
   refused), no reading on several threads, no streaming readers, report or chunk pool, no fast paths of the parser and no
   TIFF predictor, and `RayoMd::Inflate::InflateAll` for its own inflater. `budget.h` is RayoMD's own: every loop over a
-  file's bytes, entries or objects charges it (`Budget::Spend`), every value that is kept too (`Hold`), so that a hostile
-  file ends within a second; a new loop must do so as well. Keep the namespace and the order of the functions, so that the
-  two can be compared. To bring it up to date, read
+  file's bytes, entries or objects charges it (`Budget::Spend`), every value that is kept too (`Hold`), to the file and to
+  the `Account` all files of a build share, so that a hostile document ends within seconds; a new loop must do so as well,
+  and a buffer that is kept while a file is open must be charged or given back (`Builder::Trim`). Keep the namespace and
+  the order of the functions, so that the two can be compared. To bring it up to date, read
   `git -C ../rayopdf log -p 90736c6.. -- src/pdf/value.h 'src/pdf/syntax.*' 'src/pdf/filters.*' 'src/pdf/document.*'`,
   take what concerns the code that is here, and move the commit in the seven files' headers and here. A fault found
   here is mended in RayoPDF too.

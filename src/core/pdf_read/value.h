@@ -130,10 +130,13 @@ public:
 
     // For a value too large to be kept: the budget is spent. False.
     bool GiveUp() { return budget_.Hold(SIZE_MAX); }
+    // For `count` values read, kept or not: a byte of a file may be one, which costs far more than reading the byte.
+    bool Charge(size_t count) { return budget_.Spend(kReadValue * count); }
 
 private:
     void* AllocateNew(size_t bytes);
 
+    static constexpr uint64_t kReadValue = 24;
     struct Chunk {
         Chunk* next;
         size_t size;

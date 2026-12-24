@@ -373,6 +373,7 @@ template <typename Item>
 bool Finish(std::vector<Item>& stack, size_t base, bool ok, Builder& b, PdfValue::Type type, PdfValue& out) {
     const size_t n = stack.size() - base;
     Item* items = nullptr;
+    ok = b.arena.Charge(n) && ok;
     if (ok && n > 0) {
         items = static_cast<Item*>(b.arena.Allocate(n * sizeof(Item)));
         if (items) std::memcpy(static_cast<void*>(items), stack.data() + base, n * sizeof(Item));

@@ -22,26 +22,31 @@ using RayoPdf::Budget;
 using RayoPdf::Document;
 using RayoPdf::PdfDictEntry;
 using RayoPdf::PdfRect;
+using RayoPdf::Account;
 using RayoPdf::PdfSpan;
 using RayoPdf::PdfValue;
 using RayoPdf::StreamStatus;
 
 namespace {
 
-// What a file may cost (pdf_read/budget.h), over all its pages: about a second and 256 MiB of values at most, less for a small
-// file, whose bytes can hardly need it. A file is at most 32 MiB (kMaxImageBytes).
+// What reading PDF files may cost (pdf_read/budget.h). All files of a build together: kMostWork and what their bytes bring,
+// kMostMemory for their values, and copies of kSpareBytes and twice their bytes, as streams may lie in one another, while an
+// honest file has each byte once. A file, over all its pages: about half a second and kMostMemory at most, less for a small
+// one, whose bytes can hardly need it, so that it leaves enough to the others. Of 68,199 files, the largest 32 MiB
+// (kMaxImageBytes), none took more than 23 units of work and 15 bytes of values for a byte.
 constexpr uint64_t kLeastWork = uint64_t(1) << 26;
 constexpr uint64_t kWorkForAByte = 24;
 constexpr uint64_t kMostWork = uint64_t(1) << 29;
+constexpr size_t kLeastMemory = size_t(16) << 20;
+constexpr size_t kMemoryForAByte = 32;
 constexpr size_t kMostMemory = size_t(256) << 20;
+constexpr size_t kSpareBytes = size_t(16) << 20;
 // Units of it: an entry of a dictionary, whose key is looked for among many, an item of an array, an object of its own, a
 // byte of its text.
 constexpr uint64_t kCopiedEntry = 128;
 constexpr uint64_t kCopiedItem = 32;
 constexpr uint64_t kCopiedObject = 256;
 constexpr uint64_t kCopiedByte = 2;
-// Streams may lie in one another, and an honest file has each byte once: a copy takes at most the file twice and this.
-constexpr size_t kSpareBytes = size_t(16) << 20;
 // Values nest at most this deep; what is deeper is copied as null.
 constexpr int kMaxDepth = 64;
 constexpr int kMaxAppearances = 10000;
@@ -140,6 +145,7 @@ enum class Role : uint8_t {
     // What they hold.
     Font, XObject, GraphicsState, ColorSpace, Pattern, Shading, PropertyList, Glyph,
     FontAndSize,    // an array, of a graphics state
+    Appearance,     // the picture of an annotation: a form, which some writers do not call one
 };
 
 bool HasChosenKeys(Role role) { return role >= Role::Fonts && role <= Role::Glyphs; }
@@ -271,10 +277,13 @@ bool IsArchiveContent(std::string_view content, bool tagged) {
                 interpolated = inImage && (name == "I" || name == "Interpolate");
                 continue;
             }
-            if (IsOneOf(word, "k K PS BX") || (interpolated && word == "true")) return false;
+            // An operator may follow its last number without a blank: "0 0 0 1k".
+            const size_t number = std::min(word.find_first_not_of("+-.0123456789"), word.size());
+            const std::string_view action = word.substr(number);
+            if (IsOneOf(action, "k K PS BX") || (interpolated && word == "true")) return false;
             interpolated = false;
-            if (word == "BI") inImage = true;
-            if (word == "ID") {
+            if (action == "BI") inImage = true;
+            if (action == "ID" && inImage) {
                 at = SkipInlineImage(content, at);
                 inImage = false;
             }
@@ -293,23 +302,31 @@ using Numbers = std::unordered_map<uint64_t, int>;
 // ---------------------------------------------------------------- the file
 
 struct PdfFile::Impl {
-    Impl(std::string&& data, PdfPageRule asked, Budget::Cancelled cancelled)
-        : bytes(std::move(data)), rule(asked),
-          budget(std::min(kLeastWork + kWorkForAByte * bytes.size(), kMostWork), kMostMemory, cancelled) {}
+    Impl(std::string&& data, PdfPageRule asked, std::shared_ptr<Account> shared, Budget::Cancelled cancelled)
+        : bytes(std::move(data)), rule(asked), account(std::move(shared)),
+          budget(std::min(kLeastWork + kWorkForAByte * bytes.size(), kMostWork),
+              std::min(kLeastMemory + kMemoryForAByte * bytes.size(), kMostMemory), *account, cancelled) {
+        account->work += kWorkForAByte * bytes.size();
+        account->copies += 2 * bytes.size();
+    }
 
     const std::string bytes;    // `document` reads them where they lie
     const PdfPageRule rule;
+    const std::shared_ptr<Account> account;    // of the build
     Budget budget;
     std::unique_ptr<Document> document;
-    Numbers hiddenLayers;    // the optional content groups that are off
+    Numbers hiddenLayers;    // the optional content groups that are off: kOff, or kOffInViewers
     // The objects of the pages that were looked at and found good, with all they name (PdfPageCopier::NumberOf): of another
-    // page they need no second look. 0 for an object no page can need. And the bytes a copy of them takes.
+    // page they need no second look. 0 for an object no page can need.
     Numbers good;
-    size_t copiedBytes = 0;
+
+    static constexpr int kOff = 1;
+    static constexpr int kOffInViewers = 2;    // by an automatic state, which not every viewer knows
 
     void ReadLayers();
     bool DeclaresArchive() const;
     bool IsHiddenLayer(const PdfValue& value);
+    bool IsLeftOut(const PdfValue& layer);
     bool HasEmbeddedProgram(const PdfValue& font) const;
 };
 
@@ -318,8 +335,11 @@ void PdfFile::Impl::ReadLayers() {
     const PdfValue& properties = document->Get(document->Catalog(), "OCProperties");
     const PdfValue& defaults = document->Get(properties, "D");
     const PdfSpan<PdfValue> all = document->Get(properties, "OCGs").Array();
+    constexpr size_t kLayerBytes = 64;    // of an entry of hiddenLayers
     const auto add = [&](const PdfSpan<PdfValue>& groups) {
-        for (const PdfValue& group : groups) if (group.IsRef()) hiddenLayers.emplace(group.refNum, 1);
+        for (const PdfValue& group : groups) {
+            if (group.IsRef() && hiddenLayers.emplace(group.refNum, kOff).second && !budget.Hold(kLayerBytes)) return;
+        }
     };
     if (document->Get(defaults, "BaseState").IsName("OFF")) {
         add(all);
@@ -329,7 +349,7 @@ void PdfFile::Impl::ReadLayers() {
     if (document->Get(defaults, "AS").Array().empty()) return;
     for (const PdfValue& group : all) {
         const PdfValue& view = document->Get(document->Get(group, "Usage"), "View");
-        if (group.IsRef() && document->Get(view, "ViewState").IsName("OFF")) hiddenLayers.emplace(group.refNum, 1);
+        if (group.IsRef() && document->Get(view, "ViewState").IsName("OFF")) hiddenLayers.emplace(group.refNum, kOffInViewers);
     }
 }
 
@@ -348,6 +368,33 @@ bool PdfFile::Impl::IsHiddenLayer(const PdfValue& value) {
     if (groups == nullptr) return false;
     const PdfSpan<PdfValue> several = document->Resolve(*groups).Array();
     return !budget.Spend(kCopiedItem * several.size()) || off(*groups) || std::any_of(several.begin(), several.end(), off);
+}
+
+// Whether every viewer leaves out a picture or form whose /OC is `layer`: the layer is off, or the policy of its layers says so.
+// False where that is not certain; IsHiddenLayer then refuses the page.
+bool PdfFile::Impl::IsLeftOut(const PdfValue& layer) {
+    const PdfValue& membership = document->Resolve(layer);
+    const PdfValue* groups = document->Entry(membership, "OCGs");
+    if (document->Entry(membership, "VE") != nullptr) return false;
+    const PdfValue& policy = document->Get(membership, "P");
+    const PdfValue& several = groups != nullptr ? document->Resolve(*groups) : layer;
+    const PdfSpan<PdfValue> listed = several.Array();
+    const PdfValue* const first = several.IsArray() ? listed.begin() : groups != nullptr ? groups : &layer;
+    const size_t count = several.IsArray() ? listed.size() : 1;
+    if (count == 0 || !budget.Spend(kCopiedItem * count)) return false;
+    size_t off = 0;
+    for (const PdfValue* group = first; group != first + count; group++) {
+        if (!group->IsRef() || !document->Object(group->refNum).IsDict()) return false;
+        const auto known = hiddenLayers.find(group->refNum);
+        if (known == hiddenLayers.end()) continue;
+        if (known->second != kOff) return false;
+        off++;
+    }
+    if (groups == nullptr) return off != 0;    // one layer
+    if (policy.IsName("AllOff")) return off != count;
+    if (policy.IsName("AnyOff")) return off == 0;
+    if (policy.IsName("AllOn")) return off != 0;
+    return off == count;    // AnyOn
 }
 
 // Whether the file's metadata says it is PDF/A-1, -2 or -3. What only a validator could tell of its fonts (their widths,
@@ -473,8 +520,9 @@ public:
     int Copy(int page, const Placement& placement);
     // After a look: nothing hidden, nothing the rule refuses, no limit passed.
     bool IsGood() const { return good && !file.budget.Spent(); }
-    // The objects that were new to `known`.
+    // The objects that were new to `known`, and the bytes a copy of them takes.
     const std::vector<uint64_t>& Added() const { return added; }
+    size_t Bytes() const { return bytes; }
 
 private:
     // An object the target has a number for but not yet its content.
@@ -513,10 +561,10 @@ private:
     void ExamineEntries(const PdfValue& dictionary, Role role);
     void ExamineContent(const PdfValue& stream);
     // Of a copy, while looking.
-    void Count(size_t bytes) {
+    void Count(size_t more) {
         if (!examine) return;
-        file.copiedBytes += bytes;
-        if (file.copiedBytes > 2 * file.bytes.size() + kSpareBytes) good = false;
+        bytes += more;
+        if (bytes > file.account->copies) good = false;
     }
     // False once the file's budget is spent.
     bool Spend(uint64_t units) {
@@ -545,6 +593,7 @@ private:
     bool good = true;
     std::vector<Pending> pending;
     std::vector<uint64_t> added;
+    size_t bytes = 0;
 };
 
 // The number of the page's form XObject.
@@ -601,12 +650,15 @@ void PdfPageCopier::CopyContent(int id, int page, std::string&& entries) {
             IsEncoded(only));
         return;
     }
-    // Several streams are one content, cut anywhere between two operators.
+    // Several streams are one content, cut anywhere between two operators. It is written compressed, as the parts are: what
+    // counts is their size, not the content's.
     std::string content;
     const StreamStatus status = document.PageContent(page, content);
     if (status == StreamStatus::TooLarge) good = false;
     if (AsksForArchive() && (status != StreamStatus::Ok || !IsArchive(content))) good = false;
-    Count(entries.size() + content.size());
+    size_t packed = entries.size() + contents.streamLength;
+    for (const PdfValue& part : parts) packed += document.Resolve(part).streamLength;
+    Count(packed);
     OwnStream(id, std::move(entries), content);
 }
 
@@ -655,7 +707,7 @@ void PdfPageCopier::AppendAppearance(const PdfValue& annotation, Appearances& al
     const double scaleX = place.Width() / turned.Width();
     const double scaleY = place.Height() / turned.Height();
 
-    const int number = NumberOf(normal->refNum, Role::XObject);
+    const int number = NumberOf(normal->refNum, Role::Appearance);
     if (number == 0) return;
     std::string name = "/Look";
     AppendInteger(name, all.count++);
@@ -755,6 +807,7 @@ bool PdfPageCopier::Belongs(const PdfValue& value, Role role) const {
     case Role::Font: return dictionary && IsOneOf(kind, "Type0 Type1 MMType1 Type3 TrueType");
     case Role::FontAndSize: return value.IsArray();
     case Role::XObject: return stream && (kind == "Image" || kind == "Form");
+    case Role::Appearance: return stream && (kind.empty() || kind == "Form");
     case Role::ColorSpace: {
         const PdfSpan<PdfValue> parts = value.Array();
         const std::string_view family = parts.empty() ? value.Name() : document.Resolve(parts[0]).Name();
@@ -766,7 +819,8 @@ bool PdfPageCopier::Belongs(const PdfValue& value, Role role) const {
     case Role::Glyph: return stream;
     case Role::GraphicsState:
         return dictionary && (type == "ExtGState" ||
-            HasOneOf(value, "LW LC LJ ML D RI OP op OPM Font BG BG2 UCR UCR2 TR TR2 HT FL SM SA BM SMask CA ca AIS TK UseBlackPtComp"));
+            HasOneOf(value, "LW LC LJ ML D RI OP op OPM Font BG BG2 UCR UCR2 TR TR2 HT FL SM SA BM SMask CA ca AIS TK "
+                            "UseBlackPtComp"));
     case Role::PropertyList:    // a layer, or what marked content says of itself
         return dictionary && (IsOneOf(type, "OCG OCMD") || HasOneOf(value, "MCID ActualText Alt E Lang"));
     default: return dictionary;
@@ -786,9 +840,16 @@ int PdfPageCopier::NumberOf(uint32_t source, Role role) {
     const auto [known, isNew] = numbers.emplace(key, 0);
     if (isNew) {
         added.push_back(key);
-        if (Spend(kCopiedObject) && Belongs(document.Resolve(document.Object(source)), role)) {
+        const PdfValue& value = document.Resolve(document.Object(source));
+        if (Spend(kCopiedObject) && Belongs(value, role)) {
             known->second = Reserve();
-            pending.push_back({ source, role, known->second });
+            const bool layered = role == Role::XObject || role == Role::Appearance;
+            const PdfValue* const layer = layered ? document.Entry(value, "OC") : nullptr;
+            if (layer != nullptr && file.IsLeftOut(*layer)) {
+                Object(known->second, "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Length 0 >>\nstream\n\nendstream");
+            } else {
+                pending.push_back({ source, role, known->second });
+            }
         }
     }
     return known->second;
@@ -815,8 +876,10 @@ void PdfPageCopier::CopyPending() {
 void PdfPageCopier::CopyStream(int id, const PdfValue& stream, Role role) {
     std::string entries;
     AppendEntries(entries, stream, 0, role);
+    const bool named = document.Entry(stream, "Subtype") != nullptr;
+    if (role == Role::Appearance && !named) entries += " /Subtype /Form";
     if (AsksForArchive()) {
-        const bool drawn = role == Role::Glyph || document.Get(stream, "Subtype").IsName("Form") ||
+        const bool drawn = role == Role::Glyph || role == Role::Appearance || document.Get(stream, "Subtype").IsName("Form") ||
             document.Entry(stream, "PatternType") != nullptr;
         if (drawn) ExamineContent(stream);
     }
@@ -860,13 +923,20 @@ void PdfPageCopier::ExamineContent(const PdfValue& stream) {
 PdfFile::PdfFile(std::unique_ptr<Impl> state) : impl(std::move(state)) {}
 PdfFile::~PdfFile() = default;
 
-std::shared_ptr<PdfFile> PdfFile::Open(std::string&& bytes, PdfPageRule rule, bool (*cancelled)()) {
-    std::unique_ptr<Impl> state(new Impl(std::move(bytes), rule, cancelled));
+std::shared_ptr<PdfFile> PdfFile::Open(std::string&& bytes, PdfPageRule rule, std::shared_ptr<Account> account,
+    bool (*cancelled)()) {
+    std::unique_ptr<Impl> state(new Impl(std::move(bytes), rule, std::move(account), cancelled));
     if (Document::Open(state->bytes, state->budget, state->document) != RayoPdf::OpenStatus::Ok) return nullptr;
     if (rule != PdfPageRule::Any && !state->DeclaresArchive()) return nullptr;
     state->ReadLayers();
     return state->budget.Spent() ? nullptr : std::shared_ptr<PdfFile>(new PdfFile(std::move(state)));
 }
+
+std::shared_ptr<Account> PdfFile::NewAccount() {
+    return std::make_shared<Account>(Account{ kMostWork, kMostMemory, kSpareBytes });
+}
+
+bool PdfFile::IsSpent() const { return impl->budget.Spent(); }
 
 int PdfFile::PageCount() const { return impl->document->PageCount(); }
 
@@ -874,14 +944,13 @@ bool PdfFile::Look(int page, double& width, double& height) {
     Placement placement;
     if (page < 0 || page >= PageCount() || !PlaceOf(*impl->document, page, placement)) return false;
     PdfPageCopier copier(*impl, impl->good, nullptr);
-    const size_t before = impl->copiedBytes;
     copier.Copy(page, placement);
     if (!copier.IsGood()) {
         // What it named may be good or not: another page that names it asks again.
         for (const uint64_t object : copier.Added()) impl->good.erase(object);
-        impl->copiedBytes = before;
         return false;
     }
+    impl->account->copies -= copier.Bytes();
     width = placement.width;
     height = placement.height;
     return true;
@@ -894,8 +963,8 @@ int PdfPageCopies::Add(const PdfPageForm& form) {
     PdfFile& file = *form.file;
     const auto [known, added] = impl->copied.try_emplace(&file);
     if (added) {
-        // The pages stayed within the budget when they were looked at, all they name but once.
-        file.impl->budget.Renew(UINT64_MAX);
+        // The pages stayed within the budgets when they were looked at, all they name but once.
+        file.impl->budget.Lift();
     }
     int& copy = known->second.pages[static_cast<uint32_t>(form.page)];
     if (copy != 0) return copy;    // shown at another size, or as "a.pdf" and "a.pdf#page=1"
@@ -906,6 +975,7 @@ int PdfPageCopies::Add(const PdfPageForm& form) {
     return copy;
 }
 
+PdfFiles::PdfFiles(PdfPageRule asked, bool (*asks)()) : rule(asked), cancelled(asks) {}
 PdfFiles::~PdfFiles() = default;
 
 bool PdfFiles::Has(const std::string& name) const {
@@ -913,19 +983,33 @@ bool PdfFiles::Has(const std::string& name) const {
 }
 
 void PdfFiles::Open(const std::string& name, std::string_view bytes) {
-    files.emplace_back(name, PdfFile::Open(std::string(bytes), rule, cancelled));
+    if (account == nullptr) account = PdfFile::NewAccount();
+    files.emplace_back(name, PdfFile::Open(std::string(bytes), rule, account, cancelled));
 }
 
-std::shared_ptr<const PdfPageForm> PdfFiles::Show(const std::string& name, int page) const {
-    for (const auto& [known, file] : files) {
+std::shared_ptr<const PdfPageForm> PdfFiles::Show(const std::string& name, int page) {
+    for (auto& [known, file] : files) {
         if (known != name) continue;
+        double width = 0.0, height = 0.0;
+        if (file == nullptr || !file->Look(page, width, height)) {
+            // One that is spent shows no more pages. Without any, its memory is free for the next.
+            if (file != nullptr && file->IsSpent() && file.use_count() == 1) file = nullptr;
+            return nullptr;
+        }
         const auto form = std::make_shared<PdfPageForm>();
         form->pdfPage = true;
         form->file = file;
         form->page = page;
-        return file != nullptr && file->Look(page, form->width, form->height) ? form : nullptr;
+        form->width = width;
+        form->height = height;
+        return form;
     }
     return nullptr;
+}
+
+bool LooksLikePdf(std::string_view bytes) {
+    if (bytes.empty() || bytes[0] == '\x89' || bytes[0] == '\xFF') return false;    // a PNG or JPEG, whatever it says
+    return bytes.substr(0, 1024).find("%PDF-") != std::string_view::npos;
 }
 
 bool ReadPdfPageRange(std::string_view source, PdfPageRange& range) {

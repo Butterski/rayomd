@@ -797,7 +797,7 @@ int PdfPage(const uint8_t* data, size_t size) {
     using namespace TinyPdf::Internal;
     if (size < 1) return 0;
     const std::shared_ptr<PdfFile> file = PdfFile::Open(std::string(reinterpret_cast<const char*>(data) + 1, size - 1),
-        static_cast<PdfPageRule>((data[0] & 0x7F) % 3));
+        static_cast<PdfPageRule>((data[0] & 0x7F) % 3), PdfFile::NewAccount());
     if (file == nullptr) return 0;
     CopiedPages copied;
     PdfPageCopies copies(copied, (data[0] & 0x80) != 0);
@@ -818,7 +818,8 @@ int PdfPage(const uint8_t* data, size_t size) {
     const size_t objects = copied.Count();
     const std::string written = copied.Write(forms);
     {
-        RayoPdf::Budget budget(UINT64_MAX, SIZE_MAX, nullptr);
+        RayoPdf::Account account{ UINT64_MAX, SIZE_MAX, SIZE_MAX };
+        RayoPdf::Budget budget(UINT64_MAX, SIZE_MAX, account, nullptr);
         std::unique_ptr<RayoPdf::Document> copy;
         if (RayoPdf::Document::Open(written, budget, copy) != RayoPdf::OpenStatus::Ok) Fail("the copy of a page is no PDF");
         // Dictionaries of chosen names that are objects of their own: found by who names them.
@@ -844,7 +845,7 @@ int PdfPage(const uint8_t* data, size_t size) {
             CheckNoWayOut(*copy, copy->Object(number), resources[number] != 0, chosen[number] != 0, 0);
         }
     }
-    const std::shared_ptr<PdfFile> again = PdfFile::Open(std::string(written), PdfPageRule::Any);
+    const std::shared_ptr<PdfFile> again = PdfFile::Open(std::string(written), PdfPageRule::Any, PdfFile::NewAccount());
     double width = 0.0, height = 0.0;
     if (again == nullptr || again->PageCount() != static_cast<int>(forms.size()) || !again->Look(0, width, height)) {
         Fail("the copy of a page does not open");

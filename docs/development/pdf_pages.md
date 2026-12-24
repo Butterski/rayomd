@@ -18,8 +18,9 @@ In a PDF, a page of another PDF file is an image like any other:
 The path follows the rules of every local image. A page is as large as it is on
 paper and is made smaller to fit the text's width and the page's height. The pages of a range are a row, as several
 images in one paragraph are: pages as wide as the text stand one below the other, smaller ones side by side, so that
-`<img src="talk.pdf#pages=1-12" width="30%">` is an overview of a talk. They work wherever an image stands on its own:
-in lists and quotes, in books, on slides and as a slide's background (`#page=`, not `#pages=`).
+`<img src="talk.pdf#pages=1-12" width="30%">` is an overview of a talk. One page works wherever an image stands on its
+own: in lists and quotes, in books, on slides and as a slide's background. A range works in the same places but slides,
+which show one page an image: `#pages=` shows its alt text there.
 
 An image whose file or page is not there shows its alt text and is counted in the warning. A range is shown whole or not
 at all.
@@ -62,15 +63,20 @@ A file that says it is PDF/A and is not, in a way that only a validator sees, ma
 - Encrypted files are refused, with a password or without.
 - A page with content that may be hidden is refused, as a copy would show it: content of a layer that is off, by itself, in
   a group of layers, by the file's base state or by an automatic state (`/AS`); and any content whose layers have a policy
-  of `AllOff` or `AnyOff` or an expression (`/VE`), which are not worked out.
+  of `AllOff` or `AnyOff` or an expression (`/VE`), which are not worked out. Only a picture or form that every viewer
+  leaves out for its own `/OC` is left out of the copy too, and the page shown.
 - Links inside of a copied page do not work, and form fields cannot be filled in.
 - The copy has no output intent. A page that relies on its file's CMYK profile shows the reader's own colours.
 - `--black-text` leaves the colours of a page as it leaves those of a photo, and `--image-dpi` leaves its pictures.
 - In Obsidian's dialect `![[annex.pdf]]` stays a link; write `![Annex](annex.pdf)`.
-- At most 1,000 pages an image and 20,000 a document by `#pages=`. A file is at most 32 MiB, as every image, and what is
-  copied from it at most twice its size and 16 MiB.
-- A file may take a stated amount of work: about a second of one core at most, and 256 MiB of memory for its values. One
-  that takes more is refused: its images show their alt text.
+- At most 1,000 pages an image and 20,000 a document by `#pages=`. A file is at most 32 MiB, as every image.
+- The files of one document, book or deck share one account: 256 MiB of memory for their values, a second or two of one
+  core's work and some for each of their bytes, and copies of twice their bytes and 16 MiB. A file alone may take 16 MiB of
+  values and 32 bytes for each of its own, so that a small one leaves enough to the others. What does not fit shows its alt
+  text, in the order of the document, the same on every run. Of 68,199 real files the values take 60 KiB at the
+  median and 34 MiB at most, and none needs more work or copies than its own bytes bring. The bytes of the files
+  themselves are kept while the document is built, as those of its photos. Documents built at the same time (`--batch`,
+  `--serve`) have an account each.
 
 ## The reader
 
@@ -78,16 +84,16 @@ A file that says it is PDF/A and is not, in a way that only a validator sees, ma
 at commit 90736c6, cut to what a copy needs. It reads cross-reference tables and streams, object streams, hybrid files and
 updated ones, and repairs damaged files by one scan. `AGENTS.md` tells what was cut and how the two are kept in step.
 
-All that reading costs is charged to one account of work and one of memory, where it is done (`pdf_read/budget.h`): bytes
-scanned, parsed and decoded at every stage of a filter chain, also when a stage fails, entries passed in a search, objects
-looked at. So a small file that makes a reader do the same work again and again ends as soon as a large one that is honest.
-Nesting is at most 64 deep, a file has at most 1,048,576 pages, and a stream gives at most a thousand times its size.
+All that reading costs is charged where it is done (`pdf_read/budget.h`): bytes scanned, parsed and decoded at every stage
+of a filter chain, also when a stage fails, entries passed in a search, objects looked at, values kept. So a small file
+that makes a reader do the same work again and again ends as soon as a large one that is honest. Nesting is at most 64
+deep, a file has at most 1,048,576 pages, and a stream gives at most a thousand times its size.
 
 ## How it is checked
 
 - Core check 168 (`tests/pdf_pages_tests.inc`): where a page stands, turned and cropped; ranges, in lists, quotes, rows,
-  HTML and books; every entry painting needs; what is left out; layers; PDF/A and PDF/UA; the other formats; and files made
-  to be slow or large, each with a limit of time and memory.
+  HTML and books; every entry painting needs; what is left out; layers; PDF/A and PDF/UA; the other formats; files made
+  to be slow or large, each with a limit of time and memory; and many files in one document or book.
 - `tests/verify_cli.py`: a page with a script, a launch action, a picture in another file and a way back to the page tree.
 - Fuzz target `pdfpage`: any bytes are opened, looked at and copied; the copy opens again and has no action, script,
   address, attachment or other way out.

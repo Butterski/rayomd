@@ -4372,8 +4372,8 @@ private:
         SharedPdfImage& shared) {
         PdfImage image;
         const std::string_view view(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        if (pdfPage == 0 && Internal::LooksLikeSvg(view)) return ConvertSvgFile(key, stamp, view, shared);
         if (pdfPage != 0 || Internal::LooksLikePdf(view)) return ShowPdfPage(key, &view, shared) && shared;
-        if (Internal::LooksLikeSvg(view)) return ConvertSvgFile(key, stamp, view, shared);
         if (bytesOf != ImageBytes::Decoded ? !KeepBytes(view, image)
                                            : !DecodeImageBytes(bytes, image, options.imageCacheDirectory, options.fastImages, &budget)) {
             return false;
@@ -4395,7 +4395,8 @@ private:
         }
         const std::shared_ptr<const Internal::PdfPageForm> form = pdfFiles.Show(file, pdfPage != 0 ? static_cast<int>(pdfPage) - 1 : 0);
         if (form == nullptr) {
-            budget.refused = options.pdfa || options.pdfua;    // by their rules: other documents may show it
+            // By this document's rules or what its other files left: another document may show it (StoreFailure).
+            budget.refused = true;
             return true;
         }
         const auto image = std::make_shared<PdfImage>();

@@ -18,6 +18,8 @@
 #include <utility>
 #include <vector>
 
+namespace RayoPdf { struct Account; }
+
 namespace TinyPdf::Internal {
 
 struct Block;
@@ -45,9 +47,11 @@ enum class PdfPageRule : uint8_t {
 class PdfFile {
 public:
     // Null for bytes that are no PDF, damaged beyond repair or encrypted, for a file `rule` refuses whole, and for one that
-    // takes more work or memory than its size can ask for (pdf_page.cpp, kMostWork).
+    // takes more work or memory than its size can ask for, or than `account` has left, which the files of a build share.
     // `cancelled`, if any, is asked now and then whether to give up.
-    static std::shared_ptr<PdfFile> Open(std::string&& bytes, PdfPageRule rule, bool (*cancelled)() = nullptr);
+    static std::shared_ptr<PdfFile> Open(std::string&& bytes, PdfPageRule rule, std::shared_ptr<RayoPdf::Account> account,
+        bool (*cancelled)() = nullptr);
+    static std::shared_ptr<RayoPdf::Account> NewAccount();
     ~PdfFile();
     PdfFile(const PdfFile&) = delete;
     PdfFile& operator=(const PdfFile&) = delete;
@@ -56,6 +60,8 @@ public:
     // Whether page `page` (from 0) can be copied, and its size in points: false for a page that is not there, has a
     // layer its author switched off (a copy would show it), is refused by the rule or goes past a limit.
     bool Look(int page, double& width, double& height);
+    // Whether the budget is used up: no other page can be looked at.
+    bool IsSpent() const;
 
 private:
     friend class PdfPageCopier;
@@ -86,25 +92,27 @@ private:
     std::unique_ptr<Impl> impl;
 };
 
-// The PDF files whose pages a document shows, by a name the caller chooses: each read and opened once.
+// The PDF files whose pages a document shows, by a name the caller chooses: each read and opened once, all on one account.
 class PdfFiles {
 public:
-    PdfFiles(PdfPageRule asked, bool (*asks)()) : rule(asked), cancelled(asks) {}
+    PdfFiles(PdfPageRule asked, bool (*asks)());
     ~PdfFiles();
     bool HasAny() const { return !files.empty(); }
     bool Has(const std::string& name) const;
     // Opens `bytes` under `name`. One that cannot be used is remembered too.
     void Open(const std::string& name, std::string_view bytes);
     // Page `page`, from 0, of the file; null when it cannot be shown.
-    std::shared_ptr<const PdfPageForm> Show(const std::string& name, int page) const;
+    std::shared_ptr<const PdfPageForm> Show(const std::string& name, int page);
 
 private:
     const PdfPageRule rule;
     bool (*const cancelled)();
+    std::shared_ptr<RayoPdf::Account> account;    // from the first file on
     std::vector<std::pair<std::string, std::shared_ptr<PdfFile>>> files;
 };
 
-inline bool LooksLikePdf(std::string_view bytes) { return bytes.substr(0, 5) == "%PDF-"; }
+// Whether a PDF's header is in the first 1,024 bytes, as readers take it: servers and mailers write lines before it.
+bool LooksLikePdf(std::string_view bytes);
 
 // The page or pages an image's source names after the file: "annex.pdf#page=3", "annex.pdf#pages=2-9" and
 // "annex.pdf#pages=2-", to the last one. From 1.

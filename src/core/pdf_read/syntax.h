@@ -80,6 +80,14 @@ struct Builder {
     std::vector<PdfValue> items;
     std::vector<PdfDictEntry> entries;
     std::string scratch;
+
+    // Gives back what one large value took: many files may be open, and no account knows of this.
+    void Trim() {
+        constexpr size_t kKept = 1024;
+        if (items.capacity() > kKept) std::vector<PdfValue>().swap(items);
+        if (entries.capacity() > kKept) std::vector<PdfDictEntry>().swap(entries);
+        if (scratch.capacity() > kKept) std::string().swap(scratch);
+    }
 };
 
 // A name into the arena (or a view, Builder::views); the cursor is at '/'. False when the arena

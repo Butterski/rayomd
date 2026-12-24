@@ -238,8 +238,7 @@ struct Document::Impl {
 
     std::vector<Page> pages;
 
-    int loads = 0;         // nested parses
-    std::string filtered;  // a filter's output before it swaps into place
+    int loads = 0;  // nested parses
 
     // ---------------------------------------------------------------- values
 
@@ -280,6 +279,7 @@ struct Document::Impl {
         const size_t start = c.pos;
         Syntax::SkipSpace(c);
         const bool ok = Syntax::ParseValue(c, 0, into, out);
+        into.Trim();
         return budget.Spend(kParsedObject + kParsedByte * (c.pos - start)) && ok;
     }
 
@@ -435,6 +435,7 @@ struct Document::Impl {
         if (status != StreamStatus::Ok && status != StreamStatus::Salvaged && status != StreamStatus::TooLarge) {
             return;
         }
+        data.shrink_to_fit();
         if (static_cast<uint64_t>(first) > data.size() || !budget.Hold(data.size())) return;
         stream.first = static_cast<size_t>(first);
         Cursor c{std::string_view(data).substr(0, stream.first), 0};
@@ -577,7 +578,7 @@ struct Document::Impl {
 
     // Decodes `raw` with `stages` into `out`.
     StreamStatus RunStages(std::string_view raw, const Stage* stages, size_t count, std::string& out, size_t limit) {
-        std::string& next = filtered;
+        std::string next;  // a filter's output before it swaps into place
         std::string_view data = raw;
         StreamStatus status = StreamStatus::Ok;
         bool decodedAny = false;
