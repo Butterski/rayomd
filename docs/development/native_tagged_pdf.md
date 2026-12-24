@@ -46,14 +46,14 @@ with a start ("B bar", "the bar over A B, end bar"; "x squared", "the group a b,
 not "31 over 2". Capitals are said. Commas,
 semicolons and colons in `/Alt` are pauses; the formula's own are words. Not said: spacing, size, colour, upright against
 italic letters, rules between a table's rows and columns, and the difference between `\text{pi}` and `\pi`. An `/Alt` is cut
-at 1,000 UTF-16 units; the MathML is not.
+at a blank before 1,000 UTF-16 units, but for the number of an equation at its end, which stays; the MathML is whole.
 
 ## Limits and price
 
 | Limit | Value | Past it |
 |---|---|---|
 | MathML of a document | 64 MiB | the words alone |
-| `/Alt` | 1,000 UTF-16 units | cut |
+| `/Alt`, what a link says | 1,000 UTF-16 units | cut |
 
 A formula costs a parse, its MathML and words, and three objects. One export each, GCC 13, instructions and file size:
 

@@ -215,6 +215,48 @@ bool CheckPlaces() {
     return true;
 }
 
+// What a link of the contents says and the words of a formula have an end, but keep an equation's number; and the headings of
+// notes, which are none in PDF/UA-2, do not count for the levels of those after them.
+bool CheckLimits() {
+    TinyPdf::PdfOptions options;
+    options.pdfua = options.pdfua2 = true;
+    std::string pdf;
+    size_t bytes[2] = {};
+    for (int size = 0; size < 2; size++) {
+        std::string document = "[TOC]\n\n# T\n\n## \xC3\xA9 ";
+        for (int count = 1000 << size; count > 0; count--) document += "$\\iiint$ ";
+        const TinyPdf::BuildResult result = TinyPdf::BuildPdf(document + "\n\ntext\n", options, pdf);
+        if (result.error == TinyPdf::BuildError::PdfaFontUnavailable) return true;
+        if (!result.Ok()) return Fail("a long heading of formulas");
+        bytes[size] = pdf.size();
+    }
+    if (bytes[1] * 2 > bytes[0] * 5) return Fail("a heading twice as long makes a file more than 2.5 times the size");
+
+    std::string sum = "$$";
+    for (int index = 0; index < 40; index++) sum += "\\frac{a_{" + std::to_string(index) + "}}{b_{" + std::to_string(index) + "}} + ";
+    if (!TinyPdf::BuildPdf(sum + "x \\tag{7}$$\n", options, pdf).Ok()) return Fail("a long equation");
+    const size_t alt = pdf.find("/Alt (the fraction a sub 0, over b sub 0, end fraction plus ");
+    const size_t end = alt == npos ? npos : pdf.find(')', alt);
+    if (end == npos || end - alt > 1010 || pdf.compare(end - 10, 10, ", tagged 7") != 0) return Fail("a long equation without its number");
+
+    TinyPdf::Book book;
+    for (const char* const text : { "# A\n\nt[^1]\n\n[^1]: Note.\n\n    # x\n\n    ## y\n\n    ### z\n", "#### B\n" }) {
+        TinyPdf::BookChapter chapter;
+        chapter.path = std::string(1, static_cast<char>('a' + book.chapters.size())) + ".md";
+        chapter.markdown = text;
+        book.chapters.push_back(chapter);
+    }
+    for (const auto notes : { TinyPdf::FootnotePlacement::End, TinyPdf::FootnotePlacement::Page }) {
+        options.footnotes = notes;
+        if (!TinyPdf::BuildBookPdf(book, options, pdf).Ok()) return Fail("a book with headings in a note");
+        const std::vector<std::string> objects = Objects(pdf);
+        if (Elements(objects, "H1").size() != 1 || Elements(objects, "H2").size() != 1 || Elements(objects, "H4").size() != 0) {
+            return Fail("the level of a heading after a note with headings");
+        }
+    }
+    return true;
+}
+
 // Formulas of one TeX share a MathML file; another has its own; a tagged PDF names them, in both parts.
 bool CheckFormulas() {
     TinyPdf::PdfOptions options;
@@ -312,7 +354,7 @@ bool CheckLateImages() {
 }
 
 bool Check() {
-    return CheckTargets() && CheckPlaces() && CheckFormulas() && CheckLateImages();
+    return CheckTargets() && CheckPlaces() && CheckLimits() && CheckFormulas() && CheckLateImages();
 }
 
 } // namespace tagged_two_tests

@@ -209,8 +209,9 @@ struct PdfOptions {
     bool pdfa = false;
     // PDF/UA-1 (ISO 14289-1), a tagged PDF for assistive technology: a structure tree of the
     // headings, paragraphs, lists, tables, figures (their alt text), links and notes in reading
-    // order, decoration marked as artifacts, and, as with pdfa, every font embedded and formulas
-    // as their TeX source. The language is the front matter's `lang`, else "en".
+    // order, decoration marked as artifacts, formulas with their words as alternate text and their
+    // MathML attached, and, as with pdfa, every font embedded. The language is the front matter's
+    // `lang`, else "en".
     bool pdfua = false;
     // Fenced code whose info string names a language GitHub knows (python, js, bash, ...) in
     // the colours of GitHub's light theme; false shows every code block in one colour.

@@ -48,7 +48,7 @@ public:
     // Opens an element as the last child of the open one, and returns its index.
     int Begin(StructType type);
     // A heading of Markdown `level`: H1 to H6, one level below the previous heading at most, as
-    // PDF/UA asks; the first heading is H1.
+    // PDF/UA asks; the first heading is H1. In a note of PDF/UA-2 a P, as those hold none.
     int BeginHeading(int level);
     // The open heading is the next of the renderer's marks, for bookmarks and links (StructTarget::Heading): called as it
     // makes the mark, as the notes of a page that ends before the heading's first line may have headings too.
@@ -292,7 +292,6 @@ private:
         int tableSection;
         int tableRow;
         bool tableHead;
-        int heading;
         Group group;
     } flow;
     std::vector<int> flowCells;

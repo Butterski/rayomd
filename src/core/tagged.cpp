@@ -114,8 +114,8 @@ private:
 
 // `codePoint` as UTF-16, unless `text` is full; U+FEFF and U+FFFE, which a text string must not
 // begin with or hold as text, and controls are left out.
-void AppendUnit(std::u16string& text, uint32_t codePoint) {
-    if (text.size() + 2 > kMaxTextUnits || codePoint < 0x20 || codePoint == 0xFEFF || codePoint == 0xFFFE) return;
+void AppendUnit(std::u16string& text, uint32_t codePoint, size_t most = kMaxTextUnits) {
+    if (text.size() + 2 > most || codePoint < 0x20 || codePoint == 0xFEFF || codePoint == 0xFFFE) return;
     if (codePoint < 0x10000) {
         text += static_cast<char16_t>(codePoint);
     } else {
@@ -150,16 +150,36 @@ void AppendTextString(std::string& out, std::u16string_view text) {
     *at = '>';
 }
 
-std::u16string Utf16(std::string_view utf8) {
+// The first `units` of `text`, without half of a character.
+std::u16string_view First(std::u16string_view text, size_t units) {
+    if (units >= text.size()) return text;
+    if (units > 0 && text[units - 1] >= 0xD800 && text[units - 1] < 0xDC00) units--;
+    return text.substr(0, units);
+}
+
+std::u16string Utf16(std::string_view utf8, size_t most = kMaxTextUnits) {
     std::u16string text;
     for (size_t at = 0; at < utf8.size();) {
         uint32_t codePoint = static_cast<unsigned char>(utf8[at]);
         size_t length = 1;
         if (codePoint >= 0x80 && !RayoMd::Text::DecodeUtf8(utf8, at, codePoint, length)) codePoint = 0xFFFD;
-        AppendUnit(text, codePoint);
+        AppendUnit(text, codePoint, most);
         at += length;
     }
     return text;
+}
+
+// A formula's words as an /Alt, cut at a blank past its limit; what they end with from `tag` on, the number of an equation,
+// is kept.
+std::u16string FormulaText16(std::string_view words, size_t tag) {
+    std::u16string text = Utf16(words.substr(0, tag), kMaxTextUnits * 2);
+    std::u16string number = Utf16(words.substr(tag));
+    if (number.size() > kMaxTextUnits / 2) number.clear();
+    if (text.size() + number.size() > kMaxTextUnits) {
+        text.resize(First(text, kMaxTextUnits - number.size()).size());
+        if (const size_t blank = text.rfind(u' '); blank != std::u16string::npos) text.resize(blank);
+    }
+    return text + number;
 }
 
 
@@ -199,6 +219,8 @@ void StructTree::PlaceIds(int element) {
 }
 
 int StructTree::BeginHeading(int level) {
+    // A note of PDF/UA-2 holds no heading, and the levels of the text go on past it.
+    if (part2 && InNote(stack.back())) return BeginBlock(StructType::P);
     heading = std::clamp(std::min(level, heading + 1), 1, 6);
     return BeginBlock(static_cast<StructType>(static_cast<int>(StructType::H1) + heading - 1));
 }
@@ -241,7 +263,7 @@ void StructTree::End(int element) {
 }
 
 int StructTree::BeginUnder(int parent, StructType type) {
-    flow = { labelCharacters, label, artifacts, table, tableSection, tableRow, tableHead, heading, group };
+    flow = { labelCharacters, label, artifacts, table, tableSection, tableRow, tableHead, group };
     group = {};
     flowCells.swap(tableCells);
     flowFormulas.swap(formulas);
@@ -274,7 +296,6 @@ void StructTree::EndUnder(int element) {
     formulas.swap(flowFormulas);
     waitingIds.clear();
     waitingIds.swap(flowIds);
-    if (part2) heading = flow.heading;   // a note there has no headings (Write)
 }
 
 StructType StructTree::TypeOf(int element) const {
@@ -383,7 +404,12 @@ int StructTree::BeginFormula(std::string_view tex, bool display) {
             words = tex;   // its lines on one: a text string has no line ends (AppendUnit)
             std::replace_if(words.begin(), words.end(), [](char c) { return c == '\n' || c == '\r' || c == '\t'; }, ' ');
         }
-        text.words = Utf16(words);
+        // Where the number begins as each of the three has it: ", tagged 1", " (1)" or "\tag{1}".
+        size_t tag = words.size();
+        if (parsedFormula.tag != 0) {
+            tag = std::min(tag, words.rfind(source ? "\\tag" : english ? ", tagged" : parsedFormula.tagParens ? " (" : " "));
+        }
+        text.words = FormulaText16(words, tag);
         text.alt = " /Alt ";
         AppendTextString(text.alt, text.words);
         std::string mathml;
@@ -397,7 +423,10 @@ int StructTree::BeginFormula(std::string_view tex, bool display) {
     Element& formula = elements[static_cast<size_t>(element)];
     formula.file = text.file;
     // In a link (of the contents), a part of what that says.
-    if (const int link = LinkTextOf(formula.parent); link >= 0) links[static_cast<size_t>(link)].text += text.words;
+    if (const int link = LinkTextOf(formula.parent); link >= 0) {
+        std::u16string& said = links[static_cast<size_t>(link)].text;
+        said += First(text.words, kMaxTextUnits - std::min(kMaxTextUnits, said.size()));
+    }
     return element;
 }
 
@@ -818,16 +847,11 @@ void StructTree::Write(int rootId, const std::vector<int>& pageIds) {
         const Element& element = elements[index];
         w.Room(160 + (element.attributesEnd - element.attributes));
         w.Lit("<< /S /");
-        StructType type = element.type;
-        // A PDF 2.0 note holds no heading.
-        if (part2 && notes && type >= StructType::H1 && type <= StructType::H6 && InNote(static_cast<int>(index))) {
-            type = StructType::P;
-        }
         if (part2 && element.note) {
             w.Lit("FENote");
         } else {
-            const char* name = TypeName(type);
-            w.Bytes(name, kTypeNameLengths[static_cast<size_t>(type)]);
+            const char* name = TypeName(element.type);
+            w.Bytes(name, kTypeNameLengths[static_cast<size_t>(element.type)]);
         }
         if (part2 && (index == 0 || element.note)) {
             w.Lit(" /NS ");
