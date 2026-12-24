@@ -1551,6 +1551,12 @@ def make_pdf_page_seeds():
     again[2] = b"<</Type/Page/Parent 2 0 R/Contents[" + b"5 0 R " * 2000 + b"]>>"
     policy = list(objects)
     policy[4] = policy[4].replace(b"/L 14 0 R", b"/L<</Type/OCMD/OCGs[14 0 R]/P/AllOff>>")
+    # A form its own layer hides, and an appearance that is not called a form.
+    left_out = objects + [pdf_stream(b"/BBox[0 0 9 9]", b"0 0 9 9 re f")]
+    left_out[8] = left_out[8].replace(b"/Subtype/Form", b"/Subtype/Form/OC<</Type/OCMD/OCGs[14 0 R]/P/AllOff>>")
+    left_out[9] = left_out[9].replace(b"/On 9 0 R", b"/On 16 0 R")
+    write(SEEDS / "pdfpage" / "left-out", b"\x00" + pdf_file(left_out))
+    write(SEEDS / "pdfpage" / "text-before", b"\x00<br />\n<b>Warning</b>: no such file\n" + pdf_file(objects))
     write(SEEDS / "pdfpage" / "leaks", b"\x00" + pdf_file(leaks))
     write(SEEDS / "pdfpage" / "open-strings", b"\x00%PDF-1.7\n" + b"".join(b"%d 0 obj(\n" % i for i in range(1, 400)))
     write(SEEDS / "pdfpage" / "open-hexadecimal", b"\x00%PDF-1.7\n" + b"".join(b"%d 0 obj<a\n" % i for i in range(1, 400)))
