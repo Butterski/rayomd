@@ -1,0 +1,427 @@
+// SPDX-License-Identifier: Apache-2.0
+
+// Needs <filesystem>, <fstream>, epub_tests::TempFolder, png_tests (Random, ReadSeed, DecodeSeed), rayomd/tiny_pdf.h, ../src/common/crc32.h, ../src/core/image_info.h, ../src/core/photo_fit.h,
+// ../src/raster/jpeg.h, ../src/raster/jpeg_encode.h, ../src/raster/plane_scale.h.
+// Photos in documents (docs/development/native_photos.md): EXIF's orientation, the encoder and the turn against
+// libjpeg-turbo's bytes, the scaler against means of the decoder's pixels and its vector forms against the C++ one,
+// the size a photo is reduced to, and files that are damaged or claim much.
+// Included inside the anonymous namespace of tests/core_tests.cpp.
+
+namespace photo_tests {
+
+using png_tests::Image;
+using png_tests::Random;
+using RayoMd::Raster::PhotoTarget;
+using RayoMd::Raster::PlaneScaler;
+using TinyPdf::Internal::FittedPhoto;
+using TinyPdf::Internal::ImageSource;
+using TinyPdf::Internal::PhotoFitter;
+
+bool Fail(const std::string& what) {
+    std::cerr << "photos: " << what << std::endl;
+    return false;
+}
+
+const uint8_t* Bytes(const std::string& text) { return reinterpret_cast<const uint8_t*>(text.data()); }
+
+bool Shrink(const std::string& file, int width, int height, int orientation, std::string& out, int quality = 85) {
+    PhotoTarget target;
+    target.quality = quality;
+    target.width = width;
+    target.height = height;
+    target.orientation = orientation;
+    return RayoMd::Raster::ShrinkPhoto(Bytes(file), file.size(), target, out);
+}
+
+bool Turn(const std::string& file, int orientation, std::string& out) {
+    return RayoMd::Raster::TurnPhoto(Bytes(file), file.size(), orientation, {}, out);
+}
+
+// An EXIF segment that says `orientation`, in either byte order.
+std::string Exif(int orientation, bool little) {
+    std::string body = "\xFF\xE1";
+    body += std::string("\0\x22" "Exif\0\0", 8);
+    if (little) body += std::string("II\x2A\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0", 18) + char(orientation) + std::string(7, '\0');
+    else body += std::string("MM\0\x2A\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01", 18) + '\0' + char(orientation) + std::string(6, '\0');
+    return body;
+}
+
+// The samples of a picture without symmetry, with some detail: Y, then Cb and Cr at half its size.
+struct Samples {
+    int width, height;
+    std::vector<uint8_t> planes[3];
+    Samples(int w, int h) : width(w), height(h) {
+        const auto wave = [](int value) { return uint8_t(value % 510 < 255 ? value % 510 : 510 - value % 510); };
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) planes[0].push_back(wave(40 + x * x / 40 + y * 3 + (x / 5 + y / 7) % 3 * 9));
+        }
+        for (int y = 0; y < (h + 1) / 2; y++) {
+            for (int x = 0; x < (w + 1) / 2; x++) {
+                planes[1].push_back(wave(90 + x + y / 4));
+                planes[2].push_back(wave(130 - x / 3 + y));
+            }
+        }
+    }
+    std::string File(int quality, bool grey = false, const std::string& segments = {}) const {
+        const uint8_t* const pointers[3] = { planes[0].data(), grey ? nullptr : planes[1].data(), grey ? nullptr : planes[2].data() };
+        std::string file;
+        return RayoMd::Raster::EncodeJpeg(pointers, width, height, quality, segments, file) ? file : std::string();
+    }
+};
+
+// The CRC-32 of a file's entropy-coded bytes, from its first start of scan on.
+uint32_t ScanCrc(const std::string& file) {
+    const size_t scan = file.find("\xFF\xDA");
+    return scan == std::string::npos ? 0 : RayoMd::Crc32(Bytes(file) + scan, file.size() - scan);
+}
+
+// ---- libjpeg-turbo's bytes ----------------------------------------------------------------------
+bool CheckEncoder() {
+    // libjpeg-turbo 2.1.5 of the same samples, 2026-12-24: Pillow's save(quality=Q, optimize=True, subsampling=2) of a
+    // YCbCr picture whose chroma is these samples twice each way.
+    struct Golden { int width, height, quality; bool grey; uint32_t crc; };
+    static constexpr Golden kGoldens[] = {
+        { 61, 43, 85, false, 0xC66FEB60u }, { 64, 48, 85, false, 0x12EB0781u }, { 200, 121, 95, false, 0xF806BD76u },
+        { 9, 90, 30, false, 0xFE79973Bu }, { 61, 43, 85, true, 0x4CEC8E3Fu }, { 1, 1, 85, false, 0x152CB84Au } };
+    for (const Golden& golden : kGoldens) {
+        const std::string file = Samples(golden.width, golden.height).File(golden.quality, golden.grey);
+        if (ScanCrc(file) != golden.crc) return Fail("a file of " + std::to_string(golden.width) + " x " + std::to_string(golden.height) + " is not libjpeg-turbo's");
+        Image image;
+        if (!png_tests::DecodeSeed(file, image) || image.width != golden.width || image.height != golden.height) return Fail("an encoded file is not read");
+    }
+    const uint8_t* const none[3] = { Bytes("x"), nullptr, nullptr };
+    std::string out;
+    if (RayoMd::Raster::EncodeJpeg(none, 65535, 65535, 85, {}, out) || RayoMd::Raster::EncodeJpeg(none, 0, 1, 85, {}, out)) return Fail("a picture of no size a JPEG has");
+    return true;
+}
+
+// The pixel of a file of `width` x `height` that stands at (x, y) of the upright picture.
+void FilePixel(int orientation, int width, int height, int x, int y, int& u, int& v) {
+    u = orientation >= 5 ? y : x;
+    v = orientation >= 5 ? x : y;
+    if (RayoMd::Raster::MirrorsX(orientation)) u = width - 1 - u;
+    if (RayoMd::Raster::MirrorsY(orientation)) v = height - 1 - v;
+}
+
+// Whether `jpeg` is the picture of `file` upright: no channel `most` off, on average not `mean`.
+bool Upright(const std::string& file, const std::string& jpeg, int orientation, int most, double mean) {
+    Image from, to;
+    if (!png_tests::DecodeSeed(file, from) || !png_tests::DecodeSeed(jpeg, to)) return false;
+    const bool turned = orientation >= 5;
+    if (to.width != (turned ? from.height : from.width) || to.height != (turned ? from.width : from.height)) return false;
+    double sum = 0;
+    for (int y = 0; y < to.height; y++) {
+        for (int x = 0; x < to.width; x++) {
+            int u = 0, v = 0;
+            FilePixel(orientation, from.width, from.height, x, y, u, v);
+            const uint32_t a = to.pixels[size_t(y) * size_t(to.width) + size_t(x)];
+            const uint32_t b = from.pixels[size_t(v) * size_t(from.width) + size_t(u)];
+            for (int shift = 0; shift < 24; shift += 8) {
+                const int difference = std::abs(int(a >> shift & 255) - int(b >> shift & 255));
+                if (difference > most) return false;
+                sum += difference;
+            }
+        }
+    }
+    return sum <= mean * 3.0 * to.width * to.height;
+}
+
+bool CheckTurns() {
+    // jpegtran 2.1.5 -perfect -optimize -copy none of the repository's color.jpg (4:2:0, 24 x 16) and color444.jpg and of
+    // Samples(160, 96) at quality 95: -flip horizontal, -rotate 180, -flip vertical, -transpose, -rotate 90, -transverse,
+    // -rotate 270. 0: an edge that is no whole MCU, which it refuses too.
+    static constexpr uint32_t kTurned[3][9] = {
+        { 0, 0, 0, 0, 0xAF626559u, 0x62732643u, 0x0EAF3DC6u, 0, 0 },
+        { 0, 0, 0xABE63633u, 0xC235839Cu, 0x6F98E58Du, 0x0974BBFAu, 0xB3C8843Fu, 0xF5CB14F3u, 0xAFC95678u },
+        { 0, 0, 0x24E83FF6u, 0xBA1D373Eu, 0x8B7CAFA9u, 0xD8D74442u, 0xC7FCE03Cu, 0xA8791658u, 0x936941D5u } };
+    const std::string files[3] = { png_tests::ReadSeed("color.jpg"), png_tests::ReadSeed("color444.jpg"), Samples(160, 96).File(95) };
+    for (int kind = 0; kind < 3; kind++) {
+        for (int orientation = 2; orientation <= 8; orientation++) {
+            std::string out;
+            const bool turned = Turn(files[kind], orientation, out);
+            if ((turned ? ScanCrc(out) : 0) != kTurned[kind][orientation]) return Fail("a turn is not jpegtran's: file " + std::to_string(kind) + ", orientation " + std::to_string(orientation));
+            if (turned && !Upright(files[kind], out, orientation, 6, 0.6)) return Fail("a turn without loss");
+        }
+    }
+    // A grey file whose one component says 2 x 2: its blocks still come one an MCU.
+    std::string grey = Samples(40, 24).File(90, true);
+    grey[grey.find("\xFF\xC0") + 11] = '\x22';
+    for (int orientation = 2; orientation <= 8; orientation++) {
+        std::string out;
+        if (!Turn(grey, orientation, out) || !Upright(grey, out, orientation, 1, 0.1)) return Fail("a grey file of 2 x 2 blocks");
+    }
+    return true;
+}
+
+// ---- what a document takes ----------------------------------------------------------------------
+bool CheckOrientations() {
+    const TinyPdf::PdfOptions options;
+    PhotoFitter fitter(options);
+    for (const bool whole : { true, false }) {
+        const Samples samples(whole ? 160 : 150, whole ? 96 : 90);   // 150 x 90 has edges that are no whole blocks
+        for (int orientation = 1; orientation <= 8; orientation++) {
+            const std::string file = samples.File(95, false, Exif(orientation, orientation % 2 == 0));
+            uint32_t width = 0, height = 0;
+            uint8_t read = 0;
+            if (!TinyPdf::Internal::ImagePixelSize(file, width, height, read) || read != orientation || int(width) != samples.width) return Fail("the orientation of a file");
+            FittedPhoto photo;
+            if (fitter.Fit("", file, nullptr, false, photo)) return Fail("a photo was changed that need not be");
+            if (fitter.Fit("", file, nullptr, true, photo) != (orientation > 1)) return Fail("which photos are turned");
+            if (orientation == 1) continue;
+            if (!Upright(file, photo.bytes, orientation, whole ? 6 : 40, whole ? 0.6 : 3.0)) return Fail(whole ? "a turned photo" : "a photo turned by encoding it again");
+            if (!TinyPdf::Internal::ImagePixelSize(photo.bytes, width, height, read) || read != 1 || width != photo.width || height != photo.height) return Fail("what a turned photo says of itself");
+        }
+    }
+    // What is no orientation: another type or value, a directory outside of the segment, one cut short.
+    std::string bad[4];
+    for (std::string& segment : bad) segment = Exif(6, false);
+    bad[0][23] = 4;
+    bad[1][29] = 9;
+    bad[2][16] = '\x7F';
+    bad[3][19] = '\xFF';
+    bad[3][21] = 0;
+    for (const std::string& segment : bad) {
+        uint32_t width = 0, height = 0;
+        uint8_t read = 0;
+        if (!TinyPdf::Internal::ImagePixelSize(Samples(16, 16).File(85, false, segment), width, height, read) || read != 1) return Fail("a tag that says no orientation");
+    }
+    return true;
+}
+
+bool CheckSizes() {
+    TinyPdf::PdfOptions options;   // A4, 487 points of text
+    options.imageDpi = 150;
+    PhotoFitter fitter(options);
+    const std::string profile = std::string("\xFF\xE2\0\x18" "ICC_PROFILE\0\1\1", 18) + "12345678";
+    const std::string file = Samples(2400, 1800).File(90, false, Exif(6, true) + profile);
+    struct Shown { float width, height; bool percent; int wide, high; };
+    static constexpr Shown kShown[] = { { 0, 0, false, 1015, 1353 }, { 150, 0, false, 313, 417 }, { 0, 150, false, 235, 313 }, { 0.5f, 0, true, 508, 677 },
+        { 150, 300, false, 469, 625 }, { 4000, 0, false, 1015, 1353 }, { 0, TinyPdf::Internal::kCoversRoom, false, 1147, 1530 } };
+    for (const Shown& shown : kShown) {
+        ImageSource source;
+        source.widthHint = shown.width;
+        source.heightHint = shown.height;
+        source.widthPercent = shown.percent;
+        FittedPhoto photo;
+        uint32_t width = 0, height = 0;
+        if (!fitter.Fit("", file, &source, false, photo) || !TinyPdf::Internal::ImagePixelSize(photo.bytes, width, height)) return Fail("a photo is not reduced");
+        if (int(width) != shown.wide || int(height) != shown.high || photo.width != 1800 || photo.height != 2400) {
+            return Fail("a photo of " + std::to_string(width) + " x " + std::to_string(height) + " instead of " + std::to_string(shown.wide) + " x " + std::to_string(shown.high));
+        }
+        if (photo.bytes.find(profile) == std::string::npos) return Fail("a reduced photo without its profile");
+        if (photo.bytes.find("Exif") != std::string::npos) return Fail("a reduced photo that says it is to be turned");
+    }
+    ImageSource source;
+    source.heightHint = TinyPdf::Internal::kKeepsPixels;
+    FittedPhoto photo;
+    if (fitter.Fit("", file, &source, false, photo)) return Fail("a background that keeps its pixels");
+    if (fitter.Fit("", Samples(1100, 80).File(90), nullptr, false, photo)) return Fail("a photo of nearly the size it needs");
+    if (fitter.Fit("", "\x89PNG\r\n\x1a\n", nullptr, true, photo) || fitter.Fit("", {}, nullptr, true, photo)) return Fail("bytes that are no JPEG");
+
+    // A file at many sizes is decoded for the first sixteen; the others are one more.
+    std::vector<std::string> keys;
+    for (int width = 1; width <= 200; width++) {
+        source = {};
+        source.widthHint = float(width);
+        std::string key = "file:a.jpg";
+        fitter.TakeSize(key, source);
+        if (std::find(keys.begin(), keys.end(), key) == keys.end()) keys.push_back(key);
+    }
+    if (keys.size() != 17) return Fail("a file at " + std::to_string(keys.size()) + " sizes");
+    source.widthHint = 3.0f;   // shown so already, as in every chapter of a book
+    std::string again = "file:a.jpg";
+    if (fitter.TakeSize(again, source) != &source || again != keys[2]) return Fail("a size that a file came in before");
+    return true;
+}
+
+// ---- the scaler ---------------------------------------------------------------------------------
+bool CheckVectors() {
+    Random random;
+    const auto side = [&random] {
+        PlaneScaler::Side s;
+        s.samples = 1 + int(random(150));
+        s.blocks = (s.samples + 7) / 8 + int(random(3));
+        s.step = 1 + int(random(2));
+        s.pixels = 1 + int(random(uint32_t(s.samples)));
+        s.perPixel = double(s.samples) / s.pixels;
+        s.mirrored = random(2) != 0;
+        return s;
+    };
+    for (int round = 0; round < 600; round++) {
+        PlaneScaler vector, reference;
+        const PlaneScaler::Side x = side(), y = side();
+        uint16_t divisors[64];
+        for (uint16_t& divisor : divisors) divisor = uint16_t(1 + random(round % 7 == 0 ? 32767 : 60));
+        if (!vector.Start(x, y) || !reference.Start(x, y) || !vector.SetDivisors(divisors) || !reference.SetDivisors(divisors)) return Fail("a scaler does not start");
+        for (int by = 0; by < y.blocks; by++) {
+            vector.RowsDone(by);
+            reference.RowsDone(by);
+            for (int bx = 0; bx < x.blocks; bx++) {
+                int16_t block[64] = {};
+                const int rows = 1 << random(4);
+                for (int i = 0; i < rows * 8; i++) {
+                    if (random(3) == 0) block[i] = round % 5 == 0 ? int16_t(random()) : int16_t(int(random(41)) - 20);
+                }
+                vector.Block(block, bx, by, rows);
+                reference.BlockReference(block, bx, by, rows);
+            }
+        }
+        vector.Finish();
+        reference.Finish();
+        if (vector.plane != reference.plane) return Fail("a vector form of the scaler differs from its reference");
+    }
+    return true;
+}
+
+double Luminance(uint32_t pixel) { return 0.299 * (pixel >> 16 & 255) + 0.587 * (pixel >> 8 & 255) + 0.114 * (pixel & 255); }
+
+// The mean of the pixels each pixel of a reduced picture covers, by areas, against what ShrinkPhoto made of it: luminance,
+// as chrominance has half its pixels. `most`: the root of the mean square difference.
+bool CheckMeans(const std::string& file, int width, int height, double most) {
+    Image from, to;
+    std::string out;
+    if (!png_tests::DecodeSeed(file, from) || !Shrink(file, width, height, 1, out, 100) || !png_tests::DecodeSeed(out, to) || to.width != width || to.height != height) return false;
+    double error = 0;
+    for (int y = 0; y < height; y++) {
+        for (int x = 0; x < width; x++) {
+            const double left = double(x) * from.width / width, right = double(x + 1) * from.width / width;
+            const double top = double(y) * from.height / height, bottom = double(y + 1) * from.height / height;
+            double sum = 0, area = 0;
+            for (int v = int(top); v < std::min(from.height, int(std::ceil(bottom))); v++) {
+                for (int u = int(left); u < std::min(from.width, int(std::ceil(right))); u++) {
+                    const double share = (std::min(bottom, v + 1.0) - std::max(top, double(v))) * (std::min(right, u + 1.0) - std::max(left, double(u)));
+                    if (share <= 0) continue;
+                    sum += share * Luminance(from.pixels[size_t(v) * size_t(from.width) + size_t(u)]);
+                    area += share;
+                }
+            }
+            const double difference = Luminance(to.pixels[size_t(y) * size_t(width) + size_t(x)]) - sum / area;
+            error += difference * difference;
+        }
+    }
+    return std::sqrt(error / width / height) <= most;
+}
+
+// `samples` as a file of three scans, one a component, at their own sizes; with `again`, the first scan once more.
+std::string ThreeScans(const Samples& samples, bool again) {
+    std::string parts[3];
+    for (int c = 0; c < 3; c++) {
+        const uint8_t* const plane[3] = { samples.planes[c].data(), nullptr, nullptr };
+        const int shift = c != 0;
+        RayoMd::Raster::EncodeJpeg(plane, (samples.width + shift) >> shift, (samples.height + shift) >> shift, 90, {}, parts[c]);
+        parts[c].resize(parts[c].size() - 2);
+    }
+    const size_t frame = parts[0].find("\xFF\xC0");
+    std::string file = parts[0].substr(0, frame);
+    file += std::string("\xFF\xC0\0\x11\x08", 5) + parts[0].substr(frame + 5, 4) + std::string("\3\1\x22\0\2\x11\0\3\x11\0", 10);
+    for (int c = 0; c < 3 + again; c++) {
+        std::string scan = parts[c % 3].substr(parts[c % 3].find("\xFF\xC4"));
+        scan[scan.find("\xFF\xDA") + 5] = char(c % 3 + 1);
+        file += scan;
+    }
+    return file + "\xFF\xD9";
+}
+
+bool CheckShrink() {
+    const Samples samples(200, 121);
+    const std::string file = samples.File(95);
+    for (const auto& [width, height] : { std::pair<int, int>(100, 61), { 51, 31 }, { 200, 121 }, { 199, 120 }, { 7, 5 }, { 1, 1 } }) {
+        if (!CheckMeans(file, width, height, 4.0)) return Fail("the means of " + std::to_string(width) + " x " + std::to_string(height) + " pixels");
+    }
+    for (const char* const seed : { "color.jpg", "color444.jpg", "color411.jpg", "color410.jpg", "gray.jpg", "progressive.jpg", "restart.jpg" }) {
+        if (!CheckMeans(png_tests::ReadSeed(seed), 12, 8, 6.0)) return Fail(std::string("the means of ") + seed);
+    }
+    // One picture in one scan or three, and upright from every side.
+    std::string one, three;
+    if (!Shrink(file, 64, 40, 1, one) || !Shrink(ThreeScans(Samples(200, 121), false), 64, 40, 1, three)) return Fail("a file of three scans");
+    Image a, b;
+    if (!png_tests::DecodeSeed(one, a) || !png_tests::DecodeSeed(three, b)) return Fail("a reduced file is not read");
+    for (size_t i = 0; i < a.pixels.size(); i++) {
+        for (int shift = 0; shift < 24; shift += 8) {
+            if (std::abs(int(a.pixels[i] >> shift & 255) - int(b.pixels[i] >> shift & 255)) > 24) return Fail("a file of three scans has another picture");
+        }
+    }
+    for (int orientation = 2; orientation <= 8; orientation++) {
+        std::string turned;
+        if (!Shrink(file, orientation >= 5 ? 40 : 64, orientation >= 5 ? 64 : 40, orientation, turned) || !Upright(one, turned, orientation, 40, 3.5)) return Fail("a photo reduced and turned");
+    }
+    // A component coded twice, whose first rows are gone; more pixels than the file has; a file cut short, which shows what it has.
+    std::string out;
+    if (Shrink(ThreeScans(Samples(64, 64), true), 16, 16, 1, out) || Turn(ThreeScans(Samples(64, 64), true), 3, out)) return Fail("a component of two scans");
+    if (Shrink(file, 201, 100, 1, out) || Shrink(file, 0, 1, 1, out)) return Fail("a size the file does not have");
+    if (!Shrink(file.substr(0, file.size() / 2), 50, 30, 1, out) || Turn(Samples(160, 96).File(90).substr(0, 1500), 3, out)) return Fail("a file cut short");
+    // RGB samples, as Adobe's transform 0 says.
+    std::string rgb = png_tests::ReadSeed("color444.jpg");
+    rgb.insert(2, std::string("\xFF\xEE\0\x0E" "Adobe\0\x64\0\0\0\0\0", 16));
+    if (!CheckMeans(rgb, 24, 16, 12.0) || Turn(rgb, 3, out)) return Fail("a file of RGB samples");
+    return true;
+}
+
+bool CheckHostile() {
+    Random random;
+    TinyPdf::PdfOptions options;
+    options.imageDpi = 96;
+    for (int round = 0; round < 3000; round++) {
+        std::string file = round % 4 == 3 ? ThreeScans(Samples(48, 32), round % 8 == 7) : Samples(48, 32).File(90, round % 5 == 0, Exif(1 + round % 8, round % 2 != 0));
+        if (round % 3 == 0) file.resize(1 + random(uint32_t(file.size())));
+        for (uint32_t k = random(6); k > 0; k--) file[random(round % 3 == 1 ? 60 : uint32_t(file.size()))] = char(random());
+        uint32_t width = 0, height = 0;
+        uint8_t orientation = 1;
+        TinyPdf::Internal::ImagePixelSize(file, width, height, orientation);
+        if (orientation < 1 || orientation > 8) return Fail("an orientation that is none");
+        PhotoFitter fitter(options);
+        fitter.SetRoom(10.0 + random(40), 10.0 + random(40));
+        FittedPhoto photo;
+        fitter.Fit("", file, nullptr, round % 2 == 0, photo);
+    }
+    // Files of some KB that claim 12,000 x 12,000 pixels: a build decodes none of these, and few smaller ones.
+    std::string empty = Samples(3000, 3000).File(1, true);
+    PhotoFitter fitter(options);
+    int taken = 0;
+    for (int i = 0; i < 100; i++) {
+        FittedPhoto photo;
+        taken += fitter.Fit("", empty.substr(0, 20000), nullptr, false, photo);
+    }
+    if (taken != 8 || !fitter.Refused()) return Fail("files that claim pixels they do not hold: " + std::to_string(taken) + " of 100");
+    return true;
+}
+
+// A document's photos, turned and at several sizes, in builds one after the other: helper threads, the process's cache of
+// images, a session's kept layout and another option in between change no byte.
+bool CheckBuilds() {
+    const std::filesystem::path folder = epub_tests::TempFolder();
+    const auto put = [&folder](const char* name, const std::string& bytes) { std::ofstream(folder / name, std::ios::binary) << bytes; };
+    put("one.jpg", Samples(1200, 900).File(92, false, Exif(6, true)));
+    put("two.jpg", Samples(1000, 1300).File(92));
+    put("three.jpg", Samples(900, 1200).File(92, true, Exif(3, false)));
+    put("four.jpg", Samples(1201, 803).File(92, false, Exif(8, false)));
+    const std::string markdown = "# Photos\n\n![One](one.jpg)\n\nText.\n\n<img src=\"two.jpg\" width=\"200\">\n\n![Two](two.jpg)\n\n![Three](three.jpg)\n\n"
+        "![Four](four.jpg)\n\n> ![One](one.jpg)\n\n![Missing](five.jpg)\n";
+    TinyPdf::PdfOptions options;
+    options.sourcePath = (folder / "note.md").string();
+    TinyPdf::BuildSession session;
+    std::string first[2];
+    for (const int round : { 0, 1, 2 }) {
+        for (const int reduced : { 0, 1 }) {
+            options.imageDpi = reduced != 0 ? 96 : 0;
+            std::string pdf, kept, docx;
+            const TinyPdf::BuildResult result = TinyPdf::BuildPdf(markdown, options, pdf);
+            if (!result.Ok() || result.failedImages != 1) return Fail("a document of photos");
+            if (!session.Build(markdown, options, kept).Ok() || !session.Build(markdown + "\nMore.\n", options, docx).Ok() ||
+                !session.Build(markdown, options, docx).Ok() || kept != pdf || docx != pdf) {
+                return Fail("a session's photos");
+            }
+            if (round == 0) first[reduced] = pdf;
+            if (pdf != first[reduced]) return Fail("the same document in build " + std::to_string(round));
+        }
+    }
+    std::error_code ignored;
+    std::filesystem::remove_all(folder, ignored);
+    return first[1].size() < first[0].size() || Fail("photos at 96 pixels an inch take " + std::to_string(first[1].size()) + " of " + std::to_string(first[0].size()) + " bytes");
+}
+
+bool CheckPhotos() {
+    return CheckEncoder() && CheckTurns() && CheckOrientations() && CheckSizes() && CheckVectors() && CheckShrink() && CheckHostile() && CheckBuilds();
+}
+
+} // namespace photo_tests

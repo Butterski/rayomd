@@ -278,6 +278,7 @@ struct CliExportOptions {
     bool hideTags = false;
     TinyPdf::SlideSyntax slides = TinyPdf::SlideSyntax::Auto;   // --slides[=marp|slidev], --no-slides
     int dpi = 144;               // --dpi=N
+    int imageDpi = 0;            // --image-dpi[=N]
     TinyPdf::PdfTheme theme;
     unsigned workers = 0;
     // Batch modes: subfolders too, mirrored under the output folder; documents whose PDF is
@@ -357,6 +358,12 @@ bool ParseExportOptions(int argc, char** argv, int start, CliExportOptions& opti
             return false;
         }
         else if (value == "--no-slides") options.slides = TinyPdf::SlideSyntax::Off;
+        else if (RayoMd::Cli::TakeImageDpi(value, options.imageDpi)) {
+            if (options.imageDpi == 0) {
+                error = RayoMd::Cli::kImageDpiError;
+                return false;
+            }
+        }
         else if (value.rfind("--dpi=", 0) == 0) {
             if (!RayoMd::Cli::ParseDpi(std::string_view(value).substr(6), options.dpi)) {
                 error = RayoMd::Cli::kDpiError;
@@ -602,6 +609,7 @@ TinyPdf::PdfOptions PdfOptionsFor(const CliExportOptions& options, const std::st
     pdfOptions.embedFonts = options.embedFonts;
     pdfOptions.slides = options.slides;
     pdfOptions.dpi = options.dpi;
+    pdfOptions.imageDpi = options.imageDpi;
     pdfOptions.theme = options.theme;
     return pdfOptions;
 }

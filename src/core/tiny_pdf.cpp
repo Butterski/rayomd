@@ -21,6 +21,7 @@
 #include "build_session.h"
 #include "cff.h"
 #include "image_cache.h"
+#include "photo_fit.h"
 #include "image_encoder.h"
 #include "image_info.h"
 #include "inflate.h"
@@ -3009,6 +3010,11 @@ struct PdfImage {
     int width = 0;
     int height = 0;
     int bitsPerComponent = 8;
+    // A JPEG that is to be turned (EXIF's orientation, 2 to 8) or was reduced (PhotoFitter) is drawn by a form
+    // (ImageRegistry::AsShown) of this size in pixels; 0 for every other image.
+    int shownWidth = 0;
+    int shownHeight = 0;
+    uint8_t orientation = 1;
     // The pixels decoding this image took from the build's DecodeBudget: 0 for one whose bytes go
     // into the PDF as they are (a JPEG, a PNG without transparency) or an SVG form.
     uint32_t decodedPixels = 0;
@@ -3114,6 +3120,15 @@ static std::string HexBytes(const std::string& bytes) {
     return out;
 }
 
+// The orientation a JPEG's EXIF says, and the size of the upright picture where it is another than the file's.
+static void ReadOrientation(std::string_view bytes, PdfImage& image) {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    if (!Internal::ImagePixelSize(bytes, width, height, image.orientation) || image.orientation == 1) return;
+    image.shownWidth = (int)(image.orientation >= 5 ? height : width);
+    image.shownHeight = (int)(image.orientation >= 5 ? width : height);
+}
+
 static bool ParseJpegImage(const std::vector<uint8_t>& bytes, PdfImage& image) {
     if (bytes.size() < 4 || bytes[0] != 0xff || bytes[1] != 0xd8) return false;
 
@@ -3147,6 +3162,7 @@ static bool ParseJpegImage(const std::vector<uint8_t>& bytes, PdfImage& image) {
             image.height = height;
             image.bitsPerComponent = 8;
             image.filter = "/DCTDecode";
+            ReadOrientation({ (const char*)bytes.data(), bytes.size() }, image);
             image.stream.assign((const char*)bytes.data(), bytes.size());
             return true;
         }
@@ -3827,6 +3843,9 @@ static bool DecodeImageBytes(const std::vector<uint8_t>& bytes, PdfImage& image,
     if (ParseJpegImage(bytes, parsed) || ParsePngImage(bytes, parsed, cacheDirectory, fast, budget) ||
         (!BuildCancelled() && (budget == nullptr || !budget->refused) && BuildDecodedImageWithWic(bytes, parsed, budget))) {
         image = std::move(parsed);
+#ifdef _WIN32
+        if (image.decodedPixels != 0) ReadOrientation({ (const char*)bytes.data(), bytes.size() }, image);   // a JPEG that WIC decoded
+#endif
         return image.width > 0 && image.height > 0 && !image.stream.empty();
     }
     return false;
@@ -3869,7 +3888,9 @@ enum class ImageBytes : uint8_t { Decoded, Sized, Drawable };
 class ImageRegistry {
 public:
     explicit ImageRegistry(const PdfOptions& opts, ImageBytes imageBytes = ImageBytes::Decoded)
-        : options(opts), localPolicy(opts), embedImages(Internal::EmbedsActive()), bytesOf(imageBytes) {}
+        : options(opts), localPolicy(opts), embedImages(Internal::EmbedsActive()), bytesOf(imageBytes) {
+        if (opts.imageDpi > 0 && imageBytes == ImageBytes::Decoded) photos = std::make_unique<Internal::PhotoFitter>(opts);
+    }
 
     // The book's file whose images follow (BuildBookPdf). A path resolves from its folder, so the
     // same `src` in a file of another folder is another image.
@@ -3933,7 +3954,7 @@ public:
     // policy rejects it or it cannot be loaded or decoded; RenderImage then shows its alt text.
     // `image` is the image's source: of the document, or of a note it embeds (EmbedImageBase).
     bool Resolve(const std::string& src, const std::string& alt, int& index, const Internal::ImageSource& image) {
-        const bool resolved = ResolveSource(src, alt, index, embedImages ? Internal::EmbedImageBase(image) : 0);
+        const bool resolved = ResolveSource(src, alt, index, embedImages ? Internal::EmbedImageBase(image) : 0, image);
         failed += !resolved;
         return resolved;
     }
@@ -3958,6 +3979,10 @@ public:
         }
         failed = snapshot.failed;
         budget = snapshot.budget;
+    }
+    // --image-dpi: the photos of `blocks` reduced on the helper threads, while they are laid out.
+    void FitPhotosAhead(const std::vector<Block>& blocks) {
+        if (photos) StartPhotosAhead(blocks);
     }
     // Whether the document had an SVG image (ConvertSvgImage), whose text takes its font.
     bool SvgAttempted() const { return svgAttempted; }
@@ -4001,6 +4026,7 @@ public:
 
     // The theme's logo, once.
     RAYOMD_COLD bool ResolveThemeLogo(int& index) {
+        photoSource = nullptr;
         if (options.theme.logoPath.empty()) return false;
         if (themeLogo == kNoLogo && !ResolveThemeFile(options.theme.logoPath, themeLogo)) themeLogo = -1;
         index = themeLogo;
@@ -4064,6 +4090,7 @@ public:
                 return false;
             }
         }
+        if (sharedImage->shownWidth != 0) sharedImage = AsShown(std::move(sharedImage));
         index = (int)images.size();
         indexByKey[key] = index;
         images.push_back(std::move(sharedImage));
@@ -4071,7 +4098,7 @@ public:
     }
 
 private:
-    bool ResolveSource(const std::string& src, const std::string& alt, int& index, uint32_t base) {
+    bool ResolveSource(const std::string& src, const std::string& alt, int& index, uint32_t base, const Internal::ImageSource& image) {
         RayoMd::Profiling::ScopedPhase profile(RayoMd::Profiling::Phase::Image);
         // Reuse raw sources only after this registry has accepted them through
         // its immutable policy; cross-build caches stay canonical-keyed. A source that failed
@@ -4080,6 +4107,7 @@ private:
         if (base != 0) EmbeddedSourceKey(sourceKey, base);
         if (!chapterFolder.empty() && !IsHttpUrl(src)) sourceKey += chapterFolder;
         sourceKey += src;
+        if (photos) sourceKey += photos->SizeKey(image);
         auto source = indexByKey.find(sourceKey);
         if (source != indexByKey.end()) {
             index = source->second;
@@ -4110,6 +4138,7 @@ private:
 #endif
         }
 
+        if (photos) photoSource = photos->TakeSize(key, image);
         auto local = indexByKey.find(key);
         if (local != indexByKey.end()) {
             index = local->second;
@@ -4149,12 +4178,50 @@ private:
             }
         }
 
+        if (sharedImage->shownWidth != 0) sharedImage = AsShown(std::move(sharedImage));
         index = (int)images.size();
         indexByKey[key] = index;
         indexByKey.emplace(std::move(sourceKey), index);
         images.push_back(std::move(sharedImage));
         (void)alt;
         return true;
+    }
+
+    RAYOMD_COLD void StartPhotosAhead(const std::vector<Block>& blocks) {
+        // A build before this one may have left a photo in the process's cache.
+        const auto kept = [](const void* registry, const std::string& key, const std::string& pathUtf8) {
+            std::string storage;
+            const std::string& cached = static_cast<const ImageRegistry*>(registry)->CacheKey(key, storage);
+            return LoadDecodedImageFromCache(cached, RayoMd::File::StampOf(PathFromUtf8(pathUtf8))) != nullptr;
+        };
+        photos->FitAhead(blocks, localPolicy, false, kept, this);
+    }
+    // A photo its camera did not turn, or a reduced one at the size it had, as the image a page shows: a form (svg.h)
+    // that draws the JPEG, an image of its own before it, turned by its matrix. The file's bytes stay as they are, and no
+    // renderer knows.
+    RAYOMD_COLD SharedPdfImage AsShown(SharedPdfImage&& photo) {
+        // The unit square turned as each orientation, 1 to 8, says.
+        static constexpr const char* kTurns[9] = { "", "1 0 0 1 0 0", "-1 0 0 1 1 0", "-1 0 0 -1 1 1", "1 0 0 -1 0 1",
+            "0 -1 -1 0 1 1", "0 -1 1 0 0 1", "0 1 1 0 0 0", "0 1 -1 0 1 0" };
+        PdfImage image;
+        image.width = photo->shownWidth;
+        image.height = photo->shownHeight;
+        auto form = std::make_shared<Internal::SvgForm>();
+        form->width = image.width * 0.75;
+        form->height = image.height * 0.75;
+        form->content = "q ";
+        AppendF(form->content, form->width);
+        form->content += " 0 0 ";
+        AppendF(form->content, form->height);
+        form->content += " 0 0 cm ";
+        form->content += kTurns[photo->orientation];
+        form->content += " cm /Im";
+        AppendSize(form->content, images.size() + 1);
+        form->content += " Do Q";
+        form->images.push_back((int)images.size());
+        image.svg = std::move(form);
+        images.push_back(std::move(photo));
+        return std::make_shared<const PdfImage>(std::move(image));
     }
 
     // A source that failed, which every later image of it in this build fails at once (as one that
@@ -4182,9 +4249,18 @@ private:
         PdfImage image;
         const std::string_view view(reinterpret_cast<const char*>(bytes.data()), bytes.size());
         if (Internal::LooksLikeSvg(view)) return ConvertSvgFile(key, stamp, view, shared);
-        if (bytesOf != ImageBytes::Decoded ? !KeepBytes(view, image)
+        Internal::FittedPhoto photo;
+        if (photos && photos->Fit(key, view, photoSource, false, photo)) {
+            if (!DecodeImageBytes(std::vector<uint8_t>(photo.bytes.begin(), photo.bytes.end()), image)) return false;
+            image.shownWidth = (int)photo.width;
+            image.shownHeight = (int)photo.height;
+        } else if (bytesOf != ImageBytes::Decoded ? !KeepBytes(view, image)
                                            : !DecodeImageBytes(bytes, image, options.imageCacheDirectory, options.fastImages, &budget)) {
             return false;
+        }
+        if (photos && photos->Refused()) {   // another build may still reduce it
+            shared = std::make_shared<const PdfImage>(std::move(image));
+            return true;
         }
         std::string keyStorage;
         shared = StoreDecodedImageInCache(CacheKey(key, keyStorage), stamp, std::move(image));
@@ -4214,6 +4290,7 @@ private:
             !KeepSize(width, height, image)) {
             return false;
         }
+        ReadOrientation(bytes, image);
         if (bytesOf == ImageBytes::Drawable) image.stream.assign(bytes);
         return true;
     }
@@ -4235,6 +4312,7 @@ private:
     RAYOMD_COLD bool LeaveUnread(const std::string& key, const RayoMd::File::Stamp& stamp, bool isUrl,
         const std::string& pathUtf8, SharedPdfImage& shared) {
         const bool sized = bytesOf == ImageBytes::Sized;
+        if (photos) return false;   // PhotoFitter reads it
         if (!sized && (g_output == nullptr || !g_output->files)) return false;
         Internal::ResolvedImage source;
         source.url = isUrl;
@@ -4243,7 +4321,10 @@ private:
         uint32_t height = 0;
         PdfImage image;
         std::shared_ptr<const RayoMd::File::KeptFile> file = Internal::KeepResolvedImage(source, options, [&](std::string_view head) {
-            if (sized) return Internal::ImagePixelSize(head, width, height);
+            if (sized) {
+                ReadOrientation(head, image);
+                return Internal::ImagePixelSize(head, width, height);
+            }
             return ParseJpegImage(std::vector<uint8_t>(head.begin(), head.end()), image);
         });
         if (file == nullptr) return false;
@@ -4285,6 +4366,9 @@ private:
     RAYOMD_COLD void ReplaySvgText(const std::vector<Internal::SvgTextRun>& runs);
 
     const PdfOptions& options;
+    // --image-dpi: what reduces the photos of a PDF, and the one being read as the document shows it.
+    std::unique_ptr<Internal::PhotoFitter> photos;
+    const Internal::ImageSource* photoSource = nullptr;
     LocalImagePolicy localPolicy;
     const bool embedImages;   // the build embeds notes (Internal::EmbedsActive), whose images resolve from their folders
     const ImageBytes bytesOf;
@@ -6896,6 +6980,7 @@ RAYOMD_COLD static void RenderBook(RendererType& renderer, ImageRegistry& images
         }
         const size_t before = marks.size();
         images.SetChapter(chapter.path);
+        images.FitPhotosAhead(parse.files.blocks[index]);
         const Internal::Footnotes& footnotes = parse.files.footnotes[index];
         if (footnotes.notes.empty()) {
             renderer.Render(parse.files.blocks[index]);
@@ -15115,6 +15200,7 @@ static bool BuildStandardPdfBytes(const std::string& text, const std::string& so
     {
         RayoMd::Profiling::ScopedPhase profile(RayoMd::Profiling::Phase::Render);
         const bool notesAtFoot = options.footnotes == FootnotePlacement::Page;
+        if (book == nullptr) imageRegistry.FitPhotosAhead(deck != nullptr ? *extras->blocks : blocks);
         if (book != nullptr) RenderBook(renderer, imageRegistry, *book, *bookParse, !book->title.empty() && !options.theme.cover, notesAtFoot);
         else if (session != nullptr) session->calls.render[0](&renderer, blocks, footnotes, contents, numbers, notesAtFoot, *session, winAnsi ? 1 : 0);
         else if (deck != nullptr) timesFaces = DeckLayout<StandardRenderer>::RenderStandard(renderer, *extras);
@@ -16295,6 +16381,7 @@ static bool LayOutUnicodePdf(const std::string& markdown, const TtfFont& documen
     {
         RayoMd::Profiling::ScopedPhase profile(RayoMd::Profiling::Phase::Render);
         const bool notesAtFoot = options.footnotes == FootnotePlacement::Page;
+        if (book == nullptr) imageRegistry.FitPhotosAhead(deck != nullptr ? *extras->blocks : blocks);
         if (book != nullptr) RenderBook(renderer, imageRegistry, *book, *bookParse, !book->title.empty() && !options.theme.cover, notesAtFoot);
         else if (session != nullptr) session->calls.render[1](&renderer, blocks, footnotes, contents, numbers, notesAtFoot, *session, 2);
         else if (deck != nullptr) {

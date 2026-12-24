@@ -85,6 +85,7 @@ struct WinExportOptions {
     bool hideTags = false;
     TinyPdf::SlideSyntax slides = TinyPdf::SlideSyntax::Auto;   // --slides[=marp|slidev], --no-slides
     int dpi = 144;               // --dpi=N
+    int imageDpi = 0;            // --image-dpi[=N]
     TinyPdf::PdfTheme theme;
     // Batch modes: subfolders too, mirrored under the output folder; documents whose PDF is
     // newer than their Markdown left as they are; a JSON Lines report ("-" for stdout).
@@ -387,6 +388,7 @@ TinyPdf::PdfOptions PdfOptionsFor(const WinExportOptions& exportOptions, const s
     options.embedFonts = exportOptions.embedFonts;
     options.slides = exportOptions.slides;
     options.dpi = exportOptions.dpi;
+    options.imageDpi = exportOptions.imageDpi;
     options.theme = exportOptions.theme;
     return options;
 }
@@ -527,6 +529,11 @@ bool ParseExportOptions(int argc, LPWSTR* argv, int start, WinExportOptions& opt
             return false;
         } else if (lstrcmpiW(arg, L"--no-slides") == 0) {
             options.slides = TinyPdf::SlideSyntax::Off;
+        } else if (RayoMd::Cli::TakeImageDpi(WideToUtf8(arg), options.imageDpi)) {
+            if (options.imageDpi == 0) {
+                error = Utf8ToWide(RayoMd::Cli::kImageDpiError);
+                return false;
+            }
         } else if (_wcsnicmp(arg, L"--dpi=", 6) == 0) {
             if (!RayoMd::Cli::ParseDpi(WideToUtf8(arg + 6), options.dpi)) {
                 error = Utf8ToWide(RayoMd::Cli::kDpiError);

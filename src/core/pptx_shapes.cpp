@@ -475,6 +475,15 @@ void SlideWriter::Impl::WriteQuoteMark(const Box& box, uint32_t rgb, bool end) {
 // A picture at `box`; `crop`: the shares of it cut at its left, top, right and bottom.
 void SlideWriter::Impl::WritePicture(uint32_t picture, const Box& box, std::string_view alt, std::string_view link, const double* crop) {
     const Picture& file = w.pictures.all[picture];
+    // <a:srcRect> cuts the file's picture, before it is turned: the shown side (left, top, right, bottom) that each side
+    // of the file is, by orientation.
+    static constexpr uint8_t kSidesOf[9][4] = { {0, 1, 2, 3}, {0, 1, 2, 3}, {2, 1, 0, 3}, {2, 3, 0, 1}, {0, 3, 2, 1}, {1, 0, 3, 2},
+        {1, 2, 3, 0}, {3, 2, 1, 0}, {3, 0, 1, 2} };
+    double turned[4];
+    if (crop != nullptr && file.orientation > 1) {
+        for (int side = 0; side < 4; side++) turned[side] = crop[kSidesOf[file.orientation][side]];
+        crop = turned;
+    }
     const uint32_t relationship = part->relationships.Media(picture, "../media/", file.extension);
     const uint32_t vector = file.svg != kNoPicture ? part->relationships.Media(file.svg, "../media/", w.pictures.all[file.svg].extension) : 0;
     RunProps props;
@@ -510,8 +519,12 @@ void SlideWriter::Impl::WritePicture(uint32_t picture, const Box& box, std::stri
         }
         Lit(o, "/>");
     }
-    Lit(o, "<a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm>");
-    AppendBox(box);
+    Lit(o, "<a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm");
+    AppendTurn(o, file.orientation);
+    o += '>';
+    // The frame before a quarter turn, about the same centre.
+    const bool quarter = file.orientation >= 5;
+    AppendBox(quarter ? Box{ box.x + (box.width - box.height) * 0.5, box.top + (box.height - box.width) * 0.5, box.height, box.width } : box);
     Lit(o, "</a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr></p:pic>");
 }
 
@@ -651,6 +664,7 @@ void SlideWriter::Impl::Write(size_t index, SlidePart& slidePart) {
     for (const DeckPicture& picture : current.pictures) {
         ImageSource source;
         source.src = *picture.src;
+        source.heightHint = picture.fit == DeckPicture::Fit::Size ? kKeepsPixels : kCoversRoom;
         const uint32_t shown = Stopped() ? kNoPicture : w.pictures.Show(source, std::string_view());
         current.pictureShown = current.pictureShown || shown != kNoPicture;
         pictures.push_back(shown);
@@ -1969,7 +1983,10 @@ uint32_t SlideWriter::Impl::SlideOfFragment(std::string_view fragment) {
 
 SlideWriter::SlideWriter(const PdfOptions& options, Deck& deck, const std::vector<Block>& blocks,
     const Footnotes& notes, const DeckGeometry& geometry)
-    : pictures(options), impl(new Impl(*this, options, deck, blocks, notes, geometry)) {}
+    : pictures(options), impl(new Impl(*this, options, deck, blocks, notes, geometry)) {
+    pictures.turnsFrames = true;
+    pictures.photos.SetRoom(deck.width, deck.height);
+}
 SlideWriter::~SlideWriter() = default;
 
 void SlideWriter::Write(size_t slide, SlidePart& part) {

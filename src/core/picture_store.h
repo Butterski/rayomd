@@ -12,6 +12,7 @@
 #include "form_raster.h"
 #include "image_source.h"
 #include "markdown_parser.h"
+#include "photo_fit.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -35,10 +36,17 @@ struct Picture {
     const char* type = "";         // its media type
     uint32_t width = 0;            // pixels; 0 for an SVG
     uint32_t height = 0;
+    // How a writer that turns frames (PictureStore::turnsFrames) turns this one: a JPEG's EXIF orientation. Width and
+    // height are the upright picture's.
+    uint8_t orientation = 1;
     uint32_t svg = kNoPicture;     // a PNG of an SVG: the SVG's index, if it is stored
     double pointWidth = 0;         // a PNG of an SVG: the SVG's size in points, which sizes the picture
     double pointHeight = 0;
 };
+
+// The attributes of an <a:xfrm> that turn a frame as an orientation says: DrawingML mirrors it, then turns it
+// clockwise about its centre. Its sides are the file's, so from 5 on its width is the upright picture's height.
+void AppendTurn(std::string& out, uint8_t orientation);
 
 // The size in points of `picture` as `source` shows it, the PDF's: 96 pixels to the inch (an SVG's
 // own size), an <img>'s width and height (ApplySizeHints), then fitted to `maxWidth` and `maxHeight`.
@@ -62,14 +70,19 @@ public:
     // A ```mermaid block's diagram, drawn once a source, as an SVG with its PNG; with `colors`, a slide's,
     // in those instead of the theme's, once each.
     uint32_t Diagram(std::string_view source, const PdfTheme::Palette* colors = nullptr);
-    // A PNG, JPEG or GIF of a size its header tells, or an SVG (AddSvg).
-    uint32_t AddBytes(std::string&& bytes);
+    // A PNG, JPEG or GIF of a size its header tells, or an SVG (AddSvg). A photo is reduced for `source`, which
+    // shows it (null: for the room), and turned upright where the writer does not turn frames (PhotoFitter; `key`: what it was read as).
+    uint32_t AddBytes(std::string&& bytes, const ImageSource* source = nullptr, std::string_view key = {});
     // An SVG as the PNG of the form ConvertSvg makes of it, two pixels a point, naming the SVG, which
     // is stored beside it where it is `wellFormed` XML (XmlWellFormed).
     uint32_t AddSvg(std::string&& svg, bool wellFormed);
     // The theme's logo (PdfTheme::logoPath), read once; none without one. One that cannot be shown
     // counts in `failed`.
     uint32_t Logo();
+    // Reduces the photos of `blocks` ahead (PhotoFitter::FitAhead).
+    void FitPhotosAhead(const std::vector<Block>& blocks) {
+        if (photos.Reduces()) photos.FitAhead(blocks, policy_, !turnsFrames);
+    }
     // Draws the diagrams of `blocks` ahead on the helper threads (FormRasterizer::DrawAhead) while
     // the body is written, their SVGs made here once, which Diagram then takes. Only where the
     // process has a CPU to spare: else each is drawn in its turn.
@@ -83,6 +96,8 @@ public:
     bool Room(size_t files) const { return all.size() + otherFiles + files <= kMaxMediaFiles; }
 
     bool keepFiles = false;   // image files may stay unread until the package is written (EntriesFor::Filing)
+    bool turnsFrames = false;   // the writer turns a picture's frame by its orientation
+    PhotoFitter photos;
     std::vector<Picture> all;
     size_t otherFiles = 0;   // the package's media files that are no pictures (an ODT's formulas)
     uint32_t failed = 0;
@@ -94,7 +109,8 @@ private:
     void DrawAhead(const std::vector<std::pair<const Block*, const PdfTheme::Palette*>>& diagrams);
     uint32_t New(size_t size, const char* extension, const char* type, uint32_t width, uint32_t height);
     uint32_t Resolve(const ImageSource& source, std::string_view folder);
-    uint32_t Read(ResolvedImage& image, const std::string& src);
+    // Of the source `src`, for `source`, which shows it (null: for the room).
+    uint32_t Read(ResolvedImage& image, const std::string& src, const ImageSource* source);
 
     const PdfOptions& options_;
     LocalImagePolicy policy_;

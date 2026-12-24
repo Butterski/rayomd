@@ -11,6 +11,7 @@
 #include "inline_markdown.h"
 #include "math_layout.h"
 #include "mermaid.h"
+#include "photo_fit.h"
 #include "svg.h"
 #include "table_words.h"
 #include "text_way.h"
@@ -220,12 +221,16 @@ unsigned ViewBoxWidth(std::string_view svg) {
 class Builder::Impl {
 public:
     Impl(Builder& owner, const PdfOptions& buildOptions, const ExportParse& buildParse)
-        : b(owner), options(buildOptions), parse(buildParse), policy(buildOptions), fromRight(buildParse.fromRight) {}
+        : b(owner), options(buildOptions), parse(buildParse), policy(buildOptions), photos(buildOptions), fromRight(buildParse.fromRight) {
+        // Readers and browsers set text wider than the page: up to 46 em (StyleSheet).
+        if (photos.Reduces()) photos.SetRoom(std::max(photos.RoomWidth(), 552.0), photos.RoomHeight());
+    }
 
     Builder& b;
     const PdfOptions& options;
     const ExportParse& parse;
     LocalImagePolicy policy;
+    PhotoFitter photos;
     std::string folder;   // ExportParse::LinkFolder of the file being written
     UrlFetchBudget urlBudget;
     InlineRuns runs;
@@ -421,6 +426,7 @@ public:
         file = index;
         SourceFile& f = b.files[index];
         if (parse.book != nullptr) policy.SetChapter(f.path);   // as the PDF does, for every file
+        if (photos.Reduces()) photos.FitAhead(*f.blocks, policy, false);
         if (parse.book != nullptr && Html()) folder = parse.LinkFolder(f.bookIndex);
         const size_t noteCount = f.notes != nullptr ? f.notes->notes.size() : 0;
         queued.assign(noteCount, false);
@@ -935,17 +941,20 @@ public:
         if (!IsHttpUrl(source.src)) sourceKey += RayoMd::File::ParentOf(b.files[file].path);
         sourceKey += '\0';
         sourceKey += source.src;
+        if (photos.Reduces()) sourceKey += photos.SizeKey(source);
         const auto known = sourceNames.find(sourceKey);
         if (known != sourceNames.end()) return known->second;
         std::string name;
         ResolvedImage resolved;
-        if (ResolveImageSource(policy, options, source.src, base, resolved) && failedKeys.count(resolved.key) == 0) {
+        const bool allowed = ResolveImageSource(policy, options, source.src, base, resolved);
+        const ImageSource* const sized = allowed && photos.Reduces() ? photos.TakeSize(resolved.key, source) : nullptr;
+        if (allowed && failedKeys.count(resolved.key) == 0) {
             const auto added = imageNames.find(resolved.key);
             if (added != imageNames.end()) {
                 name = added->second;
             } else {
                 std::string data;
-                auto kept = b.keepFiles ? KeepResolvedImage(resolved, options, [&data](std::string_view head) {
+                auto kept = b.keepFiles && !photos.Reduces() ? KeepResolvedImage(resolved, options, [&data](std::string_view head) {
                     const char* extension = "";
                     bool stored = false;   // not of an SVG, whose end is looked at too
                     if (ImageType(head, extension, stored) == nullptr || !stored) return false;
@@ -954,6 +963,9 @@ public:
                 }) : nullptr;
                 const bool read = kept != nullptr || ReadResolvedImage(resolved, options, urlBudget, source.src, data);
                 if (Stopped()) return std::string();   // a cancelled read is no failure to keep
+                // A photo that is not reduced stays as it is: readers turn it as its EXIF says.
+                FittedPhoto photo;
+                if (read && photos.Reduces() && photos.Fit(resolved.key, data, sized, false, photo)) data = std::move(photo.bytes);
                 if (read && !b.AddImage(resolved.key, std::move(data), name, std::move(kept))) name.clear();
                 if (name.empty()) failedKeys.insert(resolved.key);
             }

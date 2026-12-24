@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 from html.parser import HTMLParser
 import json
@@ -823,6 +824,161 @@ def jpeg_file(size: int, before_frame: int) -> bytes:
     data += segment(0xC0, struct.pack(">BHHB", 8, 1200, 1600, 3) + b"\1\x22\0\2\x11\0\3\x11\0")
     data += segment(0xC4, b"\0\0\1" + b"\0" * 15) + segment(0xDA, b"\3\1\0\2\0\3\0\0\x3f\0")
     return data + bytes(k * k % 253 for k in range(size - len(data))) + b"\xff\xd9"
+
+
+def photo_file(values: list[list[int]], width: int, height: int, orientation: int = 1, order: str = ">") -> bytes:
+    """A grey JPEG whose 8 x 8 blocks each have one value, `width` x `height` pixels, with an EXIF that says `orientation`
+    in either byte order: baseline, with a code of four bits for each size of a DC and one of a bit for the end of a block."""
+    def segment(marker: int, data: bytes) -> bytes:
+        return bytes([0xFF, marker]) + struct.pack(">H", len(data) + 2) + data
+    data = b"\xff\xd8"
+    if orientation != 1:
+        tiff = (b"II*\0" if order == "<" else b"MM\0*") + struct.pack(order + "IHHHIHHI", 8, 1, 0x112, 3, 1, orientation, 0, 0)
+        data += segment(0xE1, b"Exif\0\0" + tiff)
+    data += segment(0xDB, b"\0" + b"\x08" * 64) + segment(0xC0, struct.pack(">BHHB", 8, height, width, 1) + b"\1\x11\0")
+    data += segment(0xC4, b"\0\0\0\0\x0c" + b"\0" * 12 + bytes(range(12))) + segment(0xC4, b"\x10\1" + b"\0" * 15 + b"\0")
+    data += segment(0xDA, b"\1\1\0\0\x3f\0")
+    bits = ""
+    last = 0
+    for value in (value for row in values for value in row):
+        difference = value - 128 - last
+        last = value - 128
+        size = abs(difference).bit_length()
+        bits += f"{size:04b}" + (f"{difference if difference > 0 else difference + (1 << size) - 1:0{size}b}" if size else "") + "0"
+    bits += "1" * (-len(bits) % 8)
+    return data + bytes(int(bits[at:at + 8], 2) for at in range(0, len(bits), 8)).replace(b"\xff", b"\xff\0") + b"\xff\xd9"
+
+
+def file_of(upright: list[list[int]], orientation: int) -> list[list[int]]:
+    """The rows a camera stores for a picture that `orientation` turns into `upright`."""
+    rows = upright
+    if orientation in (4, 3, 8, 7):
+        rows = rows[::-1]
+    if orientation in (2, 3, 6, 7):
+        rows = [row[::-1] for row in rows]
+    return [list(row) for row in zip(*rows)] if orientation >= 5 else rows
+
+
+def jpeg_facts(data: bytes) -> tuple[int, int, bool]:
+    """A JPEG's width and height, and whether it has an EXIF segment."""
+    at = 2
+    exif = False
+    while True:
+        marker, length = data[at + 1], struct.unpack_from(">H", data, at + 2)[0]
+        exif = exif or data[at + 4:at + 8] == b"Exif"
+        if 0xC0 <= marker <= 0xC2:
+            height, width = struct.unpack_from(">HH", data, at + 5)
+            return width, height, exif
+        at += 2 + length
+
+
+def verify_photos(binary: Path, root: Path, formats: set[str]) -> None:
+    """Photos stand upright, whatever their EXIF says: in a PDF by the matrix of a form around the file's own bytes, in a
+    PPTX by the frame's rotation, in a DOCX and an ODT as a file that was turned; PNG pages of all eight orientations are
+    the page of the upright picture. --image-dpi reduces them to the pixels their places need and moves nothing on
+    the page; other values are refused."""
+    folder = root / "photos"
+    folder.mkdir()
+    upright = [[40 + 9 * column + 25 * row + (60 if column == 0 else 0) for column in range(6)] for row in range(4)]
+    (folder / "upright.jpg").write_bytes(photo_file(upright, 48, 32))
+    (folder / "upright.md").write_text("![A photo](upright.jpg)\n", encoding="utf-8")
+    turns = {2: b"-1 0 0 1 1 0", 3: b"-1 0 0 -1 1 1", 4: b"1 0 0 -1 0 1", 5: b"0 -1 -1 0 1 1", 6: b"0 -1 1 0 0 1", 7: b"0 1 1 0 0 0", 8: b"0 1 -1 0 1 0"}
+    frames = {2: ' flipH="1"', 3: ' rot="10800000"', 4: ' rot="10800000" flipH="1"', 5: ' rot="16200000" flipH="1"', 6: ' rot="5400000"',
+              7: ' rot="5400000" flipH="1"', 8: ' rot="16200000"'}
+    for orientation in range(2, 9):
+        stored = file_of(upright, orientation)
+        sides = (32, 48) if orientation >= 5 else (48, 32)
+        photo = photo_file(stored, *sides, orientation, "<" if orientation % 2 else ">")
+        (folder / "turned.jpg").write_bytes(photo)
+        note = folder / "turned.md"
+        note.write_text("![A photo](turned.jpg)\n", encoding="utf-8")
+        for word in sorted(formats):
+            run(binary, "--export", str(note), str(folder / f"turned.{word}"), "--no-image-cache", *(["--dpi=96"] if word == "png" else []))
+        if "pdf" in formats:
+            streams = pdf_streams(require_pdf(folder / "turned.pdf"))
+            forms = [body for dictionary, body in streams if b"/Subtype /Form" in dictionary]
+            if [body for dictionary, body in streams if b"/DCTDecode" in dictionary] != [photo] or len(forms) != 1 or \
+                    b"q 36 0 0 24 0 0 cm " + turns[orientation] + b" cm /Im1 Do Q" != forms[0]:
+                raise AssertionError(f"orientation {orientation} in a PDF: {forms}")
+        for word in formats & {"docx", "odt"}:
+            with zipfile.ZipFile(folder / f"turned.{word}") as package:
+                names = [name for name in package.namelist() if name.endswith(".jpg")]
+                if len(names) != 1 or jpeg_facts(package.read(names[0])) != (48, 32, False):
+                    raise AssertionError(f"orientation {orientation} in a {word}: {names}")
+        if "pptx" in formats:
+            with zipfile.ZipFile(folder / "turned.pptx") as package:
+                slide = package.read("ppt/slides/slide1.xml").decode()
+                if "<a:xfrm" + frames[orientation] + ">" not in slide or package.read("ppt/media/image1.jpg") != photo:
+                    raise AssertionError(f"orientation {orientation} in a PPTX: {re.findall('<a:xfrm[^>]*>', slide)}")
+        if "html" in formats and b"/9j/" not in (folder / "turned.html").read_bytes():
+            raise AssertionError("a photo in an HTML page")
+        if "png" in formats:
+            run(binary, "--export", str(folder / "upright.md"), str(folder / "upright.png"), "--no-image-cache", "--dpi=96")
+            pages = [read_png(folder / name) for name in ("turned.png", "upright.png")]
+            far = [abs(a - b) for one, other in zip(pages[0][4], pages[1][4]) for a, b in zip(one, other)]
+            if pages[0][:3] != pages[1][:3] or max(far) > 8:
+                raise AssertionError(f"orientation {orientation} on a PNG page: {max(far)} of 255 from the upright picture")
+
+    # No whole blocks along its edges: encoded again, turned.
+    (folder / "edges.jpg").write_bytes(photo_file(file_of(upright, 6), 28, 44, 6))
+    # 1,600 x 1,200 pixels, shown over the page, 200 pixels and half the text wide; phones append more to a photo.
+    large = [[40 + (x * 7 + y * 13) % 170 for x in range(200)] for y in range(150)]
+    (folder / "large.jpg").write_bytes(photo_file(large, 1600, 1200) + bytes(200000))
+    (folder / "turned.jpg").write_bytes(photo_file(file_of(large, 6), 1200, 1600, 6) + bytes(200000))
+    (folder / "upright.png").write_bytes(png_file(1200, 900, 0, [bytes([0]) + bytes(1200)] * 900, b""))
+    note = folder / "large.md"
+    note.write_text("# Photos\n\n![One](large.jpg)\n\n<img src=\"large.jpg\" width=\"200\">\n\nText.\n\n<img src=\"turned.jpg\" width=\"50%\">\n\n"
+                    "![Edges](edges.jpg)\n\n![A PNG](upright.png)\n", encoding="utf-8")
+    expected = {(1015, 761, False), (313, 235, False), (508, 381, False)}
+    for word in sorted(formats - {"png"}):
+        full, small = folder / f"full.{word}", folder / f"small.{word}"
+        run(binary, "--export", str(note), str(full), "--no-image-cache", "--page-size=a4")
+        run(binary, "--export", str(note), str(small), "--no-image-cache", "--page-size=a4", "--image-dpi")
+        if word == "html":
+            photos = [base64.b64decode(data) for data in re.findall(r"data:image/jpeg;base64,([^\"]*)", small.read_text(encoding="utf-8"))]
+        elif word == "pdf":
+            photos = [body for dictionary, body in pdf_streams(small.read_bytes()) if b"/DCTDecode" in dictionary]
+        else:
+            with zipfile.ZipFile(small) as package:
+                photos = [package.read(name) for name in package.namelist() if name.endswith(".jpg")]
+        facts = {jpeg_facts(photo) for photo in photos}
+        wanted = expected
+        if word in ("html", "epub"):   # text to 46 em; half of it
+            wanted = {(1150, 863, False), (313, 235, False), (575, 432, False)}
+        if word == "pptx":             # on a slide 720 x 540 points: 1,500 pixels are no reason
+            wanted = {(1600, 1200, False), (313, 235, False), (1000, 750, False)}
+        if not wanted <= facts or len(photos) != 4 or small.stat().st_size >= full.stat().st_size:
+            raise AssertionError(f"photos at 150 pixels an inch as {word}: {facts}, {full.stat().st_size} to {small.stat().st_size} bytes")
+        if word == "pdf":
+            # What the pages paint is the same, but for the numbers of the images.
+            pages = [[re.sub(rb"/Im\d+", b"/Im", body) for dictionary, body in pdf_streams(path.read_bytes())
+                      if b"/Type" not in dictionary] for path in (full, small)]
+            if pages[0] != pages[1] or not pages[0]:
+                raise AssertionError("--image-dpi moved something on a page")
+    if "pdf" in formats:
+        # The photos inside of an SVG are the SVG's: neither turned nor reduced.
+        inside = base64.b64encode((folder / "turned.jpg").read_bytes()).decode()
+        (folder / "inside.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="90" height="120">'
+                                           f'<image width="90" height="120" xlink:href="data:image/jpeg;base64,{inside}"/></svg>', encoding="utf-8")
+        (folder / "inside.md").write_text("![An SVG](inside.svg)\n", encoding="utf-8")
+        for name, options in (("plain", []), ("reduced", ["--image-dpi=96"])):
+            run(binary, "--export", str(folder / "inside.md"), str(folder / f"{name}.pdf"), "--no-image-cache", *options)
+        data = (folder / "plain.pdf").read_bytes()
+        if (folder / "reduced.pdf").read_bytes() != data or (folder / "turned.jpg").read_bytes() not in data or b"0 -1 1 0 0 1 cm" in data:
+            raise AssertionError("a photo inside of an SVG was turned or reduced")
+    word = sorted(formats)[0]
+    for wrong in ("--image-dpi=95", "--image-dpi=601", "--image-dpi=", "--image-dpi=1x"):
+        if b"--image-dpi must be 96 to 600, or stand alone for 150" not in run(binary, "--export", str(note), str(folder / f"x.{word}"), wrong, expect=2).stdout:
+            raise AssertionError(f"{wrong} was not refused")
+    if b"unrecognized export option" not in run(binary, "--export", str(note), str(folder / f"x.{word}"), "--image-dpis", expect=2).stdout:
+        raise AssertionError("--image-dpis was not refused")
+    if sys.platform == "linux" and word != "png":
+        # The image cache: the photo a second process takes from there is the one that was made.
+        for cache in ("cache", "cache"):
+            subprocess.run([str(binary), "--export", str(note), str(folder / f"cached.{word}"), "--page-size=a4", "--image-dpi=150"], check=True,
+                           capture_output=True, timeout=60, env={**os.environ, "XDG_CACHE_HOME": str(folder / cache)})
+            if word == "pdf" and (folder / "cached.pdf").read_bytes() != (folder / "small.pdf").read_bytes():
+                raise AssertionError("a photo from the image cache is another")
 
 
 def verify_pictures_written(binary: Path, root: Path, formats: set[str]) -> None:
@@ -2239,6 +2395,7 @@ def verify(binary: Path, keep: Path | None) -> None:
             verify_odt(binary, root)
         verify_format_options(binary, root, formats)
         verify_pictures_written(binary, root, formats)
+        verify_photos(binary, root, formats)
         if "pdf" not in formats:
             print(f"RayoMD CLI verification passed: {binary}")
             return

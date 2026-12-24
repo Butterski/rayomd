@@ -219,6 +219,17 @@ inline bool ParseDpi(std::string_view text, int& dpi) {
     return true;
 }
 
+// --image-dpi[=N]: 96 to 600, alone 150. False for no such option; a value out of range is 0.
+constexpr char kImageDpiError[] = "--image-dpi must be 96 to 600, or stand alone for 150";
+inline bool TakeImageDpi(std::string_view argument, int& dpi) {
+    constexpr std::string_view kName = "--image-dpi";
+    if (argument.substr(0, kName.size()) != kName) return false;
+    if (argument.size() == kName.size()) dpi = 150;
+    else if (argument[kName.size()] != '=') return false;
+    else if (!ParseDpi(argument.substr(kName.size() + 1), dpi) || dpi < 96) dpi = 0;
+    return true;
+}
+
 #if RAYOMD_FORMAT_PNG
 // The pages of a PNG that no one writes (--bench, --doctor): the first kept in `first`, all counted.
 class CountedPages final : public TinyPdf::PngPages {

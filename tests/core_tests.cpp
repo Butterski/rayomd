@@ -67,7 +67,11 @@
 #include "../src/core/png_codec.h"
 #include "../src/raster/glyph_masks.h"
 #include "../src/raster/jpeg.h"
+#include "../src/raster/jpeg_encode.h"
 #include "../src/raster/jpeg_kernels.h"
+#include "../src/raster/plane_scale.h"
+#include "../src/core/image_info.h"
+#include "../src/core/photo_fit.h"
 #include "../src/raster/kernels.h"
 #include "../src/raster/canvas.h"
 #include "../src/raster/palette.h"
@@ -4803,6 +4807,7 @@ bool CheckSourceMap() {
 #include "pptx_tests.inc"
 #include "deck_looks_tests.inc"
 #include "png_tests.inc"
+#include "photo_tests.inc"
 #include "palette_tests.inc"
 #include "packed_parts_tests.inc"
 #include "pieces_tests.inc"
@@ -4911,6 +4916,7 @@ int main(int argc, char** argv) {
     if (!pptx_tests::CheckPptx()) return 146;
     if (!deck_looks_tests::CheckLooks()) return 153;
     if (!png_tests::CheckPng()) return 147;
+    if (!photo_tests::CheckPhotos()) return 167;
     if (!html_export_tests::CheckHtmlExport()) return 148;
     if (!odt_tests::CheckOdt()) return 149;
     if (!palette_tests::Check()) return 150;

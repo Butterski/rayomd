@@ -265,6 +265,9 @@ struct PdfOptions {
     // With `pdfua`: PDF/UA-2 (ISO 14289-2) and WTPDF 1.0 in a PDF 2.0 file in place of PDF/UA-1; with
     // `pdfa` too the file is PDF/A-4, or A-4f when a file is attached (a formula's MathML, the source).
     bool pdfua2 = false;
+    // All but PNG: JPEG photos in the document are reduced to the pixels their place on the page needs at this many
+    // an inch, 96 to 600; 0 leaves them as they are.
+    int imageDpi = 0;
 };
 
 // Legacy error reporting is retained for the bool-returning compatibility

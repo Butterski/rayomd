@@ -9,6 +9,7 @@
 #include "image_info.h"
 #include "mermaid.h"
 #include "svg.h"
+#include "xml_text.h"
 #include "../common/file_io.h"
 
 #include <algorithm>
@@ -47,7 +48,18 @@ void FitPicture(const Picture& picture, const ImageSource& source, double maxWid
     height = h * scale;
 }
 
-PictureStore::PictureStore(const PdfOptions& options) : options_(options), policy_(options) {}
+void AppendTurn(std::string& out, uint8_t orientation) {
+    static constexpr uint8_t kQuarters[9] = { 0, 0, 0, 2, 2, 3, 1, 1, 3 };
+    static constexpr bool kMirrored[9] = { false, false, true, false, true, true, false, true, false };
+    if (kQuarters[orientation] != 0) {
+        out += " rot=\"";
+        AppendUnsigned(out, kQuarters[orientation] * uint64_t(5400000));
+        out += '"';
+    }
+    if (kMirrored[orientation]) out += " flipH=\"1\"";
+}
+
+PictureStore::PictureStore(const PdfOptions& options) : photos(options), options_(options), policy_(options) {}
 
 bool PictureStore::Cancelled() const {
     return CancelSet(options_.cancel);
@@ -77,16 +89,18 @@ uint32_t PictureStore::Resolve(const ImageSource& source, std::string_view folde
     if (!IsHttpUrl(source.src)) sourceKey += folder;
     sourceKey += '\0';
     sourceKey += source.src;
+    if (photos.Reduces()) sourceKey += photos.SizeKey(source);
     const auto known = bySource_.find(sourceKey);
     if (known != bySource_.end()) return known->second;
     uint32_t index = kNoPicture;
     ResolvedImage resolved;
     if (ResolveImageSource(policy_, options_, source.src, base, resolved)) {
+        const ImageSource* const sized = photos.Reduces() ? photos.TakeSize(resolved.key, source) : nullptr;
         const auto added = byKey_.find(resolved.key);
         if (added != byKey_.end()) {
             index = added->second;
         } else {
-            index = Read(resolved, source.src);
+            index = Read(resolved, source.src, sized);
             if (Cancelled()) return kNoPicture;   // a cancelled read is no failure to keep
             byKey_.emplace(resolved.key, index);
         }
@@ -95,23 +109,27 @@ uint32_t PictureStore::Resolve(const ImageSource& source, std::string_view folde
     return index;
 }
 
-uint32_t PictureStore::Read(ResolvedImage& image, const std::string& src) {
+uint32_t PictureStore::Read(ResolvedImage& image, const std::string& src, const ImageSource* source) {
     const char* extension = "";
     const char* type = nullptr;
     uint32_t width = 0, height = 0;
-    if (keepFiles) {
+    uint8_t orientation = 1;
+    if (keepFiles && !photos.Reduces()) {
         auto file = KeepResolvedImage(image, options_, [&](std::string_view head) {
             bool stored = false;
-            return ImagePixelSize(head, width, height) && (type = ImageType(head, extension, stored)) != nullptr;
+            return ImagePixelSize(head, width, height, orientation) && (orientation == 1 || turnsFrames) &&
+                (type = ImageType(head, extension, stored)) != nullptr;
         });
         if (file != nullptr && bytes_ + file->identity.size <= kMaxAllImageBytes && Room(1)) {
+            if (orientation >= 5) std::swap(width, height);
             const uint32_t index = New(file->identity.size, extension, type, width, height);
+            all[index].orientation = orientation;
             all[index].file = std::move(file);
             return index;
         }
     }
     std::string bytes;
-    return ReadResolvedImage(image, options_, urlBudget_, src, bytes) && !Cancelled() ? AddBytes(std::move(bytes)) : kNoPicture;
+    return ReadResolvedImage(image, options_, urlBudget_, src, bytes) && !Cancelled() ? AddBytes(std::move(bytes), source, image.key) : kNoPicture;
 }
 
 uint32_t PictureStore::New(size_t size, const char* extension, const char* type, uint32_t width, uint32_t height) {
@@ -125,18 +143,29 @@ uint32_t PictureStore::New(size_t size, const char* extension, const char* type,
     return static_cast<uint32_t>(all.size() - 1);
 }
 
-uint32_t PictureStore::AddBytes(std::string&& bytes) {
+uint32_t PictureStore::AddBytes(std::string&& bytes, const ImageSource* source, std::string_view key) {
+    FittedPhoto photo;
+    const bool fitted = photos.Fit(key, bytes, source, !turnsFrames, photo);
+    if (fitted) bytes = std::move(photo.bytes);
     const char* extension = "";
     bool stored = true;
     const char* type = ImageType(bytes, extension, stored);
     if (type == nullptr ? LooksLikeSvg(bytes) : std::strcmp(extension, "svg") == 0)
         return AddSvg(std::move(bytes), type != nullptr);
     uint32_t width = 0, height = 0;
-    if (type == nullptr || std::strcmp(extension, "webp") == 0 || !ImagePixelSize(bytes, width, height) ||
+    uint8_t orientation = 1;
+    if (type == nullptr || std::strcmp(extension, "webp") == 0 || !ImagePixelSize(bytes, width, height, orientation) ||
         bytes_ + bytes.size() > kMaxAllImageBytes || !Room(1)) {
         return kNoPicture;
     }
+    if (!turnsFrames) orientation = 1;   // a file that cannot be turned stands as it is
+    if (orientation >= 5) std::swap(width, height);
+    if (fitted) {
+        width = photo.width;
+        height = photo.height;
+    }
     const uint32_t index = New(bytes.size(), extension, type, width, height);
+    all[index].orientation = orientation;
     all[index].data = std::move(bytes);
     return index;
 }

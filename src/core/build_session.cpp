@@ -1758,7 +1758,7 @@ static bool SameTheme(const PdfTheme& a, const PdfTheme& b) {
 
 // Whether two builds take the same options: all of them but `cancel` and `sourceMap`.
 #if defined(__GLIBCXX__) && defined(__x86_64__)
-static_assert(sizeof(PdfOptions) == 656, "a new option: compare it in SameOptions");
+static_assert(sizeof(PdfOptions) == 664, "a new option: compare it in SameOptions");
 static_assert(sizeof(PdfTheme) == 440, "a new theme field: compare it in SameTheme");
 static_assert(sizeof(PdfTheme::Palette) == 17 * sizeof(int32_t), "a palette without padding: memcmp compares it");
 #endif
@@ -1776,7 +1776,8 @@ bool SameOptions(const PdfOptions& a, const PdfOptions& b) {
         a.numberHeadings == b.numberHeadings && a.dialect == b.dialect && SameTheme(a.theme, b.theme) &&
         a.footnotes == b.footnotes && a.vaultRoot == b.vaultRoot && a.embedsAsLinks == b.embedsAsLinks &&
         a.backlinks == b.backlinks && a.blackText == b.blackText && a.hideTags == b.hideTags &&
-        a.embedFonts == b.embedFonts && a.slides == b.slides && a.dpi == b.dpi && a.pdfua2 == b.pdfua2;
+        a.embedFonts == b.embedFonts && a.slides == b.slides && a.dpi == b.dpi && a.pdfua2 == b.pdfua2 &&
+        a.imageDpi == b.imageDpi;
 }
 
 } // namespace TinyPdf::Internal

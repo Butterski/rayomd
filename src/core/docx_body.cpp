@@ -627,6 +627,7 @@ public:
         if (anyContent) pendingBreak = true;   // a book's file begins a page
         pending.push_back(f.top);
         const std::vector<Block>& blocks = *f.blocks;
+        b.pictures.FitPhotosAhead(blocks);
         b.pictures.DrawDiagramsAhead(blocks);
         // A page break begins a page where something follows it, after something; blocks that write
         // nothing count as neither.

@@ -695,6 +695,7 @@ BuildResult BuildPptxEntries(const std::string& markdown, const PdfOptions& opti
                 }
             }
         }
+        writer.pictures.FitPhotosAhead(blocks);
         writer.pictures.DrawDiagramsAhead(diagrams);
     }
 

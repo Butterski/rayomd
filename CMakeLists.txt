@@ -277,6 +277,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/style_colors.cpp
         src/core/export_parse.cpp
         src/core/picture_store.cpp
+        src/core/photo_fit.cpp
         src/raster/jpeg_encode.cpp
         src/core/opc.cpp
         src/core/font_names.cpp
@@ -490,8 +491,11 @@ set(RAYOMD_PACKAGE_SOURCES
     src/core/math_text.cpp
     src/core/math_plain.cpp
     src/core/table_columns.cpp)
-# Photos of any output that takes images: turned and reduced (raster/jpeg.h).
+# Photos of any output that takes images: turned and reduced (photo_fit.h).
 set(RAYOMD_PHOTO_SOURCES
+    src/core/photo_fit.cpp
+    src/core/image_cache.cpp
+    src/core/image_info.cpp
     src/common/large_room.cpp
     src/raster/jpeg.cpp
     src/raster/jpeg_kernels.cpp
