@@ -14,9 +14,6 @@
 namespace TinyPdf::Internal {
 namespace {
 
-constexpr uint8_t kFontItalic = 2;   // MathNode::aux of variables
-constexpr uint8_t kFontBold = 3;     // and of the glyphs \mathbb outlines
-
 // What Writer puts around the runs of AppendMathRuns: the start of one in italics, raised or lowered, and its end.
 constexpr char kItalicRun = '\x11';
 constexpr char kRaisedRun = '\x12';

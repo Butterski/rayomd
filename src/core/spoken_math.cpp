@@ -15,9 +15,6 @@
 namespace TinyPdf::Internal {
 namespace {
 
-constexpr uint8_t kFontRoman = 1;   // MathNode::aux
-constexpr uint8_t kFontBold = 3;
-constexpr uint8_t kFontBoldItalic = 4;
 constexpr uint16_t kThinSpace = 170;   // MathNode::a of \, (167) and less, in thousandths of an em
 
 // By rising character. Read by the compiler alone, which packs it (kWords): in the program it would be a pointer, a
@@ -543,7 +540,7 @@ private:
             return;
         }
         // A \substack, the lines under a sum: a column in the size of scripts, without delimiters.
-        if (columns == 1 && left == kDelimNone && right == kDelimNone && (n.aux & kArrayStyleMask) == 2 && !lines &&
+        if (columns == 1 && left == kDelimNone && right == kDelimNone && (n.aux & kArrayStyleMask) == kArrayStyleScript && !lines &&
             (n.aux & kArrayCases) == 0) {
             if (rows > 1) Say("stacked lines");
             for (uint16_t row = n.child[0]; row != 0; row = N(row).next) {

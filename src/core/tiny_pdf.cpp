@@ -12123,31 +12123,6 @@ static char* WriteEscapedLiteral(char* out, std::string_view text) {
     return out;
 }
 
-// Whether `text` holds a byte WriteEscapedLiteral does not copy as it is (kByteLiteralSpecial:
-// ( ) \ and the control bytes 0..31 and 127). Asked once per paragraph, whose runs then skip
-// that test; in SSE2, 16 bytes at a time.
-static bool HasLiteralSpecial(std::string_view text) {
-    const char* at = text.data();
-    const char* const end = at + text.size();
-#ifdef FAST_MD_SSE2
-    const __m128i control = _mm_set1_epi8(31);
-    const __m128i del = _mm_set1_epi8(127);
-    const __m128i one = _mm_set1_epi8(1);
-    const __m128i parenthesis = _mm_set1_epi8(')');     // '(' | 1 is ')'
-    const __m128i backslash = _mm_set1_epi8('\\');
-    __m128i seen = _mm_setzero_si128();
-    for (; end - at >= 16; at += 16) {
-        const __m128i chunk = _mm_loadu_si128(reinterpret_cast<const __m128i*>(at));
-        seen = _mm_or_si128(seen, _mm_or_si128(
-            _mm_or_si128(_mm_cmpeq_epi8(_mm_min_epu8(chunk, control), chunk), _mm_cmpeq_epi8(chunk, del)),
-            _mm_or_si128(_mm_cmpeq_epi8(_mm_or_si128(chunk, one), parenthesis), _mm_cmpeq_epi8(chunk, backslash))));
-    }
-    if (_mm_movemask_epi8(seen) != 0) return true;
-#endif
-    return RayoMd::Text::ContainsByteClass(std::string_view(at, static_cast<size_t>(end - at)),
-        RayoMd::Text::kByteLiteralSpecial);
-}
-
 // WriteEscapedLiteral for text known to need no escape (HasLiteralSpecial was false): a copy.
 static char* WriteLiteral(char* out, std::string_view text, bool plain) {
     if (!plain) return WriteEscapedLiteral(out, text);
@@ -13533,7 +13508,7 @@ private:
         out.segments.clear();
         out.runs.clear();
         out.lineEnds.clear();
-        out.plain = !HasLiteralSpecial(out.parsed.text);
+        out.plain = !RayoMd::Text::HasLiteralSpecial(out.parsed.text);
         const std::vector<Internal::InlineRun>& parsed = out.parsed.runs;
         for (size_t first = 0; first < parsed.size();) {
             const uint8_t styleBits = static_cast<uint8_t>(SpanStyle(parsed[first]) | baseStyle);

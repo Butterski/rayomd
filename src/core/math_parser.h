@@ -39,6 +39,12 @@ enum class MathNodeKind : uint8_t {
     Array, Row, Cell, Col
 };
 
+// MathNode::aux of a Glyph or TextRun: its face, /M1 to /M5 (math_layout.h's faces, from 0, and 1).
+inline constexpr uint8_t kFontRoman = 1;
+inline constexpr uint8_t kFontItalic = 2;
+inline constexpr uint8_t kFontBold = 3;
+inline constexpr uint8_t kFontBoldItalic = 4;
+inline constexpr uint8_t kFontSymbol = 5;
 // MathNode::flags -- glyph rendering bits (Glyph; kGlyphHeavy also on Composite).
 inline constexpr uint8_t kGlyphSlant = 0x01;       // text matrix 1 0 0.18 1
 inline constexpr uint8_t kGlyphSmall = 0x02;       // drawn at 0.90 of the style size
@@ -60,6 +66,7 @@ inline constexpr uint8_t kArrayRulesBelowMask = 0x03;  // Array: \hline count be
 inline constexpr uint8_t kRowTagNoParens = 0x01;   // Row: \tag*
 // Array::aux.
 inline constexpr uint8_t kArrayStyleMask = 0x03;   // minimum cell style level: 0 display, 1 text, 2 script
+inline constexpr uint8_t kArrayStyleScript = 0x02;
 inline constexpr uint8_t kArrayCases = 0x20;       // cases dcases rcases: taller struts, no delimiter pad
 inline constexpr uint8_t kArrayRowGap = 0x40;      // aligned/gathered/eqnarray families and implicit rows
 inline constexpr uint8_t kArrayAligned = 0x80;     // r l r l ... column pairs

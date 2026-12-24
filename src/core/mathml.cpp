@@ -14,11 +14,6 @@
 namespace TinyPdf::Internal {
 namespace {
 
-constexpr uint8_t kFontItalic = 2;
-constexpr uint8_t kFontBold = 3;
-constexpr uint8_t kFontBoldItalic = 4;
-constexpr uint8_t kFontSymbol = 5;
-
 // How LibreOffice Math 26.8 lays out what this unit writes, in em (its default format: Liberation
 // Serif, 0.1 em between the terms of a row, scripts and limits at 0.6 of the size), measured on the
 // size and the baseline it gives a formula object.
@@ -51,13 +46,6 @@ Box TextBox(double width) {
 Box Scaled(Box box, double by) {
     for (double* side : { &box.width, &box.up, &box.down, &box.top, &box.bottom, &box.ink, &box.axis }) *side *= by;
     return box;
-}
-
-bool IsDigit(uint32_t cp) {
-    return cp >= '0' && cp <= '9';
-}
-bool IsLatin(uint32_t cp) {
-    return (cp | 0x20) >= 'a' && (cp | 0x20) <= 'z';
 }
 
 // \mathbb and \mathcal as Unicode's letters: the double-struck and script alphabets, whose holes
