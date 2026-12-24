@@ -1533,11 +1533,18 @@ static bool BreakWideWordsIn(const TtfFont& font, std::wstring_view raw, double 
     return true;
 }
 
+// The rare case below, out of its way.
+RAYOMD_COLD static void BreakWideWordsInDoubles(const TtfFont& font, std::wstring_view raw, double maxWidth, double size,
+    std::vector<WrapMeasure::Break>& breaks) {
+    BreakWideWordsIn<true>(font, raw, maxWidth, size, breaks);
+}
+
 // BreakWideWordsIn into the thread's wrap scratch, in units and, when they could not tell, in
-// doubles. Out of line: one copy for every WrapWideWords.
-static RAYOMD_NOINLINE void BreakWideWords(const TtfFont& font, std::wstring_view raw, double maxWidth, double size) {
+// doubles. Out of line: one copy for every WrapWideWords. Whole: which of its three push_backs GCC
+// inlined turned on unrelated code of this file (0.35 % of a document of tables).
+RAYOMD_FLATTEN static RAYOMD_NOINLINE void BreakWideWords(const TtfFont& font, std::wstring_view raw, double maxWidth, double size) {
     std::vector<WrapMeasure::Break>& breaks = WrapScratch().breaks;
-    if (!BreakWideWordsIn<false>(font, raw, maxWidth, size, breaks)) BreakWideWordsIn<true>(font, raw, maxWidth, size, breaks);
+    if (!BreakWideWordsIn<false>(font, raw, maxWidth, size, breaks)) BreakWideWordsInDoubles(font, raw, maxWidth, size, breaks);
 }
 
 // Greedy word wrap of text without inline styles (BreakWideWords): emit(line) receives every line.
