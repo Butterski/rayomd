@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Needs <algorithm>, <cmath>, <cstdlib>, <ctime>, <filesystem>, <fstream>, <iostream>, <string>, <vector>, rayomd/tiny_pdf.h,
-// src/common/file_io.h, src/core/flate.h, src/core/inflate.h, src/core/pdf_operators.h,
+// src/common/file_io.h, src/common/file_pieces.h, src/core/flate.h, src/core/inflate.h, src/core/pdf_operators.h,
 // src/core/pdf_page.h and src/core/rayomd_pdf_source.h; uses ValidPdf and CountOccurrences.
 // Pages of PDF files as images (pdf_page.cpp, docs/development/pdf_pages.md): what is copied and where it stands, what is
 // left out, what is refused, and "#pages=". The files are written here. Included inside the anonymous namespace of
@@ -987,6 +987,22 @@ bool CheckElsewhere(Folder& folder) {
             CountOccurrences(once.pdf, "/BaseFont /SharedFace") != 1) {
             return Fail("a page at two sizes");
         }
+    }
+    // Large streams are pieces of an output that takes them, in the order of their objects, not of the copy.
+    Source large = OnePage("/XObject<</A 5 0 R/B 6 0 R>>", "/A Do /B Do " + Repeated(1000, "0 g 1 g "));
+    large.AddStream("/Subtype/Form/BBox[0 0 9 9]/Resources<</XObject<</B 6 0 R>>>>", "/B Do " + Repeated(1000, "1 g 0 g "));
+    large.AddStream("/Subtype/Form/BBox[0 0 9 9]", Repeated(1000, "1 g 1 g "));
+    const std::string both = "![x](" + folder.Put(large.Write()) + ")\n\n![y](" + folder.Put(large.Write()) + ")\n\n" + markdown;
+    std::string own, joined;
+    RayoMd::File::Pieces pieces(own, true);
+    const bool built = TinyPdf::BuildPdf(both, options, pieces).Ok();
+    size_t from = 0;
+    for (const RayoMd::File::Pieces::Piece& piece : pieces.pieces) {
+        (joined += own.substr(from, piece.at - from)) += piece.Bytes();
+        from = piece.at;
+    }
+    if (!built || pieces.pieces.size() != 6 || joined + own.substr(from) != Build(both, options).pdf) {
+        return Fail("pages in an output in pieces: " + std::to_string(pieces.pieces.size()));
     }
     const Built deck = Build("---\nmarp: true\n---\n\n![bg right](" + name + "#page=2)\n\n# One\n\n---\n\n![Annex](" + name + "#page=3)\n", options);
     if (!deck.ok || deck.failed != 0 || !deck.Shows("(page-2)") || !deck.Shows("(page-3)")) return Fail("pages on slides");

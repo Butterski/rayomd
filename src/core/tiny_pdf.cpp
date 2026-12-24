@@ -2585,6 +2585,21 @@ public:
         object.view = data;
         object.stream = stream;
     }
+    // Makes the large streams among the objects behind the first `before` pieces of `output`, as AddStreamApart does.
+    // `keeper` keeps the bytes of all.
+    RAYOMD_COLD void MoveApart(size_t before, RayoMd::File::Pieces& output, const std::shared_ptr<const void>& keeper) {
+        for (size_t i = before; i < objects.size(); i++) {
+            std::string_view& data = objects[i].view;
+            if (!objects[i].stream || data.size() < RayoMd::File::Pieces::kLeastApart) continue;
+            apart = &output;
+            RayoMd::File::Pieces::Piece piece;
+            piece.at = i + 1;
+            piece.held = data;
+            piece.keeper = keeper;
+            output.Add(std::move(piece));
+            data = {};
+        }
+    }
 
     // A stream object whose payload becomes a piece of `output`, the buffer BuildInto is given the bytes of. Added
     // in the order of the objects.
@@ -4942,7 +4957,8 @@ RAYOMD_COLD static void AppendFraction8(std::string& out, double value) {
     out.append(fraction, 8);
 }
 
-// The form XObjects of the PDF pages the document shows.
+// The form XObjects of the PDF pages the document shows. Their large streams stay where their files have them, as those of
+// images do (AddImageApart).
 RAYOMD_COLD static void AddPdfPages(PdfObjects& pdf, const std::vector<SharedPdfImage>& images, bool compress, std::vector<int>& ids) {
     struct Objects final : Internal::PdfObjectSink {
         explicit Objects(PdfObjects& target) : pdf(target) {}
@@ -4951,11 +4967,17 @@ RAYOMD_COLD static void AddPdfPages(PdfObjects& pdf, const std::vector<SharedPdf
         void Stream(int id, std::string&& head, std::string_view data) override { pdf.Fill(id, std::move(head), data, true); }
         PdfObjects& pdf;
     } objects(pdf);
+    const size_t before = (size_t)pdf.Count();
     Internal::PdfPageCopies copies(objects, compress);
+    const auto files = std::make_shared<std::vector<std::shared_ptr<const Internal::PdfFile>>>();
     for (size_t index = 0; index < images.size(); index++) {
         const Internal::SvgForm* const form = images[index]->svg.get();
-        if (form != nullptr && form->pdfPage) ids[index] = copies.Add(*static_cast<const Internal::PdfPageForm*>(form));
+        if (form == nullptr || !form->pdfPage) continue;
+        const Internal::PdfPageForm& page = *static_cast<const Internal::PdfPageForm*>(form);
+        ids[index] = copies.Add(page);
+        if (files->empty() || files->back() != page.file) files->push_back(page.file);
     }
+    if (g_output != nullptr) pdf.MoveApart(before, *g_output, files);
 }
 
 // The form XObjects of SVG images (AddImageObjects), each over the unit square as an image is, so
@@ -5025,7 +5047,7 @@ RAYOMD_COLD static int AddImageApart(PdfObjects& pdf, const SharedPdfImage& imag
     if (!unread && stream.size() < RayoMd::File::Pieces::kLeastApart) return 0;
     RayoMd::File::Pieces::Piece piece;
     if (unread) piece.file = image->file;
-    else piece.held = std::shared_ptr<const std::string>(image, &stream);
+    else piece.held = stream, piece.keeper = image;
     return pdf.AddStreamApart(dict, *g_output, std::move(piece));
 }
 

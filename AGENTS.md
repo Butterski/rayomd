@@ -847,7 +847,8 @@ Important image/link details:
   the page chose the names. An object is known by its number and its role (`NumberOf`). Never copy by another way, and
   add a key only with its entry in `CheckKept` of the tests. In `tiny_pdf.cpp`: `ImageRegistry::ResolvePdfPage` (`#page=`),
   `ShowPdfPage` (a file is read once a build, `pdfFiles`; nothing is kept between builds), the page on
-  `PdfImage::svg` (`PdfPageForm`), `AddPdfPages` before `AddSvgForms`. Built at `-Os`.
+  `PdfImage::svg` (`PdfPageForm`), `AddPdfPages` before `AddSvgForms`, whose large streams are pieces of the output, not
+  copied (`PdfObjects::MoveApart`). Built at `-Os`.
 - `src/core/pdf_operators.h` and `src/core/pdf_operators.cpp`
   `ScanOperators`, the one pass over the operators of a page: it keeps them from the state around the form, and refuses what
   a `PdfPageRule` does; only a stream it changes is written anew. The bytes it stops at are found 64 at a time (`FindStops`:

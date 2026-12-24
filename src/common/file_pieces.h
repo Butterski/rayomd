@@ -39,13 +39,14 @@ public:
     struct Piece {
         size_t at = 0;   // the output's own bytes up to here come before it
         std::string data;
-        std::shared_ptr<const std::string> held;   // instead of `data`
+        std::string_view held;                     // instead of `data`, bytes that
+        std::shared_ptr<const void> keeper;        // this keeps
         std::shared_ptr<const KeptFile> file;      // or a file, written as it is or as
         char* (*encode)(const uint8_t* data, size_t size, char* out) = nullptr;   // this makes of it, 4 bytes of 3
         uint32_t (*sum)(const uint8_t* data, size_t size, uint32_t before) = nullptr;   // its checksum, noted
         size_t sums[2] = { 0, 0 };   // in the output's own bytes here, 4 bytes each, the lowest first
 
-        std::string_view Bytes() const { return held ? std::string_view(*held) : std::string_view(data); }
+        std::string_view Bytes() const { return keeper ? held : std::string_view(data); }
         uint64_t Size() const { return !file ? Bytes().size() : encode ? (file->identity.size + 2) / 3 * 4 : file->identity.size; }
     };
 
