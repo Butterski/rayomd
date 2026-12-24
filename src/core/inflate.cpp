@@ -265,6 +265,7 @@ struct ZlibReader::State {
     Mode mode = Mode::Header;
     bool final = false;
     size_t storedLeft = 0;
+    uint32_t tablesLeft = UINT32_MAX;   // that may be read yet (InflateAll)
     const uint32_t* litlen = nullptr;
     const uint32_t* distance = nullptr;
     uint32_t dynamicLitlen[kLitLenTableSize];
@@ -316,6 +317,7 @@ struct ZlibReader::State {
     }
 
     bool ReadDynamicTables() {
+        if (tablesLeft-- == 0) return false;
         Refill();
         const unsigned litlenCount = 257 + Bits(5);
         const unsigned distanceCount = 1 + Bits(5);
@@ -599,6 +601,56 @@ bool ZlibReader::Finish() {
     const uint32_t expected = (uint32_t)state.in[0] << 24 | (uint32_t)state.in[1] << 16 | (uint32_t)state.in[2] << 8 |
         state.in[3];
     return expected == state.adler;
+}
+
+namespace {
+
+// InflateAll in steps of kStep bytes, and of one byte once there are `exact`: a step that fails gives none of its
+// bytes. False when one failed, `out` holding what those before it gave. `tables`: the code tables it may read.
+bool InflateSteps(std::string_view in, std::string& out, size_t limit, size_t exact, uint32_t& tables) {
+    const std::unique_ptr<ZlibReader::State> state(new ZlibReader::State);
+    const uint8_t* const data = reinterpret_cast<const uint8_t*>(in.data());
+    const bool header = in.size() >= 2 && (data[0] & 15) == 8 && (data[0] >> 4) <= 7 && ((data[0] << 8) | data[1]) % 31 == 0;
+    state->in = data + (header ? 2 : 0);
+    state->end = data + in.size();
+    state->outputSize = UINT64_MAX;
+    state->tablesLeft = tables;
+    constexpr size_t kStep = 4096;
+    state->capacity = 4 * kWindow + kSlack;
+    state->window.reset(static_cast<uint8_t*>(std::malloc(state->capacity)));
+    out.clear();
+    if (state->window == nullptr) return false;
+    bool whole = true;
+    while (state->mode != ZlibReader::State::Mode::Done && out.size() <= limit) {
+        if (state->out + kStep > state->capacity - kSlack) state->Slide();
+        whole = state->Fill(state->out + (out.size() >= exact ? 1 : kStep)) &&
+            state->overread * 8 <= state->bitsleft;    // else made of bits past the end
+        if (!whole) break;
+        out.append(reinterpret_cast<const char*>(state->window.get()) + state->read, state->out - state->read);
+        state->read = state->out;
+    }
+    tables = state->tablesLeft;
+    return whole;
+}
+
+} // namespace
+
+Result InflateAll(std::string_view in, std::string& out, size_t limit, uint64_t& work) {
+    // A block may be nothing but its code tables, 2,000 entries made of 14 bytes.
+    constexpr uint64_t kTables = 8192;
+    const uint32_t allowed = static_cast<uint32_t>(std::min<uint64_t>(work / kTables, UINT32_MAX));
+    limit = static_cast<size_t>(std::min<uint64_t>(limit, work));
+    uint32_t left = allowed;
+    const bool whole = InflateSteps(in, out, limit, SIZE_MAX, left);
+    work = out.size() + (allowed - left) * kTables;
+    if (!whole) {    // again, to the byte where the data breaks
+        left = allowed;
+        InflateSteps(in, out, limit, out.size(), left);
+        work *= 2;
+    }
+    const bool large = out.size() > limit;
+    if (large) out.resize(limit);
+    return large ? Result::TooLarge : whole ? Result::Ok : out.empty() ? Result::Corrupt : Result::Salvaged;
 }
 
 } // namespace RayoMd::Inflate

@@ -14,6 +14,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string>
+#include <string_view>
 
 namespace RayoMd::Inflate {
 
@@ -45,5 +47,18 @@ public:
 private:
     std::unique_ptr<State> state_;
 };
+
+enum class Result : uint8_t {
+    Ok,        // the final block ended
+    Salvaged,  // corrupt or truncated data after some output, which is kept
+    TooLarge,  // more than `limit` bytes, the first `limit` kept
+    Corrupt,   // no output
+};
+
+// The streams of a PDF file someone else wrote, of an unknown size: all output into `out` (replaced), at most
+// `limit` bytes. Data without a zlib header is read as raw DEFLATE, and the Adler-32 is not checked, as PDF
+// viewers do. `work` is what it may cost, a unit a byte of output and 8,192 for the tables of a block, and becomes what it did
+// cost, whatever is left of the output.
+Result InflateAll(std::string_view in, std::string& out, size_t limit, uint64_t& work);
 
 } // namespace RayoMd::Inflate

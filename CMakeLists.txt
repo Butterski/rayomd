@@ -250,6 +250,9 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/contents.cpp
         src/core/book.cpp
         src/core/svg.cpp
+        src/core/pdf_read/document.cpp
+        src/core/pdf_read/filters.cpp
+        src/core/pdf_read/syntax.cpp
         src/core/mermaid.cpp
         src/core/cff.cpp
         src/core/tagged.cpp
@@ -440,7 +443,10 @@ set(RAYOMD_CORE_SOURCES
     src/core/unicode_props.cpp
     src/core/bidi.cpp
     src/core/right_text.cpp
-    src/core/shaping.cpp)
+    src/core/shaping.cpp
+    src/core/pdf_read/document.cpp
+    src/core/pdf_read/filters.cpp
+    src/core/pdf_read/syntax.cpp)
 # The page layout and what only it needs: the core is compiled whole for the formats made of pages
 # (PDF, PPTX, PNG) and without these for the others. A unit EPUB calls stays shared.
 set(RAYOMD_PDF_ONLY_SOURCES
@@ -475,7 +481,10 @@ set(RAYOMD_PDF_ONLY_SOURCES
     src/core/unicode_props.cpp
     src/core/bidi.cpp
     src/core/right_text.cpp
-    src/core/shaping.cpp)
+    src/core/shaping.cpp
+    src/core/pdf_read/document.cpp
+    src/core/pdf_read/filters.cpp
+    src/core/pdf_read/syntax.cpp)
 # What the outputs without a layout of their own share (the parse, XML and ZIP), then what some of
 # them do, then each format's own, after the shared sources: the PDF build's link order stays as it
 # was. A unit in several lists is compiled once (REMOVE_DUPLICATES, below).

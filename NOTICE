@@ -81,6 +81,9 @@ taken from its BidiCharacterTest.txt, licensed under the Unicode License v3:
     dealings in these Data Files or Software without prior written
     authorization of the copyright holder.
 
+src/core/pdf_read/, which reads the PDF files whose pages a document shows, is derived from RayoPDF
+(https://github.com/Butterski/rayopdf), Copyright 2026 RayoPDF contributors, licensed under the Apache License 2.0.
+
 The shaper of right-to-left scripts (src/core/shaping.cpp) applies the features of fonts in the order, and sorts marks by
 the classes, that HarfBuzz uses (https://github.com/harfbuzz/harfbuzz, "Old MIT" License). It has none of HarfBuzz's code.
 The expected results in tests/shaping_tests.inc were made with HarfBuzz 15.2.0.

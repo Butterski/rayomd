@@ -808,6 +808,20 @@ Important image/link details:
   tests hold the vector scans to (`CheckRewriteScans`) and the scan of streams under 64 bytes.
   Built at `-O2`. README.md: 3.9 % more instructions with the flag (18.8 % in 5.2.1).
 
+- `src/core/pdf_read/`
+  The object layer that reads those files: values and syntax, cross-reference tables and streams, object streams,
+  `/Prev` chains, repair of damaged files, filters, the page tree. It is RayoPDF's (`../rayopdf`, Apache-2.0, the same
+  authors) at commit 90736c6, `src/pdf/{value.h,syntax,filters,document}`, because reading any PDF safely is a
+  project of its own, with its own fuzz targets: `rayomd_pdf_source.cpp` reads only what RayoMD writes, on purpose. A copy, not a
+  dependency, as RayoMD has none, and cut to its use (76 KB of code became 37): no decryption (encrypted files are
+  refused), no reading on several threads, no streaming readers, report or chunk pool, no fast paths of the parser and no
+  TIFF predictor, and `RayoMd::Inflate::InflateAll` for its own inflater. `budget.h` is RayoMD's own: every loop over a
+  file's bytes, entries or objects charges it (`Budget::Spend`), every value that is kept too (`Hold`), so that a hostile
+  file ends within a second; a new loop must do so as well. Keep the namespace and the order of the functions, so that the
+  two can be compared. To bring it up to date, read
+  `git -C ../rayopdf log -p 90736c6.. -- src/pdf/value.h 'src/pdf/syntax.*' 'src/pdf/filters.*' 'src/pdf/document.*'`,
+  take what concerns the code that is here, and move the commit in the seven files' headers and here. A fault found
+  here is mended in RayoPDF too.
 - `src/core/svg.h` and `src/core/svg.cpp`
   SVG to a PDF form XObject: a non-recursive XML reader, the CSS cascade for
   presentation attributes, `style` and simple selectors, paths, shapes, clips,
@@ -1087,7 +1101,8 @@ Important image/link details:
   RayoMD's zlib/DEFLATE decoder (`ZlibReader`): resumable output a piece at a time
   through a window, two-level decode tables, a fast loop that looks up the next code
   before its refill. It accepts exactly what zlib's `uncompress()` accepts for an output
-  of known size; the core tests hold it to libdeflate on mutated streams.
+  of known size; the core tests hold it to libdeflate on mutated streams. `InflateAll` drives the same decoder over the
+  streams of a PDF someone else wrote: of unknown size, perhaps cut short or without a header.
 
 - `src/core/flate.h` and `src/core/flate.cpp`
   The DEFLATE/zlib encoder behind `--compress` and every re-encoded image: greedy
