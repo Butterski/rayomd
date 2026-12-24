@@ -703,7 +703,7 @@ private:
         const std::string_view words = Attribute(label.attributes, "caption");
         if (words.empty()) return;
         Anchor(label.id, block, out);
-        Caption(kListing, label.id, words, block, out);
+        Caption(kListing, label.id, CurrentPictures() != nullptr ? ShowMarks(words) : std::string(words), block, out);
         captioned_ = { &out, out.size() + 1 };
     }
 
@@ -1090,17 +1090,26 @@ void Pass::Refer(std::string& text, bool plain) {
 }
 
 // Whether a text ends as "![a](b){#fig:x}" does, or starts with a formula that may have a name behind it.
-bool MayHoldLabel(const std::string& text) {
+RAYOMD_HOT_INLINE bool MayHoldLabel(const std::string& text) {
     const size_t size = text.size();
     const char* const bytes = text.data();   // ends with a 0 byte
     return bytes[size - (size != 0)] == '}' || bytes[0] == '$';
 }
 
+// Whether a text that may hold a label does. With kMarks, of a build whose emoji are marks (emoji.h), one that starts with an emoji
+// starts with no formula.
+template <bool kMarks>
+RAYOMD_HOT_INLINE bool Holds(const std::string& text) {
+    if (kMarks && text.back() != '}' && EmojiMarkEnd(text, 0) != 0) return false;
+    return HoldsLabel(text);
+}
+
 // Whether a block has a name. Every document pays for this: a few instructions a block.
+template <bool kMarks>
 bool HasLabel(const Block* block, const Block* end, size_t depth) {
     for (; block != end; block++) {
         if (block->type == BlockType::Paragraph) {   // these have no children
-            if (MayHoldLabel(block->text) && HoldsLabel(block->text)) return true;
+            if (MayHoldLabel(block->text) && Holds<kMarks>(block->text)) return true;
         } else if (block->type == BlockType::Heading) {
             if (block->task != 0) return true;
         } else if (block->type == BlockType::Code) {
@@ -1109,9 +1118,9 @@ bool HasLabel(const Block* block, const Block* end, size_t depth) {
             Label label;
             if (LabelEnds(block->text, kEquation, label)) return true;
         } else {
-            if (MayHoldLabel(block->text) && block->type <= BlockType::Numbered && HoldsLabel(block->text)) return true;
+            if (MayHoldLabel(block->text) && block->type <= BlockType::Numbered && Holds<kMarks>(block->text)) return true;
             if (!block->children.empty() && depth < kMaxNesting &&
-                HasLabel(block->children.data(), block->children.data() + block->children.size(), depth + 1)) return true;
+                HasLabel<kMarks>(block->children.data(), block->children.data() + block->children.size(), depth + 1)) return true;
         }
     }
     return false;
@@ -1122,7 +1131,7 @@ bool HasLabel(const Block* block, const Block* end, size_t depth) {
 bool NamesCrossReferences(const std::vector<Block>& blocks, std::string_view markdown) {
     // Of a short note, a look for a brace costs less than one at each block; one it embeds may have it.
     if (markdown.size() < 4096 && std::memchr(markdown.data(), '}', markdown.size()) == nullptr && !EmbedsActive()) return false;
-    return HasLabel(blocks.data(), blocks.data() + blocks.size(), 0);
+    return (CurrentPictures() != nullptr ? HasLabel<true> : HasLabel<false>)(blocks.data(), blocks.data() + blocks.size(), 0);
 }
 
 size_t SectionName(std::string_view markdown) {

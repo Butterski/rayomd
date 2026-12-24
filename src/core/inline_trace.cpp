@@ -33,6 +33,8 @@
 #define WinAnsiReferences TracedWinAnsiReferences
 #define FootnoteLabels TracedFootnoteLabels
 #define EmojiMarkEndBehind TracedEmojiMarkEndBehind
+#define ShowMarks TracedShowMarks
+#define EndsEmojiMark TracedEndsEmojiMark
 #include "inline_markdown.cpp"
 
 namespace TinyPdf::Internal {

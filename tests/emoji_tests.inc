@@ -458,6 +458,17 @@ bool CheckMarks() {
     }
     // Emoji among a formula's dollar signs and prices.
     if (!Build(u8"Cost $5 and $6 \u2705, $x$\u2705$y$ and $5\u27056 \\$\u2705\\$\n", pdf) || EmojiOf(pdf).size() != 4 || ShowsMark(pdf)) return Fail("emoji among dollar signs");
+    // An output in pieces has those of the last build alone, not the images of one before it.
+    for (const char* again : { u8"\\[ \U0001F680 \\]", u8"[^1]: \U0001F680" }) {
+        const std::string pictured = std::string("![x](docs/assets/branding/rayomd.png)\n\n") + again + "\n";
+        TinyPdf::PdfOptions with;
+        with.sourcePath = std::string(RAYOMD_TEST_SOURCE_DIR) + "/README.md";
+        std::string own, whole;
+        RayoMd::File::Pieces output(own, true);
+        if (!TinyPdf::BuildPdf(pictured, with, output).Ok() || output.pieces.empty()) return Fail("an output in pieces");
+        output.ForEach([&whole](std::string_view part) { return whole.append(part), true; });
+        if (!Build(pictured, pdf, with) || whole != pdf) return Fail("an output in pieces, built again");
+    }
     // A text that has the mark's character is left alone, also as one of a book, and one of marks says nothing.
     TinyPdf::Book typed;
     typed.chapters.resize(2);
@@ -492,6 +503,7 @@ bool CheckMarks() {
             std::string marked, text;
             emoji.Restart();
             emoji.Mark(std::string_view(cut.data(), cut.size()), marked);
+            marked = TinyPdf::Internal::ShowMarks(marked);
             for (size_t at = 0; at < marked.size();) {
                 const size_t end = TinyPdf::Internal::EmojiMarkEnd(marked, at);
                 if (marked[at] != '$' || end == 0) {
@@ -656,6 +668,217 @@ bool CheckTexts() {
     return true;
 }
 
+// ---- As without marks -------------------------------------------------------------------------------------------------------
+
+// The marks of the document that is being said, or null for one without.
+TinyPdf::Internal::EmojiSet* said = nullptr;
+std::string saidFormulas;       // that has formulas with marks in them, whose source the pages show: noted last, as a build does
+
+// Text a page paints, or an address: marks in it are none (EmojiSet::NoteText).
+std::string Painted(std::string_view text) {
+    if (said != nullptr) said->NoteText(text, false);
+    return TinyPdf::Internal::TypedText(text);
+}
+
+void Box(std::string_view mark) {
+    uint32_t picture = 0;
+    double width = 0;
+    if (said != nullptr) said->Measure(mark, picture, width);
+}
+
+// Heading or cell text (Block::hasMath).
+std::string Plain(std::string_view text) {
+    std::string out;
+    TinyPdf::Internal::ForEachMathTextSegment(text, [&](std::string_view part, bool math) {
+        if (math && part.substr(0, 1) == std::string_view("\x04")) Box(part);
+        else if (math) saidFormulas += part;
+        else if (said != nullptr) said->NoteText(part, false);
+        out += (math && part.substr(0, 1) != std::string_view("\x04") ? "$" : "") + TinyPdf::Internal::TypedText(part);
+    });
+    return out;
+}
+
+// What the parser makes of a text, with the emoji that were typed for their marks. How an emoji looks is left out: a box has no bold.
+void SayRuns(std::string_view markdown, std::string& out) {
+    using namespace TinyPdf::Internal;
+    InlineRuns runs;
+    ParseInlineRuns(markdown, runs);
+    std::string look;
+    for (const InlineRun& run : runs.runs) {
+        const std::string_view shown = runs.Text(run);
+        const std::string url = PercentDecoded(Painted(runs.Url(run)));
+        if (run.lineBreak) out += "<br>";
+        const bool mark = run.math == InlineMath::Inline && shown.substr(0, 1) == std::string_view("\x04");
+        if (!HoldsText(run.math) && !mark) {
+            saidFormulas += shown;
+            out += (run.math == InlineMath::Display ? "$$" : run.math == InlineMath::Note ? "^" : "$") + TypedText(shown) + "$";
+            continue;
+        }
+        if (mark) Box(shown);
+        const std::string text = PercentDecoded(mark ? TypedText(shown) : Painted(shown));
+        const std::string own = "{" + std::to_string(run.bold) + std::to_string(run.italic) + std::to_string(run.strike) + std::to_string(run.code) +
+            std::to_string(run.decor) + std::to_string(static_cast<int>(mark ? InlineMath::None : run.math)) + " " + url + "}";
+        for (size_t at = 0; at < text.size();) {
+            const size_t end = EmojiEnd(text, at);
+            if (end != at) {
+                out += "(" + url + ")" + text.substr(at, end - at);
+                at = end;
+                continue;
+            }
+            if (own != look) out += look = own;
+            out += text[at++];
+        }
+    }
+}
+
+void SayBlocks(const std::vector<TinyPdf::Internal::Block>& blocks, bool slides, std::string& out) {
+    using namespace TinyPdf::Internal;
+    const auto image = [&out](const ImageSource& source) { out += " ![" + Painted(source.alt) + "](" + Painted(source.src) + ")(" + Painted(source.link) + ")"; };
+    for (const Block& block : blocks) {
+        out += "\n#" + std::to_string(static_cast<int>(block.type)) + " " + std::to_string(block.level) + " " + std::to_string(block.number) + " " +
+            std::to_string(block.task) + std::to_string(block.alert) + std::to_string(block.align) + " " + std::to_string(block.sourceLine) + " ";
+        const bool plain = block.type == BlockType::Code || block.type == BlockType::MathBlock || block.type == BlockType::Anchor || block.type == BlockType::Image ||
+            (block.type == BlockType::Heading && !slides);
+        if (block.type == BlockType::MathBlock) {
+            saidFormulas += block.text;
+            out += TypedText(block.text);
+        }
+        else if (plain) out += block.hasMath ? Plain(block.text) : Painted(block.text);
+        else SayRuns(block.text, out);
+        if (block.image != nullptr) {
+            image(*block.image);
+            for (const ImageSource& more : block.image->row) image(more);
+        }
+        if (block.type == BlockType::Table) {
+            for (const TableRows::Row row : block.rows) {
+                for (const std::string_view cell : row) {
+                    out += " | ";
+                    if (block.hasMath && !block.rows.HoldsMarkdown()) out += Plain(cell);
+                    else SayRuns(cell, out);
+                }
+                out += "\n";
+            }
+        }
+        if (!block.children.empty()) {
+            out += "[";
+            SayBlocks(block.children, slides, out);
+            out += "]";
+        }
+    }
+}
+
+enum class Syntax { GitHub, Obsidian, HiddenTags, Marp, Slidev, kCount };
+
+std::string SayDocument(const std::string& markdown, Syntax syntax) {
+    using namespace TinyPdf::Internal;
+    const bool slides = syntax == Syntax::Marp || syntax == Syntax::Slidev;
+    const bool obsidian = syntax == Syntax::Obsidian || syntax == Syntax::HiddenTags;
+    const DialectScope dialect(obsidian ? TinyPdf::MarkdownDialect::Obsidian : TinyPdf::MarkdownDialect::GitHub, syntax == Syntax::HiddenTags);
+    std::string out;
+    Footnotes notes;
+    std::vector<Block> blocks;
+    if (!slides) {
+        blocks = ParseMarkdown(markdown, &notes);
+        if (NamesCrossReferences(blocks, markdown)) CrossReference(blocks, notes, markdown, true, {});
+    } else {
+        TinyPdf::PdfOptions options;
+        options.slides = syntax == Syntax::Marp ? TinyPdf::SlideSyntax::Marp : TinyPdf::SlideSyntax::Slidev;
+        Deck deck;
+        if (!ReadDeck(markdown, options, deck)) return "cancelled";
+        const SlideTextScope text;
+        blocks = ParseMarkdown(deck.text, &notes);
+        CrossReferenceSlides(blocks, notes, deck.text, markdown, options);
+        DivideDeck(deck, blocks, notes);
+        for (const Slide& slide : deck.slides) {
+            out += "\n---- " + std::to_string(slide.line) + " " + std::to_string(static_cast<int>(slide.layout)) + std::to_string(slide.align) + std::to_string(slide.side) + " " +
+                Painted(slide.header) + "|" + Painted(slide.footer) + "|" + Painted(slide.notes) + "|" + Painted(slide.link);
+            for (const DeckPicture& picture : slide.pictures) out += " " + Painted(*picture.src) + " " + std::to_string(picture.width);
+            for (const SlideColumn& column : slide.columns) out += " " + std::to_string(static_cast<int>(column.slot)) + ":" + std::to_string(column.first) + "-" + std::to_string(column.last);
+        }
+    }
+    SayBlocks(blocks, slides, out);
+    out += "\nnotes";
+    SayBlocks(notes.notes, slides, out);
+    return out;
+}
+
+// Prices, formulas, comments, tags, links and emoji ("E") next to each other.
+std::string RandomDocument(uint32_t& seed, Syntax syntax) {
+    static constexpr const char* kPieces[] = { "E", "E", "E", "E", "EE", "(E)", "E3", "$5", "$5", "$20", "$", "$x$", "$xE$", "$$", "$$y$$", "$$ yE $$", "\\$", "\\( z \\)", "\\[", "\\]",
+        "%%", "%%", "%%hidden E%%", "#tag", "#tagE", "#Etag", "[[Note E]]", "[[E Road|road]]", "[[#E h|E]]", "![[a.png|E]]", "==", "==hot E==", "**", "**bE**", "*", "_", "~~", "`", "`E`", "``",
+        "a", "one", "two", "3", "50%", "<!-- class: lead -->", "<!-- say E -->", "<!--", "-->", "![bg right](b.png)", "![w:200 E](c.png)", "![E](d.png){#fig:x}", "@fig:x", "[l](u)", "[E l](u)",
+        "[l][r]", "[^1]", "<b>", "</b>", "<a href=\"u\">E</a>", "<br>", "<span title=\"E\">", "- ", "> ", "# ", "## E ", "1. ", "- [ ] ", "| E $5 | b |\n|---|---|\n| $6 E | E |", "---",
+        "```", "```{#lst:l caption=\"E\"}", "~~~", "\\", "&amp;", "&#128640;", "::right::", "<Toc/>", "https://e.org/", "[^1]: n E", "[r]: v", "> [!NOTE] E", "!", ".", ",", ":" };
+    static constexpr const char* kGaps[] = { "", "", " ", " ", " ", "\n", "\n", "\n\n" };
+    static constexpr const char* kEmoji[] = { u8"\U0001F680", u8"\U0001F389", u8"\U0001F469\u200D\U0001F4BB" };
+    const auto next = [&seed](size_t below) {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        return static_cast<size_t>(seed) % below;
+    };
+    std::string text = syntax == Syntax::Marp ? "---\nmarp: true\n---\n\n" : syntax == Syntax::Slidev ? "---\nlayout: cover\n---\n\n" : "";
+    for (size_t pieces = 3 + next(14); pieces > 0; pieces--) {
+        for (const char* c = kPieces[next(std::size(kPieces))]; *c != 0; c++) {
+            if (*c == 'E') text += kEmoji[next(std::size(kEmoji))];
+            else text += *c;
+        }
+        text += kGaps[next(std::size(kGaps))];
+    }
+    return text + "\n\nlast\n";
+}
+
+// The document as a build marks it, up to six times (BuildWithEmoji), against the same as typed; empty when they say the same.
+std::string Difference(const std::string& markdown, Syntax syntax) {
+    using TinyPdf::Internal::EmojiSet;
+    const std::string typed = SayDocument(markdown, syntax);
+    const TinyPdf::Internal::DialectScope dialect(syntax == Syntax::Obsidian || syntax == Syntax::HiddenTags ? TinyPdf::MarkdownDialect::Obsidian : TinyPdf::MarkdownDialect::GitHub,
+        syntax == Syntax::HiddenTags);
+    EmojiSet emoji(*TinyPdf::Internal::EmojiFont());
+    const TinyPdf::Internal::PicturesScope pictures(emoji);
+    for (int round = 0; round < 6; round++) {
+        std::string marked;
+        emoji.Restart();
+        emoji.Mark(markdown, marked);
+        said = &emoji;
+        saidFormulas.clear();
+        const std::string is = SayDocument(marked, syntax);
+        emoji.NoteText(saidFormulas, false);
+        said = nullptr;
+        const EmojiSet::Outcome outcome = emoji.Settle();
+        if (outcome == EmojiSet::Outcome::Again) continue;
+        if (outcome == EmojiSet::Outcome::Whole && is == typed) return {};
+        return "in syntax " + std::to_string(static_cast<int>(syntax)) + ":\n" + markdown + "\nmarked: " + is + "\ntyped: " + typed;
+    }
+    return "without an end:\n" + markdown;
+}
+
+bool CheckRandom() {
+    // Whatever pairs dollar signs took those of marks: a comment was shown, and all behind it lost.
+    const std::pair<Syntax, const char*> kFound[] = {
+        { Syntax::Obsidian, u8"Price $5 %%\U0001F680 internal, margin 40 percent%% and the rest.\n\nNext.\n" }, { Syntax::Obsidian, u8"Top \U0001F6803 picks %%private (\U0001F680)%% tail\n" },
+        { Syntax::Obsidian, u8"| $5 (\U0001F680) %%cost 3%% (\U0001F680) |\n|---|\n| a |\n" }, { Syntax::Obsidian, u8"Budget: $20 [[\U0001F680 Roadmap|roadmap]]\n" },
+        { Syntax::Obsidian, u8"$5 ==\U0001F680 hot==\n" }, { Syntax::HiddenTags, u8"$5 #tag\U0001F680 (\U0001F680) #two\n" },
+        { Syntax::Marp, u8"From $5 (\U0001F680) ![bg right](b.png) (\U0001F680)\n" }, { Syntax::Marp, u8"From $5 one\ntwo\n**\U0001F680** three\n" },
+        { Syntax::Marp, u8"\U0001F680\U0001F680 one\ntwo\nthree \U0001F680\n" }, { Syntax::GitHub, u8"$\U0001F680 a\n\nb $$ c\n" },
+        { Syntax::GitHub, u8"$$ a \U0001F680\U0001F680 b\nc $$\n" }, { Syntax::GitHub, u8"\U0001F680 \\@fig:x {#fig:x} a\n" }, { Syntax::GitHub, u8"$$ ,\n\U0001F680\U0001F680 b\nc $$\n" }, { Syntax::Marp, u8"# \\\U0001F6803\n" },
+    };
+    for (const auto& [syntax, markdown] : kFound) {
+        if (const std::string difference = Difference(markdown, syntax); !difference.empty()) return Fail(difference);
+    }
+    // Beside a dollar sign an emoji keeps its colour: neither makes "$$".
+    for (const char* beside : { u8"$\U0001F680 a\nb $$\n", u8"a $$x$\U0001F680 b\n", u8"a $\U0001F680 b $$ c\n" }) {
+        std::string pdf;
+        if (!Build(beside, pdf) || EmojiOf(pdf).size() != 1) return Fail(std::string("no colour in ") + beside);
+    }
+    uint32_t seed = 20261224;
+    for (int document = 0; document < 25000; document++) {
+        const Syntax syntax = static_cast<Syntax>(document % static_cast<int>(Syntax::kCount));
+        if (const std::string difference = Difference(RandomDocument(seed, syntax), syntax); !difference.empty()) return Fail(difference);
+    }
+    return true;
+}
+
 // Chinese text with emoji fills its lines as it does without: as many fit on a page.
 bool CheckLines() {
     std::string with, without;
@@ -717,6 +940,7 @@ bool Survives(const std::filesystem::path& folder, const Bytes& bytes) {
     std::string marked, content;
     emoji.Restart();
     emoji.Mark(u8"\u2705 \U0001F680 \U0001F469\u200D\U0001F4BB \U0001F1F5\U0001F1F1 \U0001F469 \U0001F4BB", marked);
+    marked = TinyPdf::Internal::ShowMarks(marked);
     for (size_t at = marked.find("$\x04"); at != std::string::npos; at = marked.find("$\x04", at)) {
         const size_t end = marked.find('$', at + 1);
         uint32_t picture = 0;
@@ -782,7 +1006,7 @@ bool Check() {
         TinyPdf::Internal::SetEmojiFont(font->font.get());
         passed = passed && CheckDocuments();
     }
-    passed = passed && CheckMarks() && CheckTexts() && CheckLines() && CheckSession() && CheckPages(true);
+    passed = passed && CheckMarks() && CheckTexts() && CheckRandom() && CheckLines() && CheckSession() && CheckPages(true);
     TinyPdf::Internal::SetEmojiFont(layers.font.get());
     passed = passed && CheckPages(false);
     TinyPdf::Internal::SetEmojiFont(nullptr);

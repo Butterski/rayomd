@@ -1125,7 +1125,7 @@ size_t FindMathClose(InlineScanner& scan, size_t from, MathOpener delimiter) {
                     i = end;
                     continue;
                 }
-                if (i + 1 < source.size() && source[i + 1] == '$') return i;
+                if (i + 1 < source.size() && source[i + 1] == '$' && EmojiMarkEnd(source, i + 1) == 0) return i;
             }
         }
         i++;
@@ -2054,6 +2054,25 @@ bool InSlideText() {
 
 bool PlainInline(std::string_view input) {
     return FindStops(input, 0) == input.size();
+}
+
+RAYOMD_COLD std::string ShowMarks(std::string_view text) {
+    std::string shown(text);
+    for (size_t at = 0; at + 1 < shown.size(); at++) {
+        if (shown[at] != kMarkSign || shown[at + 1] != kEmojiMark) continue;
+        size_t end = at + 2;
+        while (end < shown.size() && shown[end] != kMarkSign) end++;
+        if (end == shown.size()) break;
+        shown[at] = shown[end] = '$';
+        at = end;
+    }
+    return shown;
+}
+
+RAYOMD_COLD bool EndsEmojiMark(std::string_view text, size_t at) {
+    size_t mark = at;
+    while (mark > 0 && text[mark - 1] >= '\x0E' && text[mark - 1] <= '\x17') mark--;
+    return mark < at && mark > 1 && text[mark - 1] == kEmojiMark && text[mark - 2] == '$';
 }
 
 RAYOMD_COLD size_t EmojiMarkEndBehind(std::string_view source, size_t at) {

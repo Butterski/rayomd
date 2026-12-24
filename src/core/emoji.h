@@ -5,7 +5,8 @@
 // Emoji in the colours of the system's emoji font, on PDF and PNG pages and slides (docs/development/native_emoji.md).
 //
 // Before a document is parsed, each of its emoji is written as a mark, "$\x04N$" with N in control characters (kEmojiMark in
-// inline_markdown.h). The parser takes it for a formula, the renderers lay that out as the box a formula is
+// inline_markdown.h). Its dollar signs are kMarkSign until the parser begins, so that what else looks for formulas, as Obsidian's
+// comments and tags or a deck's pictures do, pairs none of them. The parser takes a mark for a formula, the renderers lay that out as the box a formula is
 // (InlinePictures in math_layout.h), and the box is filled with one character of a Type 3 font, /E1 and on
 // (emoji_fonts.h), or with pixels (color_tile.h). So one hook serves paragraphs, headings, lists, tables, quotes, notes and
 // slides, and the text around an emoji keeps its font.

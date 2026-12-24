@@ -15336,6 +15336,8 @@ RAYOMD_COLD Internal::SessionCalls Internal::SessionRendererCalls() {
 static void PrepareOutput(std::string& pdfBytes, size_t expectedBytes) {
     constexpr size_t kMaxInitialReserve = 64u * 1024u * 1024u;
     pdfBytes.clear();
+    // A document is built again when an emoji turns out to be text (BuildWithEmoji): without the images of the build before.
+    if (g_output != nullptr) g_output->Clear();
     expectedBytes = std::min(expectedBytes, kMaxInitialReserve) + PageGapBefore(0);
     if (pdfBytes.capacity() < expectedBytes) pdfBytes.reserve(expectedBytes);
 }

@@ -36,6 +36,12 @@ constexpr bool HoldsText(InlineMath math) {
 
 // An emoji of a document whose emoji are shown in colour (emoji.h) is a formula: kEmojiMark and its number.
 constexpr char kEmojiMark = '\x04';
+// Its dollar signs until the parser reads the text. What runs before it, Obsidian's dialect, the decks and the embedded notes, looks for
+// formulas too, to leave them alone, and would pair them with others; so it meets none. ParseMarkdown puts them in (ShowMarks).
+constexpr char kMarkSign = '\x05';
+std::string ShowMarks(std::string_view text);
+// Whether the dollar sign at text[at] ends a mark.
+bool EndsEmojiMark(std::string_view text, size_t at);
 // The end of "$", such a formula and "$" at source[at], a dollar sign; 0 for anything else.
 size_t EmojiMarkEndBehind(std::string_view source, size_t at);
 inline size_t EmojiMarkEnd(std::string_view source, size_t at) {

@@ -443,7 +443,9 @@ struct EmojiSet::Marker {
         const char next = at + 1 < text.size() ? text[at + 1] : '\0';
         switch (text[at]) {
         case '\\':
+            // Before an emoji it is one that shows, but would escape a mark: that emoji stays text.
             at += 1 + (static_cast<signed char>(next) > 0);
+            if (static_cast<signed char>(next) < 0) at = EmojiEnd(text, at);
             return true;
         case '`': {
             const size_t run = std::min(text.find_first_not_of('`', at), text.size()), size = run - at;
@@ -602,10 +604,10 @@ bool EmojiSet::Put(std::string_view emoji, std::string& out) {
         char* first = digits + sizeof(digits);
         size_t number = marks_.size();
         do *--first = static_cast<char>(kDigitZero + number % 10); while ((number /= 10) != 0);
-        out += '$';
+        out += kMarkSign;
         out += kEmojiMark;
         out.append(first, static_cast<size_t>(digits + sizeof(digits) - first));
-        out += '$';
+        out += kMarkSign;
         marks_.push_back({ shape, place, false });
     }
     return !shapes.empty();

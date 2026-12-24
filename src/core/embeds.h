@@ -93,6 +93,8 @@ void ForgetImageBase(const ImageSource& image);
 // first made empty HTML comments ("<!---->", which the rewrite leaves as they are), so each ends
 // the block before it and gives none.
 bool RewriteDocument(std::string_view markdown, std::string& out);
+// Whether ParseMarkdown is to call it: in Obsidian's dialect, and for a text whose emoji are marks (emoji.h).
+bool RewritesDocument();
 // Whether this thread's build embeds notes, and ParseWithFootnotes of its document (so rewritten)
 // then: the notes' blocks spliced in at their lines.
 bool EmbedsActive();

@@ -20,6 +20,7 @@
 #include "core/crossref.h"
 #include "core/docx.h"
 #include "core/epub.h"
+#include "core/inline_markdown.h"
 #include "core/xml_check.h"
 #include "core/export_options.h"
 #include "core/image_info.h"
@@ -484,6 +485,7 @@ int ColorFont(const uint8_t* data, size_t size) {
     std::string marked, content;
     emoji.Restart();
     emoji.Mark("\xE2\x9C\x85 \xF0\x9F\x9A\x80 \xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x92\xBB \xF0\x9F\x87\xB5\xF0\x9F\x87\xB1 \xF0\x9F\x91\xA9 \xF0\x9F\x92\xBB", marked);
+    marked = TinyPdf::Internal::ShowMarks(marked);
     for (size_t at = marked.find("$\x04"); at != std::string::npos; at = marked.find("$\x04", at)) {
         const size_t end = marked.find('$', at + 1);
         uint32_t picture = 0;

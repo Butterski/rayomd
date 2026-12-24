@@ -138,13 +138,7 @@ bool EqualsLower(std::string_view text, std::string_view lower) {
 // `text` in link text, shown as written: what would be syntax there escaped (the escapes the inline
 // parser takes; not parentheses, as "\(" starts a formula).
 void AppendEscaped(std::string& out, std::string_view text) {
-    for (size_t at = 0; at < text.size(); at++) {
-        const char c = text[at];
-        if (const size_t end = c == '$' ? EmojiMarkEnd(text, at) : 0) {
-            out += text.substr(at, end - at);
-            at = end - 1;
-            continue;
-        }
+    for (const char c : text) {
         if (c == '\\' || c == '`' || c == '*' || c == '_' || c == '[' || c == ']' || c == '$') out += '\\';
         out += c;
     }
@@ -161,7 +155,7 @@ void AppendAlt(std::string& out, std::string_view text) {
 void AppendDestination(std::string& out, std::string_view text) {
     for (size_t at = 0; at < text.size(); at++) {
         const char c = text[at];
-        if (const size_t end = c == '$' ? EmojiMarkEnd(text, at) : 0) {
+        if (const size_t end = c == kMarkSign && at + 1 < text.size() && text[at + 1] == kEmojiMark ? text.find(kMarkSign, at + 1) + 1 : 0) {
             for (const char byte : CurrentPictures() != nullptr ? CurrentPictures()->TextOf(text.substr(at + 1, end - at - 2)) : std::string_view()) {
                 constexpr const char* kHex = "0123456789ABCDEF";
                 const char encoded[3] = { '%', kHex[static_cast<unsigned char>(byte) >> 4], kHex[static_cast<unsigned char>(byte) & 15] };

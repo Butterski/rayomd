@@ -30,6 +30,7 @@ A font whose `fsType` forbids embedding is not used. The first palette is taken,
 ## How it is shown
 
 1. `BuildWithEmoji` (`tiny_pdf.cpp`) writes each emoji of the source as a mark, `$`, the byte 4, a number in control characters and `$`
+   (the byte 5 for both `$` until `RewriteDocument` has run: the passes before the parser look for formulas too, and must not pair them)
    (`EmojiSet::Mark`). What is no text keeps its emoji: front matter, code, tags, addresses, names of links and notes, a picture's text.
 2. The parser takes a mark for a formula, wherever it is: also in the text of a link and in an HTML table. A table that has
    emoji and no formula keeps the inline Markdown of its cells.
@@ -67,7 +68,8 @@ Details that viewers need:
 - The marking pass goes over the source once. What it searches for is charged to 32 times the text's size, past which the rest of the
   text keeps its emoji as text. An emoji has at most 128 bytes (Unicode's longest sequence has 35), a build at most 100,000 of them.
 - A document that has the byte 4 of the marks, or `&#4;`, in any file of a book, has its emoji as text.
-- Core check 170 (`tests/emoji_tests.inc`) makes a font of each kind, and damages each byte of them; the fuzz target is `colorfont`.
+- Core check 170 (`tests/emoji_tests.inc`) parses 25,000 random documents of prices, formulas, comments, tags, links, pictures and emoji in
+  five syntaxes with and without marks, which have to say the same; it makes a font of each kind, and damages each byte of them; the fuzz target is `colorfont`.
   The emoji properties of `unicode_props.inc` are generated (`scripts/generate_unicode_props.py`).
 
 ## Limits
@@ -77,7 +79,7 @@ Details that viewers need:
 - Segoe UI Emoji has not been tested, neither its layers nor its paint graphs: the test machines have no Windows fonts.
 - Emoji in code, formulas, diagrams, SVG pictures, `<sup>` and `<sub>`, a theme's header and footer, and the text shown for a missing
   picture are text.
-- `:rocket:` stays as it is typed.
+- `:rocket:` stays as it is typed. An emoji right behind a backslash is text.
 - A character reference is the emoji it stands for (`&#128640;`, and joined ones); one below U+10000 (`&#9989;`), or in a book, only where
   another emoji is typed as itself.
 - Obsidian's embedded notes (`![[note]]`): a document that prints any has its emoji as text. So have the slides that a Slidev deck

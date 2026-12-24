@@ -5,6 +5,7 @@
 #include "dialect.h"
 #include "footnotes.h"
 #include "inline_markdown.h"
+#include "math_layout.h"
 #include "vault.h"
 
 #include <algorithm>
@@ -763,10 +764,20 @@ void ForgetImageBase(const ImageSource& image) {
     if (tEmbeds != nullptr) tEmbeds->imageBases.erase(&image);
 }
 
-bool RewriteDocument(std::string_view markdown, std::string& out) {
+bool RewritesDocument() { return ObsidianDialect() || CurrentPictures() != nullptr; }
+
+static bool RewriteDialect(std::string_view markdown, std::string& out) {
     if (tEmbeds == nullptr) return RewriteObsidian(markdown, out);
     std::string blanked = Blank(markdown, tEmbeds->entries[0]);
     if (!RewriteObsidian(blanked, out)) out = std::move(blanked);
+    return true;
+}
+
+bool RewriteDocument(std::string_view markdown, std::string& out) {
+    if (CurrentPictures() == nullptr) return RewriteDialect(markdown, out);
+    // After the dialect's pass, which looks for formulas too, the emoji's marks (emoji.h) get their dollar signs.
+    std::string converted;
+    out = ShowMarks(ObsidianDialect() && RewriteDialect(markdown, converted) ? converted : markdown);
     return true;
 }
 
