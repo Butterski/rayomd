@@ -2,7 +2,7 @@
 
 #pragma once
 
-// Tagged PDF for PDF/UA-1 (PdfOptions::pdfua): the structure tree the Unicode renderer builds as
+// Tagged PDF for PDF/UA-1 (PdfOptions::pdfua) and PDF/UA-2 (pdfua2): the structure tree the Unicode renderer builds as
 // it paints, and the marked content that ties what it paints to the tree. Every text, path and
 // image of a page is either in a marked-content sequence of an element ("/P <</MCID 3>> BDC ...
 // EMC") or an artifact ("/Artifact BMC ... EMC"), and the two never nest: the renderer says
@@ -14,7 +14,10 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
+
+#include "math_parser.h"
 
 namespace TinyPdf::Internal {
 
@@ -27,16 +30,27 @@ enum class StructType : uint8_t {
 // The kind of a list, for its /ListNumbering.
 enum class ListKind : uint8_t { Bullet, Ordered, Task };
 
+// A place in the document that a link or a bookmark goes to, by what is there: the first content of a
+// page, heading or HTML id `index` in the order they are drawn, note `index` (from 0) of file `file` of
+// a book (0 in a document), or that note's first reference.
+struct StructTarget {
+    enum Kind : uint8_t { Page, Heading, Id, Note, Reference } kind = Page;
+    uint32_t file = 0;
+    size_t index = 0;
+};
+
 class StructTree {
 public:
     // `content` is the renderer's output, whose tail is the page being painted.
     explicit StructTree(std::string& content);
+    ~StructTree();
 
     // Opens an element as the last child of the open one, and returns its index.
     int Begin(StructType type);
     // A heading of Markdown `level`: H1 to H6, one level below the previous heading at most, as
     // PDF/UA asks; the first heading is H1.
-    int BeginHeading(int level);
+    // `marked`: the renderer notes the heading for bookmarks and links (StructTarget::Heading).
+    int BeginHeading(int level, bool marked = true);
     // A paragraph: a P, but the first one of a list item's body is that body's own content, as
     // ISO 32000-1 allows, which saves an element per item. -1 when no P is opened.
     int BeginParagraph();
@@ -62,7 +76,37 @@ public:
     // headings and tables from here on: 1 from the left, 2 from the right, 0 as the document.
     void SetWritingMode(int element, bool fromRight);
     void SetWay(uint8_t value) { way = value; }
-    void MarkNote(int element);
+    // `note`: the note's number in its file, from 1.
+    void MarkNote(int element, int note);
+    // A reference to note `note`, the Reference `element`; an HTML id where the next element begins; and
+    // the file of a book that begins, whose notes are numbered from 1 again.
+    void MarkReference(int element, int note);
+    void MarkId();
+    void BeginFile(size_t index) { file = static_cast<uint32_t>(index); }
+
+    // A Formula, opened: its /Alt in words (spoken_math.h; in a language other than English as a line of
+    // text, math_plain.h) and its MathML (mathml.h), a file that each Formula of the same TeX names. One with a
+    // command the parser does not know has its TeX as its /Alt and no MathML.
+    int BeginFormula(std::string_view tex, bool display);
+    void SetEnglish(bool value) { english = value; }
+    // The TeX of formula `index` of the text being laid out, for the BeginFormula that paints it.
+    void KeepFormula(int index, std::string_view tex, bool display);
+    int BeginFormula(int index);
+
+    // PDF/UA-2: the PDF 2.0 namespace, FENote for Note, and /Ref between notes and their references and
+    // from a table of contents' entries to their headings (`contents`: the heading of each entry).
+    void SetPart2() { part2 = true; }
+    bool Part2() const { return part2; }
+    void SetContents(const std::vector<size_t>* entries) { contents = entries; }
+    // The element `target` names, `page` that of a Page; and after Write the object of an element.
+    int ElementOf(const StructTarget& target, size_t page) const;
+    int ObjectOf(int element) const { return root + 1 + element; }
+    // The page `element` begins on; -1 for one without content.
+    int PageOf(int element) const;
+    // The formulas' MathML, a file each, and the object of the first one's file specification, which its stream follows, then
+    // the next one's.
+    const std::vector<std::string>& Files() const { return files; }
+    void SetFirstFile(int id) { firstFile = id; }
 
     // Marked content. Content() comes before painting what belongs to the open element (`text`,
     // where it is text, gives a link its /Contents); Artifact() before painting decoration.
@@ -149,6 +193,19 @@ private:
         uint32_t attributes = 0;    // its dictionary entries, [attributes, attributesEnd) of `pool`
         uint32_t attributesEnd = 0;
         int link = -1;          // a Link's entry in `links`
+        int file = -1;          // a Formula's MathML in `files`
+    };
+    struct FormulaText {
+        std::string alt;        // its /Alt entry
+        int file = -1;          // of `files`; none past the budget
+    };
+    struct NoteElements {
+        int note = -1;
+        std::vector<int> references;
+    };
+    struct KeptFormula {
+        std::string tex;
+        bool display = false;
     };
     struct Link {
         std::u16string text;    // for its annotations' /Contents
@@ -217,6 +274,28 @@ private:
         bool tableHead;
     } flow;
     std::vector<int> flowCells;
+    std::vector<KeptFormula> flowFormulas;
+
+    NoteElements& NoteOf(int number);
+    bool InNote(int element) const;
+    void AppendRefs(std::string& refs, const std::vector<int>& targets) const;
+
+    std::vector<int> headingElements;
+    std::vector<int> idElements;
+    size_t idsPlaced = 0;       // of them, the ids whose element is known
+    std::vector<std::vector<NoteElements>> noteElements;   // each file's by number
+    uint32_t file = 0;
+    std::vector<KeptFormula> formulas;                     // KeepFormula
+    std::unordered_map<std::string, FormulaText> formulaTexts;   // by TeX, and whether it is displayed
+    std::vector<std::string> files;
+    size_t fileBytes = 0;
+    MathParseResult parsedFormula;     // BeginFormula's, kept from formula to formula
+    std::string starMath;
+    int firstFile = 0;
+    const std::vector<size_t>* contents = nullptr;
+    int root = 0;
+    bool part2 = false;
+    bool english = true;
 };
 
 } // namespace TinyPdf::Internal

@@ -721,6 +721,11 @@ def make_text_seeds(images):
         for index, prefix in enumerate(OPTION_PREFIXES[:4]):
             # The other DOCUMENT_TARGETS replay these too (replay_main.cpp, collect).
             write(SEEDS / "buildpdf" / ("%s.%d" % (name, index)), prefix + text.encode("utf-8"))
+    for name, text in TAGGED_MARKDOWN.items():
+        for index, prefix in enumerate(TAGGED_PREFIXES):
+            write(SEEDS / "buildpdf" / ("%s.%d" % (name, index)), prefix + text.encode("utf-8"))
+    for name, text in FORMULAS.items():
+        write(SEEDS / "math" / name, text)
     for name, text in DECKS.items():
         for index, prefix in enumerate(DECK_PREFIXES):
             write(SEEDS / "builddeck" / ("%s.%d" % (name, index)), prefix + text.encode("utf-8"))
@@ -729,6 +734,29 @@ def make_text_seeds(images):
     for name, text in ODT_MARKDOWN.items():
         for index, prefix in enumerate(OPTION_PREFIXES[:2]):
             write(SEEDS / "buildodt" / ("%s.%d" % (name, index)), prefix + text.encode("utf-8"))
+
+
+# Tagged PDFs of the buildpdf target: every kind of link into the document, notes with headings and formulas, formulas in
+# each kind of block, a header row that is repeated; the second's first byte sets its notes at the foot of the pages.
+# The options: PDF/UA-1 with a table of contents, PDF/UA-2 with one, PDF/UA-2 and PDF/A-4, the same with the source.
+TAGGED_MARKDOWN = {
+    "tagged.md": "# T $x^2$\n\n[TOC]\n\n## Same\n\n## Same\n\n[a](#same-1) [b $y$](#same) [c](#spot) [d](#top) [e](#nope) [f](https://a.b/)\n\n"
+        "One[^n], two[^n].[^m]\n\n<a id=\"spot\"></a>\n\n> $$\\frac{a}{b}$$\n>\n> - $x^2$\n\n- [x] $\\ce{H2O}$\n\n[^n]: # In a note $z$\n\n    [g](#same)\n[^m]: $x^2$\n",
+    "tagged-foot.md": "h[^n]\n\n<a id=\"at end\"></a>\n\n| $a$ | b[^n] |\n|---|---|\n" + "| [x](#h) | $\\sqrt{b}$ |\n" * 70
+        + "\n[^n]: $a$ and\n\n    - [y](#at%20end)\n\n<a id=\"last\"></a>\n",
+}
+TAGGED_PREFIXES = [b"\x80\x08", b"\x80\x88", b"\x25\x8c", b"\x00\xbc"]
+
+
+# TeX of the math target: what the words and the MathML of a formula have a form for.
+FORMULAS = {
+    "scripts.tex": "\\hat{x}_i^{2'} \\overline{AB}^{n+1} {}^{14}C f'' x^* 90^\\circ {ab}_{c_d} \\widehat{xy} \\underbrace{a+b}_{c} \\overbrace{z}",
+    "operators.tex": "\\sum_{i=1}^{n} i^2 + \\int\\limits_a b \\lim_{x\\to 0^+} \\sin^2 x - \\log_2 8 \\max_{x \\in A} f \\prod^k \\not= \\not\\sim",
+    "fractions.tex": "\\frac{1}{k^2} \\binom{n+1}{k} {n \\atop k} \\sqrt[n]{\\frac12} \\sqrt[3]{x} \\left[ \\frac{a}{b} \\middle| c \\right) \\cfrac{1}{2}",
+    "arrays.tex": "\\begin{pmatrix} a, b & \\\\ 1 & 2 \\end{pmatrix}^T \\begin{cases} 1 & x>0 \\\\ 0 \\end{cases} \\begin{aligned} a &= b \\tag{1} \\\\ c \\end{aligned} \\tag{2}",
+    "letters.tex": "\\mathbf{12x} \\mathbb{R} \\mathcal{L} \\Omega \\text{if $q$ \u017c < \" &} 1.5 \\boxed{x} \\cancel{y} \\xrightarrow[a]{b} \\overset{!}{=} \\phantom{z}",
+    "unknown.tex": "\\ce{H2O} \\begin{foo} a \\end{foo} \\right \\limits \\over { \\frac",
+}
 
 
 # Decks for the builddeck target, each in the three syntaxes its first byte chooses; `src` slides are read

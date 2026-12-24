@@ -262,6 +262,9 @@ struct PdfOptions {
     SlideSyntax slides = SlideSyntax::Auto;
     // PNG: the pixels an inch of a page takes, 36 to 600 (144: two pixels a point).
     int dpi = 144;
+    // With `pdfua`: PDF/UA-2 (ISO 14289-2) and WTPDF 1.0 in a PDF 2.0 file in place of PDF/UA-1; with
+    // `pdfa` too the file is PDF/A-4, or A-4f when a file is attached (a formula's MathML, the source).
+    bool pdfua2 = false;
 };
 
 // Legacy error reporting is retained for the bool-returning compatibility

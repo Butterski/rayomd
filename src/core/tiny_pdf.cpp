@@ -2529,6 +2529,10 @@ public:
     // that memory alive and unchanged until BuildInto has run: image data and the font file
     // are then written exactly once, straight into the final buffer.
 
+    // The body of an object made of a view.
+    std::string_view View(int id) const { return objects[(size_t)id - 1].view; }
+    int Count() const { return (int)objects.size(); }
+
     // The whole object body is `body`.
     void SetView(int id, std::string_view body) {
         if (Object* object = At(id)) {
@@ -2819,8 +2823,10 @@ private:
         number(count + 1);
         text(" /Root ");
         number((size_t)rootId);
-        text(" 0 R /Info ");
-        number((size_t)infoId);
+        if (infoId != 0) {
+            text(" 0 R /Info ");
+            number((size_t)infoId);
+        }
         text(" 0 R");
         if (fileId) {
             text(" /ID [<");
@@ -2962,7 +2968,8 @@ private:
 
 // With `metadata` false the caller writes the XMP metadata, with the reversible profile's
 // properties: a PDF/A file has one packet for both.
-static void AddReversibleSource(PdfObjects& pdf, std::string& catalog, const std::string& markdown, bool metadata = true) {
+static void AddReversibleSource(PdfObjects& pdf, std::string& catalog, const std::string& markdown, bool metadata = true,
+    bool described = false) {
     std::string sourceDictionary = "/Type /EmbeddedFile /Subtype /text#2Fmarkdown /Params << /Size ";
     AppendSize(sourceDictionary, markdown.size());
     sourceDictionary += " >>";
@@ -2974,7 +2981,7 @@ static void AddReversibleSource(PdfObjects& pdf, std::string& catalog, const std
     AppendInt(fileSpec, sourceId);
     fileSpec += " 0 R /UF ";
     AppendInt(fileSpec, sourceId);
-    fileSpec += " 0 R >> /AFRelationship /Source >>";
+    fileSpec += described ? " 0 R >> /Desc (Markdown source) /AFRelationship /Source >>" : " 0 R >> /AFRelationship /Source >>";
     int fileSpecId = pdf.Add(std::move(fileSpec));
 
     if (metadata) {
@@ -5167,10 +5174,11 @@ static void AppendLanguage(std::string& catalog, const DocumentMetadata& metadat
 // `metadata` takes the title, else the first heading's text, and every value as both hold it,
 // and the Info dictionary is then made from it without the headings. PDF/UA adds what makes a
 // document tagged: the structure tree `structTreeRoot`, the language readers speak it in
-// (`metadata.lang`) and its title in the viewer's title bar.
+// (`metadata.lang`) and its title in the viewer's title bar. `ua2`: PDF/UA-2, and PDF/A-4 for A-3b,
+// A-4f where a file is `attached`, as the source always is.
 RAYOMD_COLD static void AddArchivalCatalogEntries(PdfObjects& pdf, std::string& catalog, DocumentMetadata& metadata,
     const std::vector<HeadingMark>& headings, const char* producer, std::string_view source, bool pdfa,
-    int structTreeRoot, bool deck) {
+    int structTreeRoot, bool deck, bool ua2 = false, bool attached = false) {
     metadata.title = Internal::PdfaText(!metadata.title.empty() || headings.empty() ? metadata.title
         : deck ? std::string(headings.front().text) : PlainHeading(headings.front().text, false));
     metadata.author = Internal::PdfaText(metadata.author);
@@ -5189,7 +5197,7 @@ RAYOMD_COLD static void AddArchivalCatalogEntries(PdfObjects& pdf, std::string& 
     }
     catalog += " /Metadata ";
     const Internal::PdfaMetadata xmp{ producer, metadata.title, metadata.author, metadata.subject, metadata.keywords,
-        source, RAYOMD_VERSION, pdfa, structTreeRoot != 0, source.data() != nullptr };
+        source, RAYOMD_VERSION, pdfa, structTreeRoot != 0, source.data() != nullptr, ua2, attached || source.data() != nullptr };
     AppendInt(catalog, pdf.AddStream("/Type /Metadata /Subtype /XML", Internal::PdfaXmpMetadata(xmp)));
     catalog += " 0 R";
 }
@@ -5202,6 +5210,7 @@ struct InternalLink {
     const LinkRect* link = nullptr;
     size_t page = 0;
     double top = 0.0;           // of the view
+    Internal::StructTarget target{};   // what is there, for a structure destination
 };
 
 // GitHub's heading anchors (HeadingSlug) and the decoding of a link's fragment (PercentDecoded):
@@ -5269,6 +5278,12 @@ public:
 
     // The heading of each entry of the table of contents, an index into the headings, or npos.
     void SetContents(const std::vector<size_t>* entryHeadings) { contents = entryHeadings; }
+    // In a book: the file these are of, and how many headings and ids lie before its own.
+    void SetFile(size_t index, size_t headingsBefore, size_t idsBefore) {
+        file = static_cast<uint32_t>(index);
+        firstHeading = headingsBefore;
+        firstId = idsBefore;
+    }
 
     // Reserves the annotation of `link`, to "#fragment", in `out`; false when no heading has that
     // anchor. The fragment may be percent-encoded and differ from the anchor in case and
@@ -5291,15 +5306,19 @@ public:
             const size_t entry = (size_t)std::strtoull(fragment.c_str() + 1, nullptr, 10);
             if (entry >= contents->size() || (*contents)[entry] >= headings.size()) return false;
             const HeadingMark& heading = headings[(*contents)[entry]];
-            out.push_back({ pdf.Reserve(), &link, heading.page, heading.top + 4.0 });
+            out.push_back({ pdf.Reserve(), &link, heading.page, heading.top + 4.0,
+                { Internal::StructTarget::Heading, 0, (*contents)[entry] } });
             return true;
         }
         if (!indexed) Index();
         auto found = anchors.find(fragment);
         if (found == anchors.end()) found = anchors.find(HeadingSlug(fragment));
         if (found != anchors.end()) {
-            const HeadingMark& heading = Mark(found->second.heading);
-            out.push_back({ pdf.Reserve(), &link, heading.page, heading.top + 4.0 });
+            const size_t index = found->second.heading;
+            const HeadingMark& heading = Mark(index);
+            Internal::StructTarget target{ Internal::StructTarget::Heading, 0, firstHeading + index };
+            if (index >= headings.size()) target = { Internal::StructTarget::Id, 0, firstId + index - headings.size() };
+            out.push_back({ pdf.Reserve(), &link, heading.page, heading.top + 4.0, target });
             return true;
         }
         const bool top = fragment.empty() || (fragment.size() == 3 && (fragment[0] | 0x20) == 't' &&
@@ -5365,7 +5384,8 @@ private:
         if (digits.empty() || number == 0 || number > points.size() || points[number - 1].top == NoteMarks::kUnplaced) {
             return false;
         }
-        out.push_back({ pdf.Reserve(), &link, points[number - 1].page, points[number - 1].top + 4.0 });
+        out.push_back({ pdf.Reserve(), &link, points[number - 1].page, points[number - 1].top + 4.0,
+            { back ? Internal::StructTarget::Reference : Internal::StructTarget::Note, file, number - 1 } });
         return true;
     }
 
@@ -5377,6 +5397,9 @@ private:
     const NoteMarks& notes;
     const std::vector<size_t>* contents = nullptr;
     const std::vector<HeadingMark>* ids = nullptr;     // where the HTML ids are, in their text
+    uint32_t file = 0;      // SetFile
+    size_t firstHeading = 0;
+    size_t firstId = 0;
 };
 
 // "<< /Type /Annot /Subtype /Link /Rect [...] /Border [0 0 0]": the start of a link annotation;
@@ -5574,19 +5597,60 @@ static std::vector<std::vector<int>> AddLinkAnnotationObjects(PdfObjects& pdf,
     return idsByPage;
 }
 
+// PDF/UA-2: the action that goes to `top` of `page`, and to the structure element `element` there, which
+// it asks every destination in the document to name (ISO 14289-2, 8.8).
+RAYOMD_COLD static void AppendStructureGoTo(std::string& out, int page, double top, int element) {
+    AppendLit(out, "<< /S /GoTo /D [");
+    AppendInt(out, page);
+    AppendLit(out, " 0 R /XYZ null ");
+    AppendF(out, top);
+    AppendLit(out, " null] /SD [");
+    AppendInt(out, element);
+    AppendLit(out, " 0 R /XYZ null ");
+    AppendF(out, top);
+    AppendLit(out, " null] >>");
+}
+
+// The same for the bookmarks of `headings`, the last objects of `pdf` (AddOutline), whose destinations it replaces.
+RAYOMD_COLD static void AddStructureBookmarks(PdfObjects& pdf, const std::vector<HeadingMark>& headings,
+    const std::vector<int>& pageIds, const Internal::StructTree& tags) {
+    const int first = pdf.Count() - static_cast<int>(headings.size()) + 1;
+    for (size_t index = 0; index < headings.size(); index++) {
+        const int id = first + static_cast<int>(index);
+        const std::string_view body = pdf.View(id);
+        std::string entry(body.substr(0, body.rfind(" /Dest [")));
+        AppendLit(entry, " /A ");
+        AppendStructureGoTo(entry, pageIds[std::min(headings[index].page, pageIds.size() - 1)], headings[index].top + 4.0,
+            tags.ObjectOf(tags.ElementOf({ Internal::StructTarget::Heading, 0, index }, headings[index].page)));
+        AppendLit(entry, " >>");
+        pdf.Set(id, std::move(entry));
+    }
+}
+
 // Writes the annotations of the links to headings, now that the pages they go to exist; tagged,
-// with their place in the structure tree (`tags`, PDF/UA).
+// with their place in the structure tree (`tags`, PDF/UA). `pageTop`: the top of a page.
 RAYOMD_COLD static void AddInternalLinks(PdfObjects& pdf, const std::vector<InternalLink>& links,
-    const std::vector<int>& pageIds, bool print, const Internal::StructTree* tags = nullptr) {
+    const std::vector<int>& pageIds, bool print, double pageTop = 0.0, const Internal::StructTree* tags = nullptr) {
     for (const InternalLink& internal : links) {
         std::string annot;
         annot.reserve(176);
         AppendLinkAnnotationStart(annot, *internal.link, print);
-        AppendLit(annot, " /Dest [");
-        AppendInt(annot, pageIds[std::min(internal.page, pageIds.size() - 1)]);
-        AppendLit(annot, " 0 R /XYZ null ");
-        AppendF(annot, internal.top);
-        AppendLit(annot, " null]");
+        const int page = pageIds[std::min(internal.page, pageIds.size() - 1)];
+        if (tags != nullptr && tags->Part2()) {
+            // An HTML id at the foot of a page whose block begins on the next one goes there.
+            const int element = tags->ElementOf(internal.target, internal.page);
+            const int begins = tags->PageOf(element);
+            const bool later = begins > static_cast<int>(internal.page);
+            AppendLit(annot, " /A ");
+            AppendStructureGoTo(annot, later ? pageIds[static_cast<size_t>(begins)] : page, later ? pageTop : internal.top,
+                tags->ObjectOf(element));
+        } else {
+            AppendLit(annot, " /Dest [");
+            AppendInt(annot, page);
+            AppendLit(annot, " 0 R /XYZ null ");
+            AppendF(annot, internal.top);
+            AppendLit(annot, " null]");
+        }
         if (tags != nullptr) annot += tags->AnnotationEntries(internal.id);
         AppendLit(annot, " >>");
         pdf.Set(internal.id, std::move(annot));
@@ -5660,9 +5724,6 @@ public:
     void Clear() { items.clear(); sourceShown = false; }
     bool Used() const { return used; }
     void MarkSourceShown() { sourceShown = true; }
-    // PDF/UA: every formula is shown as its source, as formulas have no structure tags yet.
-    void Disable() { disabled = true; }
-    bool Disabled() const { return disabled; }
     // The codes of the math faces the formulas painted, which the embedded math fonts hold.
     Internal::MathGlyphUse* GlyphUse() { return &glyphUse; }
     const Internal::MathGlyphUse& Glyphs() const { return glyphUse; }
@@ -5671,7 +5732,6 @@ public:
         const MathFallbackFont* fallback) {
         Item item;
         item.display = display;
-        if (disabled) return -1;
         laidOut = true;
         if (!LayoutMathToFit(tex, size, display, bold, maxWidth, maxHeight, fallback, item.formula)) return -1;
         items.push_back(std::move(item));
@@ -5774,7 +5834,6 @@ private:
     Internal::MathGlyphUse glyphUse;
     bool used = false;
     bool sourceShown = false;
-    bool disabled = false;
     bool laidOut = false;
 
 public:
@@ -6525,7 +6584,7 @@ RAYOMD_COLD static void RenderFootnoteSection(RendererType& renderer, const Inte
         renderer.Ensure(renderer.lineHeight);
         renderer.noteMarks.notes[index] = { renderer.pageStarts.size() - 1, renderer.y };
         const Block& note = footnotes.notes[index];
-        const int tagged = renderer.TagBeginNote();
+        const int tagged = renderer.TagBeginNote(index);
         renderer.TurnForNote(note);
         renderer.RenderParagraph(note.text);
         if (!note.children.empty()) {
@@ -6643,7 +6702,7 @@ struct PageNoteLayout {
         switch (what) {
         case NoteCall::Note: {
             const Block& note = r.footnotes->notes[index];
-            const int tagged = r.TagBeginFootNote();
+            const int tagged = r.TagBeginFootNote(index);
             r.TurnForNote(note);
             r.RenderParagraph(note.text);
             if (!note.children.empty()) {
@@ -6829,6 +6888,7 @@ RAYOMD_COLD static void RenderBook(RendererType& renderer, ImageRegistry& images
         if (BuildCancelled()) break;
         const BookChapter& chapter = chapters[index];
         renderer.RenderPageBreak();
+        renderer.TagFile(index);
         parse.firstPages.push_back(renderer.pageStarts.size() - 1);
         if (chapter.part) {
             renderer.RenderTitlePage(source.titles[index], true);
@@ -6866,10 +6926,13 @@ public:
             // The marks of the pages from the file's first to the next one's; none of those before.
             const size_t end = index + 1 < files.size() ? parse.firstPages[index + 1] : std::string::npos;
             while (mark < marks.size() && marks[mark].page < parse.firstPages[index]) mark++;
+            const size_t firstMark = mark;
             while (mark < marks.size() && marks[mark].page < end) file.marks.push_back(marks[mark++]);
             while (id < ids.size() && ids[id].page < parse.firstPages[index]) id++;
+            const size_t firstId = id;
             while (id < ids.size() && ids[id].page < end) file.ids.push_back(ids[id++]);
             file.targets = std::make_unique<HeadingTargets>(file.marks, winAnsi, pageTop, parse.noteMarks[index], &file.ids);
+            file.targets->SetFile(index, firstMark, firstId);
             if (!chapters[index].part) {
                 RayoMd::File::Path normal = PathFromUtf8(chapters[index].path);
                 RayoMd::File::Normalize(normal);
@@ -6915,7 +6978,8 @@ private:
         const size_t entry = (size_t)std::strtoull(link.url.View().data() + 2, nullptr, 10);   // a NUL-ended string
         if (contents == nullptr || entry >= contents->size() || (*contents)[entry] >= marks.size()) return LinkTarget::Dropped;
         const HeadingMark& heading = marks[(*contents)[entry]];
-        out.push_back({ pdf.Reserve(), &link, heading.page, heading.top + 4.0 });
+        out.push_back({ pdf.Reserve(), &link, heading.page, heading.top + 4.0,
+            { Internal::StructTarget::Heading, 0, (*contents)[entry] } });
         return LinkTarget::Reserved;
     }
 
@@ -7482,8 +7546,6 @@ public:
     bool MathUsed() const { return math.Used(); }
     bool FormulasLaidOut() const { return math.LaidOut(); }
     const Internal::MathGlyphUse& MathGlyphs() const { return math.Glyphs(); }
-    // PDF/UA: formulas show their TeX source, as they have no structure tags yet.
-    void DisableMath() { math.Disable(); }
     // PdfOptions::highlightCode off: every code block in one colour.
     void DisableHighlighting() { highlightCode = false; }
     const std::vector<HeadingMark>& Headings() const { return headings; }
@@ -7581,7 +7643,9 @@ private:
     }
     // An HTML id: "#id" links go where the next block starts.
     RAYOMD_COLD void MarkAnchor(const std::string& id) {
-        if (!id.empty()) ids.push_back({ 0, id, pageStarts.size() - 1, y });
+        if (id.empty()) return;
+        ids.push_back({ 0, id, pageStarts.size() - 1, y });
+        if (tags != nullptr) tags->MarkId();
     }
     KeptCidSet keptCids;
     UsedCidSet& usedCids = keptCids.Get();
@@ -7667,6 +7731,17 @@ private:
     }
     // Where on the page something `width` wide stands that was laid out at `x`.
     double PlaceOf(double x, double width) const { return Mirrored() ? pageW - x - width : x; }
+    // A formula of a line of text; tagged, a Formula with its words and its MathML.
+    RAYOMD_MATH_COLD double EmitFormula(int index, double x, double baseline, std::string_view color) {
+        int tagged = -1;
+        if (tags != nullptr) {
+            tagged = tags->BeginFormula(index);
+            tags->Content();
+        }
+        const double width = math.Emit(index, content, x, baseline, color);
+        TagEnd(tagged);
+        return width;
+    }
     // An HTML alignment, which means a side of the page, where the block is laid out.
     uint8_t AlignOf(uint8_t align) const { return Mirrored() && (align & 1) != 0 ? (uint8_t)(4 - align) : align; }
 
@@ -8026,6 +8101,7 @@ private:
         }
         int index = math.Add(span.text, size, span.math == Internal::InlineMath::Display, bold, width,
             MaxMathHeight(), &mathFallback);
+        if (tags != nullptr) tags->KeepFormula(index, span.text, span.math == Internal::InlineMath::Display);
         StyledSpan& added = MathAppend(spans);
         if (index < 0) {
             added.text = Utf8ToWide(MathSourceText(span));
@@ -8074,6 +8150,7 @@ private:
         if (tags != nullptr) {
             tags->LinkRun({});
             reference = tags->Begin(Internal::StructType::Reference);
+            tags->MarkReference(reference, note);
             tags->Begin(Internal::StructType::Link);
         }
         PaintText(x, raised, size * kNoteSizeFactor, std::wstring(number.begin(), number.end()), linkColor);
@@ -8392,7 +8469,7 @@ private:
         for (const StyledSpan& span : line) {
             if (span.math >= 0) {
                 cursor += math.Note(span.math) != 0 ? PaintNote(span.math, cursor, baseline)
-                    : math.Emit(span.math, content, PlaceOf(cursor, math.Width(span.math)), baseline, color);
+                    : EmitFormula(span.math, PlaceOf(cursor, math.Width(span.math)), baseline, color);
                 continue;
             }
             PaintSpanText(cursor, baseline, size, span.text, color, bold || span.bold, span.italic, false);
@@ -8537,7 +8614,7 @@ private:
         if (span.math >= 0) {
             if (math.Script(span.math) != 0) PaintScript(span.math, x, baseline, textColors->text);
             else if (math.Note(span.math) != 0) PaintNote(span.math, x, baseline);
-            else math.Emit(span.math, content, PlaceOf(x, math.Width(span.math)), baseline, textColors->text);
+            else EmitFormula(span.math, PlaceOf(x, math.Width(span.math)), baseline, textColors->text);
             return;
         }
         TagLinkRun(span.url);
@@ -9597,10 +9674,13 @@ private:
     int TagBegin(Internal::StructType type) {
         return tags != nullptr ? tags->Begin(type) : -1;
     }
-    int TagBeginNote() {
+    void TagFile(size_t index) {
+        if (tags != nullptr) tags->BeginFile(index);
+    }
+    int TagBeginNote(size_t index) {
         if (tags == nullptr) return -1;
         const int note = tags->Begin(Internal::StructType::Note);
-        tags->MarkNote(note);
+        tags->MarkNote(note, static_cast<int>(index) + 1);
         return note;
     }
     void TagEnd(int element) {
@@ -9702,7 +9782,7 @@ private:
     static const std::string& ImagePath(const std::string& source, std::string&) { return source; }
     RAYOMD_COLD double FormulaHeight(const std::string& tex) {
         MathFormula formula;
-        if (math.Disabled() || !LayoutMathToFit(tex, bodySize, true, false, textW, fitH - pageMargin * 2.0 - kDisplayMathAbove - 3.0,
+        if (!LayoutMathToFit(tex, bodySize, true, false, textW, fitH - pageMargin * 2.0 - kDisplayMathAbove - 3.0,
                 &mathFallback, formula)) return 0.0;
         return formula.Ascent() + formula.Descent();
     }
@@ -9851,7 +9931,7 @@ private:
         double size = kHeadingSizes[level];
         if (y < pageTop - 4.0) y -= level <= 2 ? 12.0 : 8.0;
         Ensure(size * 1.35 + keep);
-        const int tagged = tags != nullptr ? tags->BeginHeading(level) : -1;
+        const int tagged = tags != nullptr ? tags->BeginHeading(level, !block.text.empty()) : -1;
         if (block.hasMath) {
             RenderMathTextLines(block.text, level, margin, textW, size, headingColor, multiFace);
             y -= level <= 2 ? 8.0 : 5.0;
@@ -9881,7 +9961,7 @@ private:
         if (y < (panel != nullptr ? panel->textTop : pageTop) - 4.0) y -= level <= 2 ? 12.0 : 8.0;
         Ensure(size * 1.35 + keep);
         const bool bold = multiFace || panel != nullptr;
-        const int tagged = tags != nullptr ? tags->BeginHeading(level) : -1;
+        const int tagged = tags != nullptr ? tags->BeginHeading(level, !block.text.empty()) : -1;
         if (block.hasMath) {
             if (number.empty()) RenderMathTextLines(block.text, level, margin, width, size, color, bold);
             else RenderMathTextLines(NumberedText(number, block.text), level, margin, width, size, color, bold, &block.text);
@@ -9968,7 +10048,7 @@ private:
                 if (span.math >= 0) {
                     cursor += math.Script(span.math) != 0 ? PaintScript(span.math, cursor, baseline, textColor)
                         : math.Note(span.math) != 0 ? PaintNote(span.math, cursor, baseline)
-                        : math.Emit(span.math, content, PlaceOf(cursor, math.Width(span.math)), baseline, textColor);
+                        : EmitFormula(span.math, PlaceOf(cursor, math.Width(span.math)), baseline, textColor);
                     continue;
                 }
                 TagLinkRun(span.url);
@@ -10478,7 +10558,7 @@ private:
         const double top = pageH - fitH;
         y = top + std::min(fitH - margin, fitH * 0.6 + (double)lines.size() * size * 1.35 * 0.5);
         if (mark) MarkHeading(1, text, 0.0);
-        const int tagged = tags != nullptr ? tags->BeginHeading(1) : -1;
+        const int tagged = tags != nullptr ? tags->BeginHeading(1, mark && !text.empty()) : -1;
         for (const std::wstring& line : lines) {
             DrawTextLine((pageW - TextWidth(titleFont, line, size)) * 0.5, size, line, headingColor, multiFace);
         }
@@ -10503,18 +10583,6 @@ private:
             y -= lh + extent.below;
         }
         math.Clear();
-    }
-
-    // Its text where formulas are not typeset (PDF/UA): plain, if the font has all of it, else as TeX.
-    RAYOMD_COLD std::wstring PlainFormulas(const std::string& text) const {
-        const std::wstring plain = Utf8ToWide(Internal::PlainText(text));
-        for (const wchar_t unit : plain) {
-            if ((uint32_t)unit <= 0x20 || font.HasGlyph((uint32_t)unit)) continue;
-            std::wstring source = Utf8ToWide(text);
-            source.erase(std::remove_if(source.begin(), source.end(), [](wchar_t ch) { return (uint32_t)ch < 0x20; }), source.end());
-            return source;
-        }
-        return plain;
     }
 
     // The table of contents (contents.h), once: a title, then each entry indented by its level and
@@ -10550,13 +10618,13 @@ private:
             TagBegin(Internal::StructType::Link);
             const double width = margin + textW - x - 2.55 * em;
             if (rtl != nullptr) rtl->textRight = RunsFromRight(entry.text, rtl->fromRight);   // on the document's side
-            if (HasFormulas(entry.text) && !math.Disabled()) {
+            if (HasFormulas(entry.text)) {
                 RenderContentsFormulas(entry.text, x, width, top, link, last);
                 TagEnd(item);
                 continue;
             }
             const TtfFont& entryFont = SpanFont(top, false);
-            const std::vector<std::wstring> lines = WrapLines(HasFormulas(entry.text) ? PlainFormulas(entry.text) : Utf8ToWide(entry.text), width, bodySize, top);
+            const std::vector<std::wstring> lines = WrapLines(Utf8ToWide(entry.text), width, bodySize, top);
             if (rtl != nullptr && index == 0) y -= RightRise(bodySize);
             for (const std::wstring& line : lines) {
                 Ensure(lh);
@@ -10620,11 +10688,10 @@ private:
     // does not fit the page even at half size is shown as its source.
     RAYOMD_MATH_COLD void RenderDisplayMath(const std::string& tex) {
         const double maxHeight = fitH - pageMargin * 2.0 - kDisplayMathAbove - 3.0;
-        const int tagged = TagBegin(Internal::StructType::Formula);
-        if (tagged >= 0) tags->SetAlt(tagged, tex);
+        const int tagged = tags != nullptr ? tags->BeginFormula(tex, true) : -1;
         MathFormula formula;
-        if (!math.Disabled()) math.MarkLaidOut();
-        if (math.Disabled() || !LayoutMathToFit(tex, bodySize, true, false, textW, maxHeight, &mathFallback, formula)) {
+        math.MarkLaidOut();
+        if (!LayoutMathToFit(tex, bodySize, true, false, textW, maxHeight, &mathFallback, formula)) {
             RenderMathSource(tex);
             TagEnd(tagged);
             return;
@@ -10898,10 +10965,10 @@ private:
         }
     }
     // PDF/UA: a note at the foot of the page, a Note of the Document over the elements open.
-    RAYOMD_COLD int TagBeginFootNote() {
+    RAYOMD_COLD int TagBeginFootNote(size_t index) {
         if (tags == nullptr) return -1;
         const int note = tags->BeginUnder(0, Internal::StructType::Note);
-        tags->MarkNote(note);
+        tags->MarkNote(note, static_cast<int>(index) + 1);
         return note;
     }
     RAYOMD_COLD void TagEndFootNote(int note) {
@@ -12224,8 +12291,9 @@ private:
     void TagLeaveBlocks() {}
     void TagBlock(const Block&, const Block*) {}
     void TagArtifact() {}
-    int TagBeginNote() { return -1; }
-    int TagBeginFootNote() { return -1; }
+    void TagFile(size_t) {}
+    int TagBeginNote(size_t) { return -1; }
+    int TagBeginFootNote(size_t) { return -1; }
     void TagEndFootNote(int) {}
     static int TagBegin(Internal::StructType) { return -1; }
     static constexpr bool Tagged() { return false; }
@@ -15669,6 +15737,37 @@ RAYOMD_COLD static void AppendTaggedPage(std::string& page, size_t pageIndex) {
     page += " /Tabs /S";
 }
 
+// PDF/UA: the formulas' MathML, for each a file specification and then its stream. With `names`, their entries in
+// the catalog's name tree of files, which PDF/A-4f asks for.
+RAYOMD_COLD static void AddFormulaFiles(PdfObjects& pdf, Internal::StructTree& tags, bool compress, std::string* names) {
+    tags.SetFirstFile(pdf.Count() + 1);
+    std::string packed;
+    for (const std::string& mathml : tags.Files()) {
+        const int id = pdf.Reserve();
+        std::string file = "<< /Type /Filespec /F (formula.mml) /UF (formula.mml) /Desc (MathML) /AFRelationship /Supplement /EF << /F ";
+        AppendInt(file, id + 1);
+        AppendLit(file, " 0 R /UF ");
+        AppendInt(file, id + 1);
+        AppendLit(file, " 0 R >> >>");
+        pdf.Set(id, std::move(file));
+        std::string dictionary = "/Type /EmbeddedFile /Subtype /application#2Fmathml+xml /Params << /Size ";
+        AppendSize(dictionary, mathml.size());
+        AppendLit(dictionary, " >>");
+        if (compress && CompressPayload(mathml, packed)) {
+            AppendLit(dictionary, " /Filter /FlateDecode");
+            pdf.AddStream(dictionary, packed);
+        } else {
+            pdf.AddStreamView(dictionary, mathml);
+        }
+        if (names == nullptr) continue;
+        // By object, in as many digits each: a name tree is in the order of its names.
+        const std::string number = std::to_string(id);
+        *names += " (formula";
+        names->append(10 - number.size(), '0');
+        *names += number + ") " + number + " 0 R";
+    }
+}
+
 // PDF/UA: the structure tree's objects, numbered one after another from its root, which it
 // returns; they view the tree's buffer, which outlives BuildInto.
 RAYOMD_COLD static int AddStructTree(PdfObjects& pdf, Internal::StructTree& tags, const std::vector<int>& pageIds) {
@@ -15678,6 +15777,13 @@ RAYOMD_COLD static int AddStructTree(PdfObjects& pdf, Internal::StructTree& tags
     tags.Write(root, pageIds);
     for (size_t index = 0; index < count; index++) pdf.SetView(root + (int)index, tags.Object(index));
     return root;
+}
+
+// PDF/UA: whether a document's words are English, as they are when it names no language.
+RAYOMD_COLD static bool SpeaksEnglish(const DocumentMetadata& metadata) {
+    const std::string& lang = metadata.lang;
+    return lang.empty() || ((lang.size() == 2 || (lang.size() > 2 && lang[2] == '-')) && (lang[0] | 0x20) == 'e' &&
+        (lang[1] | 0x20) == 'n');
 }
 
 // PDF/UA: a language and a title every tagged document has; English when the front matter names
@@ -16148,13 +16254,13 @@ static bool LayOutUnicodePdf(const std::string& markdown, const TtfFont& documen
     PrepareOutput(pdfBytes, markdown.size() * 8 + 256 * 1024);
     const ThemePalette palette(options.theme);
     Renderer renderer(pdfBytes, font, type0FontId, options.style, options.margin, options.pageSize, &imageRegistry, palette);
-    // PDF/UA shows formulas as their TeX source: they have no structure tags yet.
-    if (options.pdfua) renderer.DisableMath();
     // PDF/UA: the structure tree that the pages' marked content goes into; off the stack, which
     // untagged documents keep as it was.
     std::unique_ptr<Internal::StructTree> tags;
     if (options.pdfua) {
         tags = std::make_unique<Internal::StructTree>(pdfBytes);
+        if (options.pdfua2) tags->SetPart2();
+        tags->SetEnglish(SpeaksEnglish(book == nullptr ? FrontMatterMetadata(markdown) : BookMetadata(*book->book)));
         renderer.SetTags(tags.get());
     }
     // A theme's bold and italic faces, which the renderer draws those styles in and the SVG text its bold.
@@ -16400,8 +16506,15 @@ static bool LayOutUnicodePdf(const std::string& markdown, const TtfFont& documen
         if (coverId != 0 && options.sourceMap != nullptr) ShiftSourceMapPages(*options.sourceMap);
     }
     pdf.Set(pagesId, PagesDictionary(pageIds, coverId));
+    const bool ua2 = tags != nullptr && options.pdfua2;
+    // PDF/A-4f asks for a name tree of files; the source's (AddReversibleSource) is one.
+    std::string formulaNames;
+    if (tags) {
+        AddFormulaFiles(pdf, *tags, options.compress, ua2 && options.pdfa && !options.embedSource ? &formulaNames : nullptr);
+        if (!contents.empty()) tags->SetContents(&contentsTargets);
+    }
     const int structTreeRoot = tags ? AddStructTree(pdf, *tags, pageIds) : 0;
-    AddInternalLinks(pdf, internalLinks, pageIds, options.pdfa, tags.get());
+    AddInternalLinks(pdf, internalLinks, pageIds, options.pdfa, renderer.PageHeight(), tags.get());
 
     std::string catalog;
     catalog.reserve(options.embedSource || options.pdfa || options.pdfua ? 512 : 64);
@@ -16420,20 +16533,26 @@ static bool LayOutUnicodePdf(const std::string& markdown, const TtfFont& documen
 #else
         pageIds, false, deck != nullptr, outline.value);
 #endif
+    if (ua2) AddStructureBookmarks(pdf, headings, pageIds, *tags);
     const char* const producer = kUnicodeProducer;
     const std::string& source = deck != nullptr ? *extras->source : markdown;
     if (options.pdfa || tags) {
         AddArchivalCatalogEntries(pdf, catalog, metadata, headings, producer,
-            options.embedSource ? std::string_view(source) : std::string_view(), options.pdfa, structTreeRoot, deck != nullptr);
+            options.embedSource ? std::string_view(source) : std::string_view(), options.pdfa, structTreeRoot, deck != nullptr,
+            ua2, !formulaNames.empty());
     }
-    if (options.embedSource) AddReversibleSource(pdf, catalog, source, !options.pdfa && !tags);
+    if (!formulaNames.empty()) catalog += " /Names << /EmbeddedFiles << /Names [" + formulaNames + "] >> >>";
+    if (options.embedSource) AddReversibleSource(pdf, catalog, source, !options.pdfa && !tags, ua2);
     AppendLit(catalog, " >>");
     int catalogId = pdf.Add(std::move(catalog));
     const std::vector<HeadingMark> noHeadings;      // PDF/A and PDF/UA: `metadata` has the title
-    int infoId = pdf.Add(InfoDictionary(producer, metadata, options.pdfa || tags ? noHeadings : headings, false, deck != nullptr));
+    // PDF/A-4 has no Info dictionary.
+    const int infoId = ua2 && options.pdfa ? 0
+        : pdf.Add(InfoDictionary(producer, metadata, options.pdfa || tags ? noHeadings : headings, false, deck != nullptr));
 
-    // PDF/A-3 and PDF/UA-1 are PDF 1.7, also with the source embedded; PDF/A has a file identifier.
-    pdf.BuildInto(catalogId, infoId, pdfBytes, options.embedSource && !options.pdfa && !tags, options.pdfa);
+    // PDF/A-3 and PDF/UA-1 are PDF 1.7, also with the source embedded, PDF/UA-2 and PDF/A-4 PDF 2.0; PDF/A and
+    // PDF 2.0 have a file identifier.
+    pdf.BuildInto(catalogId, infoId, pdfBytes, ua2 || (options.embedSource && !options.pdfa && !tags), options.pdfa || ua2);
     stats.pages = static_cast<uint32_t>(pageStarts.size() + (coverId != 0));
     stats.failedImages = imageRegistry.FailedImages();
     if (session != nullptr) session->calls.commit[1](&renderer, *session, blocks, contents, numbers);
@@ -16883,7 +17002,8 @@ BuildResult BuildPdf(const std::string& markdown, const PdfOptions& options, std
 
 namespace {
 
-// What `build` makes of its text, with the large images as pieces of `output` where that takes them.
+// What `build` makes of its text, with the large images as pieces of `output` where that takes them: not (`plain`) a
+// file with an identifier, which is made of all of its bytes, or an embedded source.
 template <typename Build>
 BuildResult BuildInPieces(RayoMd::File::Pieces& output, bool plain, const Build& build) {
     g_output = output.apart && plain ? &output : nullptr;
@@ -16896,11 +17016,12 @@ BuildResult BuildInPieces(RayoMd::File::Pieces& output, bool plain, const Build&
 } // namespace
 
 BuildResult BuildPdf(const std::string& markdown, const PdfOptions& options, RayoMd::File::Pieces& output) {
-    return BuildInPieces(output, !options.embedSource && !options.pdfa, [&](std::string& bytes) { return BuildPdf(markdown, options, bytes); });
+    return BuildInPieces(output, !options.embedSource && !options.pdfa && !options.pdfua2,
+        [&](std::string& bytes) { return BuildPdf(markdown, options, bytes); });
 }
 
 BuildResult BuildBookPdf(const Book& book, const PdfOptions& options, RayoMd::File::Pieces& output) {
-    return BuildInPieces(output, !options.pdfa, [&](std::string& bytes) { return BuildBookPdf(book, options, bytes); });
+    return BuildInPieces(output, !options.pdfa && !options.pdfua2, [&](std::string& bytes) { return BuildBookPdf(book, options, bytes); });
 }
 
 // A book (BuildBookPdf, DrawBookPages) built as one document: its files' text as the renderer reads it, and

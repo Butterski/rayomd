@@ -1776,7 +1776,7 @@ bool SameOptions(const PdfOptions& a, const PdfOptions& b) {
         a.numberHeadings == b.numberHeadings && a.dialect == b.dialect && SameTheme(a.theme, b.theme) &&
         a.footnotes == b.footnotes && a.vaultRoot == b.vaultRoot && a.embedsAsLinks == b.embedsAsLinks &&
         a.backlinks == b.backlinks && a.blackText == b.blackText && a.hideTags == b.hideTags &&
-        a.embedFonts == b.embedFonts && a.slides == b.slides && a.dpi == b.dpi;
+        a.embedFonts == b.embedFonts && a.slides == b.slides && a.dpi == b.dpi && a.pdfua2 == b.pdfua2;
 }
 
 } // namespace TinyPdf::Internal

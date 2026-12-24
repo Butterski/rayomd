@@ -42,6 +42,7 @@ const NamedTarget kTargets[] = {
     { "shaping", Shaping },
     { "svg", Svg },
     { "mermaid", Mermaid },
+    { "math", Math },
     { "serve_request", ServeRequest },
 };
 const size_t kTargetCount = sizeof(kTargets) / sizeof(kTargets[0]);

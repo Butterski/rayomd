@@ -16,7 +16,8 @@ namespace RayoMdFuzz {
 using Target = int (*)(const uint8_t* data, size_t size);
 
 // Markdown through TinyPdf::BuildPdf. The first two bytes choose the options (OptionsFrom in
-// fuzz_public.cpp), the rest is the document, whose local images resolve in the scratch folder.
+// fuzz_public.cpp), the rest is the document, whose local images resolve in the scratch folder. A tagged
+// PDF is as tests/tagged_checks.h holds it (cross-references, elements, formulas, destinations).
 int BuildPdf(const uint8_t* data, size_t size);
 // The same input through TinyPdf::Internal::BuildEpubEntries and TinyPdf::BuildEpub: every XML
 // entry well formed, mimetype first, the ZIP ending in its end record.
@@ -71,6 +72,9 @@ int Svg(const uint8_t* data, size_t size);
 // A Mermaid diagram through Mermaid::ToSvg with a host of fixed-width text, then the SVG it gives
 // through ConvertSvg, which must draw it.
 int Mermaid(const uint8_t* data, size_t size);
+// A formula's TeX through ParseMath, inline and displayed: its words (AppendSpokenMath), the same again, and its MathML
+// (AppendPlainMathMl), which must be well formed.
+int Math(const uint8_t* data, size_t size);
 // Request lines of `rayomd --serve --json` through its line reader (read sizes from the first
 // byte) and RayoMd::Serve::ParseRequest; an accepted request rewritten as JSON must read the same.
 int ServeRequest(const uint8_t* data, size_t size);

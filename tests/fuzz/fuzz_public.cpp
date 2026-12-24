@@ -9,6 +9,7 @@
 #include "../pptx_checks.h"
 #include "../html_checks.h"
 #include "../odt_checks.h"
+#include "../tagged_checks.h"
 
 #include "rayomd/tiny_pdf.h"
 #include "core/cff.h"
@@ -16,12 +17,15 @@
 #include "core/epub.h"
 #include "core/xml_check.h"
 #include "core/export_options.h"
+#include "core/math_parser.h"
+#include "core/mathml.h"
 #include "core/mermaid.h"
 #include "core/png_codec.h"
 #include "core/pptx.h"
 #include "core/odt.h"
 #include "core/rayomd_pdf_source.h"
 #include "core/shaping.h"
+#include "core/spoken_math.h"
 #include "core/svg.h"
 #include "raster/jpeg.h"
 
@@ -50,7 +54,7 @@ std::string ScratchFile(const char* name) {
 // Byte 0: bits 0-1 the style (mod 3), 2-3 the margin (compact, normal, wide, custom 18 pt), 4-6
 // the page size (A4, A3, A5, Letter, Legal, 200 x 14400 pt, 14400 x 144 pt, A4 landscape),
 // 7 a table of contents. Byte 1: bit 0 page numbers, 1 no highlighting, 2 PDF/A, 3 PDF/UA,
-// 4 compress, 5 embed the source, 6 fast images, 7 a table of contents six levels deep.
+// 4 compress, 5 embed the source, 6 fast images, 7 a table of contents six levels deep and with bit 3 PDF/UA-2.
 TinyPdf::PdfOptions OptionsFrom(uint8_t first, uint8_t second) {
     TinyPdf::PdfOptions options;
     options.style = static_cast<TinyPdf::PdfStyle>((first & 3) % 3);
@@ -75,6 +79,7 @@ TinyPdf::PdfOptions OptionsFrom(uint8_t first, uint8_t second) {
     options.highlightCode = (second & 2) == 0;
     options.pdfa = (second & 4) != 0;
     options.pdfua = (second & 8) != 0;
+    options.pdfua2 = options.pdfua && (second & 128) != 0;
     options.compress = (second & 16) != 0;
     options.embedSource = (second & 32) != 0;
     options.fastImages = (second & 64) != 0;
@@ -83,9 +88,15 @@ TinyPdf::PdfOptions OptionsFrom(uint8_t first, uint8_t second) {
     return options;
 }
 
-void CheckPdf(const std::string& pdf) {
+void CheckPdf(const std::string& pdf, const TinyPdf::PdfOptions& options) {
     if (pdf.compare(0, 5, "%PDF-") != 0) Fail("BuildPdf succeeded without a PDF header");
     if (pdf.size() < 7 || pdf.compare(pdf.size() - 7, 7, "\n%%EOF\n") != 0) Fail("BuildPdf succeeded without %%EOF");
+    if (!options.pdfua) return;
+    const std::string problem = TaggedChecks::Problems(pdf);
+    if (!problem.empty()) {
+        std::fprintf(stderr, "rayomd-fuzz: tagged PDF: %s\n", problem.c_str());
+        std::abort();
+    }
 }
 
 // An error a build may give for its options alone: an embedded source that is no UTF-8, a theme
@@ -105,7 +116,7 @@ void Build(const std::string& markdown, const TinyPdf::PdfOptions& options) {
         std::fprintf(stderr, "rayomd-fuzz: BuildPdf error %d\n", static_cast<int>(result.error));
         std::abort();
     }
-    CheckPdf(pdf);
+    CheckPdf(pdf, options);
     if (result.pages == 0) Fail("BuildPdf made a PDF of no pages");
     // The reversible profile: the source comes back byte for byte.
     if (options.embedSource) {
@@ -487,7 +498,7 @@ int BuildBook(const uint8_t* data, size_t size) {
     std::string pdf;
     const TinyPdf::BuildResult built = TinyPdf::BuildBookPdf(book, options, pdf);
     if (built.Ok()) {
-        CheckPdf(pdf);
+        CheckPdf(pdf, options);
     } else if (!AllowedError(options, built.error)) {
         std::fprintf(stderr, "rayomd-fuzz: BuildBookPdf error %d\n", static_cast<int>(built.error));
         std::abort();
@@ -640,6 +651,25 @@ int Mermaid(const uint8_t* data, size_t size) {
     if (!TinyPdf::Internal::XmlWellFormed(svg)) Fail("the SVG of a Mermaid diagram is not well-formed XML");
     TinyPdf::Internal::SvgForm form;
     if (!TinyPdf::Internal::ConvertSvg(svg, host, form) || form.content.empty()) Fail("the SVG of a Mermaid diagram does not convert");
+    return 0;
+}
+
+int Math(const uint8_t* data, size_t size) {
+    const std::string_view tex(reinterpret_cast<const char*>(data), size);
+    TinyPdf::Internal::MathParseResult parsed;
+    std::string star;
+    for (const bool display : { false, true }) {
+        TinyPdf::Internal::ParseMath(tex, display, true, parsed);
+        std::string words, again, mathml;
+        const bool said = TinyPdf::Internal::AppendSpokenMath(words, parsed);
+        if (said == words.empty() || (said && parsed.sourceFallback)) Fail("a formula's words and what is told of them");
+        TinyPdf::Internal::AppendSpokenMath(again, parsed);
+        if (again != words) Fail("a formula said in two ways");
+        if (TinyPdf::Internal::AppendPlainMathMl(mathml, parsed, display, star) != !mathml.empty()) {
+            Fail("a formula's MathML and what is told of it");
+        }
+        if (!mathml.empty() && !TinyPdf::Internal::XmlWellFormed(mathml)) Fail("a formula's MathML is not well-formed XML");
+    }
     return 0;
 }
 

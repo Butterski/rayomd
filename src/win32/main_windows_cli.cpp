@@ -68,6 +68,7 @@ struct WinExportOptions {
     bool fastImages = false;
     bool pdfa = false;
     bool pdfua = false;
+    bool pdfua2 = false;
     bool highlightCode = true;
     bool diagrams = true;
     bool toc = false;
@@ -369,6 +370,7 @@ TinyPdf::PdfOptions PdfOptionsFor(const WinExportOptions& exportOptions, const s
     options.fastImages = exportOptions.fastImages;
     options.pdfa = exportOptions.pdfa;
     options.pdfua = exportOptions.pdfua;
+    options.pdfua2 = exportOptions.pdfua2;
     options.highlightCode = exportOptions.highlightCode;
     options.diagrams = exportOptions.diagrams;
     options.toc = exportOptions.toc;
@@ -468,8 +470,11 @@ bool ParseExportOptions(int argc, LPWSTR* argv, int start, WinExportOptions& opt
             options.fastImages = true;
         } else if (lstrcmpiW(arg, L"--pdfa") == 0) {
             options.pdfa = true;
-        } else if (lstrcmpiW(arg, L"--pdfua") == 0) {
+        } else if (lstrcmpiW(arg, L"--pdfua") == 0 || lstrcmpiW(arg, L"--pdfua=1") == 0) {
             options.pdfua = true;
+            options.pdfua2 = false;
+        } else if (lstrcmpiW(arg, L"--pdfua=2") == 0) {
+            options.pdfua = options.pdfua2 = true;
         } else if (lstrcmpiW(arg, L"--no-highlight") == 0) {
             options.highlightCode = false;
         } else if (lstrcmpiW(arg, L"--no-diagrams") == 0) {

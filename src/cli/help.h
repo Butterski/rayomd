@@ -94,6 +94,8 @@ constexpr const char kHelpSource[] = RAYOMD_HELP_TITLE " " RAYOMD_VERSION ", Mar
         "  --pdfa\tPDF/A-3b, every font embedded (formulas' too)\n"
         "  --pdfua\tPDF/UA-1, tagged for screen readers; language\n"
         "\tfrom the front matter's lang, else en\n"
+        "  --pdfua=2\tPDF/UA-2 and WTPDF 1.0 (PDF 2.0), with --pdfa\n"
+        "\tPDF/A-4; checkers of today mostly want --pdfua\n"
         "  --embed-source\tCarry the Markdown, recoverable byte for byte\n"
         "\t(anyone with the PDF can read all of it)\n"
         "  --black-text\tFor black-and-white printers: text black,\n"

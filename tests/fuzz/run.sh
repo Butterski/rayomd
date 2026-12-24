@@ -24,7 +24,7 @@ while [ $# -gt 0 ] && [ "$1" != "--" ]; do
     shift
 done
 [ $# -gt 0 ] && shift
-[ -n "$targets" ] || targets="buildpdf buildepub builddocx buildodt buildhtml buildpng builddeck buildbook pdfsource theme font cff image jpeg shaping svg mermaid serve_request"
+[ -n "$targets" ] || targets="buildpdf buildepub builddocx buildodt buildhtml buildpng builddeck buildbook pdfsource theme font cff image jpeg shaping svg mermaid math serve_request"
 
 corpus=$build/fuzz-corpus
 artifacts=$build/fuzz-artifacts
@@ -58,6 +58,7 @@ for target in $targets; do
         image) max_len=65536 dict="" ;;
         svg) max_len=65536 dict=svg.dict ;;
         mermaid) max_len=16384 dict=mermaid.dict ;;
+        math) max_len=8192 dict=math.dict ;;
         serve_request) max_len=16384 dict=serve.dict ;;
         *) echo "unknown target $target" >&2; exit 2 ;;
     esac

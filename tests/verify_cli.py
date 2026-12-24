@@ -360,6 +360,63 @@ def verify_pdfua(binary: Path, root: Path) -> None:
                        b"/S /Link", b"/Type /OBJR", b"/StructParent ", b"/Tabs /S")
     if not data.startswith(b"%PDF-1.7") or data.count(b"BDC\n") + data.count(b"BMC\n") != data.count(b"EMC\n"):
         raise AssertionError("--pdfua: unbalanced marked content or wrong version")
+    # Formulas are typeset, with their words and their MathML; =1 is the same file.
+    source.write_text("# Tagged $x^2$\n\nSee [it](#tagged-x2), $\\frac{a+b}{c}$[^n].\n\n[^n]: Note.\n", encoding="utf-8")
+    run(binary, "--export", str(source), str(pdf), "--pdfua")
+    data = require_pdf(pdf, b"/Alt (x squared)", b"/Alt (the fraction a plus b, over c, end fraction)", b"/S /Note ", b" /Dest [",
+                       b"/Subtype /application#2Fmathml+xml", b"<mfrac>")
+    again = root / "tagged-1.pdf"
+    run(binary, "--export", str(source), str(again), "--pdfua=1")
+    if again.read_bytes() != data:
+        raise AssertionError("--pdfua=1 is not --pdfua")
+    # --pdfua=2: PDF 2.0, every destination an element's too; with --pdfa PDF/A-4f, or A-4 where no file is attached.
+    run(binary, "--export", str(source), str(pdf), "--pdfua=2")
+    data = require_pdf(pdf, b"pdfuaid:part=\"2\"", b"wtpdf#accessibility1.0", b"/S /FENote ", b"/SD [", b"/Ref [")
+    if not data.startswith(b"%PDF-2.0") or b"/Dest [" in data or b"pdfaid:part" in data:
+        raise AssertionError("--pdfua=2: a destination without an element, or a wrong claim")
+    run(binary, "--export", str(source), str(pdf), "--pdfua=2", "--pdfa", "--embed-source")
+    require_pdf(pdf, b"pdfaid:part=\"4\" pdfaid:rev=\"2020\" pdfaid:conformance=\"F\"")
+    recovered = root / "tagged-source.md"
+    run(binary, "--recover-source", str(pdf), str(recovered))
+    if recovered.read_bytes() != source.read_bytes():
+        raise AssertionError("--pdfua=2 --embed-source: another source came back")
+    source.write_text("# Tagged\n\nText.\n", encoding="utf-8")
+    run(binary, "--export", str(source), str(pdf), "--pdfua=2", "--pdfa")
+    if b"pdfaid:conformance" in require_pdf(pdf, b"pdfaid:part=\"4\" pdfaid:rev=\"2020\"/>"):
+        raise AssertionError("--pdfua=2 --pdfa: PDF/A-4f without a file")
+    refused = root / "refused.pdf"
+    if b"unrecognized" not in run(binary, "--export", str(source), str(refused), "--pdfua=3", expect=2).stdout or refused.exists():
+        raise AssertionError("--pdfua=3 was not refused")
+    check_verapdf(binary, root)
+
+
+def check_verapdf(binary: Path, root: Path) -> None:
+    """tester.md and a book, tagged and archival, through veraPDF (VERAPDF, its command line): each passes the profiles
+    of what it claims."""
+    validator = os.environ.get("VERAPDF")
+    if not validator:
+        return
+    repository = Path(__file__).resolve().parents[1]
+    tester = repository / "tester.md"
+    book = root / "verapdf-book"
+    book.mkdir()
+    (book / "a.md").write_text("# A\n\n## Same\n\n[b](b.md#same) [here](#same) $x$[^1]\n\n[^1]: Note.\n", encoding="utf-8")
+    (book / "b.md").write_text("# B\n\n## Same\n\n- [x] [a](a.md) $\\alpha$[^1]\n\n[^1]: Note.\n", encoding="utf-8")
+    cases = [
+        (["--export", str(tester)], ["--pdfua"], ["ua1"]),
+        (["--export", str(tester)], ["--pdfa", "--pdfua", "--toc"], ["ua1", "3b"]),
+        (["--export", str(tester)], ["--pdfua=2", "--toc", "--footnotes=page"], ["ua2", "wt1a", "wt1r"]),
+        (["--export", str(tester)], ["--pdfua=2", "--pdfa", "--embed-source", "--compress"], ["ua2", "4f"]),
+        (["--book", str(book)], ["--pdfua=2", "--pdfa", "--toc"], ["ua2", "wt1a", "4f"]),
+    ]
+    for index, (what, options, profiles) in enumerate(cases):
+        pdf = root / f"verapdf-{index}.pdf"
+        run(binary, *what, str(pdf), *options)
+        for profile in profiles:
+            checked = subprocess.run(shlex.split(validator) + ["-f", profile, "--format", "text", str(pdf)],
+                                     capture_output=True, check=False, timeout=600)
+            if not checked.stdout.startswith(b"PASS"):
+                raise AssertionError(f"veraPDF {profile} refused {what[1]} with {options}: {checked.stdout!r} {checked.stderr!r}")
 
 
 def pdf_streams(data: bytes) -> list[tuple[bytes, bytes]]:

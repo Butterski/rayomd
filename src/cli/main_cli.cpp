@@ -261,6 +261,7 @@ struct CliExportOptions {
     bool fastImages = false;
     bool pdfa = false;
     bool pdfua = false;
+    bool pdfua2 = false;
     bool highlightCode = true;
     bool diagrams = true;
     bool toc = false;
@@ -312,7 +313,8 @@ bool ParseExportOptions(int argc, char** argv, int start, CliExportOptions& opti
         else if (value == "--compress") options.compress = true;
         else if (value == "--fast-images") options.fastImages = true;
         else if (value == "--pdfa") options.pdfa = true;
-        else if (value == "--pdfua") options.pdfua = true;
+        else if (value == "--pdfua" || value == "--pdfua=1") options.pdfua = true, options.pdfua2 = false;
+        else if (value == "--pdfua=2") options.pdfua = options.pdfua2 = true;
         else if (value == "--no-highlight") options.highlightCode = false;
         else if (value == "--no-diagrams") options.diagrams = false;
         else if (value == "--black-text") options.blackText = true;
@@ -583,6 +585,7 @@ TinyPdf::PdfOptions PdfOptionsFor(const CliExportOptions& options, const std::st
     pdfOptions.fastImages = options.fastImages;
     pdfOptions.pdfa = options.pdfa;
     pdfOptions.pdfua = options.pdfua;
+    pdfOptions.pdfua2 = options.pdfua2;
     pdfOptions.highlightCode = options.highlightCode;
     pdfOptions.diagrams = options.diagrams;
     pdfOptions.toc = options.toc;
