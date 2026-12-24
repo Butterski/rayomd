@@ -261,6 +261,7 @@ struct ZlibReader::State {
     uint64_t base = 0;       // output before the window's first byte
     uint64_t outputSize = 0;
     uint32_t adler = 1;
+    bool sums = true;        // whether that is asked
 
     Mode mode = Mode::Header;
     bool final = false;
@@ -540,7 +541,7 @@ struct ZlibReader::State {
             }
         }
         if (base + out > outputSize) return Fail();   // more output than the image has
-        adler = RayoMd::Flate::Adler32(window.get() + checked, out - checked, adler);
+        if (sums) adler = RayoMd::Flate::Adler32(window.get() + checked, out - checked, adler);
         checked = out;
         return true;
     }
@@ -607,6 +608,7 @@ namespace {
 
 // InflateAll in steps of kStep bytes, and of one byte once there are `exact`: a step that fails gives none of its
 // bytes. False when one failed, `out` holding what those before it gave. `tables`: the code tables it may read.
+// The window holds the whole output, so that nothing but its growth and `out` copies a byte.
 bool InflateSteps(std::string_view in, std::string& out, size_t limit, size_t exact, uint32_t& tables) {
     const std::unique_ptr<ZlibReader::State> state(new ZlibReader::State);
     const uint8_t* const data = reinterpret_cast<const uint8_t*>(in.data());
@@ -615,20 +617,29 @@ bool InflateSteps(std::string_view in, std::string& out, size_t limit, size_t ex
     state->end = data + in.size();
     state->outputSize = UINT64_MAX;
     state->tablesLeft = tables;
-    constexpr size_t kStep = 4096;
-    state->capacity = 4 * kWindow + kSlack;
-    state->window.reset(static_cast<uint8_t*>(std::malloc(state->capacity)));
+    state->sums = false;
     out.clear();
+    constexpr size_t kStep = 4096;
+    state->capacity = std::min(limit, std::max(4 * in.size(), 4 * kStep)) + kStep + kSlack;
+    state->window.reset(static_cast<uint8_t*>(std::malloc(state->capacity)));
     if (state->window == nullptr) return false;
     bool whole = true;
-    while (state->mode != ZlibReader::State::Mode::Done && out.size() <= limit) {
-        if (state->out + kStep > state->capacity - kSlack) state->Slide();
-        whole = state->Fill(state->out + (out.size() >= exact ? 1 : kStep)) &&
+    size_t given = 0;    // by the steps that did not fail
+    while (state->mode != ZlibReader::State::Mode::Done && given <= limit) {
+        if (state->out + kStep > state->capacity - kSlack) {
+            const size_t larger = std::min(limit + kStep + kSlack, 2 * state->capacity);
+            uint8_t* const window = static_cast<uint8_t*>(std::realloc(state->window.get(), larger));
+            if (window == nullptr) return false;
+            (void)state->window.release();    // realloc took it
+            state->window.reset(window);
+            state->capacity = larger;
+        }
+        whole = state->Fill(state->out + (given >= exact ? 1 : kStep)) &&
             state->overread * 8 <= state->bitsleft;    // else made of bits past the end
         if (!whole) break;
-        out.append(reinterpret_cast<const char*>(state->window.get()) + state->read, state->out - state->read);
-        state->read = state->out;
+        given = state->out;
     }
+    out.assign(reinterpret_cast<const char*>(state->window.get()), given);
     tables = state->tablesLeft;
     return whole;
 }
