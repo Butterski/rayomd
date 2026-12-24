@@ -13,6 +13,10 @@
 
 #include "rayomd/tiny_pdf.h"
 #include "core/cff.h"
+#include "core/color_font.h"
+#include "core/color_tile.h"
+#include "core/emoji.h"
+#include "core/emoji_fonts.h"
 #include "core/crossref.h"
 #include "core/docx.h"
 #include "core/epub.h"
@@ -464,6 +468,41 @@ TinyPdf::Internal::ShapeFont ShapeFontOf(const ShapedFont& font, uint8_t flags) 
 }
 
 } // namespace
+
+int ColorFont(const uint8_t* data, size_t size) {
+    using namespace TinyPdf::Internal;
+    const std::string path = ScratchFile("input-color-font");
+    FILE* const file = std::fopen(path.c_str(), "wb");
+    if (!file) Fail("cannot write the font file");
+    const bool written = std::fwrite(data, 1, size, file) == size;
+    if (std::fclose(file) != 0 || !written) Fail("cannot write the font file");
+    TinyPdf::Internal::ColorFont font;
+    if (!font.Open(path)) return 0;
+
+    EmojiSet emoji(font);
+    std::string marked, content;
+    emoji.Restart();
+    emoji.Mark("\xE2\x9C\x85 \xF0\x9F\x9A\x80 \xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x92\xBB \xF0\x9F\x87\xB5\xF0\x9F\x87\xB1 \xF0\x9F\x91\xA9 \xF0\x9F\x92\xBB", marked);
+    for (size_t at = marked.find("$\x04"); at != std::string::npos; at = marked.find("$\x04", at)) {
+        const size_t end = marked.find('$', at + 1);
+        uint32_t picture = 0;
+        double width = 0;
+        if (!emoji.Measure(std::string_view(marked).substr(at + 1, end - at - 1), picture, width) || !(width > 0 && width <= 4)) Fail("an emoji without a width");
+        emoji.Show(content, picture, 10, 0, 0);
+        const uint16_t glyph = emoji.Glyphs()[picture].glyph;
+        const ColorFont::Glyph& look = font.Look(glyph);
+        if (!look.drawable) Fail("an emoji that cannot be drawn");
+        RayoMd::Raster::Image tile;
+        tile.width = tile.height = 40;
+        const double scale = 20.0 / font.UnitsPerEm();
+        if (DrawColorTile(font, glyph, scale, look.left * scale, -look.top * scale, tile) != look.png.empty()) Fail("a tile where a picture is, or none");
+        at = end + 1;
+    }
+    if (!emoji.Whole()) Fail("a mark that is no box");
+    const EmojiFonts fonts = MakeEmojiFonts(emoji, 7);
+    if (fonts.fonts.size() != (emoji.Shown().empty() ? 0u : 1u)) Fail("the fonts of the emoji");
+    return 0;
+}
 
 int Shaping(const uint8_t* data, size_t size) {
     using namespace TinyPdf::Internal;

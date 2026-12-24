@@ -80,6 +80,9 @@ int Photo(const uint8_t* data, size_t size);
 // each), GSUB, GPOS, and GDEF to the end. Every glyph one the font has, clusters in reading order from the start on, the same
 // again from a shaper that has shaped another word. Bit 5 of the flags has the tables change while they are read.
 int Shaping(const uint8_t* data, size_t size);
+// A font of emoji through TinyPdf::Internal::ColorFont and EmojiSet: the emoji of a text marked, measured and shown as a PDF's
+// Type 3 fonts and as pixels. Every mark has a width, every glyph an end.
+int ColorFont(const uint8_t* data, size_t size);
 // SVG markup through ConvertSvg with both of the engine's hosts (standard and TrueType fonts) and
 // DOCX's (FormRasterizer), which then draws the form as a PNG that must decode.
 int Svg(const uint8_t* data, size_t size);
@@ -102,7 +105,7 @@ extern const size_t kTargetCount;
 
 // The scratch folder of the process: the document folder of BuildPdf (doc.md), holding copies of
 // tests/fuzz/seeds/image and tests/fuzz/seeds/svg, and the fonts of tests/fuzz/seeds/font.
-// Made on first use, removed at exit. With RAYOMD_FUZZ_FIFO set, it also holds a FIFO, fifo.png.
+// Its graphs.font has the emoji of every target (RAYOMD_EMOJI_FONT). Made on first use, removed at exit. With RAYOMD_FUZZ_FIFO set, it also holds a FIFO, fifo.png.
 const std::string& ScratchDir();
 
 // Runs `target` on a thread of 2 MiB of stack, what a MinGW thread gets (the GUI builds on one):
