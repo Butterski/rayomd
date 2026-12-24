@@ -251,10 +251,9 @@ struct Exported {
 // Runs `job` with `options`: 0 with `exported`, or the exit code with its message in `error`.
 // Characters no font could show and images that could not be are said through `writers.warn`, a text at a
 // time. `buffer` is the output's, kept from export to export.
-inline int RunExport(const ExportJob& job, const TinyPdf::PdfOptions& given, const Writers& writers,
+inline int RunExport(const ExportJob& job, TinyPdf::PdfOptions options, const Writers& writers,
     std::string& buffer, Exported& exported, std::string& error) {
     TinyPdf::ReferenceFaults faults;
-    TinyPdf::PdfOptions options = given;
     options.referenceFaults = &faults;
     exported.output = job.output;
     TinyPdf::BuildResult& result = exported.result;

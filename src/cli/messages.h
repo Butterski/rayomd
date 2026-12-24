@@ -66,12 +66,14 @@ inline std::string ExportFailure(const TinyPdf::BuildResult& result, const std::
     return message;
 }
 
-// A warning, not an error: the PDF is written. With its line break, so a batch worker writes it
-// in one piece.
+// How a warning begins: it is no error, the file is written. The warnings end with a line break, so a batch
+// worker writes each in one piece.
+inline std::string WarningAbout(const std::string& inputLabel) {
+    return "Warning: " + (inputLabel.empty() ? std::string("the document") : inputLabel) + ": ";
+}
+
 inline std::string MissingCharactersWarning(const std::string& inputLabel, const TinyPdf::BuildResult& result) {
-    std::string message = "Warning: ";
-    message += inputLabel.empty() ? std::string("the document") : inputLabel;
-    message += ": ";
+    std::string message = WarningAbout(inputLabel);
     message += std::to_string(result.missingCharacters);
     message += " character(s) have no glyph in the fonts found and are shown as a base letter or '?'."
         " Install a font that has them (DejaVu Sans or Noto Sans for most alphabets, DejaVu Sans or Noto"
@@ -90,9 +92,7 @@ inline std::string MissingCharactersWarning(const std::string& inputLabel, const
 // A warning about names of figures, tables and others (TinyPdf::ReferenceFaults): `fault`, the names, `effect`.
 inline std::string ReferencesWarning(const std::string& inputLabel, std::string_view fault,
     const std::vector<std::string>& names, std::string_view effect) {
-    std::string message = "Warning: ";
-    message += inputLabel.empty() ? std::string("the document") : inputLabel;
-    message += ": ";
+    std::string message = WarningAbout(inputLabel);
     message += fault;
     for (size_t index = 0; index < names.size(); index++) {
         message += index == 0 ? " \"" : ", \"";
@@ -110,24 +110,21 @@ inline std::string ReferencesWarning(const std::string& inputLabel, std::string_
 inline std::string EmojiFontWarning(const std::string& inputLabel, const TinyPdf::BuildResult& result) {
     const std::string problems = result.lacksEmojiFont ? FontVariableProblems(result) : std::string();
     if (problems.find(" RAYOMD_EMOJI_FONT") == std::string::npos) return {};
-    return "Warning: " + (inputLabel.empty() ? std::string("the document") : inputLabel) + ": its emoji are not in colour." + problems + "\n";
+    return WarningAbout(inputLabel) + "its emoji are not in colour." + problems + "\n";
 }
 
 // Photos in the output as their files are (BuildResult::photosLeft).
 inline std::string PhotosLeftWarning(const std::string& inputLabel, uint32_t count) {
-    return "Warning: " + (inputLabel.empty() ? std::string("the document") : inputLabel) + ": " + std::to_string(count) +
+    return WarningAbout(inputLabel) + std::to_string(count) +
         " photo(s) are in it as their files are, on their side or larger than --image-dpi asks: of a kind that cannot be turned,"
         " or with more pixels than one export decodes.\n";
 }
 
-// A warning, not an error: the PDF is written, each image that could not be shown standing as its
-// alt text. With its line break. `urlImages` and `unsafeLocalImages` are the export's options,
+// Each image that could not be shown stands as its alt text. `urlImages` and `unsafeLocalImages` are the export's options,
 // which tell what may have kept an image out.
 inline std::string FailedImagesWarning(const std::string& inputLabel, uint32_t count, bool urlImages,
     bool unsafeLocalImages) {
-    std::string message = "Warning: ";
-    message += inputLabel.empty() ? std::string("the document") : inputLabel;
-    message += ": " + std::to_string(count) + " image(s) could not be shown and stand as their alt text:"
+    std::string message = WarningAbout(inputLabel) + std::to_string(count) + " image(s) could not be shown and stand as their alt text:"
         " a file that is missing, unreadable or in no format RayoMD reads (a page of a PDF file is shown in a PDF only,"
         " with --pdfa or --pdfua where the file is PDF/A-1, -2 or -3)";
     if (!unsafeLocalImages) message += ", one outside the Markdown's folder (--allow-unsafe-local-images)";
