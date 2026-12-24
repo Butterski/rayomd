@@ -185,13 +185,19 @@ int StructTree::Begin(StructType type) {
 
 int StructTree::BeginHeading(int level) {
     heading = std::clamp(std::min(level, heading + 1), 1, 6);
-    return Begin(static_cast<StructType>(static_cast<int>(StructType::H1) + heading - 1));
+    return BeginBlock(static_cast<StructType>(static_cast<int>(StructType::H1) + heading - 1));
+}
+
+int StructTree::BeginBlock(StructType type) {
+    const int element = Begin(type);
+    if (way != 0) SetWritingMode(element, way == 2);
+    return element;
 }
 
 int StructTree::BeginParagraph() {
     const Element& top = elements[static_cast<size_t>(stack.back())];
     if (top.type == StructType::LBody && top.firstKid < 0) return -1;
-    return Begin(StructType::P);
+    return BeginBlock(StructType::P);
 }
 
 void StructTree::Resume(int element) {
@@ -295,6 +301,10 @@ void StructTree::SetBlockPlacement(int element) {
     AppendAttributes(element, " /A << /O /Layout /Placement /Block >>");
 }
 
+void StructTree::SetWritingMode(int element, bool fromRight) {
+    AppendAttributes(element, fromRight ? " /A << /O /Layout /WritingMode /RlTb >>" : " /A << /O /Layout /WritingMode /LrTb >>");
+}
+
 void StructTree::MarkNote(int element) {
     elements[static_cast<size_t>(element)].note = true;
     notes = true;
@@ -381,6 +391,18 @@ void StructTree::Artifact() {
     NewLine();
     out += "/Artifact BMC\n";
     artifactOpen = true;
+}
+
+void StructTree::BeginReversed() {
+    Close();
+    NewLine();
+    out += "/ReversedChars BMC\n";
+}
+
+void StructTree::EndReversed() {
+    Close();
+    NewLine();
+    out += "EMC\n";
 }
 
 void StructTree::PageBreak() {
@@ -477,7 +499,7 @@ void StructTree::SetText(int element, std::string_view utf8) {
 }
 
 void StructTree::TableBegin(size_t rows) {
-    table = Begin(StructType::Table);
+    table = BeginBlock(StructType::Table);
     tableSection = -1;
     tableHead = rows > 1;
 }

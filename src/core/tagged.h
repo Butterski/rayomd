@@ -58,6 +58,10 @@ public:
     void SetBox(int element, double left, double bottom, double right, double top);
     void SetColumnScope(int element);
     void SetBlockPlacement(int element);
+    // The way the text of `element` runs where it is not that of what holds it (WritingMode); SetWay for the paragraphs,
+    // headings and tables from here on: 1 from the left, 2 from the right, 0 as the document.
+    void SetWritingMode(int element, bool fromRight);
+    void SetWay(uint8_t value) { way = value; }
     void MarkNote(int element);
 
     // Marked content. Content() comes before painting what belongs to the open element (`text`,
@@ -67,6 +71,10 @@ public:
     void Content(std::wstring_view text = {});
     void Artifact();
     void SetArtifacts(bool on) { artifacts = on; }
+    // Around content whose codes are written backwards, from the left where it is read from the right (ReversedChars). It has a
+    // sequence of its own in there: a reader that knows no nested one takes the end of another for the end of the content.
+    void BeginReversed();
+    void EndReversed();
     // The page ends: the open sequence closes in it, and MCIDs count from 0 on the next.
     void PageBreak();
 
@@ -154,6 +162,7 @@ private:
         int item;      // its open LI, or -1
     };
 
+    int BeginBlock(StructType type);
     void AddKid(int element, Kid::Kind kind, int value, int page);
     void AppendAttributes(int element, std::string_view entries);
     bool CanHoldContent(StructType type) const;
@@ -186,6 +195,7 @@ private:
     int heading = 0;            // the level of the last heading tagged
     int open = -1;              // the element whose marked content is open
     bool artifactOpen = false;
+    uint8_t way = 0;            // SetWay
     bool artifacts = false;
     size_t labelCharacters = 0;
     int label = -1;             // the open list item's Lbl, until its content is painted

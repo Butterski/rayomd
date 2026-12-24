@@ -190,7 +190,8 @@ rayomd --export report.md report.pdf --black-text --page-numbers
 ```
 
 YAML front matter (`title`, `author`, `subject`, `keywords`, `lang`) fills the output's metadata and
-is not printed.
+is not printed. Persian, Arabic, Hebrew and Urdu are set from the right without a flag; `dir: rtl` there
+says so for a document that begins with a Latin word.
 
 ### Many documents
 
@@ -249,8 +250,9 @@ printf '%s\n' '{"input":"report.md","output":"report.pdf","args":["--toc","--pag
 Check `status` is `"ok"` and `pages` is plausible, then:
 
 - `missing_characters` > 0: characters no font found has a glyph for, printed as a base letter
-  or `?`. Install a font that has them (DejaVu Sans or Noto Sans for most alphabets, Noto Sans
-  CJK or WenQuanYi Micro Hei for Chinese, Japanese and Korean), or set `RAYOMD_FONT` (the text
+  or `?`. Install a font that has them (DejaVu Sans or Noto Sans for most alphabets, DejaVu Sans or
+  Noto Naskh Arabic for Persian and Arabic, Noto Sans CJK or WenQuanYi Micro Hei for Chinese,
+  Japanese and Korean), or set `RAYOMD_FONT` (the text
   font) or `RAYOMD_FALLBACK_FONT` (taken when the text font lacks characters; the document is
   then drawn in it, so it needs Latin too) to a `.ttf`, `.otf` or `.ttc` file, then export
   again. Or replace emoji and symbols no font has.

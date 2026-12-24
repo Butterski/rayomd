@@ -4,6 +4,8 @@
 
 #include "../common/file_io.h"
 
+#include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <iterator>
 
@@ -89,6 +91,37 @@ constexpr Place kMono[] = {
 };
 #endif
 
+// Fonts for scripts from the right, in the order they are tried.
+#ifdef _WIN32
+constexpr const char* kScriptFonts[] = { "segoeui.ttf", "tahoma.ttf", "arial.ttf", "times.ttf", "seguihis.ttf", "ebrima.ttf", "mvboli.ttf" };
+#else
+constexpr const char* kScriptFonts[] = {
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",                      // Debian, Ubuntu
+    "/usr/share/fonts/TTF/DejaVuSans.ttf",                                  // Arch
+    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",                    // Fedora
+    "/usr/share/fonts/dejavu/DejaVuSans.ttf",                               // Alpine
+    "/usr/share/fonts/truetype/DejaVuSans.ttf",                             // openSUSE
+    "/usr/share/fonts/truetype/vazirmatn/Vazirmatn-Regular.ttf",
+    "/usr/share/fonts/truetype/noto/NotoNaskhArabic-Regular.ttf",
+    "/usr/share/fonts/noto/NotoNaskhArabic-Regular.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
+    "/usr/share/fonts/noto/NotoSansArabic-Regular.ttf",
+    "/usr/share/fonts/google-noto-vf/NotoSansArabic[wght].ttf",
+    "/usr/share/fonts/google-noto-vf/NotoNaskhArabic[wght].ttf",
+    "/usr/share/fonts/opentype/fonts-hosny-amiri/Amiri-Regular.ttf",
+    "/usr/share/fonts/truetype/noto/NotoSansHebrew-Regular.ttf",
+    "/usr/share/fonts/noto/NotoSansHebrew-Regular.ttf",
+    "/usr/share/fonts/google-noto-vf/NotoSansHebrew[wght].ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf",
+    "/usr/share/fonts/truetype/freefont/FreeSerif.ttf",
+    "/usr/share/fonts/gnu-free/FreeSerif.otf",
+    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",                 // macOS
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+};
+#endif
+
 } // namespace
 
 bool NextSystemFamily(FontKind kind, size_t& next, std::string (&paths)[kFaceStyles]) {
@@ -110,5 +143,56 @@ bool NextSystemFamily(FontKind kind, size_t& next, std::string (&paths)[kFaceSty
     }
     return false;
 }
+
+std::string NextScriptFont(size_t& next) {
+    if (next >= std::size(kScriptFonts)) return std::string();
+#ifdef _WIN32
+    return FontsFolder() + kScriptFonts[next++];
+#else
+    return kScriptFonts[next++];
+#endif
+}
+
+#ifndef _WIN32
+FontFolders::FontFolders(std::initializer_list<const char*> wanted) {
+    std::vector<std::string> roots = { "/usr/share/fonts", "/usr/local/share/fonts", "/System/Library/Fonts", "/Library/Fonts" };
+    if (const char* home = std::getenv("HOME")) {
+        for (const char* sub : { "/.local/share/fonts", "/.fonts", "/Library/Fonts" }) roots.push_back(std::string(home) + sub);
+    }
+    size_t visited = 0;
+    for (const std::string& root : roots) {
+        RayoMd::File::Walk(root, [&](const RayoMd::File::Entry& entry) {
+            if (visited++ >= 20000) return RayoMd::File::WalkStep::Stop;
+            std::string name(entry.name);
+            for (char& ch : name) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+            if (name.size() < 5) return RayoMd::File::WalkStep::Enter;
+            const bool trueType = name.compare(name.size() - 4, 4, ".ttf") == 0;
+            if (!trueType && name.compare(name.size() - 4, 4, ".otf") != 0) return RayoMd::File::WalkStep::Enter;
+            const auto has = [&name](const char* part) { return name.find(part) != std::string::npos; };
+            int score = trueType ? 1 : 0;
+            if (std::any_of(wanted.begin(), wanted.end(), has)) score += 4;
+            if (has("regular")) score += 2;
+            for (const char* face : { "bold", "italic", "oblique", "light", "thin", "black", "heavy", "medium",
+                     "condensed", "narrow", "mono", "emoji", "symbol", "math" }) {
+                if (has(face)) score -= 10;
+            }
+            paths_.push_back(*entry.path);
+            scores_.push_back(score);
+            return RayoMd::File::WalkStep::Enter;
+        });
+    }
+}
+
+const std::string* FontFolders::Next() {
+    constexpr int kTaken = -1000000;    // scores lie between -140 and 7
+    size_t best = paths_.size();
+    for (size_t index = 0; index < paths_.size(); index++) {
+        if (scores_[index] != kTaken && (best == paths_.size() || scores_[index] > scores_[best])) best = index;
+    }
+    if (best == paths_.size()) return nullptr;
+    scores_[best] = kTaken;
+    return &paths_[best];
+}
+#endif
 
 } // namespace TinyPdf::Internal

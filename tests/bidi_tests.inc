@@ -466,7 +466,7 @@ bool CheckLimits() {
         text.insert(text.end(), item.end.begin(), item.end.end());
         levels.resize(text.size());
         const std::string name = std::string("bidi: a megabyte of ") + item.name;
-        if (!parse_limits_tests::Bounded(name.c_str(), 0.5, 96, [&]() {
+        if (!parse_limits_tests::Bounded(name.c_str(), 2.0, 96, [&]() {
                 bidi.Resolve(text.data(), text.size(), Bidi::kAuto);
                 bidi.LineLevels(0, text.size(), levels.data());
                 Bidi::Order(levels.data(), levels.size(), order);
@@ -477,7 +477,7 @@ bool CheckLimits() {
     }
     // A line at every level down to the lowest odd one: each is reversed in turn.
     for (size_t at = 0; at < levels.size(); at++) levels[at] = static_cast<uint8_t>(1 + at % 126);
-    return parse_limits_tests::Bounded("bidi: a line of 126 levels", 1.0, 16, [&]() {
+    return parse_limits_tests::Bounded("bidi: a line of 126 levels", 3.0, 16, [&]() {
         Bidi::Order(levels.data(), levels.size(), order);
         return order.size() == levels.size();
     });

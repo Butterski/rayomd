@@ -325,6 +325,8 @@ PDF only, ignored for DOCX (so one set of batch flags serves all formats): `--co
 
 ## What it leaves
 
+- Text from the right (Persian, Arabic, Hebrew): Word joins the letters and orders the words, but no paragraph, list or table is
+  marked as running from there (`w:bidi`, `w:bidiVisual`), so they stand at the left. The PNG of a picture draws such letters one by one.
 - LibreOffice sets every formula of a DOCX at 12 points, also in a heading, a cell or a note; Word at the size of the text around
   it. Nothing in the file changes that (`w:sz` in the formula's runs does not).
 - The table of contents has no page numbers until Word updates it, and never in LibreOffice.

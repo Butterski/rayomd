@@ -5,6 +5,7 @@
 #include "deck_looks.h"
 #include "highlight.h"
 #include "html.h"
+#include "text_way.h"
 #include "../common/exact_math.h"
 #include "../common/text_utils.h"
 
@@ -71,7 +72,12 @@ private:
     void LayPart(Part& part, int columns);
     uint32_t LayItems(uint32_t first, uint32_t last, const FlowBox& box, int columns);
     void Fit(const SlideFlow::Point& from, size_t first, double right);
-    void LayBlock(uint32_t index, const Block* before, const FlowBox& box);
+    RAYOMD_HOT_INLINE void LayBlock(uint32_t index, const Block* before, const FlowBox& box) {
+        if (!flow_.OfRight()) LayTurned(index, before, box);
+        else TurnBlock(index, before, box);
+    }
+    void TurnBlock(uint32_t index, const Block* before, const FlowBox& box);
+    void LayTurned(uint32_t index, const Block* before, const FlowBox& box);
     void LayNotes();
     double Used() const;
     double LowerCap(double excess) const;
@@ -122,6 +128,7 @@ bool DeckRenderer::Render() {
         if (options_.cancel != nullptr && options_.cancel->load(std::memory_order_relaxed)) break;
         if (index > 0) h.call(h.renderer, SlideCall::NewPage, nullptr);
         DrawSlide(index);
+        if (geometry_ == nullptr && h.fonts.MetRight()) break;   // all of it is laid out again
     }
     return formulas_;
 }
@@ -228,10 +235,7 @@ void DeckRenderer::DrawSlide(size_t index) {
 // what draws it where it has no room.
 void DeckRenderer::BreakEdge(const SlideText& text, std::vector<std::string>& lines) {
     if (text.text.empty() || text.width <= 0.0) return;
-    const auto widthOf = [&](std::string_view shown) {
-        const auto letters = std::count_if(shown.begin(), shown.end(), [](char ch) { return (static_cast<unsigned char>(ch) & 0xC0) != 0x80; });
-        return h.fonts.Width(shown, 0) * text.size + text.letters * static_cast<double>(letters);
-    };
+    const auto widthOf = [&](std::string_view shown) { return h.fonts.LineWidth(shown, text.size, text.letters); };
     std::string_view rest = text.text;
     while (static_cast<int>(lines.size()) + 1 < (text.pitch > 0.0 ? kEdgeLines : 1) && widthOf(rest) > text.width) {
         size_t end = 0;
@@ -244,6 +248,10 @@ void DeckRenderer::BreakEdge(const SlideText& text, std::vector<std::string>& li
         rest.remove_prefix(end + 1);
     }
     lines.emplace_back(rest);
+    if (!flow_.OfRight()) return;
+    // Each line runs as the first letter of all of them does: a mark that shows nothing tells so.
+    const char* const mark = WayOf(text.text, false) == TextWay::Right ? "\xE2\x80\x8F" : "\xE2\x80\x8E";
+    for (size_t line = 1; line < lines.size(); line++) lines[line].insert(0, mark);
 }
 
 std::string Fixed(double value) {
@@ -315,7 +323,7 @@ void DeckRenderer::DrawLink(SlidePainter& painter) {
     SlideText text;
     text.text = slide_->link;
     text.width = area.width * 0.9;
-    const double width = h.fonts.Width(slide_->link, 0) * body;
+    const double width = h.fonts.Width(h.fonts.LineOf(slide_->link, 0), 0) * body;
     text.size = width > text.width ? body * text.width / width : body;
     text.align = 2;
     text.x = area.x + area.width * 0.5;
@@ -511,6 +519,8 @@ void DeckRenderer::LayPart(Part& part, int columns) {
     box.unit = unit_;
     box.rgb = colors_.roles.text;
     box.align = frame_.align;
+    box.sided = slide_->align != 0;
+    SlideFlow::Turned turned(flow_, h.fonts.fromRight, box);
     const DeckStyle& style = *frame_.style;
     const Block* before = nullptr;
     for (const SlideColumn& column : slide_->columns) {
@@ -539,6 +549,7 @@ void DeckRenderer::LayPart(Part& part, int columns) {
             index++;
         }
     }
+    turned.End();
     part.to = flow_.Here();
     part.foot = style.outerSpace && before != nullptr ? SpaceBelow(style, *before) * unit_ : 0.0;
     part.used = flow_.y + part.foot;
@@ -577,7 +588,9 @@ uint32_t DeckRenderer::LayItems(uint32_t first, uint32_t last, const FlowBox& bo
     const DeckStyle& style = *frame_.style;
     const double gap = 1.5 * style.text * unit_;
     FlowBox inner = box;
+    const SlideFlow::Turned turned(flow_, flow_.SideOfList(&h.blocks[first], &h.blocks[first] + (last - first)), inner);
     inner.align = 1;
+    inner.sided = false;
     if (columns > 1) inner.width = (box.width - gap * (columns - 1)) / columns;
     // Slidev's text in the middle has its lists there too; Marp's themes leave them at the left.
     const bool middle = box.align == 2 && !frame_.wrap && deck_.syntax == SlideSyntax::Slidev;
@@ -671,10 +684,17 @@ void DeckRenderer::NotePlaces(uint32_t block, bool nested) {
     flow_.places.clear();
 }
 
-void DeckRenderer::LayBlock(uint32_t index, const Block* before, const FlowBox& column) {
+// A block of a deck with text from the right, on its side.
+RAYOMD_COLD void DeckRenderer::TurnBlock(uint32_t index, const Block* before, const FlowBox& box) {
+    FlowBox own = box;
+    const SlideFlow::Turned turned(flow_, flow_.SideOf(h.blocks[index]), own);
+    LayTurned(index, before, own);
+}
+
+void DeckRenderer::LayTurned(uint32_t index, const Block* before, const FlowBox& column) {
     const Block& block = h.blocks[index];
     FlowBox box = column;
-    if (block.align != 0 && block.type != BlockType::Table) box.align = block.align;
+    if (block.align != 0 && block.type != BlockType::Table) box.align = flow_.AlignOf(block.align);
     const double top = flow_.y;
     if (block.type == BlockType::Heading) {
         const int level = std::clamp(block.level, 1, 6);
@@ -739,6 +759,11 @@ void DeckRenderer::LayNotes() {
     const size_t placed = placed_.size();
     const double text = frame_.style->text * unit_;
     flow_.y = part.used + 0.8 * text;
+    FlowBox box;
+    box.width = part.box.width;
+    box.unit = unit_ * kSlideNoteSize;
+    box.rgb = colors_.roles.text;
+    SlideFlow::Turned turned(flow_, h.fonts.fromRight, box);
     SlideItem& rule = flow_.items.emplace_back();
     rule.kind = SlideItem::Kind::Fill;
     rule.rgb = colors_.roles.rule;
@@ -746,10 +771,6 @@ void DeckRenderer::LayNotes() {
     rule.width = part.box.width / 3.0;
     rule.height = std::max(0.04 * text, 0.4);
     flow_.y += 0.5 * text;
-    FlowBox box;
-    box.width = part.box.width;
-    box.unit = unit_ * kSlideNoteSize;
-    box.rgb = colors_.roles.text;
     for (size_t at = 0; at < notes_.size(); at++) {
         if (at > 0) flow_.y += 0.25 * text;
         const double top = flow_.y;
@@ -759,6 +780,7 @@ void DeckRenderer::LayNotes() {
         NotePlaces(block, true);
         find();
     }
+    turned.End();
     // They stand where the column begins also when what is above them stands in its middle.
     if (part.shift > 0.0) {
         flow_.Move(from, flow_.Here(), -part.shift, 0.0);
@@ -828,7 +850,8 @@ void DeckRenderer::PlaceParts(double available, double used) {
         else if (part.slot != SlideSlot::Main) partTop += above;
         if (frame_.stacked && part.slot == SlideSlot::Main) above = part.used * shrink;
         const double free = part.box.width * (1.0 - shrink);
-        const double x = part.box.x + part.shift + (frame_.align == 2 ? free * 0.5 : frame_.align == 3 ? free : 0.0);
+        const uint8_t align = h.fonts.fromRight && slide_->align == 0 && frame_.align == 1 ? static_cast<uint8_t>(3) : frame_.align;
+        const double x = part.box.x + part.shift + (align == 2 ? free * 0.5 : align == 3 ? free : 0.0);
         flow_.Place(part.from, part.to, shrink, x, partTop);
         const size_t end = index + 1 < parts_.size() ? parts_[index + 1].placed : placed_.size();
         for (size_t at = part.placed; at < end; at++) {

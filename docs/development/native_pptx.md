@@ -113,5 +113,8 @@ the starts of slides and notes), are in the binary deflated already (`packed_par
 | 64 MiB of Office Math | the formula's TeX |
 | links of 2,048 bytes | text |
 
+Text from the right is ordered and joined by PowerPoint, its paragraphs stand at the left (no `rtl`), and the places of what is
+around them are those of text from the left.
+
 The deck's own are native_slides.md's. A PPTX is made of one file: `--book` and `--follow-links` are refused.
 WebP images are their alt text.

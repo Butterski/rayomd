@@ -4,6 +4,7 @@
 #include "cff.h"
 #include "face_files.h"
 #include "math_layout.h"
+#include "right_text.h"
 #include "../common/compiler.h"
 #include "../common/exact_math.h"
 #include "../common/text_utils.h"
@@ -127,12 +128,25 @@ struct PageFonts::Face {
 
     // `glyph`'s outline in ems, y up; empty for one without.
     void Outline(uint16_t glyph, R::Path& path) const {
-        const R::Matrix shape{ scale, 0, scale * slant, scale, 0, 0 };
         path.Clear();
+        if (document.right == nullptr || glyph < document.glyphCount) {
+            if (!Append(glyph, R::Matrix{ scale, 0, scale * slant, scale, 0, 0 }, path)) path.Clear();
+            return;
+        }
+        // One built of others, each at its place.
+        const RightText::Code* const code = document.right->Built(document.rightFace, glyph);
+        const double unit = 1.0 / document.right->UnitsPerEm(document.rightFace);
+        for (size_t part = 0; code != nullptr && part < code->glyphCount; part++) {
+            const RightText::Glyph& own = document.right->GlyphsOf(*code)[part];
+            Append(own.id, R::Matrix::Translate(own.x * unit, own.y * unit), path);
+        }
+    }
+    // Adds the outline of a glyph of the font to `path`; false when it cannot be read.
+    bool Append(uint16_t glyph, const R::Matrix& shape, R::Path& path) const {
         bool read = false;
         if (sfnt != nullptr) {
             const double unit = 1.0 / sfnt->UnitsPerEm();
-            read = R::GlyphOutline(*sfnt, glyph, path, R::Matrix::Scale(unit, unit).Multiply(shape));
+            read = R::AddGlyphOutline(*sfnt, glyph, path, R::Matrix::Scale(unit, unit).Multiply(shape));
         } else if (cff != nullptr) {
             std::string charstring;
             PathSink sink(path, CharstringToEm(*cff, glyph).Multiply(shape));
@@ -141,7 +155,7 @@ struct PageFonts::Face {
             PathSink sink(path, R::Matrix::Scale(0.001, 0.001));
             read = MathGlyphOutline(math, glyph, sink);
         }
-        if (!read) path.Clear();
+        return read;
     }
 };
 

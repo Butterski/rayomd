@@ -99,16 +99,27 @@ protected:
 // glyph's). False when it is malformed or past a limit; the sink then has what came before.
 bool ReadOutline(std::string_view charstring, OutlineSink& sink);
 
-// A glyph of a CID-keyed subset: the CID it is shown as and its glyph in the font.
+// A glyph of the font moved by (x, y) in its units.
+struct GlyphPart {
+    uint16_t glyph;
+    int16_t x, y;
+};
+
+// A glyph of a CID-keyed subset: the CID it is shown as and its glyph in the font; or with `joined` one drawn of several,
+// or of none, `width` wide in the font's units.
 struct CidGlyph {
     uint16_t cid;
     uint16_t glyph;
+    bool joined = false;
+    uint16_t partCount = 0;
+    const GlyphPart* parts = nullptr;
+    double width = 0.0;
 };
 
 // A CID-keyed CFF font of .notdef and `glyphs`, ascending by CID, none of them CID 0: the
 // Adobe-Identity ordering, each glyph's CID in the charset, the font DICTs and private DICTs of
 // the glyphs it holds (without their subroutines), and FontBBox and FontMatrix as the font has
-// them. A glyph that cannot be desubroutinized is written empty. False, with no font, when the
+// them. A glyph that cannot be desubroutinized is written empty, a joined one without hints. False, with no font, when the
 // glyphs' charstrings would pass 64 MiB (kMaxSubsetCharStringBytes in cff.cpp).
 bool WriteCidKeyedSubset(const CffFont& font, const char* fontName, const std::vector<CidGlyph>& glyphs,
     std::string& out);

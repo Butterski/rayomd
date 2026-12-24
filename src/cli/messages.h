@@ -47,7 +47,7 @@ inline std::string ExportFailure(const TinyPdf::BuildResult& result, const std::
             if (!paths.empty()) paths += ", ";
             paths += *path;
         }
-        message += " The theme's fonts cannot be read or are no TrueType/OpenType fonts: " + paths;
+        message += " The theme's fonts cannot be read, are no TrueType/OpenType fonts or have no Latin letters: " + paths;
     }
     if (result.error == TinyPdf::BuildError::PdfaFontUnavailable) {
         message += " PDF/A embeds every font, but no TrueType/OpenType font was found; set RAYOMD_FONT to one." +
@@ -72,8 +72,9 @@ inline std::string MissingCharactersWarning(const std::string& inputLabel, uint3
     message += ": ";
     message += std::to_string(count);
     message += " character(s) have no glyph in the fonts found and are shown as a base letter or '?'."
-        " Install a font that has them (DejaVu Sans or Noto Sans for most alphabets, Noto Sans CJK or"
-        " WenQuanYi Micro Hei for Chinese, Japanese and Korean), or set RAYOMD_FONT or RAYOMD_FALLBACK_FONT"
+        " Install a font that has them (DejaVu Sans or Noto Sans for most alphabets, DejaVu Sans or Noto"
+        " Naskh Arabic for Persian and Arabic, Noto Sans CJK or WenQuanYi Micro Hei for Chinese, Japanese"
+        " and Korean), or set RAYOMD_FONT or RAYOMD_FALLBACK_FONT"
         " to a .ttf, .otf or .ttc file.";
     message += UnreadableFontVariables();
     message += '\n';

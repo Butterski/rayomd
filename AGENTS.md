@@ -247,6 +247,17 @@ below 0.5) over the same bytes, padded with spaces, so no offset or length moves
 `Mermaid::kPrintPalette` (the cache keys on the palette) and their form's colours the same pass;
 images keep theirs. A new paint needs nothing: its colour operator is rewritten with the rest.
 Without the flag nothing runs and the bytes stay as they are.
+Text from the right (Persian, Arabic, Hebrew, Urdu; contract: `docs/development/native_rtl.md`) in PDF, PNG and slides:
+nothing of it runs in a document without such a letter. The first one painted stops the layout (`UsedCidSet::fromRight`,
+`NeedsRight`), and `BuildUnicodePdfBytes` lays the document out again with a `RightLayout`, for which the Unicode renderer's
+`rtl` stands. Its text becomes codes, one for each character, that wrap, measure and paint as any others (`RightText`): paragraphs
+in `WrapRightInline`, the general path in `ShapeSpans` and `OrderSpans`, plain lines in `WrapRightLines`, code in `RenderRightCode`.
+A block from the right is laid out as if on the left in the mirrored column (`Turn`), and each paint call puts what it paints on the
+page's other side (`PlaceOf`): a new paint call must take its x through `PlaceOf` with its width where `special` is not 0,
+and a new layout state that depends on the way of a block goes into `RightLayout`. A test of `rtl` belongs outside the hot
+paint and wrap functions, or into the byte `special` they test already (`tags` and mirroring in one). Which way a block runs is
+`text_way.h`'s for every format: no second rule. References to joiners and direction marks (`&zwnj;`, `&lrm;`) stay in text near
+such letters only (`DropsReference`), so other documents keep their bytes.
 Books (`--book`, `BuildBookPdf`) make one PDF of the files a SUMMARY.md lists (mdBook,
 GitBook), of a folder, or of the files given. Each file is parsed on its own (its link
 definitions, footnotes and heading anchors are its own) and begins on a new page, so the
@@ -964,11 +975,20 @@ Important image/link details:
   Speed: a `Digest` of its first coverage passes over a lookup or subtable that no glyph of the word is in, a second one
   a context whose neighbours the word lacks; answers of coverages and ClassDefs are kept (32 KB a `Shaper`). A shaper is
   made in 10 to 250 us; a word takes 0.7 us in DejaVu Sans, 15 in Noto Nastaliq Urdu. Built at `-Os` (20 KB; `-O2` is a
-  third faster for 9 KB more). Nothing calls it yet.
+  third faster for 9 KB more). `RightText` calls it, once for each different word of a build.
   Core check 162 (`tests/shaping_tests.inc`): fonts made of a few lookups in the test, what each case expects taken from
   HarfBuzz 15.2.0 with the same tables; cases of its own where this shaper goes another way on purpose; DejaVu Sans 2.37
   by a digest where the machine has it; broken tables, circles, growth and 100,000 characters in bounded time. Fuzz
   target `shaping`.
+
+- `src/core/right_text.h` and `src/core/right_text.cpp`
+  Text from the right as codes for the Unicode renderer, `SlideFlow` and SVG text: a paragraph's pieces (`Add`, `AddBox`), their
+  levels (`Resolve`: code and links in Latin letters are isolates, `C++` keeps its signs), each word shaped once a build
+  (`KeyIndex`), and its lines in the order they are seen in (`Put`, `EndLine`). A code stands for one character; the cluster's
+  leftmost letter draws all of it, as a glyph built of the font's (`GlyphsOf`: a composite in a TrueType subset, one charstring in
+  a CFF one), the others are empty. Codes come from ranges the document shows nothing of, low ones first, as a CIDToGIDMap
+  goes up to the highest (`kRanges`, `NextCode`). `FaceFor` gives a letter its font: the script's, the text's own, others.
+  Built at `-Os`; core check 163 (`tests/right_text_tests.inc`: orders held to the algorithm on random paragraphs, pages read back).
 
 - `src/core/unicode_props.h` and `src/core/unicode_props.cpp`
   What right-to-left text needs to know of characters: `Bidi_Class`, `Joining_Type` (one lookup in three small tables, no
@@ -1264,6 +1284,12 @@ Important image/link details:
   lines break (`Lines`, `PlaceWord`, `CutWord`) needs its twin there (`CheckFlow`). Built at `-Os`; core checks 145
   and 153.
 
+- `src/core/slide_right.cpp`
+  `SlideFlow`'s text from the right (`docs/development/native_rtl.md`): which side a block stands on (`Turned`), words as
+  the codes of `RightText` with their levels, and lines, also of code, in the order they are seen in (`OrderLine`). Nothing of
+  it runs without `SlideFonts::right`, which a PPTX's layout never has; keep the path of other decks to one test of `ofRight_`.
+  Built at `-Os`; core check 164 (`tests/right_slides_tests.inc`).
+
 - `src/core/font_families.h` and `src/core/font_families.cpp`
   Where the common systems keep sans, serif and monospaced families that look like the standard fonts
   (`NextSystemFamily`): what a deck is set in that those cannot show (`DeckFonts` in `tiny_pdf.cpp`), and what PNG
@@ -1545,9 +1571,10 @@ Important image/link details:
   `tests/page_look_tests.inc` how code, quotes, lists, tables and headings stand on the pages (places
   and colours read from the operators),
   and `tests/print_tests.inc` print output (`--black-text` against the default PDF in both
-  renderers, `--hide-tags`); `tests/epub_tests.inc` and `tests/docx_tests.inc` the EPUB and DOCX
+  renderers, `--hide-tags`); `tests/bidi_tests.inc`, `tests/shaping_tests.inc` and `tests/right_text_tests.inc` text
+  from the right, from the algorithm and the fonts' tables to the places of letters on a page; `tests/epub_tests.inc` and `tests/docx_tests.inc` the EPUB and DOCX
   writers, `tests/deck_tests.inc` how a deck is read (syntaxes, directives, limits), `tests/slides_tests.inc`
-  slides as PDF (places, sizes, colours, PDF/UA), `tests/pptx_tests.inc`, `tests/odt_tests.inc`,
+  slides as PDF (places, sizes, colours, PDF/UA), `tests/right_slides_tests.inc` those with text from the right, `tests/pptx_tests.inc`, `tests/odt_tests.inc`,
   `tests/html_export_tests.inc` and `tests/png_tests.inc` the writers of those formats, `tests/palette_tests.inc`
   drawings in a palette and in bands with their encoder, `tests/packed_parts_tests.inc` the parts deflated ahead.
   DOCX, PPTX, ODT and HTML

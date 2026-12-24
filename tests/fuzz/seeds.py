@@ -615,6 +615,50 @@ Z""",
 [^1]: \u05d4\u05e2\u05e8\u05d4 ![gray](gray.png)
 
 ![](rgba.png) \u2705 ![[rgb.png]] z""",
+    # What orders and joins the letters: numbers, brackets, marks, signs of direction, links, code and notes among them; words longer
+    # than a line and than what is shaped at once; tables, quotes and contents from the right (native_rtl.md).
+    "right.md": """---
+lang: fa
+dir: rtl
+---
+[TOC]
+
+# \u0633\u0644\u0627\u0645 (PDF 1.7) $x$[^1]
+
+\u0645\u06cc\u200c\u0634\u0648\u062f \u0645\u06cc&zwnj;\u0631\u0648\u062f C++&lrm; +98 21 \u06f1\u06f2\u066b\u06f5 [a (\u0628) c](https://e.org/a) **\u0628\u0650\u0633\u0652**\u0645\u0650 `x = "\u0644\u0627"` <u>\u062c</u>H<sub>\u06f2</sub>
+\u2066a \u05d0\u2069 \u202e\u0627bc\u202c \u2067\u2067\u2067 \u061c1-2 \u0622\u0627\u0653 \u0644\u0651\u064e\u0627\u064b \ufefb \ufb2a \u05e9\u05c1\u05b8 \U0001F600 \ufffd
+
+"""
+    + "\u0633\u0644\u0627" * 90 + " " + "\u0628\u064e\u0651" * 400 + " (" + "\u05d0" * 40 + "\u064b" * 40 + """
+
+1. \u0628
+2. b
+   - \u0628 \u06f1
+
+     > \u0628[^2] c
+- [x] \u0628
+
+| \u0628 | b | <p dir="ltr">\u0628</p> |
+|---|:-:|---|
+| \u0628 `b` | \u06f1 | $y$ |
+| \u0644\u0651\u064e """ + "\u064a\u064d\u0644\u0651\u064e " * 30 + """| b | |
+
+```py
+# \u0628 b
+x = "\u0628" + 1
+```
+
+<div dir="ltr">
+
+\u0628 b
+
+</div>
+
+![\u0628 1](gone.png)
+
+[^1]: \u0628 b.
+[^2]: b \u0628[^1].
+""",
     # Starts with "#" (0x23: black text and hidden tags) and ends in "Z" (Obsidian's dialect).
     "tags.md": """#start tags #a/b-c_d #1984 #y1984 a#b http://x/#frag
 # Heading #h
@@ -700,6 +744,9 @@ DECKS = {
         "```yaml\nlayout: image-right\nimage: basic.svg\nbackgroundSize: 50% auto\n```\n\n[2](/2) <Link to=\"3\" title=\"t\"/>\n\n````md magic-move\n```js\na\n```\n```js\nb\n```\n````\n\n"
         "<!-- note -->\n\n---\nlayout: iframe-left\nurl: https://a.b\nhide: false\n---\n\n---\nlayout: end\n---\n",
     "plain.md": "# One\n\ntext\n\n## Two\n\n" + "- item\n" * 40 + "\n<!-- open\n\n```\n---\n",
+    "right.md": "---\nlang: ar\nheader: '\u0628 1'\nfooter: b\npaginate: true\n---\n# \u0633\u0644\u0627\u0645 (b)[^1]\n\n\u0628 `b \u0628` **\u0644\u0627** $x$\n\n---\n\n"
+        + "- \u0628\n  - b \u0628\n1. \u06f1\n" * 12 + "\n---\n\n> \u0628\n\n| \u0628 | b |\n|---|--:|\n| \u0644\u0651\u064e\u064a\u064d | " + "\u0628" * 200
+        + " |\n\n```\n# \u0628 b\n```\n\n![bg left](rgba.png)\n\n[^1]: \u0628 b\n",
 }
 
 DECK_PREFIXES = [b"\x00\x00", b"\x10\x11", b"\x20\x24"]

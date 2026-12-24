@@ -41,6 +41,40 @@ said; a fresh export is a new `rayomd --export` process, start to exit.
   (4.0: digit-pair numbers, one-lookup widths, formulas without a string per
   word, the static runtime).
 
+## Text from the right (2026-12-23)
+
+Persian, Arabic, Hebrew and Urdu in PDFs, PNGs and slides ([native_rtl.md](native_rtl.md)), measured against 6.2.1: g++ 13.3, Docker,
+Ryzen 5 PRO 4650GE, one pinned CPU, `--no-image-cache`.
+
+**All other documents** keep their bytes, 2,110 pairs of a document and options over the seven formats, and their time: a warm PDF
+takes 0 to 0.6 % more instructions (about 1,000 a build, which shows in the smallest documents only), fresh exports of four
+documents in three formats −1.3 to +1.0 % cycles and no more page faults. What such text needs is asked for in
+one byte the paint calls tested before for PDF/UA (`Renderer::special`), in one test a block, a table's row and a paragraph, and in the
+CID set's word for characters met, which `StopRender` read anyway.
+
+**Documents from the right**, start to exit:
+
+| Document | DejaVu Sans | Noto Naskh Arabic | Vazirmatn | Noto Nastaliq Urdu |
+|---|---:|---:|---:|---:|
+| A page and a half of Persian, 2.9 KB | 2.0 ms | 2.5 ms | 2.0 ms | 5.9 ms |
+| 1 MB of Persian | 49 ms | 57 ms | 49 ms | 59 ms |
+| 1 MB of Arabic with all vowel signs | 31 ms | 37 ms | 31 ms | 39 ms |
+| 1 MB of random words that are all different | 165 ms | 288 ms | 201 ms | 2.8 s |
+| 1 MB of English in a TrueType font | 12 ms | 12 ms | 12 ms | 12 ms |
+
+A word is shaped once a build and then found by its letters and what it joins to (`KeyIndex`, open addressing over one
+vector of keys: a third of the time that `std::unordered_map` of strings took). Making a `Shaper` costs 7 to 250 µs
+(Noto Nastaliq), a word 0.7 µs in DejaVu Sans and 15 in Noto Nastaliq, both a little less than HarfBuzz 15.2.0 in the
+same process. A font without Latin letters shows the words and the text's own font the blanks between them; the blanks
+are now codes of the first, as wide: one text object a line where there were two a word (1 MB of Persian in Noto Naskh
+Arabic 18.9 → 4.4 MB of PDF).
+
+**Size**: `rayomd` 2,456,960 → 2,579,968 bytes (+5 %), the packed download 1.38 → 1.45 MB. By unit: `tiny_pdf.cpp` 42
+KB, `right_text.cpp` 21, `shaping.cpp` 20, `slide_right.cpp` 16, `unicode_props.cpp` 10, `bidi.cpp` 6,
+`font_families.cpp` 4, the slides 4. Measured and not taken: `bidi.cpp` and `right_text.cpp` at `-O2` (2 to 10 % of a
+build for 9 KB), `shaping.cpp` at `-O2` (a word 30 % faster for 9 KB). `rayomd.exe` took in all of libstdc++'s
+`wstring-inst.o` for one `std::wstring::insert` (14 KB); the link map tells.
+
 ## EPUB, DOCX, PPTX, ODT, HTML and PNG made faster (2026-12-22 and 23)
 
 Measured against 6.1.0 in fresh processes: g++ 13.3, Docker, Ryzen 5 PRO 4650GE, both binaries on

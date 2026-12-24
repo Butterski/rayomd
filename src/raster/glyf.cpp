@@ -273,11 +273,15 @@ private:
 
 } // namespace
 
-bool GlyphOutline(const FontFace& face, uint16_t glyph, Path& out, const Matrix& m) {
-    out.Clear();
+bool AddGlyphOutline(const FontFace& face, uint16_t glyph, Path& out, const Matrix& m) {
     if (!face.IsOpen() || glyph >= face.GlyphCount()) return false;
     GlyfReader reader(face);
-    const bool ok = reader.Emit(glyph, m, 0, out);
+    return reader.Emit(glyph, m, 0, out);
+}
+
+bool GlyphOutline(const FontFace& face, uint16_t glyph, Path& out, const Matrix& m) {
+    out.Clear();
+    const bool ok = AddGlyphOutline(face, glyph, out, m);
     if (!ok) out.Clear();
     return ok;
 }
