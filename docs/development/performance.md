@@ -44,7 +44,7 @@ said; a fresh export is a new `rayomd --export` process, start to exit.
 ## Five features together (2026-12-24)
 
 Tagged formulas and PDF/UA-2, photos turned and reduced, pages of PDF files, numbered references and emoji in colour, against 6.2.1:
-`rayomd` grew by 244 KB, and a warm PDF of a document that uses none of them takes +0.50 % instructions on `polish.md` and on
+`rayomd` grew by 252 KB, and a warm PDF of a document that uses none of them takes +0.50 % instructions on `polish.md` and on
 `tester.md` without images, under +0.4 % on all others.
 
 ## Emoji in colour (2026-12-24)
