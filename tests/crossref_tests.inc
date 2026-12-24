@@ -105,6 +105,21 @@ bool CheckHeadings() {
             return false;
         }
     }
+    // An unnumbered heading has no number with --number-headings and does not count, as with pandoc -N; its contents go on.
+    const std::string counted = "# Pre {#sec:p .unnumbered}\n\n## Sub\n\n# One {#sec:o}\n\n# Mid {#sec:m -}\n\n## B {#sec:b}\n\n@sec:p @sec:o @sec:m @sec:b\n";
+    TinyPdf::PdfOptions options;
+    options.numberHeadings = 3;
+    auto headings = TinyPdf::Internal::ParseMarkdown(counted, &notes);
+    TinyPdf::Internal::CrossReference(headings, notes, counted, true, options);
+    std::string numbers;
+    for (const auto& number : TinyPdf::Internal::NumberHeadings(headings, 3)) numbers += number.number + ' ';
+    if (!Same(numbers, "0.1 1 1.1 ") ||
+        !Same(headings.back().text, "[sec.\xC2\xA0Pre](#sec:p) [sec.\xC2\xA0" "1](#sec:o) [sec.\xC2\xA0Mid](#sec:m) [sec.\xC2\xA0" "1.1](#sec:b)")) return false;
+    // A heading of nothing but a name has none.
+    const std::string empty = "# <b></b> {#sec:t}\n";
+    auto bare = TinyPdf::Internal::ParseMarkdown(empty, &notes);
+    TinyPdf::Internal::CrossReference(bare, notes, empty, true, options);
+    if (bare.size() != 1) return false;
     // Beside a name, an indented block that shows a listing's fence stays code.
     const std::string shows = "```{#lst:b}\ny\n```\n\nText\n\n    ```{#lst:a caption=\"C\"}\n    x\n    ```\n";
     auto listed = TinyPdf::Internal::ParseMarkdown(shows, &notes);

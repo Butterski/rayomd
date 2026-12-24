@@ -26,6 +26,9 @@ bool NamesCrossReferences(const std::vector<Block>& blocks, std::string_view mar
 // Where the name "{#sec:x}" that ends a heading's Markdown begins, or npos; not one in code or with an escape.
 size_t SectionName(std::string_view markdown);
 inline bool NamesSection(std::string_view markdown) { return SectionName(markdown) != std::string_view::npos; }
+// Block::task that the pass gives a heading whose name leaves it out of the count ("{#sec:x .unnumbered}", or "-"), for
+// NumberHeadings.
+constexpr uint8_t kUnnumbered = 2;
 
 // Numbers what `blocks` (ParseMarkdown's) name, puts captions and anchors there and writes the
 // references, in the notes too, as links. `markdown` is what was parsed (front matter, info strings);

@@ -15,7 +15,7 @@ A document that names nothing keeps its bytes, `@fig:x` in it included.
 | Table | `: Caption {#tbl:x}` or `Table: Caption {#tbl:x}`, a paragraph right after or before the table | "Table 1: Caption" above it |
 | Equation | `$$ ... $$ {#eq:x}`, also among text, which it leaves for a line of its own, or over several lines, the last `$$ {#eq:x}` | the formula with "(1)" at its right, or what its own `\tag{A}` says |
 | Listing | ```` ```{#lst:x .python caption="Caption"} ````, ```` ```python {#lst:x caption="Caption"} ````, or a paragraph `Listing: Caption {#lst:x}` before or after the block | "Listing 1: Caption" above it |
-| Section | `# Heading {#sec:x}` | the heading as it is; `.unnumbered` or `-` in the braces leaves it out of the count, and references show its words |
+| Section | `# Heading {#sec:x}` | the heading as it is; `.unnumbered` or `-` in the braces leaves it out of the count, also with `--number-headings`, and references show its words |
 
 - The name may stand anywhere among the attributes: `{.wide #fig:x width=50%}`. Of the others, `width` and `height` count (`px`, `in`, `cm`, `mm`,
   `pt`, a width also in `%`), and a listing's first class, its language.

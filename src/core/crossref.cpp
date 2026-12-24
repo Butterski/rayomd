@@ -230,6 +230,13 @@ public:
     Pass(std::string_view front, bool utf8, ReferenceFaults* faults)
         : markdown_(front), space_(utf8 ? "\xC2\xA0" : "\xA0"), utf8_(utf8), faults_(faults) { ReadNames(); }
 
+    // Marks a heading whose name leaves it out of the count.
+    static void Uncount(Block& block) {
+        Label label;
+        if (block.type != BlockType::Heading || block.task == 0 || !LabelEnds(block.text, kSection, label)) return;
+        if (!AttributeFrom(label.attributes, ".unnumbered").empty() || !AttributeFrom(label.attributes, "-").empty()) block.task = kUnnumbered;
+    }
+
     // --number-headings: what the headings show, before any block moves.
     void Show(std::vector<HeadingNumber>&& numbers) {
         shows_ = true;
@@ -401,8 +408,12 @@ private:
 
     void Heading(Block& block, std::vector<Block>& out) {
         Label label;
-        const bool named = std::exchange(block.task, uint8_t{ 0 }) != 0 && LabelEnds(block.text, kSection, label);
-        const bool numbered = !named || (AttributeFrom(label.attributes, ".unnumbered").empty() && AttributeFrom(label.attributes, "-").empty());
+        // A heading of nothing but its name has no place that a link could show.
+        const bool named = block.task != 0 && LabelEnds(block.text, kSection, label) &&
+            !Trim(std::string_view(block.text).substr(0, label.start)).empty();
+        Uncount(block);
+        const bool numbered = block.task != kUnnumbered;
+        if (numbered) block.task = 0;
         std::string_view shown;
         if (nextShown_ < shown_.size() && shown_[nextShown_].heading == block.text.data()) shown = shown_[nextShown_++].number;
         if (numbered) {
@@ -1069,7 +1080,10 @@ size_t SectionName(std::string_view markdown) {
 
 void CrossReference(std::vector<Block>& blocks, Footnotes& notes, std::string_view markdown, bool utf8, const PdfOptions& options) {
     Pass pass(markdown, utf8, options.referenceFaults);
-    if (options.numberHeadings > 0) pass.Show(NumberHeadings(blocks, options.numberHeadings));
+    if (options.numberHeadings > 0) {
+        for (Block& block : blocks) Pass::Uncount(block);
+        pass.Show(NumberHeadings(blocks, options.numberHeadings));
+    }
     pass.Name(blocks, 0);
     pass.Refer(blocks, 0);
     pass.Refer(notes.notes, 0);
@@ -1101,6 +1115,7 @@ void CrossReferenceBook(const std::vector<BookChapter>& chapters, const std::vec
     if (options.numberHeadings > 0) {
         std::vector<BookContentsFile> listed(chapters.size());
         for (size_t file = 0; file < chapters.size(); file++) {
+            for (Block& block : blocks[file]) Pass::Uncount(block);
             listed[file] = { chapters[file].part ? nullptr : &blocks[file], &titles[file], std::max(0, chapters[file].depth) };
         }
         pass.Show(NumberBookHeadings(listed, options.numberHeadings));
