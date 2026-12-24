@@ -739,7 +739,9 @@ void SayBlocks(const std::vector<TinyPdf::Internal::Block>& blocks, bool slides,
             std::to_string(block.task) + std::to_string(block.alert) + std::to_string(block.align) + " " + std::to_string(block.sourceLine) + " ";
         const bool plain = block.type == BlockType::Code || block.type == BlockType::MathBlock || block.type == BlockType::Anchor || block.type == BlockType::Image ||
             (block.type == BlockType::Heading && !slides);
-        if (block.type == BlockType::MathBlock) {
+        if (block.type == BlockType::Quote && block.alert != 0) {
+            out += Plain(WithMarksIn(block.text, kMathTextOpen, kMathTextClose));      // a callout's title
+        } else if (block.type == BlockType::MathBlock) {
             saidFormulas += block.text;
             out += TypedText(block.text);
         }
@@ -767,12 +769,14 @@ void SayBlocks(const std::vector<TinyPdf::Internal::Block>& blocks, bool slides,
     }
 }
 
-enum class Syntax { GitHub, Obsidian, HiddenTags, Marp, Slidev, kCount };
+enum class Syntax { GitHub, Obsidian, HiddenTags, Marp, Slidev, Vault, kCount };     // Vault: with embedded notes
 
-std::string SayDocument(const std::string& markdown, Syntax syntax) {
+// `embeds`: the notes it embeds, for Syntax::Vault. A deck takes in slides of files beside `folder`/main.md.
+std::string SayDocument(const std::string& markdown, Syntax syntax, const TinyPdf::Internal::EmbedSet* embeds, const std::string& folder) {
     using namespace TinyPdf::Internal;
     const bool slides = syntax == Syntax::Marp || syntax == Syntax::Slidev;
-    const bool obsidian = syntax == Syntax::Obsidian || syntax == Syntax::HiddenTags;
+    const bool obsidian = syntax == Syntax::Obsidian || syntax == Syntax::HiddenTags || syntax == Syntax::Vault;
+    const std::unique_ptr<EmbedScope> notesIn(embeds != nullptr ? new EmbedScope(*embeds) : nullptr);
     const DialectScope dialect(obsidian ? TinyPdf::MarkdownDialect::Obsidian : TinyPdf::MarkdownDialect::GitHub, syntax == Syntax::HiddenTags);
     std::string out;
     Footnotes notes;
@@ -782,6 +786,7 @@ std::string SayDocument(const std::string& markdown, Syntax syntax) {
         if (NamesCrossReferences(blocks, markdown)) CrossReference(blocks, notes, markdown, true, {});
     } else {
         TinyPdf::PdfOptions options;
+        options.sourcePath = folder + "/main.md";
         options.slides = syntax == Syntax::Marp ? TinyPdf::SlideSyntax::Marp : TinyPdf::SlideSyntax::Slidev;
         Deck deck;
         if (!ReadDeck(markdown, options, deck)) return "cancelled";
@@ -808,7 +813,7 @@ std::string RandomDocument(uint32_t& seed, Syntax syntax) {
         "%%", "%%", "%%hidden E%%", "#tag", "#tagE", "#Etag", "[[Note E]]", "[[E Road|road]]", "[[#E h|E]]", "![[a.png|E]]", "==", "==hot E==", "**", "**bE**", "*", "_", "~~", "`", "`E`", "``",
         "a", "one", "two", "3", "50%", "<!-- class: lead -->", "<!-- say E -->", "<!--", "-->", "![bg right](b.png)", "![w:200 E](c.png)", "![E](d.png){#fig:x}", "@fig:x", "[l](u)", "[E l](u)",
         "[l][r]", "[^1]", "<b>", "</b>", "<a href=\"u\">E</a>", "<br>", "<span title=\"E\">", "- ", "> ", "# ", "## E ", "1. ", "- [ ] ", "| E $5 | b |\n|---|---|\n| $6 E | E |", "---",
-        "```", "```{#lst:l caption=\"E\"}", "~~~", "\\", "&amp;", "&#128640;", "::right::", "<Toc/>", "https://e.org/", "[^1]: n E", "[r]: v", "> [!NOTE] E", "!", ".", ",", ":" };
+        "```", "```{#lst:l caption=\"E\"}", "~~~", "\\", "&amp;", "&#128640;", "::right::", "<Toc/>", "https://e.org/", "[^1]: n E", "[r]: v", "> [!NOTE] E", "> [!tip] T $5 E\n> b E\n", "> [!note]- **E** E", "!", ".", ",", ":" };
     static constexpr const char* kGaps[] = { "", "", " ", " ", " ", "\n", "\n", "\n\n" };
     static constexpr const char* kEmoji[] = { u8"\U0001F680", u8"\U0001F389", u8"\U0001F469\u200D\U0001F4BB" };
     const auto next = [&seed](size_t below) {
@@ -819,6 +824,12 @@ std::string RandomDocument(uint32_t& seed, Syntax syntax) {
     };
     std::string text = syntax == Syntax::Marp ? "---\nmarp: true\n---\n\n" : syntax == Syntax::Slidev ? "---\nlayout: cover\n---\n\n" : "";
     for (size_t pieces = 3 + next(14); pieces > 0; pieces--) {
+        // Another file, one of the forty that CheckRandom writes.
+        const size_t file = syntax == Syntax::Vault || syntax == Syntax::Slidev ? next(200) : 200;
+        if (file < 40) {
+            text += syntax == Syntax::Vault ? "\n![[n" + std::to_string(file) + "]]\n" : "\n\n---\nsrc: ./n" + std::to_string(file) + ".md\n---\n\n";
+            continue;
+        }
         for (const char* c = kPieces[next(std::size(kPieces))]; *c != 0; c++) {
             if (*c == 'E') text += kEmoji[next(std::size(kEmoji))];
             else text += *c;
@@ -829,20 +840,31 @@ std::string RandomDocument(uint32_t& seed, Syntax syntax) {
 }
 
 // The document as a build marks it, up to six times (BuildWithEmoji), against the same as typed; empty when they say the same.
-std::string Difference(const std::string& markdown, Syntax syntax) {
+std::string Difference(const std::string& markdown, Syntax syntax, const std::string& folder) {
     using TinyPdf::Internal::EmojiSet;
-    const std::string typed = SayDocument(markdown, syntax);
-    const TinyPdf::Internal::DialectScope dialect(syntax == Syntax::Obsidian || syntax == Syntax::HiddenTags ? TinyPdf::MarkdownDialect::Obsidian : TinyPdf::MarkdownDialect::GitHub,
+    using TinyPdf::Internal::EmbedSet;
+    EmbedSet embeds;
+    bool notes = false;
+    if (syntax == Syntax::Vault) {
+        TinyPdf::PdfOptions options;
+        options.dialect = TinyPdf::MarkdownDialect::Obsidian;
+        options.sourcePath = folder + "/main.md";
+        notes = TinyPdf::Internal::ResolveEmbeds(markdown, options, embeds);
+    }
+    const std::string typed = SayDocument(markdown, syntax, notes ? &embeds : nullptr, folder);
+    const TinyPdf::Internal::DialectScope dialect(syntax == Syntax::Obsidian || syntax == Syntax::HiddenTags || syntax == Syntax::Vault ? TinyPdf::MarkdownDialect::Obsidian : TinyPdf::MarkdownDialect::GitHub,
         syntax == Syntax::HiddenTags);
     EmojiSet emoji(*TinyPdf::Internal::EmojiFont());
     const TinyPdf::Internal::PicturesScope pictures(emoji);
     for (int round = 0; round < 6; round++) {
         std::string marked;
         emoji.Restart();
-        emoji.Mark(markdown, marked);
+        EmbedSet own = embeds;
+        if (notes) emoji.Mark(markdown, marked, own);
+        else emoji.Mark(markdown, marked);
         said = &emoji;
         saidFormulas.clear();
-        const std::string is = SayDocument(marked, syntax);
+        const std::string is = SayDocument(marked, syntax, notes ? &own : nullptr, folder);
         emoji.NoteText(saidFormulas, false);
         said = nullptr;
         const EmojiSet::Outcome outcome = emoji.Settle();
@@ -853,7 +875,8 @@ std::string Difference(const std::string& markdown, Syntax syntax) {
     return "without an end:\n" + markdown;
 }
 
-bool CheckRandom() {
+bool CheckRandom(const std::string& folder) {
+    const auto write = [&folder](const std::string& name, const std::string& text) { std::ofstream(std::filesystem::u8path(folder) / name, std::ios::binary) << text; };
     // Whatever pairs dollar signs took those of marks: a comment was shown, and all behind it lost.
     const std::pair<Syntax, const char*> kFound[] = {
         { Syntax::Obsidian, u8"Price $5 %%\U0001F680 internal, margin 40 percent%% and the rest.\n\nNext.\n" }, { Syntax::Obsidian, u8"Top \U0001F6803 picks %%private (\U0001F680)%% tail\n" },
@@ -861,10 +884,38 @@ bool CheckRandom() {
         { Syntax::Obsidian, u8"$5 ==\U0001F680 hot==\n" }, { Syntax::HiddenTags, u8"$5 #tag\U0001F680 (\U0001F680) #two\n" },
         { Syntax::Marp, u8"From $5 (\U0001F680) ![bg right](b.png) (\U0001F680)\n" }, { Syntax::Marp, u8"From $5 one\ntwo\n**\U0001F680** three\n" },
         { Syntax::Marp, u8"\U0001F680\U0001F680 one\ntwo\nthree \U0001F680\n" }, { Syntax::GitHub, u8"$\U0001F680 a\n\nb $$ c\n" },
-        { Syntax::GitHub, u8"$$ a \U0001F680\U0001F680 b\nc $$\n" }, { Syntax::GitHub, u8"\U0001F680 \\@fig:x {#fig:x} a\n" }, { Syntax::GitHub, u8"$$ ,\n\U0001F680\U0001F680 b\nc $$\n" }, { Syntax::Marp, u8"# \\\U0001F6803\n" },
+        { Syntax::Obsidian, u8"> [!tip] Tip \U0001F680 `a`\n> b \U0001F389\n" }, { Syntax::GitHub, u8"$$ a \U0001F680\U0001F680 b\nc $$\n" }, { Syntax::GitHub, u8"\U0001F680 \\@fig:x {#fig:x} a\n" }, { Syntax::GitHub, u8"$$ ,\n\U0001F680\U0001F680 b\nc $$\n" }, { Syntax::Marp, u8"# \\\U0001F6803\n" },
     };
     for (const auto& [syntax, markdown] : kFound) {
-        if (const std::string difference = Difference(markdown, syntax); !difference.empty()) return Fail(difference);
+        if (const std::string difference = Difference(markdown, syntax, folder); !difference.empty()) return Fail(difference);
+    }
+    // A note that a document embeds, one in that, a callout's title, a slide of another file: all in colour, and a page once.
+    write("N.md", u8"---\na: \U0001F680\n---\nN \U0001F389[^1]\n\n![[O#Part]]\n\n[^1]: note \U0001F680\n");
+    write("O.md", u8"# O \U0001F680\n\n## Part\n\n> [!tip] Tip \U0001F680 $x$\n> b \U0001F389\n");
+    TinyPdf::PdfOptions vault;
+    vault.dialect = TinyPdf::MarkdownDialect::Obsidian;
+    vault.sourcePath = folder + "/main.md";
+    const std::string main = u8"# M \U0001F680\n\n![[N]]\n\n> [!note] \U0001F389\n\nend[^1]\n\n[^1]: m \U0001F680\n";
+    std::string shown;
+    if (!Build(main, shown, vault) || EmojiOf(shown).size() != 7) return Fail(std::to_string(EmojiOf(shown).size()) + " emoji of 7 in embedded notes");
+    if (!Build(main + u8"\n\u0142\n", shown, vault) || (shown.find("/FontFile") != std::string::npos && EmojiOf(shown).size() != 7)) {
+        return Fail(std::to_string(EmojiOf(shown).size()) + " emoji of 7 in embedded notes in a TrueType font");
+    }
+    if (!Build("# M\n\n![[N]]\n", shown, vault) || EmojiOf(shown).size() != 4) return Fail(std::to_string(EmojiOf(shown).size()) + " emoji of 4 in embedded notes alone");
+    vault.embedSource = true;
+    if (!Build(main, shown, vault) || RayoMd::PdfSource::Inspect(shown, true).source != main) return Fail("the source beside embedded notes");
+    vault.embedSource = false;
+    TinyPdf::PdfOptions deck = vault;
+    deck.dialect = TinyPdf::MarkdownDialect::GitHub;
+    deck.slides = TinyPdf::SlideSyntax::Slidev;
+    write("S.md", u8"# S \U0001F680\n\n---\n\nt \U0001F389\n");
+    for (const char* first : { "# A\n", u8"# A \U0001F680\n" }) {
+        const size_t least = first[3] == '\n' ? 2 : 3;
+        if (!Build(std::string(first) + "\n---\nsrc: ./S.md\n---\n", shown, deck) || EmojiOf(shown).size() != least) return Fail(std::to_string(EmojiOf(shown).size()) + " emoji in slides of another file");
+    }
+    for (const std::string& markdown : { main, std::string("A \xE2\x86\x92 &#128640; \xE4\xB8\xAD\n"), std::string("A \xE4\xB8\xAD `&#128640;` &#128640;\n") }) {
+        const png_tests::Built pages(markdown, vault);
+        if (!pages.problem.empty() || pages.pages.size() != 1) return Fail("a page of emoji: " + pages.problem);
     }
     // Beside a dollar sign an emoji keeps its colour: neither makes "$$".
     for (const char* beside : { u8"$\U0001F680 a\nb $$\n", u8"a $$x$\U0001F680 b\n", u8"a $\U0001F680 b $$ c\n" }) {
@@ -872,9 +923,10 @@ bool CheckRandom() {
         if (!Build(beside, pdf) || EmojiOf(pdf).size() != 1) return Fail(std::string("no colour in ") + beside);
     }
     uint32_t seed = 20261224;
-    for (int document = 0; document < 25000; document++) {
+    for (int file = 0; file < 40; file++) write("n" + std::to_string(file) + ".md", RandomDocument(seed, Syntax::Vault));
+    for (int document = 0; document < 30000; document++) {
         const Syntax syntax = static_cast<Syntax>(document % static_cast<int>(Syntax::kCount));
-        if (const std::string difference = Difference(RandomDocument(seed, syntax), syntax); !difference.empty()) return Fail(difference);
+        if (const std::string difference = Difference(RandomDocument(seed, syntax), syntax, folder); !difference.empty()) return Fail(difference);
     }
     return true;
 }
@@ -1006,7 +1058,7 @@ bool Check() {
         TinyPdf::Internal::SetEmojiFont(font->font.get());
         passed = passed && CheckDocuments();
     }
-    passed = passed && CheckMarks() && CheckTexts() && CheckRandom() && CheckLines() && CheckSession() && CheckPages(true);
+    passed = passed && CheckMarks() && CheckTexts() && CheckRandom(folder.path.u8string()) && CheckLines() && CheckSession() && CheckPages(true);
     TinyPdf::Internal::SetEmojiFont(layers.font.get());
     passed = passed && CheckPages(false);
     TinyPdf::Internal::SetEmojiFont(nullptr);

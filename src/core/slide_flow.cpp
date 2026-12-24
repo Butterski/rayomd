@@ -6,6 +6,7 @@
 #include "footnotes.h"
 #include "highlight.h"
 #include "inline_markdown.h"
+#include "math_plain.h"
 #include "markdown_parser.h"
 #include "print_colors.h"
 #include "word_bounds.h"
@@ -1322,7 +1323,9 @@ void SlideFlow::Quote(const Block& block, const FlowBox& box) {
         Look look = TextLook(inner);
         look.rgb = roles.alertTitles[alert];
         look.face = kFaceBold;
-        Text(block.text.empty() ? std::string_view(kAlertTitles[alert]) : std::string_view(block.text), look, inner.left, inner.width);
+        const std::string marked = CurrentPictures() != nullptr ? WithMarksIn(block.text, '$', '$') : std::string();
+        Text(block.text.empty() ? std::string_view(kAlertTitles[alert]) : marked.empty() ? std::string_view(block.text) : std::string_view(marked),
+            look, inner.left, inner.width);
         if (block.text.empty() || CalloutHasBody(block)) Add(block.children, inner);
     } else if (block.children.empty()) {
         Text(block.text, TextLook(inner), inner.left, inner.width);

@@ -159,6 +159,9 @@ public:
     virtual void Show(std::string& content, uint32_t picture, double size, double x, double baseline) = 0;
     // What it is as text (UTF-8).
     virtual std::string_view TextOf(std::string_view mark) const = 0;
+    // `markdown` with its emoji as marks; false when it has none. For text a build reads on its way, a deck's slides from
+    // another file; always in the same order.
+    virtual bool Mark(std::string_view markdown, std::string& out) = 0;
 
 protected:
     ~InlinePictures() = default;

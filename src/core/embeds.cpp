@@ -705,7 +705,12 @@ void AppendEntry(std::vector<Block>& out, uint32_t index, FootnoteParse* notes) 
     if (!entry.embeds.empty()) blanked = Blank(entry.text, entry);
     const std::string& source = entry.embeds.empty() ? entry.text : blanked;
     std::string rewritten;
-    const std::string& text = RewriteObsidian(source, rewritten) ? rewritten : source;
+    bool changed = RewriteObsidian(source, rewritten);
+    if (CurrentPictures() != nullptr) {
+        rewritten = ShowMarks(changed ? rewritten : source);
+        changed = true;
+    }
+    const std::string& text = changed ? rewritten : source;
     // Its own parse at the top level reads whether it may have footnotes; the document's stays.
     const bool possible = notes != nullptr && notes->possible;
     std::vector<Block> parsed = ParseMarkdownLevel(text, 0, notes);

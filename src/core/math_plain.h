@@ -34,5 +34,8 @@ std::string PlainText(std::string_view text);
 // `text` (UTF-8), of which the document shows an emoji or more as marks (emoji.h), with the emoji that were typed: for every use of it
 // but the one that shows it, as a bookmark, a title or an anchor. Its formulas stay as they are.
 std::string TypedText(std::string_view text);
+// Text made plain, in which a mark is without dollar signs, with `open` and `close` around each: with these a formula of heading
+// text (kMathTextOpen), or of inline Markdown.
+std::string WithMarksIn(std::string_view text, char open, char close);
 
 } // namespace TinyPdf::Internal

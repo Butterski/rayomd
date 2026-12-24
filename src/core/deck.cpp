@@ -8,6 +8,7 @@
 #include "embeds.h"
 #include "html.h"
 #include "inline_markdown.h"
+#include "math_layout.h"
 #include "svg.h"
 #include "vault.h"
 #include "../common/exact_math.h"
@@ -1695,6 +1696,16 @@ bool FileReader::Import(const std::string& source) {
         view = own;
     }
     if (StartsWith(view, "\xEF\xBB\xBF"sv)) view.remove_prefix(3);
+    std::string marked;
+    if (InlinePictures* const pictures = CurrentPictures()) {
+        // Its emoji are marks as the deck's are (emoji.h), and the marks' own character none.
+        if (view.find(kEmojiMark) != kNone) {
+            own.assign(view);
+            std::replace(own.begin(), own.end(), kEmojiMark, ' ');
+            view = own;
+        }
+        if (pictures->Mark(view, marked)) view = marked;
+    }
 
     const auto file = std::make_unique<FileReader>(r_, view, this);
     file->path_ = path;

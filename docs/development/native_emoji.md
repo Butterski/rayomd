@@ -32,6 +32,8 @@ A font whose `fsType` forbids embedding is not used. The first palette is taken,
 1. `BuildWithEmoji` (`tiny_pdf.cpp`) writes each emoji of the source as a mark, `$`, the byte 4, a number in control characters and `$`
    (the byte 5 for both `$` until `RewriteDocument` has run: the passes before the parser look for formulas too, and must not pair them)
    (`EmojiSet::Mark`). What is no text keeps its emoji: front matter, code, tags, addresses, names of links and notes, a picture's text.
+   Texts of other files are marked as they are read: the notes that an Obsidian document embeds, each in a copy of the set
+   (`EmbedSet`), and the slides that a Slidev deck takes in (`src:`).
 2. The parser takes a mark for a formula, wherever it is: also in the text of a link and in an HTML table. A table that has
    emoji and no formula keeps the inline Markdown of its cells.
 3. The renderers lay a formula out as a box, so an emoji is a box 1.2 em wide or as wide as its font says, which moves no line
@@ -49,7 +51,8 @@ the line; around formulas such text breaks only where it touches them, as before
 
 **No mark is read on a page.** `EmojiSet` counts them: one becomes a box when it is measured. After a layout, a mark that did not, or that is found
 in painted text or in a link's address, has the document laid out again with the character that stood there; the other
-emoji stay as they are. A PNG page is handed over only after that. This ends after six layouts at the latest, then without colour.
+emoji stay as they are. A PNG page is handed over only after that, and whether the document
+has emoji, as character references too, is found out before its first layout. This ends after six layouts at the latest, then without colour.
 
 Details that viewers need:
 
@@ -68,8 +71,8 @@ Details that viewers need:
 - The marking pass goes over the source once. What it searches for is charged to 32 times the text's size, past which the rest of the
   text keeps its emoji as text. An emoji has at most 128 bytes (Unicode's longest sequence has 35), a build at most 100,000 of them.
 - A document that has the byte 4 of the marks, or `&#4;`, in any file of a book, has its emoji as text.
-- Core check 170 (`tests/emoji_tests.inc`) parses 25,000 random documents of prices, formulas, comments, tags, links, pictures and emoji in
-  five syntaxes with and without marks, which have to say the same; it makes a font of each kind, and damages each byte of them; the fuzz target is `colorfont`.
+- Core check 170 (`tests/emoji_tests.inc`) parses 30,000 random documents of prices, formulas, comments, tags, links, callouts, pictures and emoji in
+  five syntaxes, and with embedded notes and slides of other files, with and without marks, which have to say the same; it makes a font of each kind, and damages each byte of them; the fuzz target is `colorfont`.
   The emoji properties of `unicode_props.inc` are generated (`scripts/generate_unicode_props.py`).
 
 ## Limits
@@ -82,8 +85,6 @@ Details that viewers need:
 - `:rocket:` stays as it is typed. An emoji right behind a backslash is text.
 - A character reference is the emoji it stands for (`&#128640;`, and joined ones); one below U+10000 (`&#9989;`), or in a book, only where
   another emoji is typed as itself.
-- Obsidian's embedded notes (`![[note]]`): a document that prints any has its emoji as text. So have the slides that a Slidev deck
-  takes from other files (`src:`).
 - `--black-text` is for the text: emoji keep their colours. `--emoji=text` goes with it where a printer has only black.
 - A PPTX is not concerned: PowerPoint draws its emoji.
 - An editor's session (`BuildSession`) lays a document with emoji out whole on every change.

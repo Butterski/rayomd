@@ -435,4 +435,30 @@ std::string TypedText(std::string_view text) {
     }
 }
 
+std::string WithMarksIn(std::string_view text, char open, char close) {
+    std::string out;
+    for (size_t at = 0; at < text.size();) {
+        size_t end = text[at] == '$' ? EmojiMarkEnd(text, at) : 0;
+        if (end != 0) {
+            // One of a formula, which is its TeX here.
+            out += open;
+            out += text.substr(at + 1, end - at - 2);
+            out += close;
+            at = end;
+            continue;
+        }
+        end = at + 1;
+        if (text[at] == kEmojiMark) {
+            while (end < text.size() && text[end] >= '\x0E' && text[end] <= '\x17') end++;
+            out += open;
+            out += text.substr(at, end - at);
+            out += close;
+        } else {
+            out += text[at];
+        }
+        at = end;
+    }
+    return out;
+}
+
 } // namespace TinyPdf::Internal

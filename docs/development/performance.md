@@ -41,6 +41,12 @@ said; a fresh export is a new `rayomd --export` process, start to exit.
   (4.0: digit-pair numbers, one-lookup widths, formulas without a string per
   word, the static runtime).
 
+## Five features together (2026-12-24)
+
+Tagged formulas and PDF/UA-2, photos turned and reduced, pages of PDF files, numbered references and emoji in colour, against 6.2.1:
+`rayomd` grew by 244 KB, and a warm PDF of a document that uses none of them takes +0.50 % instructions on `polish.md` and on
+`tester.md` without images, under +0.4 % on all others.
+
 ## Emoji in colour (2026-12-24)
 
 Emoji in PDFs, PNGs and slides ([native_emoji.md](native_emoji.md)), measured against 6.2.1 with g++ 13.3 in Docker on a Ryzen 5

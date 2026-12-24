@@ -477,6 +477,14 @@ struct EmojiSet::Marker {
             break;
         case '!':
             if (next != '[') break;
+            if (ByteAt(text, at + 2) == '[' && ObsidianDialect()) {
+                // "![[note]]" that stays a link has its text there; "![[picture.png]]" the picture's name.
+                const std::string_view inner = text.substr(at + 3, Find("]]", at + 3, LineEnd()) - std::min(at + 3, LineEnd()));
+                if (IsNoteTarget(inner.substr(0, inner.find_first_of("#|")))) {
+                    at += 3;
+                    return true;
+                }
+            }
             at++;
             if (at < figures) return true;
             // A picture's text, which stands in for it, up to the bracket: its address is behind that. That of a figure with a name
@@ -571,6 +579,19 @@ bool EmojiSet::Mark(std::string_view markdown, std::string& out) {
     Marker marker{ *this, markdown, out };
     marker.Mark();
     return marker.any;
+}
+
+bool EmojiSet::Mark(const std::string& markdown, std::string& out, EmbedSet& embeds) {
+    bool any = Mark(markdown, out);
+    embeds.all = out;
+    std::string marked;
+    for (EmbedEntry& entry : embeds.entries) {
+        any = Mark(entry.text, marked) || any;
+        entry.text.swap(marked);
+        embeds.all += '\n';
+        embeds.all += entry.text;
+    }
+    return any;
 }
 
 // The glyphs of an emoji among shapes_.

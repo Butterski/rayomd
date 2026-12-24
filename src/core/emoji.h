@@ -15,6 +15,7 @@
 // (NoteText, Settle), and the document is built again with what stood there. Built at -Os.
 
 #include "color_font.h"
+#include "embeds.h"
 #include "math_layout.h"
 #include "shaping.h"
 
@@ -78,7 +79,9 @@ public:
     void Restart();
     // `markdown`, which types none (TypesMark), with its emoji as marks, but for those in code, addresses and tags;
     // whether there are any. Of a book's files one after the other.
-    bool Mark(std::string_view markdown, std::string& out);
+    bool Mark(std::string_view markdown, std::string& out) override;
+    // The same of a document and the notes it embeds, whose texts in `embeds`, a copy of its set, are marked in place.
+    bool Mark(const std::string& markdown, std::string& out, EmbedSet& embeds);
     // Finds marks in what a build painted as text, `wide` in codes of two bytes, or has as the address of a link.
     void NoteText(std::string_view painted, bool wide);
     // Whether all marks so far became boxes and none was painted.
