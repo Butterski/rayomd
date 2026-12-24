@@ -253,6 +253,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/mermaid.cpp
         src/core/cff.cpp
         src/core/tagged.cpp
+        src/core/spoken_math.cpp
         src/core/html_blocks.cpp
         src/core/access_policy.cpp
         src/core/dialect.cpp
@@ -393,6 +394,9 @@ set(RAYOMD_CORE_SOURCES
     src/core/svg.cpp
     src/core/cff.cpp
     src/core/tagged.cpp
+    src/core/spoken_math.cpp
+    src/core/mathml.cpp
+    src/core/xml_text.cpp
     src/core/math_parser.cpp
     src/core/math_layout.cpp
     src/common/text_utils.cpp
@@ -448,6 +452,9 @@ set(RAYOMD_PDF_ONLY_SOURCES
     src/core/inflate.cpp
     src/core/svg.cpp
     src/core/tagged.cpp
+    src/core/spoken_math.cpp
+    src/core/mathml.cpp
+    src/core/xml_text.cpp
     src/core/diagram_cache.cpp
     src/core/long_page.cpp
     src/core/page_notes.cpp

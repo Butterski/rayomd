@@ -21,6 +21,8 @@
 #include "../src/core/markdown_parser.h"
 #include "../src/core/math_layout.h"
 #include "../src/core/math_parser.h"
+#include "../src/core/mathml.h"
+#include "../src/core/spoken_math.h"
 #include "../src/core/rayomd_pdf_source.h"
 #include "../src/core/pdfa.h"
 #include "../src/core/highlight.h"
@@ -4808,6 +4810,7 @@ bool CheckSourceMap() {
 #include "shaping_tests.inc"
 #include "right_text_tests.inc"
 #include "right_slides_tests.inc"
+#include "spoken_tests.inc"
 
 } // namespace
 
@@ -4917,6 +4920,7 @@ int main(int argc, char** argv) {
     if (!shaping_tests::Check()) return 162;
     if (!right_text_tests::Check()) return 163;
     if (!right_slides_tests::Check()) return 164;
+    if (!spoken_tests::Check()) return 165;
 #ifdef _WIN32
     if (!CheckDirectImageLinks()) return 123;
 #endif

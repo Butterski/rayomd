@@ -131,7 +131,8 @@ constexpr Accent kAccents[kAccentCount] = {
 // question mark there) and no name is taken for a word of its language.
 class Writer {
 public:
-    Writer(const MathParseResult& parsed, std::string& out, std::string& star) : p_(parsed), out_(out), star_(star) {}
+    Writer(const MathParseResult& parsed, std::string& out, std::string& star, bool plain = false)
+        : p_(parsed), out_(out), star_(star), plain_(plain) {}
 
     Box Formula(bool display) {
         const size_t mark = out_.size();
@@ -272,7 +273,27 @@ private:
         return IsDigit(cp) || cp == '.' || IsLatin(cp) ? cp : 0;
     }
 
+    // An atom; for a tagged PDF one struck out by \not is enclosed in its stroke, but for a relation or another operator,
+    // which has a character of its own or the stroke in it (Operator), and a group, which Bare encloses.
     Box Item(const MathNode& n, bool& display) {
+        if (!plain_ || (n.flags & kAtomNegated) == 0 || n.kind == MathNodeKind::Group || IsOperator(n)) return Bare(n, display);
+        const Element one(*this);
+        const size_t mark = out_.size();
+        MathNode clear = n;
+        clear.flags &= static_cast<uint8_t>(~kAtomNegated);
+        const Box box = Bare(clear, display);
+        out_.insert(mark, "<menclose notation=\"updiagonalstrike\">");
+        Lit(out_, "</menclose>");
+        return box;
+    }
+    // Whether a symbol is no letter, digit or identifier.
+    static bool IsOperator(const MathNode& n) {
+        if ((n.kind != MathNodeKind::Glyph && n.kind != MathNodeKind::Composite) || (n.flags & kGlyphOutline) != 0) return false;
+        const uint32_t cp = n.kind == MathNodeKind::Glyph ? MathGlyphUnicode(n.aux - 1, n.a) : MathCompositeUnicode(n.a);
+        return !IsMathLetter(cp) && !IsDigit(cp) && !IsIdentifier(cp);
+    }
+
+    Box Bare(const MathNode& n, bool& display) {
         switch (n.kind) {
         case MathNodeKind::Glyph:
         case MathNodeKind::Composite: return Symbol(n);
@@ -420,9 +441,15 @@ private:
         return TextBox(width);
     }
 
+    // Whether a reader sets `text` in italics as an identifier: one Latin or Greek letter.
+    static bool SetInItalics(std::string_view text) {
+        if (text.size() == 1) return IsLatin(static_cast<unsigned char>(text[0]));
+        return text.size() == 2 && (text[0] == '\xCE' || text[0] == '\xCF');
+    }
+
     // Upright letters: a name, a word of \mathrm, a symbol.
     Box Word(std::string_view text, double width, bool bold) {
-        Open(bold ? "<mi mathvariant=\"bold\">" : "<mi mathvariant=\"normal\">");
+        Open(bold ? "<mi mathvariant=\"bold\">" : plain_ && !SetInItalics(text) ? "<mi>" : "<mi mathvariant=\"normal\">");
         AppendXmlText(out_, text);
         Lit(out_, "</mi>");
         if (bold) Lit(star_, "{bold ");
@@ -943,6 +970,7 @@ private:
     std::string run_;         // digits or upright letters waiting for the last of theirs (Joins)
     double runWidth_ = 0;
     bool small_ = false;      // inside a fraction set small, whose own are not set smaller again
+    bool plain_ = false;      // for a tagged PDF (AppendPlainMathMl)
 };
 
 } // namespace
@@ -982,6 +1010,22 @@ bool AppendMathMl(std::string& out, std::string_view tex, bool display, MathPars
     box.width = shown.width;
     box.ascent = shown.up;
     box.descent = shown.down;
+    return true;
+}
+
+bool AppendPlainMathMl(std::string& out, const MathParseResult& parsed, bool display, std::string& star) {
+    if (parsed.sourceFallback || parsed.root == 0) return false;
+    const size_t start = out.size();
+    Lit(out, "<math xmlns=\"http://www.w3.org/1998/Math/MathML\"");
+    if (display) Lit(out, " display=\"block\"");
+    Lit(out, ">");
+    star.clear();
+    const Box shown = Writer(parsed, out, star, true).Formula(display);
+    if (shown.width <= 0 || shown.up <= 0) {
+        out.resize(start);
+        return false;
+    }
+    Lit(out, "</math>");
     return true;
 }
 
