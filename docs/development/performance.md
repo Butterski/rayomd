@@ -47,6 +47,27 @@ Tagged formulas and PDF/UA-2, photos turned and reduced, pages of PDF files, num
 `rayomd` grew by 252 KB, and a warm PDF of a document that uses none of them takes +0.50 % instructions on `polish.md` and on
 `tester.md` without images, under +0.4 % on all others.
 
+## Captions and references (2026-12-24)
+
+What names (`{#fig:x}`, [native_crossref.md](native_crossref.md)) and references cost, in instructions (callgrind). The papers have figures, tables,
+equations, listings and sections with names, and references in half of their paragraphs.
+
+| | Without names | With names, first form | Now |
+|---|---:|---:|---:|
+| Paper of 12 KB as HTML, one process | 1,147,174 | 2,867,165 | 2,217,727 |
+| Paper of 376 KB as HTML, one process | 20,643,569 | 74,486,529 | 53,415,917 |
+| A letter typed into that paper, `BuildSession` | 5,353,006 | 85,775,166 | 45,926,039 |
+
+- **A document without names** paid for a walk over its blocks that asked each for a name: 0.1 to 0.2 % of a warm PDF, 0.3 % of an essay as HTML, and
+  3 % of an edit in a session, whose builds asked twice. The parser notes it instead where it has just written a paragraph, about
+  three instructions each. A `memchr` for `}` over the source costs as much as the walk (2,400 for README.md), and so does a test of
+  each line's last byte, which code sets off besides.
+- **References** were found a byte at a time; `FindAny` jumps from one `[`, `]`, `@` or `\` to the next: −12 to −16 % of the export. Each is looked up
+  once and kept, not once to find its end and again to write it: −5 %. A label is parsed once a paragraph, not once for each kind: −4 %.
+- **A session's edit** of a document with names parsed it twice, the first time to learn that it has them. It remembers that now.
+- The inline parser is asked about every text with an `@`, a tenth of the pass. A test for texts without markup would be
+  a second judge of what is code, so there is none.
+
 ## Emoji in colour (2026-12-24)
 
 Emoji in PDFs, PNGs and slides ([native_emoji.md](native_emoji.md)), measured against 6.2.1 with g++ 13.3 in Docker on a Ryzen 5

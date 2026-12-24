@@ -2,12 +2,12 @@
 
 #include "deck.h"
 
-#include "crossref.h"
 
 #include "deck_looks.h"
 #include "embeds.h"
 #include "html.h"
 #include "inline_markdown.h"
+#include "label.h"
 #include "math_layout.h"
 #include "svg.h"
 #include "vault.h"
@@ -1651,7 +1651,7 @@ void FileReader::AddSlide(std::string_view note) {
             const std::string_view level = setting("level"sv);
             r_.titles.push_back({ static_cast<uint32_t>(deck_.slides.size()),
                 level.size() == 1 && IsDigit(level[0]) ? level[0] - '0' : std::max(titleLevel_, 1),
-                StripInlineMarkdown(title.substr(0, SectionName(title))) });
+                StripInlineMarkdown(title.substr(0, SectionLabel(title))) });
         }
     }
 }

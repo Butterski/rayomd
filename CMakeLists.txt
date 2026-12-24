@@ -248,6 +248,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/file_identifier.cpp
         src/core/footnotes.cpp
         src/core/contents.cpp
+        src/core/label.cpp
         src/core/crossref.cpp
         src/core/book.cpp
         src/core/svg.cpp
@@ -401,6 +402,7 @@ set(RAYOMD_CORE_SOURCES
     src/core/html.cpp
     src/core/html_blocks.cpp
     src/core/contents.cpp
+    src/core/label.cpp
     src/core/crossref.cpp
     src/core/book.cpp
     src/core/svg.cpp

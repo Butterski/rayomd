@@ -17,7 +17,7 @@ std::string Shown(const std::string& references, std::string_view front = {}, in
     options.referenceFaults = faults;
     TinyPdf::Internal::Footnotes notes;
     auto blocks = TinyPdf::Internal::ParseMarkdown(markdown, &notes);
-    if (!TinyPdf::Internal::NamesCrossReferences(blocks, markdown)) return "no names";
+    if (!notes.named) return "no names";
     TinyPdf::Internal::CrossReference(blocks, notes, markdown, true, options);
     std::string text = blocks.empty() ? std::string() : blocks[0].text;
     for (size_t at = 0; (at = text.find("\xC2\xA0", at)) != std::string::npos;) text.replace(at, 2, "~");
@@ -33,7 +33,8 @@ bool Same(const std::string& got, std::string_view expected) {
 bool CheckReferences() {
     // A brace that nothing opens.
     TinyPdf::Internal::Footnotes notes;
-    if (TinyPdf::Internal::NamesCrossReferences(TinyPdf::Internal::ParseMarkdown("a }", &notes), "a }")) return false;
+    TinyPdf::Internal::ParseMarkdown("a }", &notes);
+    if (notes.named) return false;
     static constexpr const char* kCases[][2] = {
         { "@fig:a, @Tbl:t. [-@fig:b] @sec:sub", "[fig.~1](#fig:a), [Tbl.~1](#tbl:t). [2](#fig:b) [sec.~1.1](#sec:sub)" },
         { "[@fig:c; @fig:a; @fig:b] [@fig:a; @fig:c; @eq:e]",
@@ -99,8 +100,9 @@ bool CheckFigures() {
 bool CheckHeadings() {
     TinyPdf::Internal::Footnotes notes;
     for (const std::string text : { "## Syntax: `{#sec:a}`\n", "# A {\\#sec:a}\n", "# A {&#35;sec:a}\n", "A \\{#sec:a}\n===\n",
-             "    ```{#lst:a}\n    x\n    ```\n" }) {
-        if (TinyPdf::Internal::NamesCrossReferences(TinyPdf::Internal::ParseMarkdown(text, &notes), text)) {
+             "    ```{#lst:a}\n    x\n    ```\n", "```{caption=\"see #lst:y\"}\nx\n```\n", "[^1]\n\n[^1]: $$ x $$ {#eq:n}\n\n    ```{#lst:n caption=\"C\"}\n    x\n    ```\n" }) {
+        TinyPdf::Internal::ParseMarkdown(text, &notes);
+        if (notes.named) {
             std::cerr << "cross-references: a name in " << text << std::endl;
             return false;
         }
@@ -131,6 +133,9 @@ bool CheckHeadings() {
     const std::string text = "# One *two*[^1] {#sec:a .unnumbered}\n\nB {#sec:b}\n---\n\n# https://x.org/@sec:b @sec:b\n\n@sec:a @sec:b\n\n[^1]: Note.\n";
     auto blocks = TinyPdf::Internal::ParseMarkdown(text, &notes);
     TinyPdf::Internal::CrossReference(blocks, notes, text, true, TinyPdf::PdfOptions());
+    // The only name on a heading that waits for its footnote.
+    TinyPdf::Internal::ParseMarkdown("# One[^1] {#sec:a}\n\n[^1]: Note.\n", &notes);
+    if (!notes.named) return false;
     return Same(blocks[4].text, "https://x.org/@sec:b sec.\xC2\xA0" "0.1") &&
         Same(blocks[5].text, "[sec.\xC2\xA0One two](#sec:a) [sec.\xC2\xA0" "0.1](#sec:b)");
 }
@@ -173,7 +178,12 @@ bool CheckFormulas() {
     TinyPdf::Internal::CrossReference(blocks, notes, text, true, TinyPdf::PdfOptions());
     std::string shown;
     for (const auto& block : blocks) shown += block.text + '|';
-    return Same(shown, "Let `$$` be, $$ a $$ and|eq:b|b \\tag{1}|with|eq:c|c \\tag{2}|.|`$$ d $$ {#eq:d}`|eq:e|e \\tag{3}|");
+    if (!Same(shown, "Let `$$` be, $$ a $$ and|eq:b|b \\tag{1}|with|eq:c|c \\tag{2}|.|`$$ d $$ {#eq:d}`|eq:e|e \\tag{3}|")) return false;
+    // More behind the label of a formula over several lines: text, as before the formula.
+    const std::string more = "$$\nx + y\n$$ {#eq:a} and {b}\n";
+    blocks = TinyPdf::Internal::ParseMarkdown(more, &notes);
+    TinyPdf::Internal::CrossReference(blocks, notes, more, true, TinyPdf::PdfOptions());
+    return blocks.size() == 3 && Same(blocks[1].text, "x + y \\tag{1}") && Same(blocks[2].text, "and {b}");
 }
 
 // Wherever the page ends, a caption is on the page of its table or listing, in a quote and a list too, and so is the
@@ -289,7 +299,29 @@ bool CheckSession() {
     return true;
 }
 
-bool Check() { return CheckReferences() && CheckFigures() && CheckHeadings() && CheckFormulas() && CheckBook() && CheckSession() && CheckPages() && CheckMarkers() && CheckTagged() &&
+// A listing's name in its info string counts wherever the block stands, but for a footnote, and the language is known in all.
+bool CheckListings() {
+    const std::string text = "[^n]: Note\n\n    ```{#lst:e .python caption=\"Five\"}\n    v\n    ```\n\n"
+        "```{#lst:a .python caption=\"One {b} *c*\"}\nx\n```\n\n: Two {#lst:b}\n\n```\ny\n```\n\n- ```python {#lst:c caption=Three}\n  z\n  ```\n\n"
+        "> ```{#lst:d caption=\"Four\"}\n> w\n> ```\n\n[@lst:a; @lst:b; @lst:c; @lst:d] [^n]\n";
+    TinyPdf::Internal::Footnotes notes;
+    auto blocks = TinyPdf::Internal::ParseMarkdown(text, &notes);
+    TinyPdf::Internal::CrossReference(blocks, notes, text, true, TinyPdf::PdfOptions());
+    std::string shown;
+    const auto show = [&](const auto& list, const auto& self) -> void {
+        for (const auto& block : list) {
+            shown += (block.codeLanguage != 0 ? "python:" : "") + block.text + '|';
+            self(block.children, self);
+        }
+    };
+    show(blocks, show);
+    show(notes.notes, show);
+    for (size_t at = 0; (at = shown.find("\xC2\xA0", at)) != std::string::npos;) shown.replace(at, 2, "~");
+    return Same(shown, "lst:a|Listing~1: One {b} *c*|python:x\n|lst:b|Listing~2: Two|y\n||lst:c|Listing~3: Three|python:z\n||lst:d|Listing~4: Four|w\n|"
+        "lsts.~[1](#lst:a)-[4](#lst:d) [^n]|[1.](#^r1) Note|python:v\n|");
+}
+
+bool Check() { return CheckReferences() && CheckFigures() && CheckHeadings() && CheckFormulas() && CheckListings() && CheckBook() && CheckSession() && CheckPages() && CheckMarkers() && CheckTagged() &&
         CheckLimits(); }
 
 } // namespace crossref_tests

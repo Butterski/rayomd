@@ -5,6 +5,7 @@
 #include "dialect.h"
 #include "footnotes.h"
 #include "inline_markdown.h"
+#include "label.h"
 #include "math_layout.h"
 #include "vault.h"
 
@@ -666,7 +667,7 @@ void SetImageBase(std::vector<Block>& blocks, uint32_t base) {
             // emplace: an image of a nested note keeps its own folder.
             tEmbeds->imageBases.emplace(block.image.get(), base);
             for (const ImageSource& image : block.image->row) tEmbeds->imageBases.emplace(&image, base);
-        } else if (block.type == BlockType::Paragraph && block.number == 0 && block.text.find("#fig:") != std::string::npos) {
+        } else if (block.type == BlockType::Paragraph && block.number == 0 && LabelEnds(block.text).kind == Label::Figure) {
             block.number = static_cast<int>(base);   // a figure that CrossReference makes an image of
         }
         if (!block.children.empty()) SetImageBase(block.children, base);

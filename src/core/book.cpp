@@ -730,6 +730,30 @@ size_t BookFileOfLink(const std::vector<BookChapter>& chapters, const std::vecto
     return kNone;
 }
 
+std::string BookLink(std::string_view from, std::string_view to) {
+    std::string folder(ParentOf(from)), path(to), link;
+    Normalize(folder);
+    Normalize(path);
+    for (const char ch : RelativePath(path, folder)) {
+        const unsigned char byte = (unsigned char)ch;
+#ifdef _WIN32
+        if (ch == '\\') {
+            link += '/';
+            continue;
+        }
+#endif
+        if (RayoMd::Book::IsAlnum(byte) || ch == '-' || ch == '.' || ch == '_' || ch == '~' || ch == '/') {
+            link += ch;
+        } else {
+            static const char kHex[] = "0123456789ABCDEF";
+            link += '%';
+            link += kHex[byte >> 4];
+            link += kHex[byte & 15];
+        }
+    }
+    return link;
+}
+
 void AddBacklinks(const Book& book, std::vector<std::string>& texts) {
     const std::vector<BookChapter>& chapters = book.chapters;
     std::vector<std::string> paths(chapters.size());
@@ -751,12 +775,11 @@ void AddBacklinks(const Book& book, std::vector<std::string>& texts) {
     }
     for (size_t to = 0; to < chapters.size(); to++) {
         if (linking[to].empty()) continue;
-        const std::string_view folder = ParentOf(paths[to]);
         std::string paragraph = "\n\nLinked from: ";
         bool first = true;
         for (const size_t from : linking[to]) {
-            std::string target = RelativePath(paths[from], folder);
-            if (target.empty()) continue;
+            const std::string link = BookLink(paths[to], paths[from]);
+            if (link.empty()) continue;
             if (!first) paragraph += ", ";
             first = false;
             // The name with every ASCII punctuation character escaped: text, whatever it holds.
@@ -767,24 +790,7 @@ void AddBacklinks(const Book& book, std::vector<std::string>& texts) {
                 if (RayoMd::Book::IsPunct((unsigned char)ch)) paragraph += '\\';
                 paragraph += ch;
             }
-            // The path percent-encoded but for unreserved bytes and '/': no syntax of Markdown or
-            // Obsidian's dialect in it, and BookFileOfLink decodes it.
-            paragraph += "](<";
-#ifdef _WIN32
-            std::replace(target.begin(), target.end(), '\\', '/');
-#endif
-            for (const char ch : target) {
-                const unsigned char byte = (unsigned char)ch;
-                if (byte >= 0x80 || RayoMd::Book::IsAlnum(byte) || ch == '-' || ch == '.' || ch == '_' || ch == '~' || ch == '/') {
-                    paragraph += ch;
-                } else {
-                    static const char kHex[] = "0123456789ABCDEF";
-                    paragraph += '%';
-                    paragraph += kHex[byte >> 4];
-                    paragraph += kHex[byte & 15];
-                }
-            }
-            paragraph += ">)";
+            paragraph += "](<" + link + ">)";
         }
         if (!first) texts[to] += paragraph + '\n';
     }

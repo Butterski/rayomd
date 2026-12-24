@@ -145,9 +145,9 @@ bytes it had.
 Captions and cross-references (`{#fig:x}`, `@fig:x`, pandoc-crossref's syntax; contract:
 `docs/development/native_crossref.md`): `CrossReference` (`crossref.cpp`) numbers the named blocks after the parse and writes
 captions, anchors and links as ordinary blocks and Markdown, for all formats; `CrossReferenceBook` in `ParseBookFiles`, one
-count through the files; `CrossReferenceSlides` before `DivideDeck`. Every document pays for `NamesCrossReferences`, which looks at the
-last byte of paragraphs and items: keep it as small. The parser only notes a heading that ends with a name (`NamesSection`, in
-`Block::task`), as its plain text no longer tells it from code, and keeps the name behind a `$$` block. The renderers know its anchors by
+count through the files; `CrossReferenceSlides` before `DivideDeck`. What a name looks like is `label.h`'s alone. The parser notes
+that a block has one (`NoteText` and the functions after it, into `Footnotes::named`), so that a document without names pays
+a few instructions a paragraph and no walk: a new place that makes a paragraph or an item calls `NoteText`. The renderers know its anchors by
 `Block::number` (`kCaptionedAnchor`, `kNamedAnchor`): `LeadRoom::ReserveNamed` keeps a caption with its picture. A
 `BuildSession` parses and lays out such a document whole (`ParseInSession`).
 Fenced code whose info string names a language GitHub knows (29 lexers: shell and
@@ -765,10 +765,14 @@ Important image/link details:
   numbers of `--number-headings`. Built at `-Os`; the marker scan runs for every document, so
   it looks at a block's text length first.
 
+- `src/core/label.h` and `src/core/label.cpp`
+  The grammar of `{#fig:x}` and `@fig:x` (`LabelAt`, `LabelEnds`, `KindAt`, `NameEnd`), and what the parser notes of labels.
+  No other unit searches a text for `#fig:` to tell what it is. Built at `-Os`.
+
 - `src/core/crossref.h` and `src/core/crossref.cpp`
-  Named figures, tables, equations, listings and sections and the references to them (`Pass`: `Name` over the blocks,
-  then `Refer` over their texts). Which `@` stand in the text is the inline parser's word: `Refer` has it read a copy with
-  a mark of the same length over each reference, and `NamedFormulas` the same for `$$ ... $$ {#eq:x}`; do not judge code or
+  Named figures, tables, equations, listings and sections and the references to them: `Naming` walks the blocks,
+  then `Referring` their texts. Which `@` stand in the text is the inline parser's word: `AskWhatShows` has it read a copy with
+  a mark of the same length over each reference, and `FormulasOf` the same for `$$ ... $$ {#eq:x}`; do not judge code or
   formulas here. Built at `-Os`; checked by `tests/crossref_tests.inc` and the fuzz target `crossref`.
 
 - `src/core/dialect.h`, `src/core/dialect.cpp` and `src/core/dialect_rewrite.cpp`

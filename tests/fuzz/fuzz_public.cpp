@@ -18,6 +18,7 @@
 #include "core/emoji.h"
 #include "core/emoji_fonts.h"
 #include "core/crossref.h"
+#include "core/label.h"
 #include "core/docx.h"
 #include "core/epub.h"
 #include "core/inline_markdown.h"
@@ -668,12 +669,31 @@ void CheckUntouched(std::string text) {
     blocks[0].text = "H {#sec:0}";
     AppendTexts(blocks, before);
     AppendTexts(notes.notes, before);
-    if (!TinyPdf::Internal::NamesCrossReferences(blocks, text)) Fail("a named heading was not found");
+    if (!notes.named) Fail("a named heading was not found");
     TinyPdf::Internal::CrossReference(blocks, notes, text, true, TinyPdf::PdfOptions());
     AppendTexts(blocks, after);
     AppendTexts(notes.notes, after);
     const size_t first = before.find('\n'), second = after.find('\n', after.find('\n') + 1);
     if (before.substr(first) != after.substr(second)) Fail("text without references to a name changed");
+}
+
+// Whether a block down to the parser's deepest level has a label for CrossReference.
+bool HasLabel(const std::vector<TinyPdf::Internal::Block>& blocks, int depth) {
+    using TinyPdf::Internal::BlockType;
+    for (const TinyPdf::Internal::Block& block : blocks) {
+        const bool item = block.type == BlockType::Bullet || block.type == BlockType::Numbered;
+        if (!item && block.type != BlockType::Table && block.type != BlockType::Quote && block.task != 0) return true;
+        if ((item || block.type == BlockType::Paragraph) && TinyPdf::Internal::LabelEnds(block.text).kind != TinyPdf::Internal::Label::None) return true;
+        if (depth < 7 && HasLabel(block.children, depth + 1)) return true;
+    }
+    return false;
+}
+
+// The parser notes every label that the pass would take, as it takes none without a note.
+void CheckNoted(const std::string& text) {
+    if (text.find("]:") != std::string::npos) return;   // a link's destination may end a quotation in front of a name
+    TinyPdf::Internal::Footnotes notes;
+    if (HasLabel(TinyPdf::Internal::ParseMarkdown(text, &notes), 0) && !notes.named) Fail("a label was not noted");
 }
 
 } // namespace
@@ -683,6 +703,7 @@ int Crossref(const uint8_t* data, size_t size) {
     const bool several = (data[0] & 1) != 0;
     std::string rest(reinterpret_cast<const char*>(data) + 1, size - 1);
     CheckUntouched(rest);
+    CheckNoted(rest);
     TinyPdf::PdfOptions options;
     options.numberHeadings = (data[0] & 4) != 0 ? 3 : 0;
     options.sourcePath = ScratchDir() + "/doc.md";

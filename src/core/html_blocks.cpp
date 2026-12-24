@@ -5,6 +5,7 @@
 // -Os apart from the tag scanner in html.cpp, which reads every tag of a document.
 #include "html.h"
 #include "inline_markdown.h"
+#include "label.h"
 #include "math_layout.h"
 #include "markdown_parser.h"
 #include "../common/compiler.h"
@@ -94,8 +95,8 @@ uint8_t AlignOf(std::string_view value) {
 }
 
 // A width or height attribute in points: "170" or "170px" are pixels, 0.75 points each; "50%"
-// is a fraction of the text width (`percent`). 0 for anything else.
-float LengthOf(std::string_view value, bool& percent) {
+// is a fraction of the text width (`percent`); with `units` also "in", "cm", "mm" and "pt". 0 for anything else.
+float LengthOf(std::string_view value, bool& percent, bool units) {
     percent = false;
     size_t at = 0;
     double number = 0.0;
@@ -112,18 +113,19 @@ float LengthOf(std::string_view value, bool& percent) {
         percent = true;
         return static_cast<float>(std::min(number, 100.0) / 100.0);
     }
-    if (!unit.empty() && !EqualsNoCase(unit, "px")) return 0.0f;
-    return static_cast<float>(number * 0.75);
+    if (unit.empty() || EqualsNoCase(unit, "px")) return static_cast<float>(number * 0.75);
+    const double scale = !units ? 0.0 : unit == "in" ? 72.0 : unit == "cm" ? 72.0 / 2.54 : unit == "mm" ? 72.0 / 25.4 : unit == "pt" ? 1.0 : 0.0;
+    return static_cast<float>(number * scale);
 }
 
 } // namespace
 
-void SetImageSize(ImageSource& image, std::string_view width, std::string_view height) {
+void SetImageSize(ImageSource& image, std::string_view width, std::string_view height, bool units) {
     bool percent = false;
-    image.widthHint = LengthOf(width, percent);
+    image.widthHint = LengthOf(width, percent, units);
     image.widthPercent = percent && image.widthHint > 0.0f;
     bool heightPercent = false;
-    image.heightHint = LengthOf(height, heightPercent);
+    image.heightHint = LengthOf(height, heightPercent, units);
     if (heightPercent) image.heightHint = 0.0f;
 }
 
@@ -464,6 +466,7 @@ private:
                 block.text = StripInlineMarkdownKeepMath(paragraph, hasMath);
                 block.hasMath = hasMath;
             } else if (!MapParagraph(paragraph, out)) {
+                NoteText(paragraph);
                 Append(BlockType::Paragraph).text = std::move(paragraph);
             }
             for (size_t index = first; index < out.size(); index++) {

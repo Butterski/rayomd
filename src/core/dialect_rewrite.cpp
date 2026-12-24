@@ -7,6 +7,7 @@
 #include "dialect.h"
 
 #include "inline_markdown.h"
+#include "label.h"
 #include "markdown_parser.h"
 #include "math_layout.h"
 #include "../common/text_utils.h"
@@ -709,11 +710,9 @@ bool TagHider::Run() {
 }
 
 // Whether the '#' at `at` of a line, whose tag would end at `end`, begins the name of a figure or the like among
-// attributes, "{.wide #fig:x}" (crossref.h). Asked with growing positions, each byte is read once.
+// attributes, "{.wide #fig:x}" (label.h). Asked with growing positions, each byte is read once.
 RAYOMD_COLD bool TagHider::NamesReference(std::string_view text, size_t at, size_t end) {
-    const std::string_view tag = text.substr(at + 1, end - at - 1);
-    if (tag != "fig" && tag != "tbl" && tag != "eq" && tag != "lst" && tag != "sec") return false;
-    if (end + 1 >= text.size() || text[end] != ':' || !IsTagByte(static_cast<unsigned char>(text[end + 1]))) return false;
+    if (KindAt(text, at + 1) == Label::None || end + 1 >= text.size() || !IsTagByte(static_cast<unsigned char>(text[end + 1]))) return false;
     for (; braceRead < at; braceRead++) {
         if (text[braceRead] == '{') inBrace = true;
         else if (text[braceRead] == '}') inBrace = false;

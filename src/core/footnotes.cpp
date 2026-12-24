@@ -2,8 +2,8 @@
 
 #include "footnotes.h"
 
-#include "crossref.h"
 #include "embeds.h"
+#include "label.h"
 
 #include "../common/text_utils.h"
 
@@ -191,6 +191,9 @@ void DefineFootnotes(size_t first, const ReferenceDefinitions& definitions, int 
     std::vector<std::pair<std::string, std::string>> level(std::make_move_iterator(notes.found.begin() + first),
         std::make_move_iterator(notes.found.end()));
     notes.found.resize(first);
+    // Names do not count in notes, which are read where the text refers to them.
+    ParseBudget* const budget = ParseBudget::Current();
+    const bool names = budget != nullptr && std::exchange(budget->names, false);
     for (auto& [label, body] : level) {
         if (!notes.out.numbers.emplace(label, 0).second) continue;
         if (!definitions.empty() && body.find('[') != std::string::npos) body = ResolveReferenceLinks(body, definitions);
@@ -204,6 +207,7 @@ void DefineFootnotes(size_t first, const ReferenceDefinitions& definitions, int 
         notes.bodyIndex.emplace(std::move(label), notes.bodies.size());
         notes.bodies.push_back(std::move(blocks));
     }
+    if (budget != nullptr) budget->names = names;
 }
 
 size_t ReadFootnoteDefinition(const std::vector<std::string_view>& lines, size_t index,
@@ -256,7 +260,7 @@ void AppendPendingHeading(std::vector<Block>& blocks, int level, std::string_vie
     Block& block = blocks.back();
     block.type = BlockType::Heading;
     block.level = level;
-    block.task = !text.empty() && text.back() == '}' && NamesSection(text);
+    if (!text.empty() && text.back() == '}') NoteHeading(block, text);
     block.text = definitions.empty() ? std::string(text) : ResolveReferenceLinks(text, definitions);
     block.notesPending = 1;
     notes.pending = true;
@@ -274,8 +278,11 @@ std::vector<Block> ParseWithFootnotes(const std::string& markdown, Footnotes& fo
     footnotes.numbers.clear();
     footnotes.referenced = 0;
     FootnoteParse notes(footnotes);
+    ParseBudget& budget = *ParseBudget::Current();
+    budget.names = true;
     std::vector<Block> blocks = ParseMarkdownLevel(markdown, 0, &notes);
     if (embeds != nullptr) SpliceEmbeds(blocks, *embeds, &notes);
+    footnotes.named = budget.named;
     if (!notes.pending && footnotes.numbers.empty()) return blocks;
     FootnoteNumbering(notes).Run(blocks);
     for (auto it = footnotes.numbers.begin(); it != footnotes.numbers.end();) {

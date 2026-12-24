@@ -123,6 +123,7 @@ struct SessionBlocks {
     std::unique_ptr<ParseRecord> pending;   // of this build's, or null (not to be reused)
     std::unique_ptr<ParseRecord> spare;     // the memory of an older one
     bool reusable = false;   // the options leave the parse's blocks as they are (no --toc, page breaks)
+    bool named = false;      // the last parse found a name (Footnotes::named): the next is of the whole document
     bool parsed = false;     // this build parsed: committed or put back at its end
     size_t made = 0;         // the blocks the last parse made (BuildSession::Reuse::parsed)
     // The parse kept the last build's blocks [0, front), took out its [front, front + oldWindow)

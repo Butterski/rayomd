@@ -8,6 +8,7 @@
 #include "dialect.h"
 #include "font_families.h"
 #include "inline_markdown.h"
+#include "label.h"
 #include "math_text.h"
 #include "unicode_props.h"
 
@@ -425,7 +426,7 @@ struct EmojiSet::Marker {
             fenceQuotes = quotes;
             fenceColumn = column;
             // ```{#lst:x caption="..."}: the caption is text.
-            for (at = Find("#lst:", run, end); at < end;) MarkEmoji();
+            for (at = Find(kListingSign, run, end); at < end;) MarkEmoji();
             at = std::min(end + 1, text.size());
             return true;
         }
@@ -489,7 +490,7 @@ struct EmojiSet::Marker {
             if (at < figures) return true;
             // A picture's text, which stands in for it, up to the bracket: its address is behind that. That of a figure with a name
             // is its caption (crossref.h).
-            if (const size_t before = at; SkipTo(kFigure, "#fig:", at, ParagraphEnd())) {
+            if (const size_t before = at; SkipTo(kFigure, kFigureSign, at, ParagraphEnd())) {
                 figures = at;
                 at = before;
             } else if (SkipTo(kBracket, "]", at, ParagraphEnd())) {

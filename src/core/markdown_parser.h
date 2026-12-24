@@ -56,10 +56,13 @@ struct Block {
     // (<div dir="rtl">), and 3 and 4 of the block itself (<p dir="rtl">); 0 for none. text_way.h reads it.
     uint8_t way = 0;
     int level = 0;
+    // Numbered: its number. An Anchor of CrossReference's: kCaptionedAnchor or kNamedAnchor (crossref.h). A Paragraph of an
+    // embedded note that is a named figure: the folder its image is looked for in (SetImageBase in embeds.cpp).
     int number = 0;
     // Bullet and Numbered only: 1 for a task list item "[ ]", 2 for a done one "[x]". In the
-    // padding after `number`, which keeps the moves of a block as they were. Heading: 1 when its Markdown ends with a
-    // name, "{#sec:x}" (NamesSection), which cannot be told from code once it is plain; CrossReference takes it.
+    // padding after `number`, which keeps the moves of a block as they were. What has a label
+    // that CrossReference takes off (label.h): a Heading 1, or kUnnumbered, which stays; a MathBlock 1, the label behind its
+    // TeX; an Anchor 1, the name and the caption of the listing after it.
     uint8_t task = 0;
     // Quote only: the GitHub alert it is, 1 to 5 for [!NOTE], [!TIP], [!IMPORTANT], [!WARNING]
     // and [!CAUTION], or 0 for a plain quote. In the same padding.
@@ -121,6 +124,7 @@ struct Footnotes {
     std::vector<Block> notes;      // note N is notes[N - 1]
     std::unordered_map<std::string, int> numbers;
     size_t referenced = 0;         // notes 1 to `referenced` the text refers to; notes alone the others
+    bool named = false;            // the text has a label, "{#fig:x}", for CrossReference (crossref.h)
 };
 
 std::vector<std::string> SplitLines(const std::string& text);

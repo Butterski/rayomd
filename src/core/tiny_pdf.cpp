@@ -15621,7 +15621,7 @@ static bool BuildStandardPdfBytes(const std::string& text, const std::string& so
         } else if (book == nullptr) {
             blocks = ParseMarkdown(text, &ownNotes);
             if (options.pageBreakBeforeLevel > 0) Internal::BreakBeforeHeadings(blocks, options.pageBreakBeforeLevel);
-            if (Internal::NamesCrossReferences(blocks, text)) Internal::CrossReference(blocks, ownNotes, text, false, options);
+            Internal::CrossReference(blocks, ownNotes, text, false, options);
 #ifdef RAYOMD_BUILD_SESSION
             // A session's parse it keeps for the next build holds no marker: nothing to place.
             if (options.toc || !Internal::SessionParseUnmarked())
@@ -16776,7 +16776,7 @@ static bool LayOutUnicodePdf(const std::string& markdown, const TtfFont& documen
         } else if (book == nullptr) {
             blocks = ParseMarkdown(markdown, &ownNotes);
             if (options.pageBreakBeforeLevel > 0) Internal::BreakBeforeHeadings(blocks, options.pageBreakBeforeLevel);
-            if (Internal::NamesCrossReferences(blocks, markdown)) Internal::CrossReference(blocks, ownNotes, markdown, true, options);
+            Internal::CrossReference(blocks, ownNotes, markdown, true, options);
 #ifdef RAYOMD_BUILD_SESSION
             // A session's parse it keeps for the next build holds no marker: nothing to place.
             if (options.toc || !Internal::SessionParseUnmarked())
@@ -17515,7 +17515,7 @@ RAYOMD_COLD static bool BuildDeck(const std::string& markdown, const PdfOptions&
         const Internal::KeepSymbolsScope symbols(extras.geometry != nullptr);
         blocks = ParseMarkdown(deck.text, &notes);
     }
-    Internal::CrossReferenceSlides(blocks, notes, deck.text, markdown, options);
+    Internal::CrossReferenceSlides(blocks, notes, markdown, options);
     Internal::MarkContents(blocks);
     Internal::DivideDeck(deck, blocks, notes);
     if (BuildCancelled()) return CancelBuild();

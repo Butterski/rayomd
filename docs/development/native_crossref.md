@@ -4,6 +4,7 @@ Figures, tables, equations, listings and sections with a name, numbered, and ref
 refers. The syntax is that of [pandoc-crossref](https://lierdakil.github.io/pandoc-crossref/), a Pandoc filter, and its
 output is the reference: the same numbers, words, order and ranges. A pass over the parsed blocks (`src/core/crossref.h`) does it,
 so every output format has it and no writer or renderer knows of it but for one thing, that a caption stays with its picture.
+What a name looks like is told in one place, `src/core/label.h`, which the parser and all others ask.
 
 A document that names nothing keeps its bytes, `@fig:x` in it included.
 
@@ -39,7 +40,7 @@ text alone.
 
 What stands in code, a formula, an HTML tag, a link's target or a bare URL is no reference, nor is `me@fig:x`. `crossref.cpp` does not
 judge that itself: it asks the inline parser, which reads the text with a mark as long as the reference in its place
-(`Pass::Refer`), so `show $x$, @eq:e holds, $A$` is read as the page shows it. A name ends as Pandoc's citation keys do, at a blank
+(`Referring::AskWhatShows`), so `show $x$, @eq:e holds, $A$` is read as the page shows it. A name ends as Pandoc's citation keys do, at a blank
 or at punctuation that no letter follows, in any script.
 
 A reference to a name that nothing has stays as typed, a group of several whole. The command line names it
@@ -80,9 +81,8 @@ An equation's number is said with it ("tagged 1").
 - Only blocks with a name are numbered; an image without one shows as ever, and so does what stands in a footnote.
 - No subfigures (`<div id="fig:x">`), lists of figures or tables, prefixes by template, `autoEqnLabels`, or numbers that Word
   renumbers: they are text.
-- A document whose only name is on a formula in the middle of a paragraph, or on a block of a language written before the braces
-  (```` ```python {#lst:x} ````), is taken for one without names. One name elsewhere is enough.
-- A listing named in its info string is found outside lists and quotes only; a caption paragraph works in them.
+- A document whose only name is on a formula in the middle of a paragraph is taken for one without names. One name elsewhere is enough.
+- An info string's braces are read for a name when they end it. A caption paragraph before a listing with a name and caption there stays text.
 - A caption paragraph between two code blocks belongs to the second when the first has a caption, else to the first.
 - Headings, and cells of a table with formulas, are plain text when the pass sees them: `` `@fig:x` `` in code there is taken for a reference.
 - A table's caption needs a blank line before it; without one it is a row of the table, as in GitHub's Markdown.
@@ -90,14 +90,16 @@ An equation's number is said with it ("tagged 1").
 - HTML headings have no names.
 - An image's file name that contains `](` ends its caption too early.
 - At most 262,144 references a paragraph, 4,096 bytes a label, 20 names a warning.
-- Obsidian's notes put into another (`![[note]]`) have no names for listings in info strings, and a figure that begins an item there
-  is looked for in the folder of the note that shows it.
+- In Obsidian's notes put into another (`![[note]]`), a figure that begins an item is looked for in the folder of the note that shows it.
 
 ## Bounds
 
 Each text is read a fixed number of times: brackets are paired in one walk, a group holds no bracket with a reference, code
 spans are looked up by their length, and the inline parser has bounds of its own. `CheckLimits` in `tests/crossref_tests.inc` holds
 this for ten kinds of text that open much and close nothing.
+
+A document without names pays no walk: where the parser makes a paragraph or an item it looks at the text's first and last byte,
+and for a label only behind a `}` or a `$` (`NoteText`). `Footnotes::named` says whether there was one.
 
 ## Checks
 

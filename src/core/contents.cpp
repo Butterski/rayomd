@@ -2,7 +2,7 @@
 
 #include "contents.h"
 
-#include "crossref.h"
+#include "label.h"
 
 #include <algorithm>
 #include <string_view>

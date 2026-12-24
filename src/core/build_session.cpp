@@ -5,7 +5,6 @@
 
 #include "../common/text_utils.h"
 
-#include "crossref.h"
 #include "deck.h"
 #include "dialect.h"
 #include "embeds.h"
@@ -1677,13 +1676,16 @@ std::vector<Block> ParseInSession(const std::string& markdown, Footnotes& footno
         }
         return blocks;
     };
-    // Embeds are spliced in after the parse: parsed whole, and nothing kept for the next build.
-    if (EmbedsActive()) {
+    // Embeds are spliced in after the parse, and so are captions and anchors, where one name may renumber all: parsed whole,
+    // and nothing kept for the next build.
+    const auto parseWhole = [&]() {
         store.pending.reset();
         std::vector<Block> blocks = parse(nullptr);
         store.made = blocks.size();
+        store.named = !EmbedsActive() && footnotes.named;
         return blocks;
-    }
+    };
+    if (EmbedsActive() || store.named) return parseWhole();
     if (!store.pending && store.spare) store.pending = std::move(store.spare);
     if (!store.pending) {
         store.pending = std::make_unique<ParseRecord>();
@@ -1705,15 +1707,11 @@ std::vector<Block> ParseInSession(const std::string& markdown, Footnotes& footno
         blocks = parse(&whole);
         valid = whole.ended && whole.valid;
     }
-    if (NamesCrossReferences(blocks, markdown)) {
-        // Captions and anchors go in after the parse, and one name may renumber all: as with embeds.
+    if (footnotes.named) {   // the first build with a name
         store.blocks.swap(blocks);
         UndoParse(store);
         store.parsed = true;
-        store.pending.reset();
-        blocks = parse(nullptr);
-        store.made = blocks.size();
-        return blocks;
+        return parseWhole();
     }
     if (!valid || !store.reusable) store.spare = std::move(store.pending);
     return blocks;

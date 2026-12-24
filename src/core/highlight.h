@@ -38,9 +38,6 @@ uint8_t CodeLanguage(std::string_view info);
 // block in one colour.
 constexpr uint8_t kMermaidCode = 0xFF;
 
-// Block::codeLanguage of a listing with a name, ```{#lst:x .python}, until CrossReference reads its language.
-constexpr uint8_t kNamedCode = 0xFE;
-
 // Block::codeLanguage for a fence's info string: CodeLanguage's, else kMermaidCode for "mermaid",
 // else 0. Here and not in the parser, whose inlining it would change.
 uint8_t FenceLanguage(std::string_view info);

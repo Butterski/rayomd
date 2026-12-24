@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "markdown_parser.h"
-#include "crossref.h"
 #include "dialect.h"
 #include "embeds.h"
 #include "footnotes.h"
 #include "highlight.h"
 #include "html.h"
 #include "inline_markdown.h"
+#include "label.h"
 #include "../common/text_utils.h"
 #include "../common/compiler.h"
 #include "../common/string_growth.h"
@@ -1009,6 +1009,7 @@ static RAYOMD_NOINLINE void JoinParagraph(const std::vector<std::string_view>& l
     size_t first, size_t end, std::string& text) {
     if (end - first == 1 && !HasHardLineBreak(lines[first])) {
         text.assign(infos[first].trimmed.data(), infos[first].trimmed.size());
+        NoteText(text);
         return;
     }
     const std::string_view last = lines[end - 1];
@@ -1024,6 +1025,7 @@ static RAYOMD_NOINLINE void JoinParagraph(const std::vector<std::string_view>& l
         out += line.size();
     }
     text.resize(static_cast<size_t>(out - begin));
+    NoteText(text);
 }
 
 static Block& AppendBlock(std::vector<Block>& blocks, BlockType type) {
@@ -1054,11 +1056,10 @@ static size_t FindMathBlockClose(const std::vector<LineInfo>& infos, size_t open
             size_t close = FindDisplayClose(trimmed);
             if (close != std::string_view::npos) {
                 const std::string_view rest = TrimView(trimmed.substr(close + 2));
-                // Its name, "$$ {#eq:x}" (crossref.h), or text, and then no display formula.
+                // Its label, "$$ {#eq:x}", or text, and then no display formula.
                 if (!rest.empty()) {
-                    const size_t name = rest.find("#eq:");
-                    if (rest.front() != '{' || rest.back() != '}' || name == std::string_view::npos ||
-                        (name > 1 && rest[name - 1] != ' ' && rest[name - 1] != '\t')) break;
+                    const Label label = LabelEnds(rest);
+                    if (label.kind != Label::Equation || label.begin != 0) break;
                 }
                 lastContent = TrimView(trimmed.substr(0, close));
                 return hasContent || !lastContent.empty() ? index : std::string_view::npos;

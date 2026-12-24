@@ -783,7 +783,7 @@ std::string SayDocument(const std::string& markdown, Syntax syntax, const TinyPd
     std::vector<Block> blocks;
     if (!slides) {
         blocks = ParseMarkdown(markdown, &notes);
-        if (NamesCrossReferences(blocks, markdown)) CrossReference(blocks, notes, markdown, true, {});
+        CrossReference(blocks, notes, markdown, true, {});
     } else {
         TinyPdf::PdfOptions options;
         options.sourcePath = folder + "/main.md";
@@ -792,7 +792,7 @@ std::string SayDocument(const std::string& markdown, Syntax syntax, const TinyPd
         if (!ReadDeck(markdown, options, deck)) return "cancelled";
         const SlideTextScope text;
         blocks = ParseMarkdown(deck.text, &notes);
-        CrossReferenceSlides(blocks, notes, deck.text, markdown, options);
+        CrossReferenceSlides(blocks, notes, markdown, options);
         DivideDeck(deck, blocks, notes);
         for (const Slide& slide : deck.slides) {
             out += "\n---- " + std::to_string(slide.line) + " " + std::to_string(static_cast<int>(slide.layout)) + std::to_string(slide.align) + std::to_string(slide.side) + " " +
