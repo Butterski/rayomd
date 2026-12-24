@@ -32,6 +32,9 @@ size_t EmojiEnd(std::string_view text, size_t at);
 // Whether `text` has any; 128 bytes at a time where there is none.
 // From `from` on, where the character that ends the first one may be.
 bool HasEmoji(std::string_view text, size_t from = 0);
+// The end of the emoji that begins with the character reference at text[at] ("&#128640;"), and it in UTF-8 as `typed`; or `at`.
+size_t EmojiReferenceEnd(std::string_view text, size_t at, std::string& typed);
+bool HasEmojiReference(std::string_view text, size_t from = 0);
 // Whether `text` has a mark's character (kEmojiMark) of its own, as it is or as the reference "&#4;".
 bool TypesMark(std::string_view text);
 // Finds the glyphs of emoji by the sequences of a font (its GSUB table).

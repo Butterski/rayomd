@@ -1944,17 +1944,16 @@ PicturesScope::PicturesScope(InlinePictures& pictures) : previous_(tPictures) { 
 
 PicturesScope::~PicturesScope() { tPictures = previous_; }
 
-MathFormula MathFormula::Picture(std::string_view mark, double textSize) {
-    MathFormula formula;
+bool MathFormula::TakePicture(std::string_view mark, double textSize) {
     uint32_t picture = 0;
     double width = 0.0;
-    if (tPictures == nullptr || !tPictures->Measure(mark, picture, width)) return formula;
-    formula.picture_ = static_cast<int32_t>(picture);
-    formula.size_ = textSize;
-    formula.width_ = width * textSize;
-    formula.ascent_ = 0.93 * textSize;      // as emoji fonts have them, which moves no line
-    formula.descent_ = 0.2 * textSize;
-    return formula;
+    if (tPictures == nullptr || !tPictures->Measure(mark, picture, width)) return false;
+    picture_ = static_cast<int32_t>(picture);
+    size_ = textSize;
+    width_ = width * textSize;
+    ascent_ = 0.93 * textSize;      // as emoji fonts have them, which moves no line
+    descent_ = 0.2 * textSize;
+    return true;
 }
 
 MathFormula MathFormula::Layout(std::string_view tex, double fontSize, bool display,

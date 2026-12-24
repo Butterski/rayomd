@@ -7,7 +7,10 @@
 #include "front_matter.h"
 #include "highlight.h"
 #include "inline_markdown.h"
+#include "math_layout.h"
+#include "math_plain.h"
 #include "../common/path.h"
+#include "../common/text_utils.h"
 
 #include <algorithm>
 #include <cstring>
@@ -392,11 +395,19 @@ private:
         caption.align = slides_ && kind != kFigure ? 0 : 2;
     }
 
-    // Plain text as Markdown.
+    // Plain text as Markdown; an emoji's mark (emoji.h) is one again.
     static std::string Escaped(std::string_view text) {
         std::string out;
-        for (const char c : text) {
-            if (std::string_view("\\`*_[]<>&$~=!@").find(c) == std::string_view::npos) out += c;
+        for (size_t at = 0; at < text.size(); at++) {
+            const char c = text[at];
+            if (c == kEmojiMark) {
+                size_t end = at + 1;
+                while (end < text.size() && text[end] >= '\x0E' && text[end] <= '\x17') end++;
+                out += '$';
+                out += text.substr(at, end - at);
+                out += '$';
+                at = end - 1;
+            } else if (std::string_view("\\`*_[]<>&$~=!@").find(c) == std::string_view::npos) out += c;
             else out += "&#" + std::to_string(static_cast<int>(c)) + ';';
         }
         return out;
@@ -447,6 +458,15 @@ private:
         while (!block.text.empty() && IsBlank(block.text.back())) block.text.pop_back();
     }
 
+    // An alternate text with the emoji that were typed: the caption shows them.
+    std::string Typed(const std::string& alt) const {
+        if (CurrentPictures() == nullptr) return alt;
+        if (utf8_) return TypedText(alt);
+        std::string typed;
+        RayoMd::Text::TranscodeToWinAnsiLossy(TypedText(RayoMd::Text::WinAnsiToUtf8(alt)), typed);
+        return typed;
+    }
+
     // "![caption](file){#fig:x width=50%}" alone in a paragraph, or the same in a link.
     bool Picture(Block& block, std::vector<Block>& out) {
         const std::string_view text = Trim(block.text);
@@ -483,7 +503,7 @@ private:
         Size(Attribute(label.attributes, "width"), source.widthHint, &source.widthPercent);
         Size(Attribute(label.attributes, "height"), source.heightHint, nullptr);
         Anchor(label.id, block, out);
-        Block& image = Add(out, BlockType::Image, block, alt);
+        Block& image = Add(out, BlockType::Image, block, Typed(alt));
         image.image = std::make_unique<ImageSource>(std::move(source));
         KeepImageBase(*image.image, static_cast<uint32_t>(block.number));
         image.align = 2;
@@ -734,7 +754,7 @@ void Pass::Cells(Block& block) {
         for (size_t column = 0; column < rows.Columns(); column++) {
             std::string cell(rows[row][column]);
             if (cell.find('@') == std::string::npos) continue;
-            Refer(cell, block.hasMath);
+            Refer(cell, block.hasMath && !rows.HoldsMarkdown());
             if (cell != rows[row][column]) rows.Set(row, column, cell);
         }
     }

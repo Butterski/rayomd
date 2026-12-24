@@ -1770,7 +1770,7 @@ static bool SameTheme(const PdfTheme& a, const PdfTheme& b) {
 
 // Whether two builds take the same options: all of them but `cancel`, `sourceMap` and `referenceFaults`.
 #if defined(__GLIBCXX__) && defined(__x86_64__)
-static_assert(sizeof(PdfOptions) == 672, "a new option: compare it in SameOptions");
+static_assert(sizeof(PdfOptions) == 680, "a new option: compare it in SameOptions");
 static_assert(sizeof(PdfTheme) == 440, "a new theme field: compare it in SameTheme");
 static_assert(sizeof(PdfTheme::Palette) == 17 * sizeof(int32_t), "a palette without padding: memcmp compares it");
 #endif
@@ -1830,7 +1830,7 @@ BuildSession::~BuildSession() = default;
 
 BuildResult BuildSession::Build(const std::string& markdown, const PdfOptions& options, std::string& pdfBytes) {
     State& session = *state;
-    const bool emoji = options.emoji == EmojiStyle::Color && Internal::HasEmoji(markdown) && Internal::EmojiFont() != nullptr;
+    const bool emoji = options.emoji == EmojiStyle::Color && (Internal::HasEmoji(markdown) || Internal::HasEmojiReference(markdown)) && Internal::EmojiFont() != nullptr;
     if (emoji || Internal::BuildsDeck(markdown, options)) {
         // Slides, and pages with emoji in colour, are laid out whole, and nothing of them is kept.
         Clear();

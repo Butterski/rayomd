@@ -284,6 +284,8 @@ bool TranscodeToWinAnsi(std::string_view utf8, std::string* out);
 // Where `text`, transcoded on this thread, may have its first emoji: at a status symbol, a variation selector or a
 // character without a WinAnsi code. npos when nothing transcoded since the last call had one, 0 when another text did.
 size_t TakeEmojiHint(std::string_view text);
+// Says that it may be at text[at], or one that is a character reference.
+void NoteEmojiHint(std::string_view text, size_t at);
 // The same for text that no font on the system can show: a character without a WinAnsi
 // code becomes its base letter (Latin Extended-A), the dash or space it looks like, or '?'.
 // Returns how many did.

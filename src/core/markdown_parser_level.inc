@@ -299,7 +299,7 @@
             if (notesPending) {
                 blocks.back().notesPending = 1;
                 notes->pending = true;
-            } else if (HasFormulas(special)) {
+            } else if (!special.empty()) {
                 // A table with formulas shows its other cells as plain text.
                 rows.ShowPlain(special);
                 blocks.back().hasMath = true;

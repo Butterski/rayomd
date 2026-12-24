@@ -25,6 +25,7 @@ class TableRows {
         std::vector<Cell> cells;    // row by row, `columns` a row
         std::vector<int> aligns;
         size_t columns = 0;
+        bool markdown = false;      // HoldsMarkdown
     };
 
 public:
@@ -113,8 +114,13 @@ public:
     void Set(size_t row, size_t column, std::string_view text);
     // The cells of a table with formulas or note references: those in `special`, in reading order,
     // take its text, the inline Markdown of all others is made plain and loses the bytes that mark
-    // a formula, so that the only ones left are those `special` has.
+    // a formula, so that the only ones left are those `special` has. But where these
+    // have emoji alone (kEmojiMark) all cells keep their inline Markdown.
     void ShowPlain(const std::vector<Special>& special);
+    // Of a table with Block::hasMath: whether it is one with emoji alone, whose cells are inline Markdown.
+    bool HoldsMarkdown() const { return table->markdown; }
+    // The same of a table made of inline Markdown (HTML's): whether it has emoji, and so is one with Block::hasMath.
+    bool FindEmoji();
 
 private:
     size_t Split(std::string_view line, size_t maxCells);
@@ -122,9 +128,5 @@ private:
     void SetCell(Cell& cell, std::string_view text);
     std::unique_ptr<Table> table;
 };
-
-// Whether cells of a table, as ShowPlain takes them, have a formula or a note's mark besides emoji. A table with
-// emoji alone keeps the inline Markdown of its cells.
-bool HasFormulas(const std::vector<TableRows::Special>& cells);
 
 } // namespace TinyPdf::Internal

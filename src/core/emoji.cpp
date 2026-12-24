@@ -8,6 +8,7 @@
 #include "dialect.h"
 #include "font_families.h"
 #include "inline_markdown.h"
+#include "math_text.h"
 #include "unicode_props.h"
 
 #include <algorithm>
@@ -112,24 +113,63 @@ bool HasEmoji(std::string_view text, size_t from) {
     const __m128i first = _mm_set1_epi8(static_cast<char>(0xE2)), third = _mm_set1_epi8(static_cast<char>(0xE3)), late = _mm_set1_epi8(static_cast<char>(0xEF));
     const auto load = [&](size_t offset) RAYOMD_HOT_LAMBDA { return _mm_loadu_si128(reinterpret_cast<const __m128i*>(text.data() + at + offset)); };
     const auto higher = [](__m128i a, __m128i b) RAYOMD_HOT_LAMBDA { return _mm_max_epu8(a, b); };
-    // The last 128 bytes may be some of those before again.
-    for (size_t next = at; at + 128 <= text.size(); at = next == text.size() ? next : std::min(next, text.size() - 128)) {
-        next = at + 128;
-        // Most text has characters of one and two bytes only.
-        const __m128i most = higher(higher(higher(load(0), load(16)), higher(load(32), load(48))), higher(higher(load(64), load(80)), higher(load(96), load(112))));
-        if (_mm_movemask_epi8(_mm_cmpeq_epi8(higher(most, first), most)) == 0) continue;
-        for (size_t step = 0; step < 128; step += 16) {
+    const auto highest = [&](size_t offset) RAYOMD_HOT_LAMBDA {
+        return higher(higher(higher(load(offset), load(offset + 16)), higher(load(offset + 32), load(offset + 48))),
+            higher(higher(load(offset + 64), load(offset + 80)), higher(load(offset + 96), load(offset + 112))));
+    };
+    // Most text has characters of one and two bytes only.
+    const auto isLow = [&](__m128i most) RAYOMD_HOT_LAMBDA { return _mm_movemask_epi8(_mm_cmpeq_epi8(higher(most, first), most)) == 0; };
+    const auto found = [&](size_t size) {
+        for (size_t step = 0; step < size; step += 16) {
             const __m128i bytes = load(step);
             const __m128i few = _mm_or_si128(_mm_cmpeq_epi8(bytes, first), _mm_cmpeq_epi8(bytes, third));
-            unsigned found = static_cast<unsigned>(_mm_movemask_epi8(_mm_or_si128(few, _mm_cmpeq_epi8(higher(bytes, late), bytes))));
-            for (size_t index = step; found != 0; index++, found >>= 1) {
-                if ((found & 1) != 0 && BeginsEmoji(text, at + index)) return true;
+            unsigned leads = static_cast<unsigned>(_mm_movemask_epi8(_mm_or_si128(few, _mm_cmpeq_epi8(higher(bytes, late), bytes))));
+            for (size_t index = step; leads != 0; index++, leads >>= 1) {
+                if ((leads & 1) != 0 && BeginsEmoji(text, at + index)) return true;
             }
         }
+        return false;
+    };
+    for (; at + 256 <= text.size(); at += 256) {
+        if (!isLow(higher(highest(0), highest(128))) && found(256)) return true;
+    }
+    // The last 128 bytes may be some of those before again.
+    while (at < text.size() && text.size() - from >= 128) {
+        const size_t next = std::min(at + 128, text.size());
+        at = next - 128;
+        if (!isLow(highest(0)) && found(128)) return true;
+        at = next;
     }
 #endif
     for (; at < text.size(); at++) {
         if (ByteAt(text, at) >= 0xE2 && BeginsEmoji(text, at)) return true;
+    }
+    return false;
+}
+
+size_t EmojiReferenceEnd(std::string_view text, size_t at, std::string& typed) {
+    // Joiners, selectors and what they join may be references too, or not. Once to read them, and once up to the emoji's end.
+    size_t next = at;
+    for (size_t limit = kMaxEmojiBytes, round = 0; round < 2; round++) {
+        typed.clear();
+        for (next = at; typed.size() < limit && next < text.size();) {
+            uint32_t c = 0;
+            size_t length = MatchCharacterReference(text, next, c);
+            if (length == 0 && !RayoMd::Text::DecodeUtf8(text, next, c, length)) break;
+            if (c < 0x80) break;
+            AppendUtf8(typed, c);
+            next += length;
+        }
+        limit = EmojiEnd(typed, 0);
+    }
+    return next;
+}
+
+bool HasEmojiReference(std::string_view text, size_t from) {
+    std::string typed;
+    // Code has fewer of '#' than of '&'.
+    for (size_t at = text.find('#', from); at != std::string_view::npos; at = text.find('#', at + 1)) {
+        if (at > 0 && text[at - 1] == '&' && EmojiReferenceEnd(text, at - 1, typed) != at - 1) return true;
     }
     return false;
 }
@@ -273,7 +313,7 @@ struct EmojiSet::Marker {
 
     size_t paragraphEnd = 0;        // the next blank line, or the end
     size_t lineEnd = 0;
-    enum Search : size_t { kParenthesis, kBracket, kTagEnd, kCommentEnd, kElementEnd, kBraceEnd, kTicks = 12, kSearches = 24 };
+    enum Search : size_t { kParenthesis, kBracket, kTagEnd, kCommentEnd, kElementEnd, kBraceEnd, kFigure, kTicks = 12, kSearches = 24 };
     size_t failed[kSearches] = {};  // up to where such a search finds nothing
     char fence = 0;                 // of the code block it is in
     size_t fenceSize = 0;
@@ -281,6 +321,7 @@ struct EmojiSet::Marker {
     size_t fenceColumn = 0;         // of the item its first line begins
     bool labels = false;            // a link's name defined below has an emoji
     size_t linked = 0;              // up to there text is that of links with an address
+    size_t figures = 0;             // up to there a picture may be a figure with a name
 
     size_t LineEnd() {
         if (at >= lineEnd) lineEnd = std::min(text.find('\n', at), text.size());
@@ -383,6 +424,8 @@ struct EmojiSet::Marker {
             fenceSize = run - first;
             fenceQuotes = quotes;
             fenceColumn = column;
+            // ```{#lst:x caption="..."}: the caption is text.
+            for (at = Find("#lst:", run, end); at < end;) MarkEmoji();
             at = std::min(end + 1, text.size());
             return true;
         }
@@ -390,7 +433,7 @@ struct EmojiSet::Marker {
             const size_t close = text.substr(0, end).find("]:", first);
             if (close == std::string_view::npos) return false;
             at = text[first + 1] == '^' ? close + 2 : std::min(end + 1, text.size());     // a note's text is text
-            return at > end;
+            return at >= end;
         }
         return false;
     }
@@ -432,9 +475,16 @@ struct EmojiSet::Marker {
             break;
         case '!':
             if (next != '[') break;
-            // A picture's text, which stands in for it, up to the bracket: its address is behind that.
             at++;
-            if (SkipTo(kBracket, "]", at, ParagraphEnd())) at--;
+            if (at < figures) return true;
+            // A picture's text, which stands in for it, up to the bracket: its address is behind that. That of a figure with a name
+            // is its caption (crossref.h).
+            if (const size_t before = at; SkipTo(kFigure, "#fig:", at, ParagraphEnd())) {
+                figures = at;
+                at = before;
+            } else if (SkipTo(kBracket, "]", at, ParagraphEnd())) {
+                at--;
+            }
             return true;
         case ']':
             if (next == '(') {
@@ -468,6 +518,13 @@ struct EmojiSet::Marker {
                 return true;
             }
             return false;           // or a keycap
+        case '&': {
+            std::string typed;
+            const size_t end = next == '#' ? EmojiReferenceEnd(text, at, typed) : at;
+            if (end == at) break;
+            Put(typed, end);
+            return true;
+        }
         case '{':
             if (next == '#' && SkipTo(kBraceEnd, "}", at, LineEnd())) return true;
             break;
@@ -483,6 +540,17 @@ struct EmojiSet::Marker {
         return true;
     }
 
+    // Writes the mark of `emoji`, what `text` has up to `end`.
+    void Put(std::string_view emoji, size_t end) {
+        out.append(text.substr(copied, at - copied));
+        copied = at;
+        if (set.Put(emoji, out)) {
+            any = true;
+            copied = end;
+        }
+        at = end;
+    }
+
     void MarkEmoji() {
         const unsigned char first = ByteAt(text, at);
         // What is ASCII begins a keycap at most.
@@ -491,13 +559,7 @@ struct EmojiSet::Marker {
             at++;
             return;
         }
-        out.append(text.substr(copied, at - copied));
-        copied = at;
-        if (set.Put(text.substr(at, end - at), out)) {
-            any = true;
-            copied = end;
-        }
-        at = end;
+        Put(text.substr(at, end - at), end);
     }
 };
 

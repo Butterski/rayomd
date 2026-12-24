@@ -483,9 +483,13 @@ void SlideFlow::AddWords(std::string_view shown, const Run& like) {
 
 // Lays the formula `tex` out for `run`; false when it is to show its source.
 bool SlideFlow::LayFormula(Run& run, std::string_view tex, const Look& look, double width) {
-    const bool emoji = !tex.empty() && tex[0] == kEmojiMark;
-    MathFormula formula = emoji ? MathFormula::Picture(tex, look.size) : MathFormula::Layout(tex, look.size * kSlideMathSize, run.display,
-        fonts_.math, width, (look.face & kFaceBold) != 0, std::max(cap, look.size));
+    MathFormula formula;
+    if (tex.empty() || tex[0] != kEmojiMark) {
+        formula = MathFormula::Layout(tex, look.size * kSlideMathSize, run.display, fonts_.math, width, (look.face & kFaceBold) != 0,
+            std::max(cap, look.size));
+    } else if (run.display || !formula.TakePicture(tex, look.size)) {
+        return false;
+    }
     if (formula.Empty() || formula.SourceFallback() || formula.Width() > width) return false;
     run.formula = static_cast<int>(formulas.size());
     run.width = formula.Width();
@@ -586,7 +590,7 @@ void SlideFlow::ParseLine(std::string_view line, const Look& look, double width)
         }
         switch (found.math) {
         case InlineMath::Inline:
-        case InlineMath::Display: 
+        case InlineMath::Display:
             AddFormula(shown, found.math == InlineMath::Display, look, width, found.urlEnd == found.urlBegin ? -1 : Url(runs.Url(found)));
             continue;
         case InlineMath::Note: {

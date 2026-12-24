@@ -171,7 +171,7 @@ void AddBlockUrls(const std::vector<Block>& blocks, std::vector<std::string>& ur
             AddUrls(block.text, urls);
             break;
         case BlockType::Table:
-            if (block.hasMath) break;
+            if (block.hasMath && !block.rows.HoldsMarkdown()) break;
             for (const TinyPdf::Internal::TableRows::Row row : block.rows) {
                 for (const std::string_view cell : row) AddUrls(cell, urls);
             }

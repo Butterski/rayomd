@@ -394,6 +394,9 @@ bool CheckDocuments() {
     }
     if (pdf.find("(two) Tj") == std::string::npos && pdf.find("( two) Tj") == std::string::npos) return Fail("the text behind a break");
 
+    // Character references are the emoji they stand for, in ASCII text too.
+    if (!Build("A &#128640; b &#x1F469;&#x200D;&#x1F4BB; `&#128640;`\n", pdf) || EmojiOf(pdf) != std::vector<std::string>{ kRocketHex, kCoderHex }) return Fail("an emoji as a reference");
+
     // Code keeps its text; the option and a missing font give the document of old.
     TinyPdf::PdfOptions text;
     text.emoji = TinyPdf::EmojiStyle::Text;
@@ -435,6 +438,7 @@ bool CheckMarks() {
     // Where an emoji can be no box it is the text it was, and only it.
     const std::string many = math_markdown_tests::Repeat(u8"Line \U0001F680 and \u2705.\n\n", 20);
     const std::string places[] = {
+        u8"$\U0001F680$",
         u8"\\( \U0001F680 \\)", u8"$$\U0001F680$$", u8"\\[ \U0001F680 \\]", u8"$a\U0001F680b$", u8"$$\n\\text{\U0001F680}\n$$",
         u8"```mermaid\ngraph TD\n A[\U0001F680] --> B\n```", u8"![\U0001F680](missing.png)", u8"[a](https://e.org/\U0001F680)", u8"<https://e.org/\U0001F680>",
         u8"https://e.org/\U0001F680", u8"<span title=\"\U0001F680\">x</span>", u8"- ```\n  \U0001F680\n  ```", u8"~~~\n\U0001F680\n~~~", u8"<!-- \U0001F680 -->",
@@ -468,7 +472,39 @@ bool CheckMarks() {
     TinyPdf::PdfOptions words;
     words.emoji = TinyPdf::EmojiStyle::Text;
     std::string plain;
+    TinyPdf::PdfOptions slides = words;
+    slides.slides = TinyPdf::SlideSyntax::On;
+    for (const TinyPdf::PdfOptions& as : { words, slides }) {
+        TinyPdf::PdfOptions color = as;
+        color.emoji = TinyPdf::EmojiStyle::Color;
+        if (!Build(u8"a\n\n$\U0001F680$\n\nb\n", pdf, color) || !Build(u8"a\n\n$\U0001F680$\n\nb\n", plain, as) || pdf != plain) return Fail("an emoji as a formula of its own");
+    }
     if (!Build(u8"before $\u2705$ after\n", pdf) || !Build(u8"before $\u2705$ after\n", plain, words) || pdf != plain) return Fail("an emoji as a formula");
+    // A text may end anywhere: no search goes past its end, and what was no emoji is as it was.
+    const std::string whole = u8"---\na: b\n---\n\n# \u2705 [a](b \"c\") ![\u2705](d){#fig:x}\n\n> - ```{#lst:y caption=\"\u2705\"}\n>   e\n>   ```\n\n1. `\u2705` ``f` `` <b title=\"g\">"
+        u8"\u2705</b> <!-- h --> <pre>i</pre>\n\n[^1] [j][k] https://l.org \\\u2705 &#128640; #m $n$ $$o$$ \u2705\n\n[k]: p\n[^1]: \u2705\n[^2]:";
+    for (const TinyPdf::MarkdownDialect dialect : { TinyPdf::MarkdownDialect::GitHub, TinyPdf::MarkdownDialect::Obsidian }) {
+        const TinyPdf::Internal::DialectScope scope(dialect, true);
+        TinyPdf::Internal::EmojiSet emoji(*TinyPdf::Internal::EmojiFont());
+        for (size_t size = 0; size <= whole.size(); size++) {
+            // Of its own size, so that a read behind it is one out of bounds.
+            const std::vector<char> cut(whole.begin(), whole.begin() + static_cast<std::ptrdiff_t>(size));
+            std::string marked, text;
+            emoji.Restart();
+            emoji.Mark(std::string_view(cut.data(), cut.size()), marked);
+            for (size_t at = 0; at < marked.size();) {
+                const size_t end = TinyPdf::Internal::EmojiMarkEnd(marked, at);
+                if (marked[at] != '$' || end == 0) {
+                    text += marked[at++];
+                    continue;
+                }
+                text += emoji.TextOf(std::string_view(marked).substr(at + 1, end - at - 2));
+                at = end;
+            }
+            const bool named = size > whole.find("&#128640;") + 8;
+            if (text.size() + (named ? 5u : 0u) != size) return Fail("a text cut after " + std::to_string(size) + " bytes");
+        }
+    }
     // Openers alone take one pass, in a paragraph and in many.
     for (const char* opener : { "[", "](", "`", "``` `", "<", "<!--", "![", "[^", "{#", "\\", "$", "<pre", "](( ", ":// ", "- ", "> ", "1. ", "[\n\n",
              "x `\n\n", "](\n\n", "<a\n\n", "```\nx\n", "> ```\n\n", "[a\n", "{#\n", "[a](((((((( ", "`` ` " }) {
@@ -597,13 +633,23 @@ bool CheckTexts() {
     if (!SameBeside("a vault's note", [&](const TinyPdf::PdfOptions& with, std::string& pdf) { return Build(note, pdf, with); }, vault, 3)) return false;
     std::string pdf;
     if (!Build(note, pdf, vault) || EmojiOf(pdf).size() != 2) return Fail("a hidden tag with an emoji");
+    // Captions and references (crossref.h): the caption of a picture shows the emoji, its alternate text says it.
+    const std::string named = u8"# \U0001F680 Words {#sec:w .unnumbered}\n\n![Photo \U0001F389 one](docs/assets/branding/rayomd.png){#fig:p}\n\n| \U0001F389 |\n|---|\n| a |\n\n"
+        u8": Runs \U0001F680 {#tbl:t}\n\n$$x$$ {#eq:e}\n\n```{#lst:l .python caption=\"Code \U0001F389\"}\nx\n```\n\n\U0001F389 @eq:e \U0001F389 [@fig:p] @tbl:t @lst:l @sec:w \U0001F389@eq:e\U0001F389\n\n# B\n";
+    for (TinyPdf::PdfOptions with : { plain, toc, archive, tagged, second }) {
+        with.sourcePath = RAYOMD_TEST_SOURCE_DIR "/README.md";
+        if (!SameBeside("captions", [&](const TinyPdf::PdfOptions& options, std::string& out) { return Build(named, out, options); }, with, 8)) return false;
+        if (!Build(named, pdf, with)) continue;
+        const size_t shown = EmojiOf(pdf).size(), expected = with.toc ? 11u : 10u;
+        if (shown != expected) return Fail(std::to_string(shown) + " emoji of " + std::to_string(expected) + " in captions and references");
+    }
     // Text has "[OK]" for a check mark: in a bookmark it is what was typed, and a link finds it by GitHub's anchor and by its text.
     // U+FE0F, which nobody sees, may be missing in a link.
-    if (!Build(u8"# \u2705 Done\n\n[a](#-done) [[#\u2705 Done]] [b](#-config) - [c](#\uFE0F-config)\n\n# \u2699\uFE0F Config\n", pdf, vault) ||
+    if (!Build(u8"# \u2705 Done\n\n[a](#-done) [[#\u2705 Done]] [b](#-config) - [c](#\uFE0F-config) - [d](#\u2705-done)\n\n# \u2699\uFE0F Config\n", pdf, vault) ||
         pdf.find("/Title <FEFF27050020") == std::string::npos) return Fail("a heading with a check mark");
     size_t links = 0;
     for (size_t at = pdf.find("/Subtype /Link"); at != std::string::npos; at = pdf.find("/Subtype /Link", at + 1)) links += pdf.substr(at, pdf.find(">>", at) - at).find("/Dest [") != std::string::npos;
-    if (links != 4) return Fail(std::to_string(links) + " of 4 links to headings with emoji");
+    if (links != 5) return Fail(std::to_string(links) + " of 5 links to headings with emoji");
     // A title that the page shows once more, in the fonts for text; a slide's, as the picture it is.
     if (!Build(u8"# \U0001F680 Launch\n", pdf, theme) || pdf.find("(? Launch)") == std::string::npos) return Fail("a theme's title");
     if (!Build(u8"---\nlayout: cover\n---\n\n<Toc/>\n\n---\n\n# \U0001F680\n", pdf, deck) || EmojiOf(pdf).size() != 2) return Fail("the emoji of a deck's contents");
@@ -616,7 +662,7 @@ bool CheckLines() {
     for (int sentence = 0; sentence < 24; sentence++) {
         const std::string text = math_markdown_tests::Repeat(u8"\u4E2D", 3 * 23);
         with += text + u8"\U0001F680";
-        without += text + u8"\u4E2D\u4E2D";
+        without += text + u8"\u4E2D\u4E2D\u4E2D";       // as wide, and what does not fit at a line's end
     }
     TinyPdf::PdfOptions options;
     options.pageSize = TinyPdf::PdfPageSize{ 300, 120 };

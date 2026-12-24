@@ -5137,15 +5137,17 @@ RAYOMD_COLD static const std::vector<HeadingMark>& TitledHeadings(const std::vec
     return out;
 }
 
+// The emoji of the build on this thread (BuildWithEmoji), or null.
+static thread_local Internal::EmojiSet* t_emoji = nullptr;
+
 // Whether heading text has formulas.
 static bool HasFormulas(std::string_view text) {
     return memchr(text.data(), Internal::kMathTextOpen, text.size()) != nullptr;
 }
 // Whether a bookmark or a title says heading text in other words (PlainHeading): one with formulas, which a deck (`deck`)
-// shows as their TeX, or with marks for emoji.
-static bool NeedsPlainHeading(std::string_view text, bool deck) {
-    return (!deck && HasFormulas(text)) ||
-        (Internal::CurrentPictures() != nullptr && text.find(Internal::kEmojiMark) != std::string_view::npos);
+// shows as their TeX, or, in a build that has emoji, maybe with marks for them.
+static inline bool NeedsPlainHeading(std::string_view text, bool deck) {
+    return (!deck && HasFormulas(text)) || t_emoji != nullptr;
 }
 // Its formulas as plain text, "x^2" as "x\u00B2", and its emoji as typed. In UTF-8, whatever the text is in.
 RAYOMD_COLD static std::string PlainHeading(std::string_view text, bool winAnsi, bool deck) {
@@ -5563,7 +5565,7 @@ public:
             return true;
         }
         if (!indexed) Index();
-        const bool emoji = Internal::CurrentPictures() != nullptr;
+        const bool emoji = t_emoji != nullptr;
         if (emoji) DropSymbols(fragment, false);
         auto found = anchors.find(fragment);
         if (found == anchors.end()) found = anchors.find(HeadingSlug(fragment));
@@ -5615,7 +5617,7 @@ private:
         for (size_t index = 0; index < headings.size(); index++) {
             std::string_view text = headings[index].text;
             if (winAnsi && !IsAllAscii(text)) text = utf8 = RayoMd::Text::WinAnsiToUtf8(text);
-            const bool emoji = Internal::CurrentPictures() != nullptr;
+            const bool emoji = t_emoji != nullptr;
             if (emoji) text = utf8 = Internal::TypedText(text);
             std::string anchor = HeadingSlug(text);
             if (emoji) DropSymbols(anchor, false);
@@ -5632,7 +5634,7 @@ private:
         for (size_t index = 0; ids != nullptr && index < ids->size(); index++) {
             std::string id((*ids)[index].text);
             if (winAnsi && !IsAllAscii(id)) id = RayoMd::Text::WinAnsiToUtf8(id);
-            if (Internal::CurrentPictures() != nullptr) DropSymbols(id, false);
+            if (t_emoji != nullptr) DropSymbols(id, false);
             anchors.emplace(std::move(id), Anchor{ headings.size() + index, 0 });
         }
     }
@@ -5974,17 +5976,15 @@ struct MathLineExtent {
     double below = 0.0;
 };
 
-// The emoji of the build on this thread (BuildWithEmoji), or null.
-static thread_local Internal::EmojiSet* t_emoji = nullptr;
-
 // Lays out one formula at the text size `size` so that it fits maxWidth x maxHeight; the
 // module shrinks it (re-layout to 75 %, then a uniform scale, never below 50 % overall).
 // False: the formula is empty, hit a hard limit, or does not fit even then, and the caller
 // shows the complete TeX source instead.
 RAYOMD_MATH_COLD static bool LayoutMathToFit(std::string_view tex, double size, bool display, bool bold,
     double maxWidth, double maxHeight, const MathFallbackFont* fallback, MathFormula& formula) {
-    formula = !tex.empty() && tex[0] == Internal::kEmojiMark ? MathFormula::Picture(tex, size)
-        : MathFormula::Layout(tex, size * kMathSizeFactor, display, fallback, maxWidth, bold, maxHeight);
+    // The mark of an emoji; as a display formula it is one between dollar signs of its own, "$😀$", which is a formula's text.
+    if (!tex.empty() && tex[0] == Internal::kEmojiMark) return !display && formula.TakePicture(tex, size) && formula.Width() <= maxWidth;
+    formula = MathFormula::Layout(tex, size * kMathSizeFactor, display, fallback, maxWidth, bold, maxHeight);
     return !formula.Empty() && !formula.SourceFallback() && formula.Width() <= maxWidth &&
         formula.Ascent() + formula.Descent() <= maxHeight;
 }
@@ -6181,6 +6181,15 @@ static bool IsDisplayMathLine(const MathPool& math, const std::vector<SpanType>&
     return line.size() == 1 && line[0].math >= 0 && math.IsDisplay(line[0].math);
 }
 
+// The emoji that ends `line` is of the link `url`, and so is the space before it where the text before that is.
+template <typename SpanType>
+RAYOMD_COLD static void LinkBox(std::vector<SpanType>& line, const Internal::SharedUrl& url) {
+    line.back().url = url;
+    if (url.empty() || line.size() < 3) return;
+    SpanType& space = line[line.size() - 2];
+    if (space.math < 0 && space.text.size() == 1 && space.text[0] == ' ' && line[line.size() - 3].url == url) space.url = url;
+}
+
 // A span's or word's `math` that is no formula of the pool: text, and in a build that shows emoji a <br>.
 constexpr int kNoFormula = -1;
 constexpr int kLineBreak = -2;
@@ -6196,10 +6205,13 @@ RAYOMD_MATH_COLD static std::vector<unsigned char> MarkWordJoins(const std::vect
     bool gap = true;
     for (const SpanType& span : spans) {
         if (span.math != kNoFormula) {
-            const bool ends = span.math == kLineBreak;
-            if (wordIndex < wordCount) joins[wordIndex] = !gap && !ends && wordIndex > 0;
+            if (wordIndex < wordCount) joins[wordIndex] = !gap && wordIndex > 0;
+            gap = false;
+            if (span.math == kLineBreak) {
+                if (wordIndex < wordCount) joins[wordIndex] = 0;
+                gap = true;
+            }
             wordIndex++;
-            gap = ends;
             continue;
         }
         bool inWord = false;
@@ -6377,19 +6389,14 @@ RAYOMD_SHARED static std::vector<TableColumn> MeasureTableColumns(RendererType& 
     return columns;
 }
 
-// Whether a table is one of boxes and text (RenderMathTable): with formulas or notes, or, in a build that has emoji, with some.
-static bool HasBoxes(const Block& block) {
-    return block.hasMath || (t_emoji != nullptr && block.rows.Text().find(Internal::kEmojiMark) != std::string_view::npos);
-}
-
 // The height of a row of a table with formulas (RenderMathTable).
 template <typename RendererType>
-RAYOMD_COLD static double MathTableRowHeight(RendererType& renderer, const Block& block, size_t row, const std::vector<TableColumn>& columns) {
-    const Internal::TableRows& rows = block.rows;
+RAYOMD_COLD static double MathTableRowHeight(RendererType& renderer, const Internal::TableRows& rows, size_t row,
+    const std::vector<TableColumn>& columns) {
     renderer.math.Clear();
     double tallest = kCellLine;
     decltype(renderer.mathTableCells) cells(1);
-    cells[0].markdown = !block.hasMath;
+    cells[0].markdown = rows.HoldsMarkdown();
     for (size_t c = 0; c < columns.size(); c++) {
         renderer.WrapMathCell(rows[row][c], columns[c].text, kCellSize, row == 0, cells[0]);
         double height = static_cast<double>(cells[0].Count()) * kCellLine;
@@ -6417,7 +6424,7 @@ RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& b
     // Grows to the widest table; each row wraps its cells into these again.
     auto& cells = renderer.mathTableCells;
     if (cells.size() < columns) cells.resize(columns);
-    for (auto& cell : cells) cell.markdown = !block.hasMath;
+    for (auto& cell : cells) cell.markdown = block.rows.HoldsMarkdown();
 
     // A plain line keeps the line box; a formula line, or letters from the right, may grow it.
     const bool right = renderer.HasRight();
@@ -6861,7 +6868,7 @@ static void RenderBlockRange(RendererType& renderer, const Block* first, const B
         case BlockType::Code: renderer.RenderCode(block); break;
         case BlockType::MathBlock: renderer.RenderMath(block.text); break;
         case BlockType::Table:
-            if (HasBoxes(block)) RenderMathTable(renderer, block);
+            if (block.hasMath) RenderMathTable(renderer, block);
             else renderer.RenderTable(block);
             break;
         case BlockType::Rule: renderer.RenderRule(); break;
@@ -7635,8 +7642,7 @@ struct LeadRoom {
         const size_t count = std::min<size_t>(rows.size(), 2);
         double most = 3.0 + 5.0;
         const double line = r.MostCellLine();
-        const bool boxes = HasBoxes(block);
-        bool wraps = boxes || line != kCellLine;
+        bool wraps = block.hasMath || line != kCellLine;
         for (size_t row = 0; row < count; row++) {
             // No byte is wider than an em, most are much less, and lines are more than half full.
             double filled = 0.0;
@@ -7648,7 +7654,7 @@ struct LeadRoom {
             wraps = true;
             most += filled * 1.4 * line;
         }
-        if (!wraps || (!boxes && r.y - r.textBottom > most + 80.0)) return most;
+        if (!wraps || (!block.hasMath && r.y - r.textBottom > most + 80.0)) return most;
         double height = 3.0 + 5.0;
         for (size_t row = 0; row < count; row++) height += r.TableRowHeight(block, row, columns);
         return std::min(height, r.pageRoom - 1.0);
@@ -7944,7 +7950,7 @@ private:
     template <typename RendererType>
     friend struct LeadRoom;
     template <typename RendererType>
-    friend double MathTableRowHeight(RendererType&, const Block&, size_t, const std::vector<TableColumn>&);
+    friend double MathTableRowHeight(RendererType&, const Internal::TableRows&, size_t, const std::vector<TableColumn>&);
     template <typename RendererType>
     friend std::vector<TableColumn> MeasureTableColumns(RendererType&, const Internal::TableRows&);
     template <typename RendererType, typename Char>
@@ -8608,6 +8614,17 @@ private:
         span.decor = decor;
     }
 
+    // Whether the words from `first` on that touch have Chinese, Japanese or Korean text: with emoji in it that fills its lines
+    // as it does without, where it is one word.
+    RAYOMD_COLD static bool HasIdeographs(const std::vector<StyledWord>& words, const std::vector<unsigned char>& joins, size_t first) {
+        for (size_t next = first; next < words.size() && (next == first || joins[next] != 0); next++) {
+            for (const wchar_t ch : words[next].text) {
+                if (ch >= 0x2E80 && (ch <= 0x9FFF || (ch >= 0xAC00 && ch <= 0xFAFF))) return true;
+            }
+        }
+        return false;
+    }
+
     // Line filling for text that contains at least one formula. Same greedy rule as
     // WrapStyledRuns: words that touch in the source (joins) stay together without a space,
     // a formula is one unbreakable word, and a $$...$$ formula gets a line of its own.
@@ -8659,20 +8676,7 @@ private:
             lineWidth = 0.0;
         };
 
-        // Whether the words from `first` that touch are wider than a line and have Chinese, Japanese or Korean text: with emoji in it
-        // that fills its lines as it does without, where it is one word.
-        const auto fillsLines = [&](size_t first, double groupWidth) {
-            if (t_emoji == nullptr || groupWidth <= width) return false;
-            for (size_t next = first; next < words.size() && (next == first || joins[next] != 0); next++) {
-                for (const wchar_t ch : words[next].text) {
-                    if (ch >= 0x2E80 && (ch <= 0x9FFF || (ch >= 0xAC00 && ch <= 0xFAFF))) return true;
-                }
-            }
-            return false;
-        };
-
-        bool groupOverflows = false;
-        bool fills = false;
+        enum : int { kFits, kOverflows, kFills } group = kFits;     // the words that touch, and a line (HasIdeographs)
         for (size_t index = 0; index < words.size(); index++) {
             const StyledWord& word = words[index];
             // The space before a word joins its span, in its face; a formula's or struck word's is unstyled.
@@ -8703,27 +8707,25 @@ private:
                     flush();
                     needsSpace = false;
                 }
-                groupOverflows = lineWidth + groupWidth + (needsSpace ? wordSpace : 0.0) > width;
-                fills = fillsLines(index, groupWidth);
-            } else if (groupOverflows && !line.empty() && lineWidth + widths[index] > width && !(fills && word.math < 0)) {
+                group = !(lineWidth + groupWidth + (needsSpace ? wordSpace : 0.0) > width) ? kFits
+                    : groupWidth > width && t_emoji != nullptr && HasIdeographs(words, joins, index) ? kFills : kOverflows;
+            } else if (group != kFits && !line.empty() && lineWidth + widths[index] > width && !(group == kFills && word.math < 0)) {
                 // Words that touch but are wider than a line together break where they touch.
                 flush();
             }
             if (word.math >= 0) {
                 if (needsSpace) {
-                    // Between a link's text and its emoji the space is the link's.
-                    appendText(L" ", false, word, t_emoji != nullptr && !line.empty() && !word.span->url.empty() && line.back().url == word.span->url);
+                    appendText(L" ", false, word, false);
                     lineWidth += spaceWidth;
                 }
-                StyledSpan& box = MathAppend(line);
-                box.math = word.math;
-                if (t_emoji != nullptr) box.url = word.span->url;
+                MathAppend(line).math = word.math;
+                if (t_emoji != nullptr) LinkBox(line, word.span->url);
                 lineWidth += widths[index];
                 continue;
             }
-            if (widths[index] > width || (fills && lineWidth + widths[index] > width)) {
+            if (widths[index] > width || (group == kFills && lineWidth + widths[index] > width)) {
                 // A word wider than the line is split by character, as PushWrappedWord does.
-                if (!fills) flush();
+                if (group != kFills) flush();
                 std::wstring part;
                 double partWidth = lineWidth;
                 const double scale = size * 0.001;
@@ -10233,7 +10235,7 @@ private:
     // The height of a table's row as RenderTable or RenderMathTable draws it.
     RAYOMD_COLD double TableRowHeight(const Block& block, size_t row, const std::vector<TableColumn>& layout) {
         const size_t columns = layout.size();
-        if (HasBoxes(block)) return MathTableRowHeight(*this, block, row, layout);
+        if (block.hasMath) return MathTableRowHeight(*this, block.rows, row, layout);
         if (tableCells.size() < columns) tableCells = std::vector<StyledRuns>(columns);
         size_t lines = 1;
         wrapBold = multiFace && row == 0;
@@ -12524,7 +12526,7 @@ private:
     template <typename RendererType>
     friend struct LeadRoom;
     template <typename RendererType>
-    friend double MathTableRowHeight(RendererType&, const Block&, size_t, const std::vector<TableColumn>&);
+    friend double MathTableRowHeight(RendererType&, const Internal::TableRows&, size_t, const std::vector<TableColumn>&);
     template <typename RendererType>
     friend std::vector<TableColumn> MeasureTableColumns(RendererType&, const Internal::TableRows&);
     template <typename RendererType, typename Char>
@@ -13143,13 +13145,11 @@ private:
             }
             if (word.math >= 0) {
                 if (needsSpace) {
-                    const bool linked = t_emoji != nullptr && !line.empty() && line.back().url == word.url;     // the space of a link's text and its emoji
-                    appendText(" ", linked ? word.url : SharedUrl(), 0);
+                    appendText(" ", SharedUrl(), 0);
                     lineWidth += spaceWidth;
                 }
-                AsciiSpan& box = MathAppend(line);
-                box.math = word.math;
-                if (t_emoji != nullptr) box.url = word.url;
+                MathAppend(line).math = word.math;
+                if (t_emoji != nullptr) LinkBox(line, word.url);
                 lineWidth += widths[index];
                 continue;
             }
@@ -13794,7 +13794,7 @@ private:
     // The height of a table's row as RenderTable or RenderMathTable draws it.
     RAYOMD_COLD double TableRowHeight(const Block& block, size_t row, const std::vector<TableColumn>& layout) {
         const size_t columns = layout.size();
-        if (HasBoxes(block)) return MathTableRowHeight(*this, block, row, layout);
+        if (block.hasMath) return MathTableRowHeight(*this, block.rows, row, layout);
         AsciiRuns runs;
         AsciiLines plain;
         size_t lines = 1;
@@ -17195,22 +17195,39 @@ static const std::string& SourceGiven(const std::string& source) {
     return t_sourceGiven != nullptr ? *t_sourceGiven : source;
 }
 
-// Builds a document, or with `book` that book, with its emoji marked (emoji.h), the first at `from` or behind: `build(text,
-// book)` does. Where a mark found
-// no box, as in a formula, it is built again with the character that stood there; as long as each build finds a new one, but
-// not without end. -1 for a document without emoji or a system without a font for them, and where marks do not settle:
-// the caller then builds it as it is.
-template <typename Build>
-RAYOMD_COLD static int BuildWithEmoji(const std::string& markdown, size_t from, const PdfOptions& options, const BookSource* book, BuildResult& stats,
-    Build build) {
-    if (options.emoji != EmojiStyle::Color || t_emoji != nullptr || !Internal::HasEmoji(markdown, from)) return -1;
-    // `markdown` is all the text there is, a book's too: one that has the marks' own character has its emoji as text.
-    if (Internal::TypesMark(markdown)) return -1;
+// Whether a document has emoji to be shown in colour: the first at `from` or behind, from 0 or a character reference on also one
+// that is such a reference.
+static bool WantsEmoji(const std::string& markdown, const PdfOptions& options, size_t from) {
+    if (options.emoji != EmojiStyle::Color || t_emoji != nullptr) return false;
+    if (from == 0 || (from < markdown.size() && markdown[from] == '&')) {
+        // Without a font only the first is looked at, for the warning.
+        std::string typed;
+        if (Internal::EmojiFont() != nullptr ? Internal::HasEmojiReference(markdown, from)
+                                             : Internal::EmojiReferenceEnd(markdown, from, typed) != from) return true;
+    }
+    return Internal::HasEmoji(markdown, from);
+}
+
+// Builds a document that does (WantsEmoji), or with `book` that book, with its emoji marked (emoji.h): `build(text, book)` does.
+// Where a mark found no box, as in a formula, it is built again with the character that stood there; as long as each build finds
+// a new one, but not without end. -1 on a system without a font for them, and where marks do not settle: the caller then builds
+// the document as it is.
+struct MarkedBuild {                    // `build`, by reference
+    template <typename Build>
+    explicit MarkedBuild(const Build& build) : self(&build), call([](const void* of, const std::string& text, BookSource* book) {
+        return (*static_cast<const Build*>(of))(text, book);
+    }) {}
+    const void* self;
+    bool (*call)(const void* self, const std::string& text, BookSource* book);
+};
+RAYOMD_COLD static int BuildWithEmoji(const std::string& markdown, const BookSource* book, BuildResult& stats, const MarkedBuild& build) {
     const Internal::ColorFont* const font = Internal::EmojiFont();
     if (font == nullptr) {
         stats.lacksEmojiFont = true;
         return -1;
     }
+    // `markdown` is all the text there is, a book's too: one that has the marks' own character has its emoji as text.
+    if (Internal::TypesMark(markdown)) return -1;
     struct Scope {
         Internal::EmojiSet emoji;
         const Internal::PicturesScope pictures{ emoji };
@@ -17244,7 +17261,7 @@ RAYOMD_COLD static int BuildWithEmoji(const std::string& markdown, size_t from, 
             }
         }
         if (!any) return -1;
-        const bool built = build(marked, own.get());
+        const bool built = build.call(build.self, marked, own.get());
         if (BuildCancelled()) return 0;
         switch (emoji.Settle()) {
         case Internal::EmojiSet::Outcome::Whole: return built ? 1 : 0;
@@ -17255,10 +17272,21 @@ RAYOMD_COLD static int BuildWithEmoji(const std::string& markdown, size_t from, 
     return -1;
 }
 
+static bool BuildDocument(const std::string& markdown, const PdfOptions& options, std::string& pdfBytes,
+    BuildResult& stats, uint32_t& missingCharacters, BookSource* book, const BuildExtras* extras = nullptr);
+
+RAYOMD_COLD static int BuildDocumentWithEmoji(const std::string& markdown, const PdfOptions& options, std::string& pdfBytes,
+    BuildResult& stats, uint32_t& missingCharacters, const BookSource* book, const BuildExtras* extras) {
+    const auto build = [&](const std::string& text, BookSource* own) {
+        return BuildDocument(text, options, pdfBytes, stats, missingCharacters, own, extras);
+    };
+    return BuildWithEmoji(markdown, book, stats, MarkedBuild(build));
+}
+
 // A document, or with `book` that book, of which `markdown` is then all the text, in the fonts its
 // text takes (ChooseFonts); `missingCharacters` gets how many characters they could not show.
 static bool BuildDocument(const std::string& markdown, const PdfOptions& options, std::string& pdfBytes,
-    BuildResult& stats, uint32_t& missingCharacters, BookSource* book, const BuildExtras* extras = nullptr) {
+    BuildResult& stats, uint32_t& missingCharacters, BookSource* book, const BuildExtras* extras) {
     KeptLocal<std::string, 3> keptWinAnsi;  // the transcoded text, kept from export to export
     std::string& winAnsi = keptWinAnsi.value;
 #ifdef RAYOMD_BUILD_SESSION
@@ -17271,12 +17299,10 @@ static bool BuildDocument(const std::string& markdown, const PdfOptions& options
 #endif
     // Emoji are in no text that is ASCII, nor in Latin text without status symbols: ChooseFonts has read it, but for a theme's
     // font and where every font is embedded.
-    const size_t hint = fonts == TextFonts::Ascii ? std::string::npos
+    const size_t emoji = fonts == TextFonts::Ascii ? std::string::npos
         : options.pdfa || options.pdfua || !options.theme.fontPath.empty() ? 0 : RayoMd::Text::TakeEmojiHint(markdown);
-    if (hint != std::string::npos) {
-        const int built = BuildWithEmoji(markdown, hint, options, book, stats, [&](const std::string& marked, BookSource* own) {
-            return BuildDocument(marked, options, pdfBytes, stats, missingCharacters, own, extras);
-        });
+    if (emoji != std::string::npos && WantsEmoji(markdown, options, emoji)) {
+        const int built = BuildDocumentWithEmoji(markdown, options, pdfBytes, stats, missingCharacters, book, extras);
         if (built >= 0) return built != 0;
     }
     switch (fonts) {
@@ -17288,15 +17314,24 @@ static bool BuildDocument(const std::string& markdown, const PdfOptions& options
     case TextFonts::TrueType:
         break;
     }
-    return BuildInTrueType(options, missingCharacters,
-        [&](const TtfFont& font, FallbackCheck* check, size_t& missing, const ThemeFaces* faces) {
-            return BuildUnicodePdfBytes(markdown, font, options, pdfBytes, check, missing, stats, book, faces, extras);
-        },
-        [&](size_t& missing) {
-            missing = RayoMd::Text::TranscodeToWinAnsiLossy(markdown, winAnsi);
-            if (book != nullptr) TranscodeBook(*book, true);
-            return BuildStandardPdfBytes(winAnsi, markdown, true, options, pdfBytes, stats, book, extras);
-        });
+    const auto inTrueType = [&] {
+        return BuildInTrueType(options, missingCharacters,
+            [&](const TtfFont& font, FallbackCheck* check, size_t& missing, const ThemeFaces* faces) {
+                return BuildUnicodePdfBytes(markdown, font, options, pdfBytes, check, missing, stats, book, faces, extras);
+            },
+            [&](size_t& missing) {
+                missing = RayoMd::Text::TranscodeToWinAnsiLossy(markdown, winAnsi);
+                if (book != nullptr) TranscodeBook(*book, true);
+                return BuildStandardPdfBytes(winAnsi, markdown, true, options, pdfBytes, stats, book, extras);
+            });
+    };
+    const bool built = inTrueType();
+    // What the fonts lack may be an emoji written as a character reference, which nobody has looked for yet. Not in a book, whose
+    // files may be WinAnsi by now.
+    if (!built || missingCharacters == 0 || emoji == 0 || book != nullptr || options.emoji != EmojiStyle::Color || t_emoji != nullptr ||
+        Internal::EmojiFont() == nullptr || !Internal::HasEmojiReference(markdown)) return built;
+    const int again = BuildDocumentWithEmoji(markdown, options, pdfBytes, stats, missingCharacters, book, extras);
+    return again >= 0 ? again != 0 : inTrueType();
 }
 
 // A document of Obsidian's dialect whose standalone embeds name notes (ResolveEmbeds), built as
@@ -17467,7 +17502,7 @@ RAYOMD_COLD static bool BuildSlides(const std::string& markdown, const PdfOption
         extras.deck = deck.get();
         return BuildDeck(text, options, pdfBytes, stats, missingCharacters, extras);
     };
-    const int built = BuildWithEmoji(markdown, 0, options, nullptr, stats, build);
+    const int built = WantsEmoji(markdown, options, 0) ? BuildWithEmoji(markdown, nullptr, stats, MarkedBuild(build)) : -1;
     return built >= 0 ? built != 0 : build(markdown, nullptr);
 }
 
@@ -17524,7 +17559,7 @@ RAYOMD_COLD BuildResult Internal::DrawPages(const std::string& markdown, const P
             extras.deck = deck.get();
             return BuildDeck(text, *own, content, stats, missingCharacters, extras);
         };
-        built = BuildWithEmoji(markdown, 0, *own, nullptr, stats, build);
+        built = WantsEmoji(markdown, *own, 0) ? BuildWithEmoji(markdown, nullptr, stats, MarkedBuild(build)) : -1;
         if (built < 0) built = build(markdown, nullptr);
     } else if (options.dialect == MarkdownDialect::Obsidian && MayEmbedNotes(markdown, *own)) {
         built = BuildWithEmbeds(markdown, *own, content, stats, missingCharacters, &extras);

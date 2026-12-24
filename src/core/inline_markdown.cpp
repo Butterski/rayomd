@@ -1119,12 +1119,14 @@ size_t FindMathClose(InlineScanner& scan, size_t from, MathOpener delimiter) {
             continue;
         }
         if (ch == '$') {
-            if (const size_t end = EmojiMarkEnd(source, i)) {     // ends no formula
-                i = end;
-                continue;
-            }
             if (delimiter == MathOpener::Dollar) return i;
-            if (delimiter == MathOpener::DoubleDollar && i + 1 < source.size() && source[i + 1] == '$') return i;
+            if (delimiter == MathOpener::DoubleDollar) {
+                if (const size_t end = EmojiMarkEnd(source, i)) {
+                    i = end;
+                    continue;
+                }
+                if (i + 1 < source.size() && source[i + 1] == '$') return i;
+            }
         }
         i++;
     }
@@ -1166,6 +1168,10 @@ bool MatchMathAt(InlineScanner& scan, size_t i, MathMatch& match) {
         match.end = i + 1;
         if (i + 1 >= source.size() || IsSpace(source[i + 1])) return false;
         size_t close = FindMathClose(scan, i + 1, MathOpener::Dollar);
+        // An emoji's mark ends no formula.
+        while (close != std::string_view::npos && EmojiMarkEnd(source, close) != 0) {
+            close = FindMathClose(scan, EmojiMarkEnd(source, close), MathOpener::Dollar);
+        }
         if (close == std::string_view::npos || IsSpace(source[close - 1])) return false;
         if (close + 1 < source.size() && std::isdigit((unsigned char)source[close + 1])) return false;
         if (close - (i + 1) > kMaxInlineMathBytes) match = { i, close + 1, close + 1, false, true };
@@ -1689,7 +1695,10 @@ ReferenceNeed CharacterReferenceNeed(std::string_view text) {
             IsSpaceReference(codePoint)) {
             continue;
         }
-        if (RayoMd::Text::WinAnsiCode(codePoint) < 0) return ReferenceNeed::Unicode;
+        if (RayoMd::Text::WinAnsiCode(codePoint) < 0) {
+            RayoMd::Text::NoteEmojiHint(text, at);
+            return ReferenceNeed::Unicode;
+        }
         need = ReferenceNeed::WinAnsi;
     }
     return need;
@@ -2048,8 +2057,8 @@ bool PlainInline(std::string_view input) {
 }
 
 RAYOMD_COLD size_t EmojiMarkEndBehind(std::string_view source, size_t at) {
-    const size_t end = source.find('$', at);
-    return end != std::string_view::npos ? end + 1 : 0;
+    while (at < source.size() && source[at] != '$') at++;
+    return at < source.size() ? at + 1 : 0;
 }
 
 void ParseInlineRuns(std::string_view input, InlineRuns& out, bool recognizeMath, size_t lookaheadBudget, bool maySymbols) {

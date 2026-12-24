@@ -181,9 +181,9 @@ class MathFormula {
 public:
     MathFormula() = default;
 
-    // The picture of `mark` (CurrentPictures) in text of `textSize` as a formula, which only Emit shows; an empty one for
-    // what is no mark.
-    static MathFormula Picture(std::string_view mark, double textSize);
+    // Makes an empty formula the picture of `mark` (CurrentPictures) in text of `textSize`, which only Emit shows; false for what
+    // is no mark.
+    bool TakePicture(std::string_view mark, double textSize);
 
     // Parses and lays out `tex` (TeX math subset) at `fontSize` points. Never fails: malformed
     // input is recovered and a hard limit shows the formula's own source as upright text.

@@ -64,7 +64,8 @@ within the lists below and the output looks as intended.
 
 - PDF, PNG and slides (releases after 6.2.1) show emoji in colour when the system has a font for them (Noto Color Emoji, Segoe UI
   Emoji, or `RAYOMD_EMOJI_FONT`); else, and with `--emoji=text`, most print as `?` and ✅ ⚠ ❌ as `[OK]` `[!]` `[X]`.
-- Write the character itself: `:rocket:` and `&#128640;` stay text. `⚠` alone is text, `⚠️` (with U+FE0F) a picture.
+- Write the character itself or its reference (`&#128640;`); `:rocket:` stays as typed. `⚠️` (with U+FE0F) is a picture, `⚠` alone prints as
+  `[!]`.
 - In code, formulas and diagrams they are not in colour.
 
 ### Persian, Arabic, Hebrew, Urdu

@@ -7,7 +7,7 @@ text around them. The other formats write the characters and leave the picture t
 
 - A character that Unicode shows as a picture by itself (`Emoji_Presentation`: ✅, 🚀), one past U+FFFF that is an emoji at all
   (no font for text has it), and any other emoji with U+FE0F behind it (`⚠️`, `❤️`, `©️`). A bare `⚠`, `❤` or `©`, and
-  anything with U+FE0E, is text.
+  anything with U+FE0E, is text, as the fonts for text have it; a bare `⚠` prints as `[!]`.
 - A sequence is one emoji: a skin tone, joined ones (👩‍💻), a flag of two letters or of tags, a keycap (2️⃣). `EmojiEnd` follows
   the grammar of UTS #51. A sequence the font does not have falls apart into those of its parts that it has.
 - In code, in formulas and in diagrams an emoji is text, as before.
@@ -16,7 +16,8 @@ text around them. The other formats write the characters and leave the picture t
 
 `RAYOMD_EMOJI_FONT`, else the first of the places where systems have one (`kEmojiFonts` in `src/core/font_families.cpp`): Noto Color
 Emoji on Linux, Segoe UI Emoji on Windows. Without one, and with `--emoji=text`, a document has the bytes it had before there were
-emoji; the warning about characters without a glyph then names the package to install. A font may have
+emoji: most print as `?`, ✅ ⚠️ ❌ as `[OK]` `[!]` `[X]`. Where the system has no such font, the warning about characters without a glyph
+names the package to install. A font may have
 
 | Tables | Glyphs | Fonts |
 |---|---|---|
@@ -76,7 +77,9 @@ Details that viewers need:
 - Segoe UI Emoji has not been tested, neither its layers nor its paint graphs: the test machines have no Windows fonts.
 - Emoji in code, formulas, diagrams, SVG pictures, `<sup>` and `<sub>`, a theme's header and footer, and the text shown for a missing
   picture are text.
-- `:rocket:` is text. So is a character reference such as `&#128640;`.
+- `:rocket:` stays as it is typed.
+- A character reference is the emoji it stands for (`&#128640;`, and joined ones); one below U+10000 (`&#9989;`), or in a book, only where
+  another emoji is typed as itself.
 - Obsidian's embedded notes (`![[note]]`): a document that prints any has its emoji as text. So have the slides that a Slidev deck
   takes from other files (`src:`).
 - `--black-text` is for the text: emoji keep their colours. `--emoji=text` goes with it where a printer has only black.

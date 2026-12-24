@@ -70,11 +70,6 @@ constexpr char LookalikeOrQuestionMark(uint32_t codePoint) {
 thread_local const char* t_hintText = nullptr;
 thread_local size_t t_hintAt = 0;
 
-RAYOMD_COLD void NoteEmojiHint(std::string_view text, size_t at) {
-    t_hintAt = t_hintText == text.data() ? std::min(t_hintAt, at) : at;
-    t_hintText = text.data();
-}
-
 // The WinAnsi bytes of `utf8` into `out` (nullptr only checks). Without `replaced`, false at
 // the first character WinAnsiEncoding has no code for; with it, such a character becomes its
 // base letter, the dash or space it looks like, or '?', counted in *replaced.
@@ -134,6 +129,11 @@ bool ToWinAnsi(std::string_view utf8, std::string* out, size_t* replaced) {
 }
 
 } // namespace
+
+RAYOMD_COLD void NoteEmojiHint(std::string_view text, size_t at) {
+    t_hintAt = t_hintText == text.data() ? std::min(t_hintAt, at) : at;
+    t_hintText = text.data();
+}
 
 size_t TakeEmojiHint(std::string_view text) {
     const size_t hint = t_hintText == nullptr ? std::string_view::npos : t_hintText == text.data() ? t_hintAt : 0;

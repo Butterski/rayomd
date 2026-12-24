@@ -46,13 +46,18 @@ said; a fresh export is a new `rayomd --export` process, start to exit.
 Emoji in PDFs, PNGs and slides ([native_emoji.md](native_emoji.md)), measured against 6.2.1 with g++ 13.3 in Docker on a Ryzen 5
 PRO 4650GE that others used too: instructions (callgrind), and times as the lower quartile of 31 runs, start to exit.
 
-**All other documents** keep their bytes, and a warm PDF takes −0.20 to +0.29 % instructions (essay.md −0.01, README.md +0.26, polish.md
-+0.27, tester.md without images +0.29). ASCII is not searched at all: `ChooseFonts` has read it. Two things cost more than the search:
+**All other documents** keep their bytes, and a warm PDF takes −0.23 to +0.29 % instructions (essay.md −0.01, README.md +0.25, polish.md
++0.27, tester.md without images +0.29), the other formats −0.11 to +0.22 %. ASCII is not searched at all: `ChooseFonts` has read it. Some things cost more than the search:
 
 - The new units built at `-Os` stood first in the link order, and the linker kept their copies of inline functions that all units
   share (`WriteFixed2`): +0.8 to +6 %. They stand last.
 - A call with eight arguments in `PaintMathCellLine`'s cold branch made every cell of a table save registers: +0.14 % of table-heavy.md.
   It is in a function of its own.
+- One more condition in `ParseMarkdownImpl` had GCC no longer inline the end of its strings: +0.1 % of README.md. The table knows whether
+  its cells are Markdown (`TableRows::HoldsMarkdown`).
+- `crossref.cpp` has the first copy of `string_view::find_first_of`, and a `find_first_not_of` in it took the search in that copy out of
+  line: +0.6 % of formulas as HTML, which has nothing to do with either.
+- A second assignment of a `MathFormula` in `LayoutMathToFit` took both out of line, and a second flag in `WrapMathWords` a register.
 
 **Documents with emoji**, 17 different ones in a paragraph:
 
@@ -66,7 +71,7 @@ PRO 4650GE that others used too: instructions (callgrind), and times as the lowe
 A glyph becomes PDF objects once a process. A strike's palette and rows go into the PDF as they lie in the font; only its mask is
 compressed, and it is decoded once (twice took 46.7 M).
 
-**Size**: `rayomd` 2,579,968 → 2,645,504 bytes (+64 KB).
+**Size**: `rayomd` 2,752,040 → 2,821,672 bytes (+68 KB).
 
 ## Photos turned and reduced (2026-12-24)
 

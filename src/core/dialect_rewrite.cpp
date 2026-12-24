@@ -164,9 +164,8 @@ void AppendDestination(std::string& out, std::string_view text) {
         if (const size_t end = c == '$' ? EmojiMarkEnd(text, at) : 0) {
             for (const char byte : CurrentPictures() != nullptr ? CurrentPictures()->TextOf(text.substr(at + 1, end - at - 2)) : std::string_view()) {
                 constexpr const char* kHex = "0123456789ABCDEF";
-                out += '%';
-                out += kHex[static_cast<unsigned char>(byte) >> 4];
-                out += kHex[static_cast<unsigned char>(byte) & 15];
+                const char encoded[3] = { '%', kHex[static_cast<unsigned char>(byte) >> 4], kHex[static_cast<unsigned char>(byte) & 15] };
+                out.append(encoded, 3);
             }
             at = end - 1;
             continue;

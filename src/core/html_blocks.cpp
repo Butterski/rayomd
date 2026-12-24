@@ -5,6 +5,7 @@
 // -Os apart from the tag scanner in html.cpp, which reads every tag of a document.
 #include "html.h"
 #include "inline_markdown.h"
+#include "math_layout.h"
 #include "markdown_parser.h"
 #include "../common/compiler.h"
 
@@ -816,6 +817,7 @@ private:
             for (const std::string& cell : row) table.rows.AddCell(cell);
             for (size_t column = row.size(); column < columns; column++) table.rows.AddCell({});
         }
+        table.hasMath = CurrentPictures() != nullptr && !InSlideText() && table.rows.FindEmoji();
         table.align = tableAlign != 0 ? tableAlign : state.Align();
     }
 
