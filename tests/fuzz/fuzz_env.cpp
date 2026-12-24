@@ -39,6 +39,7 @@ const NamedTarget kTargets[] = {
     { "cff", Cff },
     { "image", Image },
     { "jpeg", Jpeg },
+    { "photo", Photo },
     { "shaping", Shaping },
     { "svg", Svg },
     { "mermaid", Mermaid },

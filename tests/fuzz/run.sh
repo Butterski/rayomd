@@ -54,6 +54,7 @@ for target in $targets; do
         font) max_len=65536 dict="" ;;
         cff) max_len=16384 dict="" ;;
         jpeg) max_len=65536 dict="" ;;
+        photo) max_len=65536 dict="" ;;
         shaping) max_len=8192 dict="" ;;
         image) max_len=65536 dict="" ;;
         svg) max_len=65536 dict=svg.dict ;;

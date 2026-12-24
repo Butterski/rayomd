@@ -17,12 +17,14 @@
 #include "core/epub.h"
 #include "core/xml_check.h"
 #include "core/export_options.h"
+#include "core/image_info.h"
 #include "core/math_parser.h"
 #include "core/mathml.h"
 #include "core/mermaid.h"
 #include "core/png_codec.h"
 #include "core/pptx.h"
 #include "core/odt.h"
+#include "core/photo_fit.h"
 #include "core/rayomd_pdf_source.h"
 #include "core/shaping.h"
 #include "core/spoken_math.h"
@@ -332,6 +334,55 @@ int Jpeg(const uint8_t* data, size_t size) {
         if (image.width <= 0 || image.height <= 0 || image.pixels.size() != static_cast<size_t>(image.width) * static_cast<size_t>(image.height)) {
             Fail("a decoded JPEG of no size or the wrong number of pixels");
         }
+    }
+    return 0;
+}
+
+namespace {
+
+void CheckPhoto(const std::string& file, uint32_t width, uint32_t height, const char* what) {
+    uint32_t wide = 0, high = 0;
+    uint8_t orientation = 0;
+    if (!TinyPdf::Internal::ImagePixelSize(file, wide, high, orientation) || orientation != 1 || wide != width || high != height) Fail(what);
+    RayoMd::Raster::Image image;
+    if (!RayoMd::Raster::DecodeJpeg(reinterpret_cast<const uint8_t*>(file.data()), file.size(), image)) Fail(what);
+}
+
+} // namespace
+
+int Photo(const uint8_t* data, size_t size) {
+    if (size < 2) return 0;
+    const uint8_t first = data[size - 2], second = data[size - 1];
+    const std::string_view file(reinterpret_cast<const char*>(data), size);
+    uint32_t width = 0, height = 0;
+    uint8_t orientation = 1;
+    if (!TinyPdf::Internal::ImagePixelSize(file, width, height, orientation)) return 0;
+    if (orientation < 1 || orientation > 8) Fail("an orientation that is none");
+
+    std::string out;
+    const int turn = 1 + (first & 7);
+    const bool sides = turn >= 5;
+    if (RayoMd::Raster::TurnPhoto(data, size, turn, {}, out)) CheckPhoto(out, sides ? height : width, sides ? width : height, "a turned photo");
+    RayoMd::Raster::PhotoTarget target;
+    target.width = static_cast<int>(1 + (sides ? height : width) * (first >> 3) / 32);
+    target.height = static_cast<int>(1 + (sides ? width : height) * (second & 31) / 32);
+    target.orientation = turn;
+    if (static_cast<uint64_t>(target.width) * static_cast<uint64_t>(target.height) < (1u << 20) && RayoMd::Raster::ShrinkPhoto(data, size, target, out)) {
+        CheckPhoto(out, static_cast<uint32_t>(target.width), static_cast<uint32_t>(target.height), "a reduced photo");
+    }
+
+    TinyPdf::PdfOptions options;
+    options.imageDpi = (second & 32) != 0 ? 96 : 0;
+    TinyPdf::Internal::PhotoFitter fitter(options);
+    fitter.SetRoom(4.0 + first, 4.0 + second);
+    TinyPdf::Internal::FittedPhoto photo;
+    if (fitter.Fit({}, file, nullptr, (second & 64) != 0, photo)) {
+        uint32_t wide = 0, high = 0;
+        if (!TinyPdf::Internal::ImagePixelSize(photo.bytes, wide, high) || wide > photo.width || high > photo.height ||
+            photo.width != (orientation >= 5 ? height : width)) {
+            Fail("the size of a fitted photo");
+        }
+        CheckPhoto(photo.bytes, wide, high, "a fitted photo");
     }
     return 0;
 }

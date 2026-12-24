@@ -215,12 +215,13 @@ int main(int argc, char** argv) {
         return 2;
     }
     // buildepub, builddocx, buildodt, buildhtml and buildpng take BuildPdf's input: they replay buildpdf's
-    // folders as well as their own; jpeg takes the image target's.
+    // folders as well as their own; jpeg and photo take the image target's.
     const auto folders = [](std::string_view target) -> std::vector<std::string_view> {
         if (target == "buildepub") return { "buildepub", "buildpdf" };
         if (target == "buildhtml") return { "buildhtml", "buildpdf" };
         if (target == "buildpng") return { "buildpng", "buildpdf" };
         if (target == "jpeg") return { "jpeg", "image" };
+        if (target == "photo") return { "photo", "image" };
         if (target == "builddocx") return { "builddocx", "buildpdf" };
         if (target == "buildodt") return { "buildodt", "buildpdf" };
         return { target };

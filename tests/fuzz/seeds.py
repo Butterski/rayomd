@@ -4,13 +4,14 @@
 
   seeds.py generate [--rayomd BUILD/rayomd] [--cjpeg cjpeg]
       Writes the synthetic seeds committed under tests/fuzz/seeds/: PNGs of every colour type the
-      engine reads, JPEGs (baseline, 4:2:0, progressive, restarts) when cjpeg is given, a TrueType
+      engine reads, JPEGs (baseline, 4:2:0, progressive, restarts) and photos (turned by their EXIF, in
+      three scans) when cjpeg is given, a TrueType
       and an OpenType/CFF font drawn here (no third-party font data), the CFF table alone, SVGs,
       theme files, Markdown and Mermaid diagrams, words in fonts of a few shaping lookups each, and, with --rayomd, PDFs of the reversible
       profile.
   seeds.py collect OUT
       Makes OUT/<target>/ corpora for libFuzzer: the committed seeds (buildpdf's for the other targets
-      that take a document as well, the JPEGs among the images for jpeg) plus the repository's Markdown
+      that take a document as well, the JPEGs among the images for jpeg and photo) plus the repository's Markdown
       (tester.md, docs/**/*.md) and the string literals of the core tests, each Markdown file under a few
       option prefixes of those targets, and the Markdown files up to eight at a time as books within
       -max_len (buildbook).
@@ -104,6 +105,32 @@ def make_jpegs(cjpeg):
         for name, args in jobs.items():
             data = subprocess.run([cjpeg] + args, cwd=tmp, check=True, capture_output=True).stdout
             write(SEEDS / "image" / name, data)
+
+
+def make_photos(cjpeg):
+    """The colour picture as phones write it: turned by its EXIF, in both byte orders; in three scans; with a profile. The last
+    two bytes are the photo target's options."""
+    def exif(orientation, order):
+        tiff = b"II*\0" + struct.pack("<IHHHIHH", 8, 1, 0x112, 3, 1, orientation, 0) if order == "<" else \
+            b"MM\0*" + struct.pack(">IHHHIHH", 8, 1, 0x112, 3, 1, orientation, 0)
+        body = b"Exif\0\0" + tiff + bytes(4)
+        return b"\xff\xe1" + struct.pack(">H", len(body) + 2) + body
+    color = (SEEDS / "image" / "color.jpg").read_bytes()
+    whole = (SEEDS / "image" / "color444.jpg").read_bytes()
+    profile = b"ICC_PROFILE\0\1\1" + bytes(16)
+    profile = b"\xff\xe2" + struct.pack(">H", len(profile) + 2) + profile
+    write(SEEDS / "photo" / "turned6.jpg", color[:2] + exif(6, ">") + color[2:] + b"\x85\x69")
+    write(SEEDS / "photo" / "turned3.jpg", whole[:2] + exif(3, "<") + profile + whole[2:] + b"\x42\x50")
+    write(SEEDS / "photo" / "turned7.jpg", whole[:2] + exif(7, ">") + whole[2:] + b"\xfe\x7f")
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = pathlib.Path(tmp)
+        (tmp / "color.ppm").write_bytes(b"P6 24 16 255\n" + bytes(v for y in range(16) for x in range(24) for v in (x * 10, y * 15, 90)))
+        (tmp / "scans").write_text("0;\n1;\n2;\n")
+        data = subprocess.run([cjpeg, "-scans", "scans", "-optimize", "color.ppm"], cwd=tmp, check=True, capture_output=True).stdout
+    write(SEEDS / "photo" / "scans.jpg", data + b"\x45\x6a")
+    # Its last scan once more: the rows of the component are written already.
+    last = data.rindex(b"\xff\xda")
+    write(ROOT / "tests" / "fuzz" / "regressions" / "photo" / "component_twice.jpg", data[:-2] + data[last:] + b"\x45\x6a")
 
 
 # Fonts -------------------------------------------------------------------------------------------
@@ -1530,6 +1557,7 @@ def generate(args):
     images = make_pngs()
     if args.cjpeg:
         make_jpegs(args.cjpeg)
+        make_photos(args.cjpeg)
     write(SEEDS / "font" / "tiny.ttf", make_truetype())
     cff, count = make_cff()
     write(SEEDS / "font" / "tiny.otf", make_opentype(cff, count))
@@ -1596,9 +1624,10 @@ def collect(args):
                 (out / target).mkdir(parents=True, exist_ok=True)
                 for item in folder.iterdir():
                     shutil.copy(item, out / target / item.name)
-    (out / "jpeg").mkdir(parents=True, exist_ok=True)
-    for item in (SEEDS / "image").glob("*.jpg"):
-        shutil.copy(item, out / "jpeg" / item.name)
+    for target in ("jpeg", "photo"):
+        (out / target).mkdir(parents=True, exist_ok=True)
+        for item in (SEEDS / "image").glob("*.jpg"):
+            shutil.copy(item, out / target / item.name)
     # The image and SVG seeds are fonts' and SVG's too: svg gets the SVGs, font the fonts.
     markdown = [ROOT / "tester.md"] + sorted((ROOT / "docs").rglob("*.md"))
     documents = [path.read_bytes() for path in markdown]
