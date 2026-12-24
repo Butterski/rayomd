@@ -11166,13 +11166,13 @@ private:
     }
 
     // Display math: one unbreakable formula, centred in the available width.
-    // A formula that is empty or
-    // does not fit the page even at half size is shown as its source.
+    // A formula that is empty or does not fit the page even at half size is shown as its source.
     RAYOMD_MATH_COLD void RenderDisplayMath(const std::string& tex) {
         const double maxHeight = fitH - pageMargin * 2.0 - kDisplayMathAbove - 3.0;
         MathFormula formula;
         math.MarkLaidOut();
         const bool fits = LayoutMathToFit(tex, bodySize, true, false, textW, maxHeight, &mathFallback, formula);
+        // The mark of an emoji was not parsed, so this is another formula's parse; the build is given up, as no box takes the mark.
         const int tagged = tags != nullptr ? tags->BeginFormula(tex, true, MathFormula::LastParse()) : -1;
         if (!fits) {
             RenderMathSource(tex);
@@ -14541,8 +14541,7 @@ private:
     }
 
     // Display math: one unbreakable formula, centred in the available width.
-    // A formula that is empty or
-    // does not fit the page even at half size is shown as its source.
+    // A formula that is empty or does not fit the page even at half size is shown as its source.
     RAYOMD_MATH_COLD void RenderDisplayMath(const std::string& tex) {
         const double maxHeight = fitH - pageMargin * 2.0 - kDisplayMathAbove - 3.0;
         MathFormula formula;

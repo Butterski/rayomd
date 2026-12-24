@@ -215,8 +215,6 @@ bool CheckPlaces() {
     return true;
 }
 
-// What a link of the contents says and the words of a formula have an end, but keep an equation's number; and the headings of
-// notes, which are none in PDF/UA-2, do not count for the levels of those after them.
 // `text` as AppendTextString writes what is not ASCII, without what begins and ends it.
 std::string HexUnits(std::u16string_view text) {
     std::string hex;
@@ -255,6 +253,8 @@ bool CheckSteps() {
     return true;
 }
 
+// What a link of the contents says and the words of a formula have an end, but keep an equation's number; and the headings of
+// notes, which are none in PDF/UA-2, do not count for the levels of those after them.
 bool CheckLimits() {
     TinyPdf::PdfOptions options;
     options.pdfua = options.pdfua2 = true;
