@@ -13,14 +13,16 @@ change.
   and browsers apply it to the files of an EPUB or an HTML page. `tests/verify_cli.py` holds the PNG page of each
   orientation to that of the upright picture.
 - **Turning loses nothing** in a PDF, a PPTX and on PNG pages, where the file goes in byte for byte and a matrix or a frame
-  turns it, nor in a DOCX or an ODT where the mirrored edges are whole MCUs (8 or 16 pixels): the bytes are those of
-  `jpegtran -perfect -optimize`. With other edges the picture is encoded again at quality 95.
+  turns it, nor in a DOCX or an ODT where the mirrored edges are whole MCUs (8 or 16 pixels), Cb and Cr share their divisors, none
+  is above 255, and an MCU has at most ten blocks, as cameras write: the bytes are those of `jpegtran -perfect
+  -optimize`. Any other picture is encoded again at quality 95.
 - **Nothing moves**: a reduced photo stands where and as large as the whole one would. With and without `--image-dpi`
   the operators of a PDF's pages are the same, but for the numbers of the images.
 - **A reduced photo is libjpeg-turbo's**: each pixel is the mean of the area it covers, and the encoder writes the bytes
   that libjpeg-turbo writes for the same samples at quality 85 (4:2:0, integer DCT, optimal Huffman codes).
 - **The output depends on the input alone**: the arithmetic is integers, in C++, SSE2 or AVX2, and photos made on helper
-  threads or taken from the image cache are the same bytes.
+  threads, taken from the image cache or from the process's cache of images are the same bytes. What a build may decode is
+  charged before any cache is asked.
 - **Other documents do not change**: without a turned JPEG and without the option every output is what it was.
 
 ## Options
@@ -34,13 +36,14 @@ PNG pages have the resolution of `--dpi`, and ignore it. The orientation has no 
 `PhotoFitter` (`src/core/photo_fit.h`) works the size out as the writers place pictures: 96 pixels to the inch, or an
 `<img>`'s `width` and `height`, fitted to the room; then `N / 72` pixels a point, rounded up. The room is
 
-- a page's text, for a PDF, a DOCX and an ODT;
+- a page's text, for a PDF, a DOCX and an ODT, and for a photo of a URL, which is fetched once, whatever size it is given;
 - the same, but at least 552 points wide (46 em, the widest a page sets its text) for an EPUB and an HTML page;
 - the slide, for a picture of a deck; a background covers it (`kCoversRoom`), and one with a size of its own keeps its
   pixels (`kKeepsPixels`), as it may reach past the slide.
 
 A photo that needs more than nine tenths of its pixels a side stays, as does one whose new file would be no smaller. A
-file shown at several sizes is written once for each; past sixteen, the others share the room's.
+photo shown at several sizes is written once for each, until the document has the whole file, which then serves the
+places after it. Any other file is written once.
 
 ## How it works
 
@@ -64,21 +67,27 @@ file shown at several sizes is written once for each; past sixteen, the others s
 8. **Helpers** (`PhotoFitter::FitAhead`): the photos a document shows as blocks are reduced in their order on the
    process's helper threads while it is laid out.
 
+Each writer asks `PhotoFitter::Reduce` with the file's own key. Only a photo that is reduced gets another, with its size in
+it: a file that stays whole is the one, by the same key, of builds without the option.
+
 Results of 32,768 pixels and more are kept in the image cache (`LoadCachedPicture`) by the SHA-256 of the file, the
-target's size and the quality. A change of the encoder's or the scaler's output needs another `photo 1` in `PhotoFitter::Make`.
+target's size, a turned one by a size of 0. A reduced one is there only if it is smaller than its file. A change of the
+encoder's or the scaler's output needs another `photo 2` in `PhotoFitter::Make`.
 
 ## Limits
 
 | Case | What happens |
 |---|---|
-| CMYK, arithmetic coding, 12 bits, lossless, more than 2^28 pixels, 512 MiB of coefficients | as before: not turned by a DOCX or an ODT, not reduced |
+| CMYK, arithmetic coding, 12 bits, lossless, more than 2^28 pixels, RGB samples that only the names of the components tell | as before: not turned by a DOCX or an ODT, not reduced |
+| A progressive file, or one that is turned, of more than 256 MiB of coefficients (89 megapixels at 4:2:0) | not reduced; not turned without loss |
+| A progressive file that visits its coefficients more than 8 times (libjpeg's does about 4) | not reduced, not turned in a DOCX or an ODT |
+| The photos a build decodes, each size and each turned file: 2^30 pixels, 88 of 12 megapixels | the photos after them stay as they are |
 | A photo in a list, a quote or a table's cell | reduced to the page's text width, not the narrower column's: some more pixels than N |
 | A sequential file that codes a component in two scans | not reduced, not turned in a DOCX or an ODT |
 | A new encoding of more than 2^26 pixels | not made |
-| Files that claim more than 64 pixels a byte | 2^26 pixels past that a build, then left as they are |
 | PNG, GIF, WebP | never reduced |
 | JPEGs inside an SVG | neither turned nor reduced |
-| A theme's logo in an EPUB or an HTML page | as the file is |
+| A theme's logo | never reduced; in an EPUB and an HTML page as the file is, elsewhere upright |
 
 A photo that cannot be reduced or turned is never lost: its file goes in as it did before.
 
@@ -87,8 +96,9 @@ A photo that cannot be reduced or turned is never lost: its file goes in as it d
 - Core check 167 (`tests/photo_tests.inc`): the encoder's and the turn's bytes against libjpeg-turbo 2.1.5's and
   `jpegtran`'s, all orientations by their pixels with whole and with cut edges, sizes, the scaler's vector forms against
   the C++ one, its means against the decoder's pixels for every sampling, progressive files and files of three
-  scans, and 3,000 damaged files.
-- `tests/verify_cli.py` (`verify_photos`): every orientation in every format, sizes, page operators, options, cache.
+  scans, and 3,000 damaged files; and pairs of builds in one process, documents, formats and options in every order, with
+  and without a folder of kept photos, against builds where nothing is kept (`CheckPairs`).
+- `tests/verify_cli.py` (`verify_photos`): every orientation in every format, sizes, page operators, options, and the image cache filled by the formats in either order.
 - Fuzz target `photo`.
 - Speed: ten photos of 12 megapixels (43 MB, iPhone 11 to 13 Pro, Pixel 4a and 6) to 150 pixels an inch took 0.57 s on
   one core of a Ryzen 5 PRO 4650GE (2026-12-24), about 57 ms each; Ghostscript's `/ebook` took 2.3 s for the same PDF. The

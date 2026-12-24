@@ -58,7 +58,7 @@ said; a fresh export is a new `rayomd --export` process, start to exit.
 - Turning a file of 2.9 MB without loss takes 627 M instructions, reducing it 400 M. A PDF, a PPTX and PNG pages turn the picture
   where it is shown and read nothing but the file's head.
 - **All other documents** keep their bytes, 373 pairs of a document and options over the seven formats, and their time: warm builds take
-  -0.15 to +0.24 % instructions over eight documents as PDF, DOCX, HTML and EPUB. `rayomd` grew by 36,864 bytes.
+  -0.15 to +0.24 % instructions over eight documents as PDF, DOCX, HTML and EPUB. `rayomd` grew by 40,992 bytes.
   Editions of one format had no JPEG decoder before, but PNG's: that of PDF grew from 1,793,280 to 1,846,528 bytes, that of DOCX from
   1,211,552 to 1,256,608.
 - Lost: decoding at half the size first, as PNG pages do for small pictures, then the means: 0.1 to 2.5 dB worse and slower than the
