@@ -141,8 +141,9 @@ uint32_t PictureStore::Read(ResolvedImage& image, const std::string& src, std::s
     if (keepFiles) {
         auto file = KeepResolvedImage(image, options_, [&](std::string_view head) {
             bool stored = false;
-            return ImagePixelSize(head, width, height, orientation) && (orientation == 1 || turnsFrames) &&
+            const bool told = ImagePixelSize(head, width, height, orientation) && (orientation == 1 || turnsFrames) &&
                 (type = ImageType(head, extension, stored)) != nullptr;
+            return told ? HeadTells::All : HeadTells::More;
         });
         if (file != nullptr && charged_ + file->identity.size <= kMaxAllImageBytes && Room(1)) {
             if (orientation >= 5) std::swap(width, height);

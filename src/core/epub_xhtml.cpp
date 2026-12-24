@@ -968,9 +968,9 @@ public:
                 auto kept = b.keepFiles && !reduced ? KeepResolvedImage(resolved, options, [&data](std::string_view head) {
                     const char* extension = "";
                     bool stored = false;   // not of an SVG, whose end is looked at too
-                    if (ImageType(head, extension, stored) == nullptr || !stored) return false;
+                    if (ImageType(head, extension, stored) == nullptr || !stored) return HeadTells::More;
                     data = head;
-                    return true;
+                    return HeadTells::All;
                 }) : nullptr;
                 const bool read = kept != nullptr || have ||
                     (outcome != PhotoFitter::Outcome::Unread && ReadResolvedImage(resolved, options, urlBudget, source.src, data));

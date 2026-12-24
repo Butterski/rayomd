@@ -155,8 +155,10 @@ bool ReadResolvedImage(ResolvedImage& image, const PdfOptions& options, UrlFetch
 // False for a smaller one, which is read whole as fast, for a URL, and on Windows.
 constexpr size_t kKeptImageBytes = size_t(32) << 10;
 bool ReadImageHead(const ResolvedImage& image, const PdfOptions& options, size_t most, std::string& head, RayoMd::File::KeptFile& file);
+// What the first bytes of an image file tell of it: all the caller needs, that perhaps with more of them, or nothing it asks.
+enum class HeadTells : uint8_t { All, More, Nothing };
 // A local image file whose bytes an output takes when it is written (RayoMd::File::Pieces). tells(head) is asked
-// with its first bytes, then with more, until it says that they tell what the caller needs. Null when they do not,
+// with its first bytes, then perhaps with more, what they tell. Null when they do not tell all,
 // or as ReadImageHead: ReadResolvedImage then reads it all.
 template <typename Fn>
 std::shared_ptr<const RayoMd::File::KeptFile> KeepResolvedImage(const ResolvedImage& image, const PdfOptions& options, const Fn& tells) {
@@ -165,7 +167,8 @@ std::shared_ptr<const RayoMd::File::KeptFile> KeepResolvedImage(const ResolvedIm
     for (const size_t most : { size_t(4) << 10, size_t(64) << 10 }) {
         auto file = std::make_shared<RayoMd::File::KeptFile>();
         if (!ReadImageHead(image, options, most, head, *file)) return nullptr;
-        if (tells(std::string_view(head))) return file;
+        const HeadTells told = tells(std::string_view(head));
+        if (told != HeadTells::More) return told == HeadTells::All ? file : nullptr;
     }
     return nullptr;
 }

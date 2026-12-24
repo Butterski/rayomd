@@ -4454,7 +4454,7 @@ private:
     RAYOMD_COLD bool LeaveUnread(const std::string& key, const RayoMd::File::Stamp& stamp, bool isUrl,
         const std::string& pathUtf8, SharedPdfImage& shared) {
         const bool sized = bytesOf == ImageBytes::Sized;
-        if (!sized && (g_output == nullptr || !g_output->files)) return false;
+        if (pdfPage != 0 || (!sized && (g_output == nullptr || !g_output->files))) return false;
         Internal::ResolvedImage source;
         source.url = isUrl;
         source.pathUtf8 = pathUtf8;
@@ -4462,11 +4462,13 @@ private:
         uint32_t height = 0;
         PdfImage image;
         std::shared_ptr<const RayoMd::File::KeptFile> file = Internal::KeepResolvedImage(source, options, [&](std::string_view head) {
+            using Internal::HeadTells;
+            if (Internal::LooksLikePdf(head)) return HeadTells::Nothing;
             if (sized) {
                 ReadOrientation(head, image);
-                return Internal::ImagePixelSize(head, width, height);
+                return Internal::ImagePixelSize(head, width, height) ? HeadTells::All : HeadTells::More;
             }
-            return ParseJpegImage(std::vector<uint8_t>(head.begin(), head.end()), image);
+            return ParseJpegImage(std::vector<uint8_t>(head.begin(), head.end()), image) ? HeadTells::All : HeadTells::More;
         });
         if (file == nullptr) return false;
         if (sized) {
