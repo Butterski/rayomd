@@ -14,6 +14,8 @@ Untagged documents pay one test of `tags` where a formula is painted.
 - `/ListNumbering /Unordered` for a task list, whose items have labels;
 - the text of the link of a contents entry or a note's number in its `/Contents`.
 
+A caption (`native_crossref.md`) and what it captions are a `Sect`, the caption its first or last element.
+
 **Destinations.** Each link into the document, bookmark and entry of the contents is a `GoTo` action with `/D`, the page and
 the height, and `/SD`, the element there. `StructTree` keeps the element of each heading, HTML id, note and reference as it is
 begun; `InternalLink::target` says which of them a link means, by its number and in a book its file. A place on the page is

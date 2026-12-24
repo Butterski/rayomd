@@ -17,6 +17,10 @@ within the lists below and the output looks as intended.
 - GitHub alerts: `> [!NOTE]`, `> [!TIP]`, `> [!IMPORTANT]`, `> [!WARNING]`, `> [!CAUTION]`.
 - Footnotes: `text[^1]` and `[^1]: note`; set after the text, linked both ways, or at the foot
   of the page with `--footnotes=page`.
+- Captions and references (releases after 6.2.1), pandoc-crossref's syntax: `![Caption](a.png){#fig:x width=50%}`, `: Caption {#tbl:x}`
+  after a table, `$$ ... $$ {#eq:x}`, ```` ```{#lst:x .python caption="Caption"} ````, `# Heading {#sec:x}`; refer with
+  `@fig:x` ("fig. 1"), `[@fig:x; @tbl:y]`, `[-@fig:x]` ("1"). Numbered and linked in every format; `\@fig:x` is text. Front
+  matter: `figureTitle`, `figPrefix: [Abb., Abb.]`, `chapters: true` (2.1). A name that nothing has is warned of and stays as typed.
 - Page breaks: `\pagebreak`, `\newpage`, `<!-- pagebreak -->`, and the HTML ones other tools use
   (`<div style="page-break-after: always"></div>`, `break-before: page`, `class="page-break"`); in
   an EPUB each starts a chapter.

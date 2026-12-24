@@ -142,6 +142,14 @@ notes. Under PDF/UA a foot note is a Note of the Document opened over the open e
 (`StructTree::BeginUnder`/`EndUnder`, which keep the flow's label, table and artifact state),
 painted before `PageBreak`, so its MCIDs are its page's. End placement keeps the code path and the
 bytes it had.
+Captions and cross-references (`{#fig:x}`, `@fig:x`, pandoc-crossref's syntax; contract:
+`docs/development/native_crossref.md`): `CrossReference` (`crossref.cpp`) numbers the named blocks after the parse and writes
+captions, anchors and links as ordinary blocks and Markdown, for all formats; `CrossReferenceBook` in `ParseBookFiles`, one
+count through the files; `CrossReferenceSlides` before `DivideDeck`. Every document pays for `NamesCrossReferences`, which looks at the
+last byte of paragraphs and items: keep it as small. The parser only notes a heading that ends with a name (`NamesSection`, in
+`Block::task`), as its plain text no longer tells it from code, and keeps the name behind a `$$` block. The renderers know its anchors by
+`Block::number` (`kCaptionedAnchor`, `kNamedAnchor`): `LeadRoom::ReserveNamed` keeps a caption with its picture. A
+`BuildSession` parses and lays out such a document whole (`ParseInSession`).
 Fenced code whose info string names a language GitHub knows (29 lexers: shell and
 console, PowerShell, batch, JavaScript and TypeScript, Python, C, C++, C#, Java, Kotlin,
 Go, Rust, Swift, PHP, Ruby, SQL, HTML and XML, CSS and SCSS, JSON, YAML, TOML, INI,
@@ -745,6 +753,12 @@ Important image/link details:
   (or inserting one for `--toc`) and listing the headings it shows, also a book's, and the
   numbers of `--number-headings`. Built at `-Os`; the marker scan runs for every document, so
   it looks at a block's text length first.
+
+- `src/core/crossref.h` and `src/core/crossref.cpp`
+  Named figures, tables, equations, listings and sections and the references to them (`Pass`: `Name` over the blocks,
+  then `Refer` over their texts). Which `@` stand in the text is the inline parser's word: `Refer` has it read a copy with
+  a mark of the same length over each reference, and `NamedFormulas` the same for `$$ ... $$ {#eq:x}`; do not judge code or
+  formulas here. Built at `-Os`; checked by `tests/crossref_tests.inc` and the fuzz target `crossref`.
 
 - `src/core/dialect.h`, `src/core/dialect.cpp` and `src/core/dialect_rewrite.cpp`
   Obsidian's dialect: the thread's dialect (`DialectScope`, `ObsidianDialect`: `dialect.cpp`, at

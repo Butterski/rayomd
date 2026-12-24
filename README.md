@@ -435,6 +435,33 @@ on its own pages. An EPUB shows the notes as pop-ups; a DOCX or an ODT makes the
 rayomd --export thesis.md thesis.pdf --footnotes=page
 ```
 
+### Captions and references
+
+Figures, tables, equations, listings and sections can have a name, in
+[pandoc-crossref](https://lierdakil.github.io/pandoc-crossref/)'s syntax. They are numbered, and `@fig:rig` becomes a
+linked "fig. 1", in every format, through the files of a book and on slides:
+
+```markdown
+# Method {#sec:method}
+
+[@fig:rig; @fig:flow; @fig:loss] and @tbl:runs show that @eq:mass holds.
+
+![The *test* rig](rig.png){#fig:rig width=60%}
+
+$$ m = \rho V $$ {#eq:mass}
+
+| run | loss |
+|-----|------|
+| 1   | 0.2  |
+
+: Runs {#tbl:runs}
+```
+
+The sentence reads "figs. 1-3 and tbl. 1 show that eq. 1 holds", and "Figure 1: The *test* rig" stands under the picture,
+on its page. Front matter sets the words (`figureTitle: Abbildung`, `figPrefix: [Abb., Abb.]`) and `chapters: true` counts 2.1, 2.2.
+RayoMD warns of a name that nothing has and of one given twice. The syntax and its limits are in
+[`native_crossref.md`](docs/development/native_crossref.md).
+
 ### HTML in Markdown
 
 Inline HTML as GitHub shows it: `<b>`, `<i>`, `<s>`, `<code>`, `<kbd>`, `<u>`, `<mark>`, `<sup>`
@@ -1074,7 +1101,8 @@ rayomd --bench report.md bench-out 200 modern normal
 > below, use Pandoc, LaTeX or a browser renderer.
 
 It does not promise full CommonMark/Pandoc compatibility, complete LaTeX math (packages,
-macros, automatic numbering), highlighting for every language, citations, filters, templates,
+macros, numbers for formulas without a name), highlighting for every language, citations, filters, templates,
+subfigures and lists of figures,
 paragraphs from the right in DOCX, ODT and PPTX (their programs join and order the letters),
 complete SVG (radial gradients and patterns are approximated; markers, filters and masks are not drawn),
 all of Mermaid (fifteen of its diagram types are drawn, a subset of each; Mermaid's own layout is not
@@ -1128,7 +1156,7 @@ Engineering contracts stay beside the code:
 [`native_math.md`](docs/development/native_math.md),
 [`native_tagged_pdf.md`](docs/development/native_tagged_pdf.md),
 [`native_mermaid.md`](docs/development/native_mermaid.md),
-[`native_slides.md`](docs/development/native_slides.md),
+[`native_slides.md`](docs/development/native_slides.md), [`native_crossref.md`](docs/development/native_crossref.md),
 [`native_epub.md`](docs/development/native_epub.md),
 [`native_docx.md`](docs/development/native_docx.md),
 [`native_pptx.md`](docs/development/native_pptx.md),

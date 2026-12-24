@@ -163,6 +163,7 @@ Options go after the output path, in any order. Style and margin are bare words:
 | One long page for screens | `--page-size=210mmxauto` |
 | Chapter per page | `--page-break-before=h1` (`h2`: sections too) |
 | Footnotes at the foot of the page | `--footnotes=page` (default: after the text) |
+| Numbered figures, tables, equations and links to them (releases after 6.2.1) | no flag: `{#fig:x}` and `@fig:x` in the Markdown, [syntax](references/syntax.md) |
 | Archive | `--pdfa` (PDF/A-3b) |
 | Accessible, screen readers | `--pdfua` (tagged PDF/UA-1), or `--pdfua=2` where PDF/UA-2 is asked for (PDF 2.0; with `--pdfa` PDF/A-4); formulas are typeset with their words as alternate text and their MathML; `lang:` in the front matter sets the language |
 | Black-and-white printer | `--black-text` |
