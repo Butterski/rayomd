@@ -830,6 +830,22 @@ bool CheckAccount(Folder& folder) {
         if (spent != nullptr && spent->Look(0, width, height)) return Fail("a file that uses up its work");
     }
     if (account->work > uint64_t(1) << 27) return Fail("the work of many files");
+    // A stream of 8 KB that inflates to 8 MB and fails in its second filter, named again and again: a small file ends soon.
+    const auto third = PdfFile::NewAccount();
+    const uint64_t whole = third->work;
+    Source again = OnePage("", "");
+    again.objects[2] = "<</Type/Page/MediaBox[0 0 9 9]/Contents[" + Repeated(1000, "5 0 R ") + "]>>";
+    again.AddStream("/Filter[/FlateDecode/FlateDecode]", Deflated(std::string(8 << 20, '\0')));
+    const auto failing = PdfFile::Open(again.Write(), TinyPdf::Internal::PdfPageRule::Any, third);
+    if (failing != nullptr) failing->Look(0, width, height);
+    if (third->work + (uint64_t(1) << 25) < whole) return Fail("the work of a small file");
+    // So does each byte the scan of operators stops at, long before it is through with them.
+    Source noted = OnePage("", "");
+    noted.objects[3] = "<</Filter/FlateDecode/Length ";
+    const std::string brackets = Deflated(std::string(5 << 20, '['));
+    noted.objects[3] += std::to_string(brackets.size()) + ">>\nstream\n" + brackets + "\nendstream";
+    const auto scanned = PdfFile::Open(noted.Write(), TinyPdf::Internal::PdfPageRule::Any, PdfFile::NewAccount());
+    if (scanned == nullptr || scanned->Look(0, width, height)) return Fail("the work of reading operators");
     // Values cost work, also those of an array that is given up: a byte is one here.
     const auto second = PdfFile::NewAccount();
     for (int i = 0; i < 20; i++) {

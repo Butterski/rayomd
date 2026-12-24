@@ -34,9 +34,10 @@ namespace {
 // What reading PDF files may cost (pdf_read/budget.h). All files of a build together: kMostWork and what their bytes bring,
 // kMostMemory for their values, and copies of kSpareBytes and twice their bytes, as streams may lie in one another, while an
 // honest file has each byte once. A file, over all its pages: about half a second and kMostMemory at most, less for a small
-// one, whose bytes can hardly need it, so that it leaves enough to the others. Of 67,877 files, the largest 32 MiB
-// (kMaxImageBytes), none took more than 48 units of work and 15 bytes of values for a byte.
-constexpr uint64_t kLeastWork = uint64_t(1) << 27;
+// one, whose bytes can hardly need it, so that it ends soon and leaves enough to the others: its bytes bring all an honest one
+// needs, and kLeastWork is to spare. Of 67,877 files, the largest 32 MiB
+// (kMaxImageBytes), none took more than 56 units of work and 15 bytes of values for a byte.
+constexpr uint64_t kLeastWork = uint64_t(1) << 25;
 constexpr uint64_t kWorkForAByte = 64;
 constexpr uint64_t kMostWork = uint64_t(1) << 29;
 constexpr size_t kLeastMemory = size_t(16) << 20;
@@ -49,7 +50,10 @@ constexpr uint64_t kCopiedEntry = 128;
 constexpr uint64_t kCopiedItem = 32;
 constexpr uint64_t kCopiedObject = 256;
 constexpr uint64_t kCopiedByte = 2;
-constexpr uint64_t kScannedByte = 1;    // of operators
+// A byte of operators, one that Balance stops at, and one that is looked at for what PDF/A forbids.
+constexpr uint64_t kScannedByte = 1;
+constexpr uint64_t kNotedByte = 8;
+constexpr uint64_t kArchiveByte = 4;
 // Values nest at most this deep; what is deeper is copied as null.
 constexpr int kMaxDepth = 64;
 constexpr int kMaxAppearances = 10000;
@@ -312,8 +316,8 @@ constexpr NotedBytes kNoted;
 // Closes what a content stream leaves open, and blanks what closes something it did not open: on a page viewers pass over
 // that, but in a form it could act on the state around it, in our document. Whether anything changed. States, text,
 // compatibility sections and marked content are held to this. No operator stands in an array, a dictionary or the head of
-// an inline image, so one of theirs is blanked there, whatever a viewer would make of it.
-bool Balance(std::string& content) {
+// an inline image, so one of theirs is blanked there, whatever a viewer would make of it. It ends with the budget.
+bool Balance(std::string& content, Budget& budget) {
     enum Pair { State, Text, Section, Marked, kPairs };
     static constexpr std::string_view kClosing[kPairs] = { "Q", "ET", "EX", "EMC" };
     size_t open[kPairs] = {};
@@ -331,6 +335,7 @@ bool Balance(std::string& content) {
         const size_t size = content.size();
         while (at < size && !kNoted.of[static_cast<unsigned char>(bytes[at])]) at++;
         if (at >= size) break;
+        if (!budget.Spend(kNotedByte)) return false;
         const char ch = bytes[at];
         if (ch == '(') {
             const size_t end = SkipString(content, at);
@@ -665,6 +670,7 @@ private:
     void ExamineLayer(const PdfValue* layer);
     void ExamineEntries(const PdfValue& dictionary, Role role);
     void ExamineContent(const PdfValue& stream);
+    bool ExamineOperators(std::string& content, StreamStatus status);
     bool IsUnbalanced(const PdfValue& stream) const { return file.unbalanced.count(stream.streamOffset) != 0; }
     void OwnContent(int id, std::string&& entries, const PdfValue& stream);
     // Of a copy, while looking.
@@ -766,13 +772,11 @@ void PdfPageCopier::CopyContent(int id, int page, std::string&& entries) {
     // counts is their size, not the content's.
     std::string content;
     const StreamStatus status = document.PageContent(page, content);
-    if (status == StreamStatus::TooLarge) good = false;
-    if (AsksForArchive() && (status != StreamStatus::Ok || !IsArchive(content))) good = false;
+    if (examine) ExamineOperators(content, status);
+    else Balance(content, file.budget);
     size_t packed = entries.size() + contents.streamLength;
     for (const PdfValue& part : parts) packed += document.Resolve(part).streamLength;
     Count(packed);
-    if (examine) Spend(kScannedByte * content.size());
-    Balance(content);
     OwnStream(id, std::move(entries), content);
 }
 
@@ -1032,11 +1036,18 @@ void PdfPageCopier::ExamineEntries(const PdfValue& dictionary, Role role) {
 void PdfPageCopier::ExamineContent(const PdfValue& stream) {
     std::string content;
     const StreamStatus status = document.StreamData(stream, content);
-    if (status == StreamStatus::TooLarge) good = false;
+    // Nothing was read, or what stands before a filter that is not for operators.
+    if (status == StreamStatus::Corrupt || status == StreamStatus::Unsupported) content.clear();
+    if (ExamineOperators(content, status)) file.unbalanced.emplace(stream.streamOffset, 1);
+}
+
+// Whether `content` had to be balanced, and is now.
+bool PdfPageCopier::ExamineOperators(std::string& content, StreamStatus status) {
     // What cannot be read cannot be vouched for.
-    if (AsksForArchive() && (status != StreamStatus::Ok || !IsArchive(content))) good = false;
-    if (!good || (status != StreamStatus::Ok && status != StreamStatus::Salvaged)) return;
-    if (Spend(kScannedByte * content.size()) && Balance(content)) file.unbalanced.emplace(stream.streamOffset, 1);
+    if (status == StreamStatus::TooLarge || (AsksForArchive() && status != StreamStatus::Ok)) good = false;
+    if (!good || !Spend((AsksForArchive() ? kArchiveByte : kScannedByte) * content.size())) return false;
+    if (AsksForArchive() && !IsArchive(content)) good = false;
+    return good && Balance(content, file.budget);
 }
 
 // Writes a stream of operators balanced, for which it is decoded once more.
@@ -1044,7 +1055,7 @@ void PdfPageCopier::OwnContent(int id, std::string&& entries, const PdfValue& st
     if (examine) return;
     std::string content;
     document.StreamData(stream, content);
-    Balance(content);
+    Balance(content, file.budget);
     OwnStream(id, std::move(entries), content);
 }
 
