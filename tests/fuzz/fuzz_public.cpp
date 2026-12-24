@@ -29,6 +29,8 @@
 #include "core/shaping.h"
 #include "core/spoken_math.h"
 #include "core/svg.h"
+#include "core/pdf_page.h"
+#include "core/pdf_read/document.h"
 #include "raster/jpeg.h"
 
 #include <algorithm>
@@ -608,6 +610,146 @@ int PdfSource(const uint8_t* data, size_t size) {
     if (RayoMd::PdfSource::StatusMessage(recovered.status) == nullptr) Fail("no status message");
     if (size <= 4096 && RayoMd::PdfSource::Sha256Hex(bytes) != RayoMd::PdfSource::Sha256HexPortable(bytes)) {
         Fail("SHA-256 differs between the SHA-NI and the portable code");
+    }
+    return 0;
+}
+
+namespace {
+
+// The objects PdfPageCopies gives, as a PDF of one page for each copy.
+class CopiedPages final : public TinyPdf::Internal::PdfObjectSink {
+public:
+    int Reserve() override {
+        objects.emplace_back();
+        return static_cast<int>(objects.size());
+    }
+    void Object(int id, std::string&& text) override { Give(id, std::move(text)); }
+    void Stream(int id, std::string&& head, std::string_view data) override { Give(id, head + std::string(data) + "\nendstream"); }
+
+    size_t Count() const { return objects.size(); }
+    std::string Write(const std::vector<int>& forms) {
+        const int pages = Reserve();
+        std::string kids;
+        for (const int form : forms) {
+            const int content = Reserve();
+            Give(content, "<< /Length 5 >>\nstream\n/P Do\nendstream");
+            const int page = Reserve();
+            Give(page, "<< /Type /Page /Parent " + std::to_string(pages) + " 0 R /MediaBox [0 0 9 9] /Contents " + std::to_string(content) +
+                " 0 R /Resources << /XObject << /P " + std::to_string(form) + " 0 R >> >> >>");
+            kids += std::to_string(page) + " 0 R ";
+        }
+        Give(pages, "<< /Type /Pages /Count " + std::to_string(forms.size()) + " /Kids [" + kids + "] >>");
+        const int catalog = Reserve();
+        Give(catalog, "<< /Type /Catalog /Pages " + std::to_string(pages) + " 0 R >>");
+        std::string pdf = "%PDF-1.7\n", table;
+        for (size_t i = 0; i < objects.size(); i++) {
+            if (objects[i].empty()) Fail("a copied page names an object that is not there");
+            char entry[24];
+            std::snprintf(entry, sizeof(entry), "%010zu 00000 n \n", pdf.size());
+            table += entry;
+            pdf += std::to_string(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
+        }
+        const std::string at = std::to_string(pdf.size()), count = std::to_string(objects.size() + 1);
+        return pdf + "xref\n0 " + count + "\n0000000000 65535 f \n" + table + "trailer\n<< /Size " + count + " /Root " +
+            std::to_string(catalog) + " 0 R >>\nstartxref\n" + at + "\n%%EOF\n";
+    }
+
+private:
+    void Give(int id, std::string&& text) {
+        if (id < 1 || static_cast<size_t>(id) > objects.size() || !objects[static_cast<size_t>(id) - 1].empty() || text.empty()) {
+            Fail("an object of a copied page is given twice or never reserved");
+        }
+        objects[static_cast<size_t>(id) - 1] = std::move(text);
+    }
+    std::vector<std::string> objects;
+};
+
+bool OneOf(std::string_view word, std::initializer_list<const char*> words) {
+    return std::any_of(words.begin(), words.end(), [&](const char* other) { return word == other; });
+}
+
+// Aborts when a copied object leads out of a page's painting. `chosen`: its keys are names a page or a font chose, not the
+// format's. Written on its own, not from what pdf_page.cpp has.
+void CheckNoWayOut(const RayoPdf::Document& copy, const RayoPdf::PdfValue& value, bool resources, bool chosen, int depth) {
+    if (depth > 70) return;
+    for (const RayoPdf::PdfValue& item : value.Array()) CheckNoWayOut(copy, item, false, false, depth + 1);
+    for (const RayoPdf::PdfDictEntry& entry : value.Entries()) {
+        if (!chosen) {
+            if (OneOf(entry.key, { "A", "AA", "AF", "AcroForm", "Annots", "Dest", "EF", "EmbeddedFiles", "F", "JS", "JavaScript", "Launch", "Metadata",
+                                   "Names", "Next", "OC", "OpenAction", "Parent", "Pg", "PieceInfo", "StructParent", "StructParents", "UF", "URI", "XFA" })) {
+                Fail("a copied page has a key that leads out of it");
+            }
+            if (entry.key == "Type" && OneOf(entry.value.Name(), { "Action", "Annot", "Catalog", "EmbeddedFile", "Filespec", "Page", "Pages",
+                                                                   "StructElem", "StructTreeRoot" })) {
+                Fail("a copied page has an object of the document");
+            }
+            if (entry.key == "S" && !OneOf(entry.value.Name(), { "Transparency", "Alpha", "Luminosity" })) Fail("a copied page has an action");
+        }
+        const bool category = resources && OneOf(entry.key, { "Font", "XObject", "ExtGState", "ColorSpace", "Pattern", "Shading", "Properties" });
+        const bool names = category || (!chosen && OneOf(entry.key, { "CharProcs", "Colorants" }));
+        // What is named in a dictionary of its own is met there without its key.
+        if (entry.value.IsRef()) continue;
+        CheckNoWayOut(copy, entry.value, !chosen && entry.key == "Resources", names, depth + 1);
+    }
+}
+
+} // namespace
+
+int PdfPage(const uint8_t* data, size_t size) {
+    using namespace TinyPdf::Internal;
+    if (size < 1) return 0;
+    const std::shared_ptr<PdfFile> file = PdfFile::Open(std::string(reinterpret_cast<const char*>(data) + 1, size - 1),
+        static_cast<PdfPageRule>((data[0] & 0x7F) % 3));
+    if (file == nullptr) return 0;
+    CopiedPages copied;
+    PdfPageCopies copies(copied, (data[0] & 0x80) != 0);
+    std::vector<int> forms;
+    const int count = file->PageCount();
+    if (count < 1) Fail("a PDF file without a page is open");
+    for (const int page : { 0, 1, 2, count - 1, count }) {
+        double width = 0.0, height = 0.0;
+        if (!file->Look(page, width, height)) continue;
+        if (page >= count || !(width > 0.0 && height > 0.0)) Fail("a page that is not there, or without a size");
+        PdfPageForm form;
+        form.file = file;
+        form.page = page;
+        forms.push_back(copies.Add(form));
+        if (forms.back() == 0) Fail("a page that was looked at is not copied");
+    }
+    if (forms.empty()) return 0;
+    const size_t objects = copied.Count();
+    const std::string written = copied.Write(forms);
+    {
+        RayoPdf::Budget budget(UINT64_MAX, SIZE_MAX, nullptr);
+        std::unique_ptr<RayoPdf::Document> copy;
+        if (RayoPdf::Document::Open(written, budget, copy) != RayoPdf::OpenStatus::Ok) Fail("the copy of a page is no PDF");
+        // Dictionaries of chosen names that are objects of their own: found by who names them.
+        std::vector<char> chosen(objects + 1, 0), resources(objects + 1, 0);
+        const auto note = [&](const RayoPdf::PdfValue& dictionary, bool ofResources) {
+            for (const RayoPdf::PdfDictEntry& entry : dictionary.Entries()) {
+                if (!entry.value.IsRef() || entry.value.refNum > objects) continue;
+                if (entry.key == "Resources") resources[entry.value.refNum] = 1;
+                if (entry.key == "CharProcs" || entry.key == "Colorants" ||
+                    (ofResources && OneOf(entry.key, { "Font", "XObject", "ExtGState", "ColorSpace", "Pattern", "Shading", "Properties" }))) {
+                    chosen[entry.value.refNum] = 1;
+                }
+            }
+        };
+        for (int pass = 0; pass < 2; pass++) {
+            for (uint32_t number = 1; number <= objects; number++) {
+                const RayoPdf::PdfValue& object = copy->Object(number);
+                note(object, resources[number] != 0);
+                note(copy->Get(object, "Resources"), true);
+            }
+        }
+        for (uint32_t number = 1; number <= objects; number++) {
+            CheckNoWayOut(*copy, copy->Object(number), resources[number] != 0, chosen[number] != 0, 0);
+        }
+    }
+    const std::shared_ptr<PdfFile> again = PdfFile::Open(std::string(written), PdfPageRule::Any);
+    double width = 0.0, height = 0.0;
+    if (again == nullptr || again->PageCount() != static_cast<int>(forms.size()) || !again->Look(0, width, height)) {
+        Fail("the copy of a page does not open");
     }
     return 0;
 }

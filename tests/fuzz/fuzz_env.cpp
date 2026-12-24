@@ -34,6 +34,7 @@ const NamedTarget kTargets[] = {
     { "buildodt", BuildOdt },
     { "buildbook", BuildBook },
     { "pdfsource", PdfSource },
+    { "pdfpage", PdfPage },
     { "theme", Theme },
     { "font", Font },
     { "cff", Cff },

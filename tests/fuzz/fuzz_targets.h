@@ -48,6 +48,10 @@ int BuildOdt(const uint8_t* data, size_t size);
 int BuildBook(const uint8_t* data, size_t size);
 // A PDF through RayoMd::PdfSource::Inspect, with and without recovering the source.
 int PdfSource(const uint8_t* data, size_t size);
+// A PDF of any kind through TinyPdf::Internal::PdfFile, by a rule the first byte chooses: its first pages and its last looked at and
+// copied into a PDF of their own, every object of which is given once and named by a number there is, leads to no action, script,
+// link, file or part of the document, and which opens again.
+int PdfPage(const uint8_t* data, size_t size);
 // A theme file through TinyPdf::Internal::ParseTheme, then a build with the theme it gives, as a
 // PDF, as a DOCX and as an ODT.
 int Theme(const uint8_t* data, size_t size);

@@ -1454,6 +1454,112 @@ def make_pdfs(rayomd):
             write(SEEDS / "pdfsource" / name, output.read_bytes())
 
 
+# Pages of PDF files --------------------------------------------------------------------------------
+
+def pdf_file(objects, trailer=b"", packed=False):
+    """A PDF of `objects`, the first of which is the catalog: with a cross-reference table, or, `packed`, with one stream of
+    the objects that are no streams and a cross-reference stream."""
+    out = b"%PDF-1.7\n"
+    if not packed:
+        offsets = []
+        for number, body in enumerate(objects, 1):
+            offsets.append(len(out))
+            out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+        table = b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+        return out + b"xref\n0 %d\n0000000000 65535 f \n%strailer\n<</Size %d/Root 1 0 R%s>>\nstartxref\n%d\n%%%%EOF\n" % (
+            len(objects) + 1, table, len(objects) + 1, trailer, len(out))
+    index, data, entries, container, count = b"", b"", struct.pack(">BHB", 0, 0, 0), len(objects) + 1, 0
+    for number, body in enumerate(objects, 1):
+        if b"stream\n" in body:
+            entries += struct.pack(">BHB", 1, len(out), 0)
+            out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+            continue
+        entries += struct.pack(">BHB", 2, container, count)
+        index += b"%d %d " % (number, len(data))
+        data += body + b" "
+        count += 1
+    entries += struct.pack(">BHB", 1, len(out), 0)
+    out += b"%d 0 obj\n%s\nendobj\n" % (container, pdf_stream(b"/Type/ObjStm/N %d/First %d" % (count, len(index)), index + data, True))
+    entries += struct.pack(">BHB", 1, len(out), 0)
+    # Rows with PNG's Up predictor, as most writers have them.
+    rows = [entries[at:at + 4] for at in range(0, len(entries), 4)]
+    coded = b"".join(b"\x02" + bytes((a - b) & 255 for a, b in zip(row, above)) for row, above in zip(rows, [bytes(4)] + rows))
+    body = pdf_stream(b"/Type/XRef/W[1 2 1]/Root 1 0 R/Size %d%s/DecodeParms<</Predictor 12/Columns 4>>" % (container + 2, trailer), coded, True)
+    return out + b"%d 0 obj\n%s\nendobj\nstartxref\n%d\n%%%%EOF\n" % (container + 1, body, len(out))
+
+
+def pdf_stream(entries, data, deflated=False):
+    if deflated:
+        data, entries = zlib.compress(data, 9), entries + b"/Filter/FlateDecode"
+    return b"<<%s/Length %d>>\nstream\n%s\nendstream" % (entries, len(data), data)
+
+
+def make_pdf_page_seeds():
+    """Small files with what pdf_page.cpp reads, copies and refuses; the first byte is the target's rule."""
+    archive = b'<x pdfaid:part="2" pdfaid:conformance="U"/>'
+    objects = [
+        b"<</Type/Catalog/Pages 2 0 R/Metadata 13 0 R/OCProperties<</OCGs[14 0 R 15 0 R]/D<</OFF[15 0 R]>>>>/OpenAction 12 0 R>>",
+        b"<</Type/Pages/Count 2/Kids[3 0 R 4 0 R]/MediaBox[0 0 200 100]/Resources 5 0 R>>",
+        b"<</Type/Page/Parent 2 0 R/Contents[6 0 R 7 0 R]/Rotate 90/Annots[10 0 R]/Group<</S/Transparency/CS/DeviceRGB>>>>",
+        b"<</Type/Page/Parent 2 0 R/Contents 6 0 R/CropBox[10 10 90 90]/UserUnit 2/AA<</O 12 0 R>>>>",
+        b"<</Font<</F1 8 0 R>>/XObject<</X 9 0 R>>/Properties<</L 14 0 R>>/ExtGState<</G<</CA .5>>>>/Up 3 0 R>>",
+        pdf_stream(b"", b"/OC /L BDC BT /F1 12 Tf (a\\)b) Tj ET EMC /X Do", True),
+        pdf_stream(b"", b"BI /W 1 /H 1 /BPC 8 /CS /G ID x EI 1 0 0 rg % k\n0 0 9 9 re f"),
+        b"<</Type/Font/Subtype/Type3/FontBBox[0 0 9 9]/FontMatrix[.1 0 0 .1 0 0]/Encoding<</Differences[97/A/B]>>/FirstChar 97/LastChar 98"
+        b"/Widths[9 9]/CharProcs<</A 11 0 R/B 11 0 R>>/Resources<<>>>>",
+        pdf_stream(b"/Type/XObject/Subtype/Form/BBox[0 0 9 9]/Resources<</XObject<</X 9 0 R>>>>", b"/X Do"),
+        b"<</Type/Annot/Subtype/Widget/Rect[5 5 50 20]/AS/On/AP<</N<</On 9 0 R/Off 11 0 R>>>>/A 12 0 R>>",
+        pdf_stream(b"", b"9 0 d0 0 0 5 5 re f"),
+        b"<</S/JavaScript/JS(app.alert\\(1\\))>>",
+        pdf_stream(b"/Type/Metadata/Subtype/XML", archive),
+        b"<</Type/OCG/Name(on)>>",
+        b"<</Type/OCG/Name(off)>>",
+    ]
+    hidden = list(objects)
+    hidden[4] = hidden[4].replace(b"/L 14 0 R", b"/L 15 0 R")
+    coded = list(objects)
+    coded[5] = b"<</Filter[/A85/Fl]/Length %d>>\nstream\n%s\nendstream" % ((lambda data: (len(data), data))(
+        base64.a85encode(zlib.compress(b"0 0 9 9 re f")) + b"~>"))
+    # Actions, files and the document itself where resources are expected.
+    script, attachment = b"<</Type/Action/S/JavaScript/JS(app.alert\\(1\\))>>", pdf_stream(b"/Type/EmbeddedFile", b"attached")
+    leaks = [
+        b"<</Type/Catalog/Pages 2 0 R/OpenAction 5 0 R>>", b"<</Type/Pages/Count 1/Kids[3 0 R]/MediaBox[0 0 9 9]>>",
+        b"<</Type/Page/Parent 2 0 R/Contents 4 0 R/Resources<</Font 5 0 R/XObject<</E 6 0 R/P 7 0 R>>/ExtGState<</G<</S/Launch/F(a)/URI(b)>>/C 1 0 R>>"
+        b"/Properties<</F<</Type/Filespec/EF<</F 6 0 R>>>>>>/ColorSpace<</S/JavaScript/D[/DeviceRGB]>>/Shading 3 0 R/Pattern 8 0 R>>>>",
+        pdf_stream(b"", b"q Q"), script, attachment, pdf_stream(b"/Subtype/PS", b"showpage"), b"<</AA 5 0 R/P<</PatternType 2/Shading 5 0 R>>>>",
+    ]
+    # Work and memory: objects open to the end of the file, streams decoded again and again, bytes that are values.
+    zeros = zlib.compress(bytes(8 << 20), 9)
+    again = list(leaks[:4])
+    again[2] = b"<</Type/Page/Parent 2 0 R/Contents[" + b"5 0 R " * 2000 + b"]>>"
+    policy = list(objects)
+    policy[4] = policy[4].replace(b"/L 14 0 R", b"/L<</Type/OCMD/OCGs[14 0 R]/P/AllOff>>")
+    write(SEEDS / "pdfpage" / "leaks", b"\x00" + pdf_file(leaks))
+    write(SEEDS / "pdfpage" / "open-strings", b"\x00%PDF-1.7\n" + b"".join(b"%d 0 obj(\n" % i for i in range(1, 400)))
+    write(SEEDS / "pdfpage" / "open-hexadecimal", b"\x00%PDF-1.7\n" + b"".join(b"%d 0 obj<a\n" % i for i in range(1, 400)))
+    write(SEEDS / "pdfpage" / "streams-without-end", b"\x00%PDF-1.7\n" + b"stream\n" * 500)
+    write(SEEDS / "pdfpage" / "long-rows", b"\x00" + pdf_file(again + [
+        pdf_stream(b"/DecodeParms<</Predictor 12/Columns 268435455/Colors 8/BitsPerComponent 1>>", b"\x00q Q", True)]))
+    write(SEEDS / "pdfpage" / "failing-filter", b"\x00" + pdf_file(again + [b"<</Filter[/Fl/Fl]/Length %d>>\nstream\n%s\nendstream" % (len(zeros), zeros)]))
+    write(SEEDS / "pdfpage" / "empty-names", b"\x00" + pdf_file(leaks[:2] + [
+        b"<</Type/Page/Contents 4 0 R/Resources<</ExtGState<</G<</D[" + b"/" * 20000 + b"]>>>>>>>>"] + leaks[3:4], packed=True))
+    write(SEEDS / "pdfpage" / "parameters-without-filter", b"\x80" + pdf_file(leaks[:2] + [
+        b"<</Type/Page/Contents 4 0 R>>", pdf_stream(b"/DecodeParms<</Predictor 12/Columns 4>>", b"0 0 9 9 re f " * 40)]))
+    write(SEEDS / "pdfpage" / "policy", b"\x00" + pdf_file(policy))
+    whole = pdf_file(objects)
+    write(SEEDS / "pdfpage" / "table", b"\x00" + whole)
+    write(SEEDS / "pdfpage" / "archive", b"\x01" + whole)
+    write(SEEDS / "pdfpage" / "tagged", b"\x02" + pdf_file(objects, packed=True))
+    write(SEEDS / "pdfpage" / "packed", b"\x00" + pdf_file(objects, packed=True))
+    write(SEEDS / "pdfpage" / "hidden", b"\x00" + pdf_file(hidden))
+    write(SEEDS / "pdfpage" / "coded", b"\x00" + pdf_file(coded))
+    write(SEEDS / "pdfpage" / "encrypted", b"\x00" + pdf_file(objects, b"/Encrypt<</Filter/Standard/V 1/R 2/O()/U()/P -4>>"))
+    write(SEEDS / "pdfpage" / "without-a-table", b"\x00" + whole[:whole.rindex(b"xref\n0")])
+    changed = b"3 0 obj\n<</Type/Page/Parent 2 0 R/Contents 7 0 R>>\nendobj\n"
+    write(SEEDS / "pdfpage" / "updated", b"\x00" + whole + changed + b"xref\n3 1\n%010d 00000 n \ntrailer\n<</Size 16/Root 1 0 R/Prev %d>>\n"
+          b"startxref\n%d\n%%%%EOF\n" % (len(whole), whole.rindex(b"xref\n0"), len(whole) + len(changed)))
+
+
 # Shaping -----------------------------------------------------------------------------------------
 
 # Glyphs of the shaping target's font: places in kShapedCharacters (fuzz_public.cpp), from 1 on.
@@ -1575,6 +1681,7 @@ def generate(args):
     make_book_seeds()
     make_mermaid_seeds()
     make_shaping_seeds()
+    make_pdf_page_seeds()
     make_serve_seeds()
     if args.rayomd:
         make_pdfs(args.rayomd)
