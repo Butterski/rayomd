@@ -5,8 +5,11 @@
 // table that uses an all-ones code, quantization tables latched at a component's first scan.
 #include "jpeg.h"
 
+#include "jpeg_encode.h"
 #include "jpeg_kernels.h"
+#include "plane_scale.h"
 
+#include <algorithm>
 #include <cstring>
 #include <utility>
 #include <vector>
@@ -34,6 +37,7 @@ constexpr int kMaxScans = 1000;
 // hostile file.
 constexpr int kMaxPasses = 32;
 constexpr int kLookupBits = 9;
+constexpr int kWholeBits = 11;   // of CoefficientTable
 
 int16_t Saturate16(int32_t v) {
     return static_cast<int16_t>(v < -32768 ? -32768 : (v > 32767 ? 32767 : v));
@@ -84,6 +88,25 @@ bool BuildHuffman(const uint8_t* counts, const uint8_t* symbols, int total, Huff
     return true;
 }
 
+// For each prefix of kWholeBits that holds an AC code and the extra bits after it: the coefficient << 16, how many zeros
+// come before it << 8, and the bits of both. 0 where they are longer. An end of block skips more coefficients than
+// a block has, kEndOfBlock, as no run of zeros does.
+using CoefficientTable = std::vector<int32_t>;
+constexpr int kEndOfBlock = 80;
+
+void MakeCoefficientTable(const HuffmanTable& codes, CoefficientTable& table) {
+    table.assign(size_t(1) << kWholeBits, 0);
+    for (int prefix = 0; prefix < (1 << kWholeBits); prefix++) {
+        const uint16_t entry = codes.lookup[prefix >> (kWholeBits - kLookupBits)];
+        const int length = entry >> 8, symbol = entry & 0xFF, extra = symbol & 15;
+        if (length == 0 || length + extra > kWholeBits) continue;
+        const int bits = (prefix >> (kWholeBits - length - extra)) & ((1 << extra) - 1);
+        const int zeros = symbol == 0xF0 ? 15 : extra == 0 ? kEndOfBlock : symbol >> 4;
+        const uint32_t value = static_cast<uint32_t>(extra == 0 ? 0 : Extend(bits, extra));
+        table[static_cast<size_t>(prefix)] = static_cast<int32_t>(value << 16 | static_cast<uint32_t>(zeros << 8 | (length + extra)));
+    }
+}
+
 // Reads the entropy-coded data of a scan: removes the stuffed zero after each 0xFF and stops at
 // a marker. Past the marker (or the end of the data) it supplies zero bits and counts them; a
 // decoder that consumed any of them ran past its data.
@@ -129,6 +152,28 @@ struct BitReader {
             buffer |= static_cast<uint64_t>(byte) << (56 - count);
             count += 8;
         }
+    }
+
+    // At least 32 bits: Fill, by eight bytes where none of them is 0xFF.
+    void Refill() {
+        if (count >= 32) return;
+#if defined(__GNUC__) || defined(__clang__)
+        if (!marker && pos <= size && size - pos >= 8) {
+            uint64_t eight = 0;
+            std::memcpy(&eight, data + pos, sizeof(eight));
+            eight = __builtin_bswap64(eight);
+            constexpr uint64_t kOnes = 0x0101010101010101u, kHighs = 0x8080808080808080u;
+            if (((~eight - kOnes) & eight & kHighs) == 0) {
+                const int bytes = (63 - count) >> 3;
+                buffer |= eight >> count;
+                count += bytes * 8;
+                pos += static_cast<size_t>(bytes);
+                buffer &= ~uint64_t(0) << (64 - count);   // no bits past `count`, to which Fill adds
+                return;
+            }
+        }
+#endif
+        Fill();
     }
 
     bool Overrun() const { return count < fake; }
@@ -193,6 +238,8 @@ struct Component {
     int dcPredictor = 0;
     std::vector<int16_t> coefficients;  // progressive: blocksW * blocksH blocks of 64
     std::vector<uint8_t> plane;         // blocksW * side by blocksH * side samples
+    PlaneScaler scaler;                 // for a photo that is reduced, instead of the plane
+    bool scanned = false;               // by a sequential scan of a photo
     int shift = 0;                      // each block keeps side = 8 >> shift samples per axis
 
     int Side() const { return 8 >> shift; }
@@ -211,6 +258,8 @@ public:
     bool Run();
 
     void ToImage(Image& out);
+    bool ToPhoto(const PhotoTarget& target, std::string& out);
+    bool ToTurned(int orientation, std::string_view segments, std::string& out);
 
 private:
     bool NextMarker(int& marker);
@@ -225,6 +274,11 @@ private:
     bool FinishScan();
     bool DecodeBlock(Component& c, int bx, int by);
     bool DecodeSequential(Component& c, int bx, int by);
+    bool DecodeLevels(Component& c, int16_t (&block)[64], int& rows);
+    bool DecodePhotoBlock(Component& c, int bx, int by);
+    bool StartPhotoScan();
+    bool StartScaler(Component& c);
+    bool Rgb() const { return componentCount_ == 3 && adobe_ && adobeTransform_ == 0; }
     bool DecodeDcFirst(Component& c, int16_t* block);
     bool DecodeDcRefine(int16_t* block);
     bool DecodeAcFirst(const Component& c, int16_t* block);
@@ -265,6 +319,12 @@ private:
     int restartInterval_ = 0;
 
     bool cut_ = false;   // the file ended within a scan
+
+    // For a document's photo the blocks go to the components' scalers, or for one that is turned stay as levels in
+    // their `coefficients`, as a progressive file's do.
+    const PhotoTarget* target_ = nullptr;
+    bool keepLevels_ = false;
+    CoefficientTable coefficientTables_[4];   // of ac_
 
     // The current scan.
     int scanCount_ = 0;
@@ -308,7 +368,7 @@ bool Decoder::Run() {
         if (cut_ || !NextMarker(marker) || marker == 0xD9) {
             if (!frame_) return false;
             if (scans_ == 0) return false;
-            if (progressive_) InverseTransformAll();
+            if (progressive_ && !keepLevels_) InverseTransformAll();
             return true;
         }
         if (marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) continue;  // TEM, stray RSTn
@@ -519,14 +579,15 @@ bool Decoder::Allocate() {
         padded += static_cast<uint64_t>(components_[i].blocksW) * static_cast<uint64_t>(components_[i].blocksH);
     }
     if (blocks > 8 * static_cast<uint64_t>(size_ - pos_)) return false;
-    if (padded * ((progressive_ ? 128 : 0) + (64u >> (2 * shift_))) > kMaxFrameBytes) return false;
+    const bool levels = progressive_ || keepLevels_;
+    if (padded * ((levels ? 128 : 0) + (64u >> (2 * shift_))) > kMaxFrameBytes) return false;
     for (int i = 0; i < componentCount_; i++) {
         Component& c = components_[i];
         c.shift = shift_;
         const size_t count = static_cast<size_t>(c.blocksW) * static_cast<size_t>(c.blocksH);
-        if (progressive_) {
+        if (levels) {
             c.coefficients.assign(count * 64, 0);
-        } else {
+        } else if (target_ == nullptr) {
             c.plane.assign(count * static_cast<size_t>(c.Side() * c.Side()), 128);
         }
         maxWork_ += static_cast<uint64_t>(kMaxPasses) * 64 * count;
@@ -569,7 +630,13 @@ bool Decoder::DecodeScan() {
     nextRestart_ = 0;
     bits_.Start(pos_);
     int restartsLeft = restartInterval_;
+    const bool photo = (target_ != nullptr || keepLevels_) && !progressive_;
+    if (photo && !StartPhotoScan()) return false;
     for (int my = 0; my < mcusY; my++) {
+        for (int i = 0; photo && !keepLevels_ && i < scanCount_; i++) {
+            Component& c = components_[scanComponents_[i]];
+            c.scaler.RowsDone(scanCount_ == 1 ? my : my * c.v);
+        }
         for (int mx = 0; mx < mcusX; mx++) {
             if (restartInterval_) {
                 if (restartsLeft == 0) {
@@ -621,7 +688,7 @@ bool Decoder::FinishScan() {
 }
 
 bool Decoder::DecodeBlock(Component& c, int bx, int by) {
-    if (mode_ == ScanMode::Sequential) return DecodeSequential(c, bx, by);
+    if (mode_ == ScanMode::Sequential) return target_ != nullptr || keepLevels_ ? DecodePhotoBlock(c, bx, by) : DecodeSequential(c, bx, by);
     int16_t* block = c.coefficients.data() +
                      (static_cast<size_t>(by) * static_cast<size_t>(c.blocksW) + static_cast<size_t>(bx)) * 64;
     switch (mode_) {
@@ -660,6 +727,97 @@ bool Decoder::DecodeSequential(Component& c, int bx, int by) {
     }
     Store(c, block, bx, by);
     return true;
+}
+
+// The levels of a sequential block, not dequantized, and how many of its rows hold any: a coefficient is one look into
+// the scan's CoefficientTable where that has it whole.
+bool Decoder::DecodeLevels(Component& c, int16_t (&block)[64], int& rows) {
+    const int s = bits_.Decode(dc_[c.dcTable]);
+    if (s < 0 || s > 15) return false;
+    const int dc = c.dcPredictor + (s ? Extend(bits_.Bits(s), s) : 0);
+    if (dc < -32768 || dc > 32767) return false;
+    c.dcPredictor = dc;
+    block[0] = static_cast<int16_t>(dc);
+    const HuffmanTable& codes = ac_[c.acTable];
+    const int32_t* const table = coefficientTables_[c.acTable].data();
+    BitReader bits = bits_;   // a copy the compiler keeps in registers
+    int k = 1;
+    int places = 0;           // of all coefficients, ORed: the last row that has one is below 8, 16, 32 or 64
+    // Puts a coefficient after its zeros; false once the block is full.
+    const auto put = [&](int zeros, int value) {
+        k += zeros;
+        if (k > 63) return false;
+        const int place = kNaturalOrder[k++];
+        places |= place;
+        block[place] = static_cast<int16_t>(value);
+        return k <= 63;
+    };
+    for (;;) {
+        // Two coefficients a turn: the first from the table, the second from it or bit by bit, within the 32 bits.
+        bits.Refill();
+        const int32_t first = table[bits.buffer >> (64 - kWholeBits)];
+        if (first != 0) {
+            bits.Consume(first & 0xFF);
+            if (!put(first >> 8 & 0xFF, first >> 16)) break;
+        }
+        const int32_t second = table[bits.buffer >> (64 - kWholeBits)];
+        if (second != 0) {
+            bits.Consume(second & 0xFF);
+            if (!put(second >> 8 & 0xFF, second >> 16)) break;
+            continue;
+        }
+        const int symbol = bits.Decode(codes);
+        if (symbol < 0) return false;
+        const int extra = symbol & 15;
+        const int zeros = symbol == 0xF0 ? 15 : extra == 0 ? kEndOfBlock : symbol >> 4;
+        if (!put(zeros, extra == 0 ? 0 : Extend(bits.Bits(extra), extra))) break;
+    }
+    if (k > 64 && k < kEndOfBlock) return false;   // zeros past the block
+    bits_ = bits;
+    rows = places >= 32 ? 8 : places >= 16 ? 4 : places >= 8 ? 2 : 1;
+    return true;
+}
+
+bool Decoder::DecodePhotoBlock(Component& c, int bx, int by) {
+    alignas(16) int16_t block[64] = {};
+    int rows = 0;
+    if (!DecodeLevels(c, block, rows)) return false;
+    if (keepLevels_) {
+        std::copy(block, block + 64, c.coefficients.begin() + (static_cast<std::ptrdiff_t>(by) * c.blocksW + bx) * 64);
+    } else {
+        c.scaler.Block(block, bx, by, rows);
+    }
+    return true;
+}
+
+// Before a sequential scan of a photo. A component comes once: its scaler has let the first rows go when the scan ends.
+bool Decoder::StartPhotoScan() {
+    for (int i = 0; i < scanCount_; i++) {
+        Component& c = components_[scanComponents_[i]];
+        if (c.scanned || (!keepLevels_ && !StartScaler(c))) return false;
+        c.scanned = true;
+        MakeCoefficientTable(ac_[c.acTable], coefficientTables_[c.acTable]);
+    }
+    return true;
+}
+
+bool Decoder::StartScaler(Component& c) {
+    const bool turned = target_->orientation >= 5;
+    const int width = turned ? target_->height : target_->width, height = turned ? target_->width : target_->height;
+    if (width < 1 || height < 1 || width > width_ || height > height_) return false;
+    PlaneScaler::Side x, y;
+    x.samples = (width_ * c.h + hMax_ - 1) / hMax_;
+    y.samples = (height_ * c.v + vMax_ - 1) / vMax_;
+    x.blocks = c.blocksW;
+    y.blocks = c.blocksH;
+    x.pixels = width;
+    y.pixels = height;
+    x.perPixel = static_cast<double>(width_) / width * c.h / hMax_;
+    y.perPixel = static_cast<double>(height_) / height * c.v / vMax_;
+    x.step = y.step = &c != &components_[0] && !Rgb() ? 2 : 1;
+    x.mirrored = MirrorsX(target_->orientation);
+    y.mirrored = MirrorsY(target_->orientation);
+    return c.scaler.Start(x, y) && c.scaler.SetDivisors(c.quant);
 }
 
 bool Decoder::DecodeDcFirst(Component& c, int16_t* block) {
@@ -785,6 +943,17 @@ void Decoder::Store(Component& c, const int16_t* block, int bx, int by) {
 void Decoder::InverseTransformAll() {
     for (int i = 0; i < componentCount_; i++) {
         Component& c = components_[i];
+        if (target_ != nullptr) {
+            // Without a scan or with divisors no picture has, the component stays grey.
+            const bool started = StartScaler(c);
+            for (int by = 0; started && by < c.blocksH; by++) {
+                c.scaler.RowsDone(by);
+                const int16_t* levels = c.coefficients.data() + static_cast<size_t>(by) * static_cast<size_t>(c.blocksW) * 64;
+                for (int bx = 0; bx < c.blocksW; bx++, levels += 64) c.scaler.Block(levels, bx, by, 8);
+            }
+            std::vector<int16_t>().swap(c.coefficients);
+            continue;
+        }
         const size_t stride = c.PlaneStride();
         c.plane.assign(stride * static_cast<size_t>(c.blocksH) * static_cast<size_t>(c.Side()), 0);
         if (c.coefficients.empty()) continue;  // allocated with the first scan, always there
@@ -873,7 +1042,85 @@ void Decoder::ToImage(Image& out) {
     out.opaque = true;
 }
 
+// RGB samples of `width` x `height` as YCbCr (libjpeg's factors), chrominance at half the size: the means of four.
+void ConvertRgb(const uint8_t* const (&rgb)[3], int width, int height, std::vector<uint8_t> (&ycc)[3]) {
+    const int halfWidth = (width + 1) / 2, halfHeight = (height + 1) / 2;
+    const size_t pixels = static_cast<size_t>(width) * static_cast<size_t>(height);
+    ycc[0].resize(pixels);
+    for (size_t i = 0; i < pixels; i++) ycc[0][i] = static_cast<uint8_t>((19595 * rgb[0][i] + 38470 * rgb[1][i] + 7471 * rgb[2][i] + 32768) >> 16);
+    for (int k = 1; k < 3; k++) ycc[k].reserve(static_cast<size_t>(halfWidth) * static_cast<size_t>(halfHeight));
+    for (int y = 0; y < height; y += 2) {
+        for (int x = 0; x < width; x += 2) {
+            int sum[3] = {};
+            int count = 0;
+            for (int v = y; v < std::min(height, y + 2); v++) {
+                for (int u = x; u < std::min(width, x + 2); u++, count++) {
+                    for (int k = 0; k < 3; k++) sum[k] += rgb[k][static_cast<size_t>(v) * static_cast<size_t>(width) + static_cast<size_t>(u)];
+                }
+            }
+            const int whole = count * 65536;
+            const auto mean = [whole](int value) { return static_cast<uint8_t>(std::min(255, (value + 128 * whole + whole / 2) / whole)); };
+            ycc[1].push_back(mean(-11059 * sum[0] - 21709 * sum[1] + 32768 * sum[2]));
+            ycc[2].push_back(mean(32768 * sum[0] - 27439 * sum[1] - 5329 * sum[2]));
+        }
+    }
+}
+
+// The rows of a plane as its columns, a tile at a time.
+void Transpose(int width, int height, std::vector<uint8_t>& plane) {
+    constexpr int kTile = 32;
+    std::vector<uint8_t> turned(plane.size());
+    for (int top = 0; top < height; top += kTile) {
+        for (int left = 0; left < width; left += kTile) {
+            for (int y = top; y < std::min(height, top + kTile); y++) {
+                const uint8_t* const in = plane.data() + static_cast<size_t>(y) * static_cast<size_t>(width);
+                for (int x = left; x < std::min(width, left + kTile); x++) turned[static_cast<size_t>(x) * static_cast<size_t>(height) + static_cast<size_t>(y)] = in[x];
+            }
+        }
+    }
+    plane.swap(turned);
+}
+
+bool Decoder::ToPhoto(const PhotoTarget& target, std::string& out) {
+    target_ = &target;
+    if (!Run() || componentCount_ == 4) return false;
+    const uint8_t* planes[3] = {};
+    for (int i = 0; i < componentCount_; i++) {
+        PlaneScaler& scaler = components_[i].scaler;
+        if (scaler.plane.empty() && !StartScaler(components_[i])) return false;   // the file ends before its scan
+        scaler.Finish();
+        if (target.orientation >= 5) Transpose(scaler.width, scaler.height, scaler.plane);
+        planes[i] = scaler.plane.data();
+    }
+    std::vector<uint8_t> ycc[3];
+    if (Rgb()) {
+        ConvertRgb(planes, target.width, target.height, ycc);
+        for (int i = 0; i < 3; i++) planes[i] = ycc[i].data();
+    }
+    return EncodeJpeg(planes, target.width, target.height, target.quality, target.segments, out);
+}
+
+bool Decoder::ToTurned(int orientation, std::string_view segments, std::string& out) {
+    keepLevels_ = true;
+    if (!Run() || cut_ || componentCount_ == 4 || Rgb()) return false;
+    LevelPlane planes[3];
+    for (int i = 0; i < componentCount_; i++) {
+        const Component& c = components_[i];
+        if (!c.latched) return false;   // no scan had it
+        planes[i] = { c.coefficients.data(), c.quant, c.h, c.v, c.blocksW, c.blocksH };
+    }
+    return TurnLevels(planes, componentCount_, width_, height_, orientation, segments, out);
+}
+
 } // namespace
+
+bool ShrinkPhoto(const uint8_t* data, size_t size, const PhotoTarget& target, std::string& out) {
+    return Decoder(data, size, 0).ToPhoto(target, out);
+}
+
+bool TurnPhoto(const uint8_t* data, size_t size, int orientation, std::string_view segments, std::string& out) {
+    return Decoder(data, size, 0).ToTurned(orientation, segments, out);
+}
 
 bool DecodeJpeg(const uint8_t* data, size_t size, Image& out, int shift) {
     Decoder decoder(data, size, shift < 0 || shift > 3 ? 0 : shift);

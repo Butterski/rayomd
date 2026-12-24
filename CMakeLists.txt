@@ -277,6 +277,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/style_colors.cpp
         src/core/export_parse.cpp
         src/core/picture_store.cpp
+        src/raster/jpeg_encode.cpp
         src/core/opc.cpp
         src/core/font_names.cpp
         src/core/math_text.cpp
@@ -345,7 +346,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/dialect_rewrite.cpp src/core/print_colors.cpp src/core/png_filter.cpp src/common/crc32.cpp
         src/core/xml_check.cpp src/raster/kernels.cpp src/core/form_raster.cpp src/core/png_codec.cpp src/raster/raster.cpp
         src/raster/canvas.cpp src/raster/display_list.cpp src/raster/palette.cpp src/common/base64.cpp src/core/content_painter.cpp src/core/page_text.cpp
-        src/core/page_raster.cpp src/core/page_png.cpp src/core/indexed_png.cpp src/raster/glyph_masks.cpp src/raster/jpeg.cpp src/raster/jpeg_kernels.cpp src/core/table_columns.cpp
+        src/core/page_raster.cpp src/core/page_png.cpp src/core/indexed_png.cpp src/raster/glyph_masks.cpp src/raster/jpeg.cpp src/raster/jpeg_kernels.cpp src/raster/plane_scale.cpp src/core/table_columns.cpp
         src/core/table_words.cpp src/core/text_way.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-O2>")
     # The command lines' terminate handler rethrows the exception it reports.
@@ -489,6 +490,13 @@ set(RAYOMD_PACKAGE_SOURCES
     src/core/math_text.cpp
     src/core/math_plain.cpp
     src/core/table_columns.cpp)
+# Photos of any output that takes images: turned and reduced (raster/jpeg.h).
+set(RAYOMD_PHOTO_SOURCES
+    src/common/large_room.cpp
+    src/raster/jpeg.cpp
+    src/raster/jpeg_kernels.cpp
+    src/raster/jpeg_encode.cpp
+    src/raster/plane_scale.cpp)
 # Drawing: SVG pictures beside their SVG (DOCX, PPTX, ODT) and pages (PNG).
 set(RAYOMD_RASTER_SOURCES
     src/core/content_painter.cpp
@@ -580,6 +588,7 @@ endif()
 if(RAYOMD_FORMAT_DOCX OR RAYOMD_FORMAT_PPTX OR RAYOMD_FORMAT_ODT OR RAYOMD_FORMAT_PNG)
     list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_RASTER_SOURCES} ${RAYOMD_RASTER_CORE_SOURCES})
 endif()
+list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_PHOTO_SOURCES})
 list(REMOVE_DUPLICATES RAYOMD_ENGINE_SOURCES)
 # BuildSession (incremental builds for an editor's preview): only the engine library and the core
 # tests have it, compiled with RAYOMD_BUILD_SESSION; the command lines make no session and carry

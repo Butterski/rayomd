@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// JPEG images (from rayomd-gui's pdf/jpeg.h) for PNG pages: baseline and extended sequential (SOF0,
+// JPEG images (from rayomd-gui's pdf/jpeg.h) for PNG pages, and photos made smaller or upright for documents: baseline and extended sequential (SOF0,
 // SOF1) and progressive (SOF2) Huffman-coded files with 8-bit samples and 1, 3 or 4 components, sampling
 // factors 1 to 4 per axis that divide the largest, restart intervals. A file that ends early shows what
 // it has, as viewers do. Arithmetic coding, 12-bit samples, lossless and hierarchical frames and DNL are
@@ -28,6 +28,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <string_view>
 
 namespace RayoMd::Raster {
 
@@ -35,5 +37,22 @@ namespace RayoMd::Raster {
 // image is decoded at 1/2^shift of its size, rounded up: each sample is the rounded mean of a square of
 // the full-size block, the colour model applied after, so the planes take 4^shift times less memory.
 bool DecodeJpeg(const uint8_t* data, size_t size, Image& out, int shift = 0);
+
+// What ShrinkPhoto makes of a file.
+struct PhotoTarget {
+    int width = 0;               // upright; no side longer than the file's
+    int height = 0;
+    int orientation = 1;         // the file's, 1 to 8 as EXIF has it
+    int quality = 85;            // libjpeg's
+    std::string_view segments;   // marker segments to keep, whole: its ICC profile
+};
+// A photo reduced to `target` and upright, as a new JPEG file in `out`: each pixel the mean of the area it covers,
+// chrominance at half the size (4:2:0). Its full-size pixels never exist (plane_scale.h): a sequential file takes
+// the memory of the reduced picture, a progressive one that of its coefficients. False for what DecodeJpeg
+// refuses, four components, a sequential file that codes a component twice, and what EncodeJpeg refuses.
+bool ShrinkPhoto(const uint8_t* data, size_t size, const PhotoTarget& target, std::string& out);
+// The file upright without loss (TurnLevels in jpeg_encode.h), `segments` alone kept of its metadata. False for what
+// ShrinkPhoto refuses, a file cut short, RGB samples, and where a mirrored side is no whole number of MCUs.
+bool TurnPhoto(const uint8_t* data, size_t size, int orientation, std::string_view segments, std::string& out);
 
 } // namespace RayoMd::Raster
