@@ -1230,7 +1230,7 @@ bool AnsweredBeforeCommand(int argc, char** argv) {
     if (RayoMd::Cli::IsCommand(argv[1])) return false;
     int at = 1;
     while (at < argc && !RayoMd::Cli::IsCommand(argv[at]) &&
-           (IsOptionWord(argv[at]) || (at > 1 && RayoMd::Cli::TakesValue(argv[at - 1])))) {
+           (IsOptionWord(argv[at]) || (at > 1 && (RayoMd::Cli::TakesValue(argv[at - 1]) || RayoMd::Cli::TakesLevel(argv[at - 1], argv[at]))))) {
         at++;
     }
     if (at == argc || !RayoMd::Cli::IsCommand(argv[at])) return false;

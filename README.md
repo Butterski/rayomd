@@ -372,7 +372,7 @@ says otherwise. What each format makes of them:
 | Headings | bookmarks | the navigation | GitHub's anchors | Word's navigation pane | the Navigator |
 | Footnotes | after the text, or at the foot of the page | pop-up notes | after the text | endnotes, or footnotes | endnotes, or footnotes |
 | [Captions and references](#captions-and-references) | numbers, linked | numbers, linked | numbers, linked | numbers, linked | numbers, linked |
-| [Emoji](#emoji) | in colour, as text | the reader's | the browser's | Word's | LibreOffice's |
+| [Emoji](#emoji) | in colour, searchable | the reader's | the browser's | Word's | LibreOffice's |
 | [Persian, Arabic, Hebrew, Urdu](#persian-arabic-hebrew-and-urdu) | from the right, joined and ordered | from the right | from the right | ordered by Word, paragraphs from the left | ordered by LibreOffice, paragraphs from the left |
 | [Diagrams](#diagrams) | vector graphics | SVG images | inline SVG | SVG pictures, with a PNG | SVG pictures, with a PNG |
 | Math | typeset, fonts embedded | inline SVG | inline SVG | Word equations | LibreOffice Math formulas |
@@ -450,6 +450,10 @@ linked "fig. 1", in every format, through the files of a book and on slides:
 
 ![The *test* rig](rig.png){#fig:rig width=60%}
 
+![The flow](flow.png){#fig:flow}
+
+![The loss](loss.png){#fig:loss}
+
 $$ m = \rho V $$ {#eq:mass}
 
 | run | loss |
@@ -460,7 +464,7 @@ $$ m = \rho V $$ {#eq:mass}
 ```
 
 The sentence reads "figs. 1-3 and tbl. 1 show that eq. 1 holds", and "Figure 1: The *test* rig" stands under the picture,
-on its page. Front matter sets the words (`figureTitle: Abbildung`, `figPrefix: [Abb., Abb.]`) and `chapters: true` counts 2.1, 2.2.
+never on another page. Front matter sets the words (`figureTitle: Abbildung`, `figPrefix: [Abb., Abb.]`) and `chapters: true` counts 2.1, 2.2.
 RayoMD warns of a name that nothing has and of one given twice. The syntax and its limits are in
 [`native_crossref.md`](docs/development/native_crossref.md).
 
@@ -508,7 +512,7 @@ A PDF, a PNG image and a slide show emoji in the colours of the system's emoji f
 Joined emoji, flags, skin tones and keycaps are one picture each. The text keeps its font, so a Latin document stays small, and an
 emoji can be searched and copied as what was written. RayoMD brings no font: it takes Noto Color Emoji (on Debian and Ubuntu
 the package `fonts-noto-color-emoji`) or on Windows Segoe UI Emoji, or the font `RAYOMD_EMOJI_FONT` names. Without one, or with
-`--emoji=text`, emoji are as the text's font has them, mostly `?`. The other formats leave them to the program that shows the
+`--emoji=text`, ✅ ⚠️ ❌ print as `[OK]` `[!]` `[X]` and most others as `?`. The other formats leave them to the program that shows the
 file. Which fonts work, and what is left out, is in [`native_emoji.md`](docs/development/native_emoji.md).
 
 ### Persian, Arabic, Hebrew and Urdu
@@ -646,19 +650,20 @@ $$
   inside a sentence, a list item or a table cell stands there in HTML, EPUB, DOCX and ODT; a PDF,
   its PNG pages and slides read `image: alt`. A warning on standard error counts the images
   that could not be shown and names the flags that would admit them.
-- A page of a PDF file is an image too, in a PDF: `annex.pdf` is its first page, `annex.pdf#page=3` its third,
-  and `annex.pdf#pages=2-9` or `annex.pdf#pages=2-` all those pages, each as large as the text allows (up to
-  1,000 an image; on slides one page an image). A page is copied, not rasterized: its text stays text and its drawings
-  stay sharp, while its scripts, links and attachments stay out. The other formats show the alt text, PNG pages too; so
-  does a PDF for an encrypted file, for a page with a layer that may be hidden, and with `--pdfa` or `--pdfua` for a
-  file that does not say it is PDF/A-1, -2 or -3 (for `--pdfua` a tagged one). Details: [`pdf_pages.md`](docs/development/pdf_pages.md).
+- In a PDF, a page of another PDF file is an image too: `annex.pdf` (its first page), `annex.pdf#page=3`,
+  `annex.pdf#pages=2-9` or `annex.pdf#pages=2-` (to the last). The page is copied, so its text stays text and its
+  drawings sharp; scripts, links and attachments stay out. Other formats, PNG pages too, show the alt text, and so
+  does a PDF for encrypted files and hidden layers. On slides it is one page an image. `--pdfa` takes only files that
+  declare PDF/A-1, -2 or -3, `--pdfua` those that also declare level A or U, or PDF/UA:
+  [`pdf_pages.md`](docs/development/pdf_pages.md).
 - An EPUB stores PNG, JPEG, GIF, WebP and SVG files as they are, and an HTML page holds them in
   itself; a DOCX, PPTX or ODT stores PNG, JPEG and GIF as they are, and an SVG with a PNG that
-  RayoMD draws of it. Only a photo that is turned or reduced is written anew:
-- A photo stands upright, as its EXIF says, in every format; up to 6.2.1 most phones' portrait photos lay on their side.
+  RayoMD draws of it. Only a photo that is reduced, or turned for a DOCX or an ODT, is written anew.
+- A photo stands upright, as its EXIF says, in every format. Up to 6.2.1 a phone's portrait photo mostly lay on its side
+  in all but EPUB and HTML.
 - `--image-dpi` reduces the JPEG photos of a document to the pixels their places need, 150 an inch or `--image-dpi=N`
   (96 to 600), for mail and for the screen. Nothing moves on the page. Ten photos of 12 megapixels took a
-  PDF from 43.5 to 2.3 MB; reducing them took 0.57 s on one core, and gave the bytes libjpeg-turbo writes at quality 85:
+  PDF from 43.5 to 2.3 MB; reducing them took 0.57 s on one core, at JPEG quality 85:
 
   ```sh
   rayomd --export visit.md visit.pdf --image-dpi          # also DOCX, PPTX, ODT, EPUB, HTML
@@ -669,8 +674,8 @@ $$
   The details are in [`native_photos.md`](docs/development/native_photos.md).
 - In a PDF, a PNG with transparency is re-encoded once: from 32,768 pixels on it is kept in the
   user cache directory (`~/.cache/rayomd/images`, on Windows `%LOCALAPPDATA%\RayoMD\cache\images`;
-  at most about 256 MB), so later exports of the same image skip the work. The PDF is the same
-  either way; `--no-image-cache` keeps nothing.
+  at most about 256 MB), so later exports of the same image skip the work. Photos that
+  were turned or reduced are kept there too. The output is the same either way; `--no-image-cache` keeps nothing.
 - `--fast-images` re-encodes such a PNG faster, for image streams a few percent larger (the
   pixels are the same): a 1024x1024 one about 1 ms sooner on one CPU.
 
@@ -1043,16 +1048,16 @@ printf '%s\n' '{"id":"1","input":"notes/a.md","output":"out/a.pdf","args":["--to
   scope, figures with their alt text, formulas, links and footnotes in reading order, decoration
   marked as artifacts; the language is the front matter's `lang`, else `en`.
 - `--pdfua=2` writes PDF/UA-2 and WTPDF 1.0 (accessibility and reuse) in a PDF 2.0 file instead, and
-  with `--pdfa` PDF/A-4. PDF/UA-1 is the older and more widely known standard: choose this one where
-  PDF/UA-2 is asked for.
+  with `--pdfa` PDF/A-4. PDF/UA-1 is older and better known: take `--pdfua=2` only where PDF/UA-2 is
+  asked for.
 
 A tagged formula is typeset, with its MathML attached and its words as alternate text: `$\sqrt{a+b}$` is
 "the square root of a plus b, end root". Outside English documents (`lang`) the text is a line of
 symbols, `√(a + b)`. No screen reader has been tested with the files yet; what was tested is in
 [`native_tagged_pdf.md`](docs/development/native_tagged_pdf.md).
 
-PDF/A and PDF/UA need a TrueType or OpenType font to embed. Together the file claims both, and every
-test document passes veraPDF. See
+PDF/A and PDF/UA need a TrueType or OpenType font to embed. A file made with `--pdfa` and `--pdfua`
+claims both, and every test document passes veraPDF. See
 [Archival and Accessible PDFs](https://github.com/Butterski/rayomd/wiki/Archival-and-Accessible-PDFs).
 
 ```sh
@@ -1065,7 +1070,8 @@ rayomd --export lecture.md lecture.pdf --pdfua=2
 `--black-text` makes any output for a black-and-white printer: text, links, headings,
 code, quote bars and rules come out black, fills (code blocks, table headers, highlights) in light
 greys of their colours' luminance, and diagrams in a grey palette, each series (pie slice, bar,
-line) a grey of its own. Images keep their colours, and nothing moves: only the colours change.
+line) a grey of its own. Images and emoji keep their colours (`--emoji=text` draws none), and
+nothing moves: only the colours change.
 
 ```sh
 rayomd --export report.md report.pdf --black-text --page-numbers
@@ -1123,10 +1129,9 @@ rayomd --bench report.md bench-out 200 modern normal
 > below, use Pandoc, LaTeX or a browser renderer.
 
 It does not promise full CommonMark/Pandoc compatibility, complete LaTeX math (packages,
-macros, numbers for formulas without a name), highlighting for every language, citations, filters, templates,
-subfigures and lists of figures,
-paragraphs from the right in DOCX, ODT and PPTX (their programs join and order the letters),
-complete SVG (radial gradients and patterns are approximated; markers, filters and masks are not drawn),
+macros, numbers for formulas without a name), highlighting for every language, citations, filters,
+templates, subfigures and lists of figures, paragraphs from the right in DOCX, ODT and PPTX (their programs join
+and order the letters), complete SVG (radial gradients and patterns are approximated; markers, filters and masks are not drawn),
 all of Mermaid (fifteen of its diagram types are drawn, a subset of each; Mermaid's own layout is not
 copied exactly), or HTML/CSS layout (inline styles, classes and style sheets are read only for page
 breaks). Missing or unsupported images and malformed math degrade to readable fallbacks instead of
@@ -1135,8 +1140,8 @@ failing the export. By format:
 - **PDF**: lines are not justified, nor Arabic letters stretched to fill them (kashida). Under `--pdfua` a theme's cover
   page is tagged as decoration, and a formula with a command RayoMD does not know has its TeX as alternate text.
   Pages copied from PDF files lose their links, and encrypted files are not read.
-  Emoji in code, formulas and diagrams are not in colour, nor are Apple's emoji font and OpenType-SVG fonts read; Segoe UI
-  Emoji is not tested yet.
+  Emoji in code, formulas and diagrams are not in colour. Apple's emoji font and OpenType-SVG fonts are not read, and
+  Segoe UI Emoji has not been tested.
 - **EPUB**: fonts and pages are the reading system's; formulas and diagrams are SVG images, not
   MathML.
 - **DOCX**: Word lays the text out, so lines and pages break where Word breaks them, not where the
@@ -1150,8 +1155,8 @@ failing the export. By format:
   or wider. `\hline` and column rules inside of a formula's array are left out.
 - **HTML**: one page embeds an image each time it is shown; a large book is better written as a
   folder.
-- **PNG**: interlaced PNGs and GIF and WebP pictures show their alt text, as in a PDF on Linux; pages of
-  PDF files do too, which a PDF shows.
+- **PNG**: interlaced PNGs and GIF and WebP pictures show their alt text, as in a PDF on Linux. So do pages
+  of PDF files, which only a PDF shows.
 - **Photos**: `--image-dpi` reduces JPEGs, not PNGs, nor CMYK files; one in a list or a table's cell gets the pixels the
   text's whole width needs.
 

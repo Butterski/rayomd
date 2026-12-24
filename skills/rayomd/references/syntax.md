@@ -18,7 +18,7 @@ within the lists below and the output looks as intended.
 - Footnotes: `text[^1]` and `[^1]: note`; set after the text, linked both ways, or at the foot
   of the page with `--footnotes=page`.
 - Captions and references (releases after 6.2.1), pandoc-crossref's syntax: `![Caption](a.png){#fig:x width=50%}`, `: Caption {#tbl:x}`
-  after a table, `$$ ... $$ {#eq:x}`, ```` ```{#lst:x .python caption="Caption"} ````, `# Heading {#sec:x}`; refer with
+  before or after a table, a blank line between, `$$ ... $$ {#eq:x}`, ```` ```{#lst:x .python caption="Caption"} ````, `# Heading {#sec:x}`; refer with
   `@fig:x` ("fig. 1"), `[@fig:x; @tbl:y]`, `[-@fig:x]` ("1"). Numbered and linked in every format; `\@fig:x` is text. Front
   matter: `figureTitle`, `figPrefix: [Abb., Abb.]`, `chapters: true` (2.1). A name that nothing has is warned of and stays as typed.
 - Page breaks: `\pagebreak`, `\newpage`, `<!-- pagebreak -->`, and the HTML ones other tools use
@@ -39,11 +39,12 @@ within the lists below and the output looks as intended.
 - Relative paths resolve from the Markdown file's folder and must stay inside it (unless
   `--allow-unsafe-local-images`). HTTP/HTTPS images load only with `--allow-url-images`, on
   Windows and the Linux `-curl` build.
-- A JPEG photo stands upright, as its EXIF says. With `--image-dpi[=N]` photos are reduced to the pixels their places need;
+- In releases after 6.2.1 a JPEG photo stands upright, as its EXIF says. With `--image-dpi[=N]` photos are reduced to the pixels their places need;
   `<img src="photo.jpg" width="200">` then needs few.
 - In a PDF, pages of another PDF: `![Annex A](annex.pdf#page=3)`, `![Annex](annex.pdf#pages=2-9)` or `#pages=2-` to
-  the last (at most 1,000), in versions after 6.2.1. Their text stays text. Every other format prints the alt text, and `--pdfa` and
-  `--pdfua` take only files that are PDF/A.
+  the last (at most 1,000), in versions after 6.2.1. Their text stays text. Every other format prints the alt text. `--pdfa`
+  takes only files that declare PDF/A-1, -2 or -3, `--pdfua` those that also declare level A or U, or PDF/UA
+  (`rayomd --pdfa --pdfua` writes such files).
 - A missing or unreadable image prints its alt text, so always write alt text.
 - Give an image a line of its own. Inside a sentence, list item or cell only HTML, EPUB, DOCX and ODT draw it,
   since 6.2.0; a PDF and slides print `image: ALT` there, as every format did before.
@@ -256,10 +257,10 @@ October
 | Written | Printed |
 |---|---|
 | HTML/CSS layout: inline `style`, classes, style sheets, flex/grid, colours, fonts | The text, without the layout. Styles are read only for page breaks. |
-| LaTeX packages, `\usepackage`, macros (`\newcommand`, `\def`), counters, `\label`/`\ref`, automatic equation numbers | Not supported. An unknown command prints as an upright word without its backslash (`\sgn` as "sgn"); an unknown environment as a centred matrix. |
+| LaTeX packages, `\usepackage`, macros (`\newcommand`, `\def`), counters, `\label`/`\ref`, automatic equation numbers | Not supported. An unknown command prints as an upright word without its backslash (`\sgn` as "sgn"); an unknown environment as a centred matrix. For numbers, name the formula: `$$ ... $$ {#eq:x}`, `@eq:x`. |
 | A formula over the limits (16 KB, nesting 24, 64 rows × 24 columns) or too wide for the page at 50 % size | Its TeX source, as code. Over-wide display formulas are not broken into lines: split them with `aligned`. |
 | `\mathsf`, `\mathtt`, `\mathfrak` | The roman face. |
-| A formula with an unknown command, with `--pdfua` | Typeset as without; its alternate text is its TeX source, and it has no MathML. |
+| A formula with an unknown command, with `--pdfua` (releases after 6.2.1; before, every formula was its TeX source) | Typeset as without; its alternate text is its TeX source, and it has no MathML. |
 | Other Mermaid types: `sankey-beta`, `C4Context`, `block-beta`, `requirementDiagram`, `architecture-beta`, `flowchart-elk`, … | The source as a code block. So does a drawn type with a statement outside the subset (`@{ }` shapes, `id>text]`, `(((…)))`, `create`/`destroy`/`box` in sequence diagrams, concurrent states `--`, lollipop interfaces `()--`, word cardinalities in ER diagrams, gantt `until`) or over the limits (1,000 nodes, 2,000 edges, 64 participants, 1,000 gantt tasks). |
 | An SVG that needs scripts or HTML (an SVG exported from Mermaid) | Its alt text. Use a ```` ```mermaid ```` block instead. |
 | SVG radial gradients and patterns; markers, filters and masks | Approximated; not drawn. |

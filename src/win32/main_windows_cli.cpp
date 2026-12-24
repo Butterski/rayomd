@@ -1490,7 +1490,8 @@ int RunCommandLine() {
     if (!RayoMd::Cli::IsCommand(WideToUtf8(argv[1]))) {
         int at = 1;
         while (at < argc && !RayoMd::Cli::IsCommand(WideToUtf8(argv[at])) &&
-               (IsOptionWord(argv[at]) || (at > 1 && RayoMd::Cli::TakesValue(WideToUtf8(argv[at - 1]))))) {
+               (IsOptionWord(argv[at]) || (at > 1 && (RayoMd::Cli::TakesValue(WideToUtf8(argv[at - 1])) ||
+                   RayoMd::Cli::TakesLevel(WideToUtf8(argv[at - 1]), WideToUtf8(argv[at])))))) {
             at++;
         }
         if (at < argc && RayoMd::Cli::IsCommand(WideToUtf8(argv[at]))) std::rotate(argv + 1, argv + at, argv + argc);

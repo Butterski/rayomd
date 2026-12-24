@@ -165,14 +165,14 @@ Options go after the output path, in any order. Style and margin are bare words:
 | Footnotes at the foot of the page | `--footnotes=page` (default: after the text) |
 | Numbered figures, tables, equations and links to them (releases after 6.2.1) | no flag: `{#fig:x}` and `@fig:x` in the Markdown, [syntax](references/syntax.md) |
 | Archive | `--pdfa` (PDF/A-3b) |
-| Accessible, screen readers | `--pdfua` (tagged PDF/UA-1), or `--pdfua=2` where PDF/UA-2 is asked for (PDF 2.0; with `--pdfa` PDF/A-4); formulas are typeset with their words as alternate text and their MathML; `lang:` in the front matter sets the language |
+| Accessible, screen readers | `--pdfua` (tagged PDF/UA-1). Releases after 6.2.1 typeset its formulas, with their words as alternate text and their MathML, and have `--pdfua=2` where PDF/UA-2 is asked for (PDF 2.0; with `--pdfa` PDF/A-4). `lang:` in the front matter sets the language |
 | Black-and-white printer | `--black-text` |
 | Smaller file | `--compress` |
 | Obsidian vault note | `--dialect=obsidian`, `--vault=DIR`, `--hide-tags` |
 | Code in one colour / Mermaid as code | `--no-highlight` / `--no-diagrams` |
 | Images outside the Markdown's folder | `--allow-unsafe-local-images` |
 | HTTP/HTTPS images | `--allow-url-images` (Windows, and the Linux `-curl` build) |
-| Smaller file with photos (JPEG), for mail | `--image-dpi`, or `--image-dpi=N` (96-600 pixels an inch as shown, alone 150); all formats but PNG |
+| Smaller file with photos (JPEG), for mail (releases after 6.2.1) | `--image-dpi`, or `--image-dpi=N` (96-600 pixels an inch as shown, alone 150); all formats but PNG |
 | Company look (font, colours, header, footer, cover) | `--theme=FILE` |
 | E-book that reflows (EPUB 3) | `--format=epub` and an output named `.epub` (see above); `--embed-fonts` embeds a theme's font files |
 | Word document to edit (DOCX) | `--format=docx` and an output named `.docx` (see above); `--embed-fonts` embeds a theme's TrueType faces |
@@ -227,7 +227,8 @@ The exit code says whether the file was written: 0 written; 2 bad arguments; 3 i
 readable or a PDF; 10 and above a build error; 12 output not writable (the message on stderr
 says why). A written file can still have degraded parts. A single `--export` says so in
 `Warning:` lines on stderr: characters no font has, images that could not be shown (with the
-flags that would admit them). For the counts, convert the file through a batch mode with
+flags that would admit them), and `nothing is named "fig:x"`, a reference without its figure: fix the
+name (the JSON record does not count these). For the counts, convert the file through a batch mode with
 `--report=-`, which prints one JSON line a document on stdout:
 
 ```sh

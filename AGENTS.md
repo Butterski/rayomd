@@ -71,7 +71,7 @@ standalone local images (PNG, JPEG, SVG drawn as vectors, and pages of PDF files
 images on Windows or curl-enabled Linux builds with fallback text.
 Photos stand upright in every format, as their EXIF says (contract: `docs/development/native_photos.md`): in a PDF and on
 PNG pages by a form around the file's own bytes (`ImageRegistry::AsShown`), in a PPTX by the frame (`AppendTurn`), in a DOCX
-and an ODT as a file turned without loss (`TurnPhoto`). `--image-dpi[=N]` (`PdfOptions::imageDpi`) reduces JPEGs to the
+and an ODT as a turned file, without loss where the edges are whole blocks (`TurnPhoto`). `--image-dpi[=N]` (`PdfOptions::imageDpi`) reduces JPEGs to the
 pixels their places need (`PhotoFitter`), all but PNG pages; a picture's place is measured by the size it had
 (`PdfImage::shownWidth`, `Picture::width`), so nothing moves. Without a turned JPEG or the option no byte changes: keep new
 work on photos behind `PhotoFitter::Reduces` or an orientation.
@@ -268,9 +268,8 @@ Latin text is not searched again), `HasEmoji` looks, and `BuildWithEmoji` builds
 formula to the parser (`kEmojiMark`, in dollar signs) and a box to the renderers (`MathFormula::Picture`, `InlinePictures`), filled
 with a glyph of a Type 3 font (`AddEmojiFonts`) or a tile of a PNG page. `t_emoji` stands for the set of the build. A mark must never
 be read on a page: each is accounted for (`EmojiSet::Settle`), text painted and addresses are searched (`NoteEmojiText`), and
-the document is built again without those that found no box. So a new place that shows source text as something else than text
-or a formula needs nothing, one that hands text over before the build has ended (a page, a callback) must ask `EmojiSet::Whole`
-first. A table with emoji alone has `hasMath` false and its cells' Markdown; `HasBoxes` sends it to `RenderMathTable` all the same, whose
+the document is built again without those that found no box. A new place that shows source text needs nothing. One that hands text
+over before the build has ended (a page, a callback) must ask `EmojiSet::Whole` first. A table with emoji alone has `hasMath` false and its cells' Markdown; `HasBoxes` sends it to `RenderMathTable` all the same, whose
 cells then go through `PaintMarkdownLine`, as the lines of paragraphs with formulas do.
 Text from the right (Persian, Arabic, Hebrew, Urdu; contract: `docs/development/native_rtl.md`) in PDF, PNG and slides:
 nothing of it runs in a document without such a letter. The first one painted stops the layout (`UsedCidSet::fromRight`,
@@ -657,9 +656,10 @@ Important image/link details:
   taken from a cache (the process's or the persistent one) what its decode took
   (`PdfImage::decodedPixels`), so a PDF never depends on what the caches hold. Past it an
   image is not decoded: it shows its alt text and counts in `failedImages`. A new way to
-  decode pixels must charge it. The photos that `--image-dpi` reduces, or a DOCX and an ODT turn, have as many of their own
-  (`PhotoFitter::Charge`), also charged on a hit, for what their files' bytes do not stand for: an album of any length must come out
-  whole and upright. One past them goes in as its file is and is counted (`BuildResult::photosLeft`).
+  decode pixels must charge it. Photos that `--image-dpi` reduces, or that a DOCX or an ODT turns, have a budget
+  of their own of the same size (`PhotoFitter::Charge`), charged on a cache hit too. The first 32 pixels a byte of a file are free,
+  so an album of any length comes out whole and upright. A photo past the budget goes in as its file is and is counted
+  (`BuildResult::photosLeft`).
 - Links are emitted as PDF annotations; keep visible text and annotation rects
   aligned when changing wrapping or text layout.
 - A link's target is one `SharedUrl` (`shared_url.h`) for all its spans, words, lines and
