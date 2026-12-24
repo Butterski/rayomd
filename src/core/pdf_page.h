@@ -131,6 +131,10 @@ bool ReadPdfPageRange(std::string_view source, PdfPageRange& range);
 constexpr uint32_t kMaxPdfPagesOfAnImage = 1000;
 constexpr uint32_t kMaxPdfPagesInRows = 20000;
 
+// For an image that names several pages, `first`: the same of the first one, to measure. Until ForgetImageBase(first) it is
+// found where `source` is.
+bool FirstOfPages(const ImageSource& source, ImageSource& first);
+
 // What ShowPagesAsRow asks of a renderer, by functions as it has two.
 struct PageRowHost {
     void* renderer;

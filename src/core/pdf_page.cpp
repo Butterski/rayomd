@@ -2,6 +2,8 @@
 
 #include "pdf_page.h"
 
+#include "embeds.h"
+
 #include "../common/text_utils.h"
 #include "flate.h"
 #include "markdown_parser.h"
@@ -1062,7 +1064,10 @@ bool RowOfPages::Add(const ImageSource& source, const std::string& alt) {
         }
         uint32_t pages = 0;
         const std::string utf8 = host.winAnsi ? RayoMd::Text::WinAnsiToUtf8(image.src) : image.src;
-        if (!host.canShow(host.renderer, utf8, image, pages)) return false;
+        KeepImageBase(image, EmbedImageBase(source));
+        const bool can = host.canShow(host.renderer, utf8, image, pages);
+        ForgetImageBase(image);
+        if (!can) return false;
         if (several && page == range.first) {
             if (range.last == PdfPageRange::kToTheEnd) range.last = pages;
             if (range.last - range.first >= kMaxPdfPagesOfAnImage) return false;
@@ -1085,6 +1090,18 @@ bool NamesPages(const ImageSource& image) {
 
 } // namespace
 
+bool FirstOfPages(const ImageSource& source, ImageSource& first) {
+    PdfPageRange range;
+    if (!ReadPdfPageRange(source.src, range) || !range.several) return false;
+    first = source;
+    first.row.clear();
+    first.src.resize(range.pathLength);
+    first.src += "#page=";
+    AppendInteger(first.src, range.first);
+    KeepImageBase(first, EmbedImageBase(source));
+    return true;
+}
+
 bool ShowPagesAsRow(const Block& block, const PageRowHost& host) {
     const std::vector<ImageSource>& others = block.image->row;
     if (!NamesPages(*block.image) && std::none_of(others.begin(), others.end(), NamesPages)) return false;
@@ -1099,7 +1116,13 @@ bool ShowPagesAsRow(const Block& block, const PageRowHost& host) {
     row.text = shown.front().alt;
     row.image = std::make_unique<ImageSource>(std::move(shown.front()));
     row.image->row.assign(std::make_move_iterator(shown.begin() + 1), std::make_move_iterator(shown.end()));
+    // An embedded note's images are found in its folder by their address.
+    const uint32_t base = EmbedImageBase(*block.image);
+    KeepImageBase(*row.image, base);
+    for (const ImageSource& image : row.image->row) KeepImageBase(image, base);
     host.showRow(host.renderer, row);
+    ForgetImageBase(*row.image);
+    for (const ImageSource& image : row.image->row) ForgetImageBase(image);
     return true;
 }
 

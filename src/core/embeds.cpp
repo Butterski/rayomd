@@ -759,6 +759,10 @@ void KeepImageBase(const ImageSource& image, uint32_t base) {
     if (tEmbeds != nullptr && base != 0) tEmbeds->imageBases.emplace(&image, base);
 }
 
+void ForgetImageBase(const ImageSource& image) {
+    if (tEmbeds != nullptr) tEmbeds->imageBases.erase(&image);
+}
+
 bool RewriteDocument(std::string_view markdown, std::string& out) {
     if (tEmbeds == nullptr) return RewriteObsidian(markdown, out);
     std::string blanked = Blank(markdown, tEmbeds->entries[0]);

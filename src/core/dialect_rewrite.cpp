@@ -633,6 +633,7 @@ public:
 
 private:
     RAYOMD_NOINLINE void Scan(size_t lineStart, size_t lineEnd, size_t from);
+    bool NamesReference(std::string_view text, size_t at, size_t end);
 
     std::string_view markdown;
     std::string& out;
@@ -645,6 +646,8 @@ private:
     NextOf dollar{ "$" };
     NextOf dollars{ "$$" };
     CodeSpans spans;
+    size_t braceRead = 0;   // the line up to here is read for braces, which `inBrace` tells one of to be open
+    bool inBrace = false;
 };
 
 bool TagHider::Run() {
@@ -711,14 +714,17 @@ bool TagHider::Run() {
     return true;
 }
 
-// Whether the '#' at `at`, whose tag would end at `end`, begins the name of a figure or the like among attributes,
-// "{.wide #fig:x}" (crossref.h).
-RAYOMD_COLD bool NamesReference(std::string_view text, size_t at, size_t end) {
-    const std::string_view tag = text.substr(at + 1, end - at - 1), before = text.substr(0, at);
+// Whether the '#' at `at` of a line, whose tag would end at `end`, begins the name of a figure or the like among
+// attributes, "{.wide #fig:x}" (crossref.h). Asked with growing positions, each byte is read once.
+RAYOMD_COLD bool TagHider::NamesReference(std::string_view text, size_t at, size_t end) {
+    const std::string_view tag = text.substr(at + 1, end - at - 1);
     if (tag != "fig" && tag != "tbl" && tag != "eq" && tag != "lst" && tag != "sec") return false;
     if (end + 1 >= text.size() || text[end] != ':' || !IsTagByte(static_cast<unsigned char>(text[end + 1]))) return false;
-    const size_t open = before.rfind('{');
-    return open != kNone && before.find('}', open) == kNone;
+    for (; braceRead < at; braceRead++) {
+        if (text[braceRead] == '{') inBrace = true;
+        else if (text[braceRead] == '}') inBrace = false;
+    }
+    return inBrace;
 }
 
 // The line [lineStart, lineEnd) from `from` on: escapes, code spans, formulas, comments and wiki
@@ -730,6 +736,8 @@ void TagHider::Scan(size_t lineStart, size_t lineEnd, size_t from) {
     dollar.Reset(text);
     dollars.Reset(text);
     spans.Reset();
+    braceRead = 0;
+    inBrace = false;
     const size_t size = text.size();
     for (size_t i = from; (i = RayoMd::Text::FindAny(text, i, '#', '\\', '`', '$', '%', '[')) < size;) {
         const char c = text[i];

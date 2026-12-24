@@ -243,7 +243,9 @@
                     text.append(lastContent.data(), lastContent.size());
                 }
                 if (const std::string_view last = infos[close].trimmed; info.level != kBracketFence && last.back() == '}') {
-                    text += last.substr(FindDisplayClose(last) + 2);   // its name, which CrossReference takes off
+                    // Its name, which CrossReference takes off: a comment, as in a footnote nothing does.
+                    text += "\n%";
+                    text += TrimView(last.substr(FindDisplayClose(last) + 2));
                 }
                 AppendBlock(blocks, BlockType::MathBlock).text = std::move(text);
                 i = close + 1;

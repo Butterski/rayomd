@@ -80,7 +80,7 @@ bool CheckReferences() {
 
 // Images that are figures and that are not, and what their captions hold.
 bool CheckFigures() {
-    const std::string text = "![A [q](u) `]` $x_1$ @fig:b](a.png \"t\"){.wide #fig:a width=2in}\n\n[![B](<b 1.png>)](u){#fig:b}\n\n"
+    const std::string text = "![A [q](u) `]` $x_1$ @fig:b[^n]](a.png \"t\"){.wide #fig:a width=2in}\n\n[![B](<b 1.png>)](u){#fig:b}\n\n"
         "![C](c.png) ![D](d.png){#fig:d}\n\n![E](e.png){#fig:e} text\n";
     TinyPdf::Internal::Footnotes notes;
     auto blocks = TinyPdf::Internal::ParseMarkdown(text, &notes);
@@ -91,7 +91,7 @@ bool CheckFigures() {
         return false;
     }
     return Same(blocks[1].text, "A q ] x_1 fig.\xC2\xA0" "2") &&
-        Same(blocks[2].text, "Figure\xC2\xA0" "1: A [q](u) `]` $x_1$ [fig.\xC2\xA0" "2](#fig:b)") &&
+        Same(blocks[2].text, "Figure\xC2\xA0" "1: A [q](u) `]` $x_1$ [fig.\xC2\xA0" "2](#fig:b)[^n]") &&
         Same(blocks[5].text, "Figure\xC2\xA0" "2: B");
 }
 
@@ -151,6 +151,22 @@ bool CheckFormulas() {
         if (!Same(shown, "eq:l|f(x) = a\n+ b % %\n- c\n> d \\\\\n\\tag{1}|Force:|eq:f;F \\tag{2};|fig:r;R;Figure\xC2\xA0" "1: R;eq:o|z \\tag{A*}|"
                 "[eq.\xC2\xA0" "1](#eq:l) [eq.\xC2\xA0" "2](#eq:f) [fig.\xC2\xA0" "1](#fig:r) [eq.\xC2\xA0" "A&#42;](#eq:o)|")) return false;
     }
+    // A formula's own \\tag is what it shows, and in a footnote, where names do not count, a name is no part of the formula.
+    const std::string own = "$$ a \\tag{\\text{A}} $$ {#eq:a}\n\n$$ b \\tag{$x$} $$ {#eq:b}\n\n$$ c \\tag*{B} $$ {#eq:c}\n\n@eq:a @eq:b @eq:c [^n]\n\n"
+        "[^n]: Note\n\n    $$\n    p\n    $$ {#eq:n}\n\n    $$\n    q\n    $$ {a#eq:x}\n";
+    {
+        TinyPdf::Internal::Footnotes note;
+        auto blocks = TinyPdf::Internal::ParseMarkdown(own, &note);
+        TinyPdf::Internal::CrossReference(blocks, note, own, true, TinyPdf::PdfOptions());
+        if (!Same(blocks.back().text, "[eq.\xC2\xA0" "A](#eq:a) [eq.\xC2\xA0x](#eq:b) [eq.\xC2\xA0" "B](#eq:c) [^n]")) return false;
+        std::string formula, plain;
+        if (note.notes.empty()) return false;
+        for (const auto& child : note.notes[0].children) {
+            if (child.type == TinyPdf::Internal::BlockType::MathBlock) formula = child.text;
+        }
+        TinyPdf::Internal::AppendPlainMath(plain, formula);
+        if (!Same(plain, "p") || !Same(formula, "p")) return false;
+    }
     const std::string text = "Let `$$` be, $$ a $$ and $$ b $$ {#eq:b} with $$c$$ {.x #eq:c}.\n\n`$$ d $$ {#eq:d}` $$ e $$ {#eq:e}\n";
     TinyPdf::Internal::Footnotes notes;
     auto blocks = TinyPdf::Internal::ParseMarkdown(text, &notes);
@@ -208,6 +224,21 @@ bool CheckTagged() {
     return true;
 }
 
+// An item's marker is on the page of the formula that begins it.
+bool CheckMarkers() {
+    for (int lines = 30; lines < 60; lines++) {
+        std::string text, pdf;
+        for (int line = 0; line < lines; line++) text += "line<br>";
+        if (!Build(text + "\n\n7. $$ \\frac{\\frac{a}{b}}{\\frac{c}{d}} $$ {#eq:x}\n", pdf)) return false;
+        const size_t marker = pdf.find("(7.)"), end = pdf.find("endstream", marker);
+        if (marker == std::string::npos || pdf.substr(marker, end - marker).find("/M") == std::string::npos) {
+            std::cerr << "cross-references: a marker without its formula after " << lines << " lines" << std::endl;
+            return false;
+        }
+    }
+    return true;
+}
+
 // Text that opens much and closes nothing takes time in proportion to its length.
 bool CheckLimits() {
     const std::string names = "![A](a.png){#fig:a}\n\n";
@@ -258,7 +289,7 @@ bool CheckSession() {
     return true;
 }
 
-bool Check() { return CheckReferences() && CheckFigures() && CheckHeadings() && CheckFormulas() && CheckBook() && CheckSession() && CheckPages() && CheckTagged() &&
+bool Check() { return CheckReferences() && CheckFigures() && CheckHeadings() && CheckFormulas() && CheckBook() && CheckSession() && CheckPages() && CheckMarkers() && CheckTagged() &&
         CheckLimits(); }
 
 } // namespace crossref_tests

@@ -287,6 +287,7 @@ public:
 
     void Refer(std::vector<Block>& blocks, size_t depth) {
         for (Block& block : blocks) {
+            if (block.type == BlockType::MathBlock) TakeName(block.text);   // in a footnote, where it does not count
             if (block.type == BlockType::Code || block.type == BlockType::MathBlock || block.type == BlockType::Anchor) continue;
             // Headings, an image's alt text and cells with formulas are plain text by now.
             Refer(block.text, (block.type == BlockType::Heading && !slides_) || block.type == BlockType::Image || block.hasMath);
@@ -467,6 +468,17 @@ private:
         return typed;
     }
 
+    // A caption for the alternative text: without its footnote references.
+    static std::string WithoutNotes(std::string_view caption) {
+        std::string out(caption);
+        for (size_t at = out.find("[^"); at != std::string::npos; at = out.find("[^", at)) {
+            const size_t close = out.find(']', at);
+            if (close == std::string::npos) break;
+            out.erase(at, close + 1 - at);
+        }
+        return out;
+    }
+
     // "![caption](file){#fig:x width=50%}" alone in a paragraph, or the same in a link.
     bool Picture(Block& block, std::vector<Block>& out) {
         const std::string_view text = Trim(block.text);
@@ -494,7 +506,7 @@ private:
             std::string image = "![";
             image += text.substr(close, label.start - close);
             if (depth < 0 || ParseImageAt(image, 0, alt, source) != image.size()) return false;
-            alt = StripInlineMarkdown(caption);
+            alt = StripInlineMarkdown(WithoutNotes(caption));
         } else {
             if (text[0] != '[' || ParseImageAt(text, 0, alt, source) != label.start) return false;
             const size_t open = text.find("![") + 2;
@@ -555,13 +567,30 @@ private:
         rest(std::string_view(text).substr(done));
         return true;
     }
+    // What a \tag shows, TeX in text, as text: "\text{A}" and "$x$" as "A" and "x".
+    std::string OwnTag(std::string tex) const {
+        if (tex.find_first_of("$\\") == std::string::npos) return tex;
+        tex.erase(std::remove(tex.begin(), tex.end(), '$'), tex.end());
+        std::string shown;
+        AppendPlainMath(shown, tex);
+        const bool ascii = std::all_of(shown.begin(), shown.end(), [](char c) { return static_cast<unsigned char>(c) < 0x80; });
+        return utf8_ || ascii ? shown : tex;
+    }
+
     // A formula's number, or the one its own \tag gives it.
     void Tag(std::string& tex, std::string_view id) {
-        const size_t own = tex.find("\\tag{");
-        if (own != std::string::npos) {
+        size_t own = tex.find("\\tag");
+        if (own != std::string::npos) own += tex.compare(own + 4, 1, "*") == 0 ? 5 : 4;
+        if (own != std::string::npos && own < tex.size() && tex[own] == '{') {
+            size_t close = own;
+            for (int depth = 0; close < tex.size(); close++) {
+                if (tex[close] == '\\') close++;
+                else if (tex[close] == '{') depth++;
+                else if (tex[close] == '}' && --depth == 0) break;
+            }
             Target target;
             target.kind = kEquation;
-            target.number = tex.substr(own + 5, tex.find('}', own) - own - 5);
+            target.number = OwnTag(tex.substr(own + 1, close - own - 1));
             target.words = true;
             target.order = uint64_t{ 1 } << 62 | targets_.size() * 2;   // next to no other
             target.step = 1;
@@ -572,13 +601,20 @@ private:
         tex += tex.find('%') == std::string::npos ? " \\tag{" : "\n\\tag{";
         tex += Number(kEquation, id) + '}';
     }
-    // "$$", lines and "$$ {#eq:x}": the parse left the name at the end.
+    // "$$", lines and "$$ {#eq:x}": the parse left the name at the end, as a comment.
+    static std::string TakeName(std::string& tex) {
+        Label label;
+        if (!LabelEnds(tex, kEquation, label)) return std::string();
+        const std::string id(label.id);
+        const size_t comment = label.start > 0 && tex[label.start - 1] == '%' ? 1 : 0;
+        tex = std::string(Trim(std::string_view(tex).substr(0, label.start - comment)));
+        return id;
+    }
     void Equation(Block& block, std::vector<Block>& out) {
         Label label;
         if (!LabelEnds(block.text, kEquation, label)) return;
         Anchor(label.id, block, out, false);
-        const std::string id(label.id);
-        block.text = Trim(std::string_view(block.text).substr(0, label.start));
+        const std::string id = TakeName(block.text);
         Tag(block.text, id);
     }
     // An item's first paragraph is its text, not a child: a figure or formula there becomes one.

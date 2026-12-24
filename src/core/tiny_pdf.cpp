@@ -6633,6 +6633,18 @@ static void ApplySizeHints(const Internal::ImageSource& source, double maxW, dou
     }
 }
 
+// An item that begins with a named figure or formula, which is its first child: its marker, on a line of its own, stands on
+// the page of that.
+template <typename RendererType>
+RAYOMD_COLD static void ReserveItem(RendererType& renderer, const Block& item, double edge) {
+    const std::vector<Block>& children = item.children;
+    if (children.size() < 2 || children[0].type != BlockType::Anchor || children[0].number == 0) return;
+    const auto column = renderer.Indent(edge);
+    const double room = renderer.lineHeight + 7.0 + LeadRoom<RendererType>::Of(renderer, children.data(), children.data() + children.size());
+    renderer.RestoreColumn(column);
+    renderer.Ensure(std::min(room, renderer.pageRoom - 1.0));
+}
+
 // An image fitted to the column and to `maxH`, `w` by `h` points and the registry's `index`; false when
 // it cannot be shown.
 template <typename RendererType>
@@ -6658,14 +6670,21 @@ RAYOMD_COLD static bool ShowPdfPages(RendererType& renderer, const Block& block)
     ImageRegistry* const images = renderer.images;
     if (images == nullptr) return false;
     const ImageRegistry::Snapshot before = images->Save();
-    const Internal::PageRowHost host{ &renderer, renderer.HasWinAnsiText(),
+    struct Shows {
+        RendererType& renderer;
+        const Block& block;
+    } shows{ renderer, block };
+    const Internal::PageRowHost host{ &shows, renderer.HasWinAnsiText(),
         [](void* self, const std::string& src, const Internal::ImageSource& image, uint32_t& pages) {
-            return static_cast<RendererType*>(self)->images->CanShow(src, image, pages);
+            return static_cast<Shows*>(self)->renderer.images->CanShow(src, image, pages);
         },
         [](void* self, const Block& row) {
-            ImageRegistry& shown = *static_cast<RendererType*>(self)->images;
-            shown.ForgetFailures(shown.FailedImages() - 1);
-            static_cast<RendererType*>(self)->RenderImageRow(row);
+            RendererType& r = static_cast<Shows*>(self)->renderer;
+            r.images->ForgetFailures(r.images->FailedImages() - 1);
+            // As high as the block was made for the heading before it (LeadRoom::After).
+            if (r.fitted == &static_cast<Shows*>(self)->block) r.fitted = &row;
+            r.RenderImageRow(row);
+            if (r.fitted == &row) r.fitted = nullptr;
         } };
     if (Internal::ShowPagesAsRow(block, host)) return true;
     images->Restore(before);    // without the pages that are there
@@ -7948,6 +7967,8 @@ private:
     template <typename RendererType>
     friend bool ShowPdfPages(RendererType&, const Block&);
     template <typename RendererType>
+    friend void ReserveItem(RendererType&, const Block&, double);
+    template <typename RendererType>
     friend void NewPageInQuote(void*);
     template <typename RendererType>
     friend struct LeadRoom;
@@ -8230,6 +8251,7 @@ private:
         double edge = (listDepth == 0 ? kItemIndent : kNestedItemIndent) + block.level * 18.0 + bodySize * 0.75;
         // Numbers end at the edge, longer ones further left, but not far out of the column.
         if (block.type == BlockType::Numbered && block.number > 99) edge = std::max(edge, ItemNumberWidth(block) - 8.0);
+        if (block.text.empty()) ReserveItem(*this, block, edge);
         RenderParagraph(block.text, margin + edge, textW - edge, &block);
         y -= 2.0;
         if (!block.children.empty()) RenderIndentedBlocks(block.children, edge);
@@ -10266,7 +10288,10 @@ private:
         if (images == nullptr) return 0.0;
         const uint32_t failed = images->FailedImages();
         const double maxH = MaxImageHeight(block);
-        bool shown = FitImage(*this, *block.image, block.text, maxH, index, w, h);
+        Internal::ImageSource page;   // the first of several of a PDF file
+        const bool pages = Internal::FirstOfPages(*block.image, page);
+        bool shown = FitImage(*this, pages ? page : *block.image, block.text, maxH, index, w, h);
+        if (pages) Internal::ForgetImageBase(page);
         double height = h;
         for (size_t item = 0; shown && item < block.image->row.size(); item++) {
             shown = FitImage(*this, block.image->row[item], block.image->row[item].alt, maxH, index, w, h);
@@ -12524,6 +12549,8 @@ private:
     template <typename RendererType>
     friend bool ShowPdfPages(RendererType&, const Block&);
     template <typename RendererType>
+    friend void ReserveItem(RendererType&, const Block&, double);
+    template <typename RendererType>
     friend void NewPageInQuote(void*);
     template <typename RendererType>
     friend struct LeadRoom;
@@ -12652,6 +12679,7 @@ private:
         double edge = (listDepth == 0 ? kItemIndent : kNestedItemIndent) + block.level * 18.0 + bodySize * 0.75;
         // Numbers end at the edge, longer ones further left, but not far out of the column.
         if (block.type == BlockType::Numbered && block.number > 99) edge = std::max(edge, ItemNumberWidth(block) - 8.0);
+        if (block.text.empty()) ReserveItem(*this, block, edge);
         RenderParagraph(block.text, margin + edge, textW - edge, &block);
         y -= 2.0;
         if (!block.children.empty()) RenderIndentedBlocks(block.children, edge);
@@ -13828,7 +13856,10 @@ private:
         if (images == nullptr) return 0.0;
         const uint32_t failed = images->FailedImages();
         const double maxH = MaxImageHeight(block);
-        bool shown = FitImage(*this, *block.image, block.text, maxH, index, w, h);
+        Internal::ImageSource page;   // the first of several of a PDF file
+        const bool pages = Internal::FirstOfPages(*block.image, page);
+        bool shown = FitImage(*this, pages ? page : *block.image, block.text, maxH, index, w, h);
+        if (pages) Internal::ForgetImageBase(page);
         double height = h;
         for (size_t item = 0; shown && item < block.image->row.size(); item++) {
             shown = FitImage(*this, block.image->row[item], block.image->row[item].alt, maxH, index, w, h);

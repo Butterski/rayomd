@@ -68,7 +68,8 @@ Markdown, and a link leads to the slide.
 
 In PDF, PNG and on slides a picture, a table's first two rows, or a listing's first lines stand on the page of their caption, in quotes and
 lists too, and the heading before them comes along. A picture that would need a page of its own for that is made smaller, by
-half at most. A link leads to where the picture, caption or heading begins. DOCX and ODT leave pages to their programs.
+half at most. Several pages of a PDF file (`plot.pdf#pages=1-3`) go by the first, and an item's marker goes with the figure or formula that begins it.
+A link leads to where the picture, caption or heading begins. DOCX and ODT leave pages to their programs.
 
 With `--pdfua` the picture, table or listing and its caption are a `Sect`, the caption a `Caption` in it, first or last as it
 stands. It is not in the `Figure`, whose alternative text would hide it, nor in a `Div`, which PDF/UA-2 does not count as a parent.

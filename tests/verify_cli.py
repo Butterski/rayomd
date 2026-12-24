@@ -1599,6 +1599,21 @@ def verify_crossref(binary: Path, root: Path, formats: set[str]) -> None:
         data = require_pdf(folder / "page.pdf", b"/Subtype /Form", b"second page")
         if b"Warning" in said or data.count(b"/Subtype /Link") != 1 or data.find(b"Plot") < 0:
             raise AssertionError(f"a page of a PDF file as a figure: {said!r}")
+        # Several pages: in a note put into another, found in its folder; and never apart from the heading before them.
+        (folder / "vault" / "sub" / "plot.pdf").write_bytes((folder / "plot.pdf").read_bytes())
+        (folder / "vault" / "sub" / "pages.md").write_text("![Pages](plot.pdf#pages=1-2){#fig:p}\n", encoding="utf-8")
+        (folder / "vault" / "pages.md").write_text("![[sub/pages]]\n", encoding="utf-8")
+        said = run(binary, "--export", str(folder / "vault" / "pages.md"), str(folder / "pages.pdf"), "--dialect=obsidian").stdout
+        if b"Warning" in said or require_pdf(folder / "pages.pdf").count(b"/Subtype /Form") != 2:
+            raise AssertionError(f"pages of a PDF file in a note in a note: {said!r}")
+        for width in ("", "{#fig:p width=30%}"):
+            for lines in range(20, 50, 3):
+                (folder / "pages.md").write_text("line<br>" * lines + f"\n\n## Annexword\n\n![A](plot.pdf#pages=1-2){width}\n", encoding="utf-8")
+                run(binary, "--export", str(folder / "pages.md"), str(folder / "pages.pdf"))
+                data = require_pdf(folder / "pages.pdf")
+                heading = data.index(b"Annexword")
+                if b" Do" not in data[heading:data.index(b"endstream", heading)]:
+                    raise AssertionError(f"a heading alone before pages of a PDF file, after {lines} lines")
         run(binary, "--book", *files, str(folder / "book.pdf"))
         if require_pdf(folder / "book.pdf").count(b"/Subtype /Link") != 6:
             raise AssertionError("the book's PDF has not its six links")
