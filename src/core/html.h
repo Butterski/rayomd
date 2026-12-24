@@ -79,7 +79,7 @@ struct TagToken {
     bool hasOpen = false;   // the `open` attribute, which has no value
     uint16_t seen = 0;      // which of the values below are set, in their order; the others are empty
     uint32_t length = 0;
-    std::string_view align, width, height, src, alt, href, start, id, name, open, style, classes;
+    std::string_view align, width, height, src, alt, href, start, id, name, open, style, classes, dir;
 };
 
 // The length of the CommonMark open or closing tag at text[at] == '<', with `token` filled in,
@@ -116,12 +116,14 @@ struct HtmlState {
         Tag tag;
         uint8_t align;      // Block::align
         bool breakAfter;    // a page break at its close (a style or class that asks for one)
+        uint8_t way;        // Block::way
     };
     Open open[kMaxOpen];
     size_t depth = 0;
 
-    // The alignment of the innermost open element that has one; 0 for none.
+    // The alignment of the innermost open element that has one; 0 for none. Way() likewise.
     uint8_t Align() const;
+    uint8_t Way() const;
 };
 
 // Appends the blocks of `html`, an HTML block as CommonMark ends it, to `out`: text and inline
@@ -131,12 +133,13 @@ struct HtmlState {
 // the alignment of the innermost element around it; an id makes an Anchor block.
 void MapBlock(std::string_view html, HtmlState& state, std::vector<Block>& out);
 
-// Where an HTML block's blocks are in a level's blocks, [mapStart, mapEnd), and the alignment the
+// Where an HTML block's blocks are in a level's blocks, [mapStart, mapEnd), and the alignment and way the
 // elements it leaves open give the blocks after it, up to the next HTML block (ApplyAlignments).
 struct Alignment {
     size_t mapStart;
     size_t mapEnd;
     uint8_t align;
+    uint8_t way;
 };
 
 // MapBlock for the HTML block that starts at lines[start] with start condition `condition`: up to
@@ -145,7 +148,7 @@ struct Alignment {
 size_t MapBlockLines(const std::vector<std::string_view>& lines, size_t start, int condition, HtmlState& state,
     std::vector<Block>& out, std::vector<Alignment>& alignments);
 
-// Gives each block between HTML blocks that has no alignment of its own the one of the elements
+// Gives each block between HTML blocks that has no alignment or way of its own the one of the elements
 // left open before it (<div align="center">, Markdown, </div>).
 void ApplyAlignments(std::vector<Block>& blocks, const std::vector<Alignment>& alignments);
 

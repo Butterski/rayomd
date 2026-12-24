@@ -25,6 +25,7 @@ struct DocumentMetadata {
     std::string keywords;
     std::string lang;   // a well-formed language tag, such as en-US
     std::string date;   // as written, for a theme's {date}
+    std::string dir;    // the way of its text, "ltr" or "rtl" (WayOf in text_way.h)
 };
 
 DocumentMetadata FrontMatterMetadata(std::string_view markdown);

@@ -155,7 +155,7 @@ DocumentMetadata FrontMatterMetadata(std::string_view markdown) {
     size_t at = markdown.compare(0, 3, "\xEF\xBB\xBF") == 0 ? 3 : 0;
     const size_t dashes = markdown.find_first_not_of(" \t", at);
     if (dashes == std::string_view::npos || markdown.compare(dashes, 3, "---") != 0) return metadata;
-    constexpr std::string_view kKeys[] = { "title", "author", "subject", "keywords", "lang", "description", "date" };
+    constexpr std::string_view kKeys[] = { "title", "author", "subject", "keywords", "lang", "description", "date", "dir" };
     constexpr size_t kKeyCount = sizeof(kKeys) / sizeof(kKeys[0]);
     std::vector<std::string> items[kKeyCount];
     bool found[kKeyCount] = {};
@@ -235,6 +235,7 @@ DocumentMetadata FrontMatterMetadata(std::string_view markdown) {
     metadata.keywords = join(items[3], ", ");
     if (items[4].size() == 1 && IsLanguageTag(items[4].front())) metadata.lang = items[4].front();
     metadata.date = join(items[6], ", ");
+    if (items[7].size() == 1 && (items[7].front() == "ltr" || items[7].front() == "rtl")) metadata.dir = items[7].front();
     return metadata;
 }
 

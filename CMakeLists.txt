@@ -400,6 +400,7 @@ set(RAYOMD_CORE_SOURCES
     src/core/rayomd_pdf_source.cpp
     src/core/access_policy.cpp
     src/core/dialect.cpp
+    src/core/text_way.cpp
     src/core/mermaid.cpp
     src/core/diagram_cache.cpp
     src/core/dialect_rewrite.cpp
@@ -474,7 +475,6 @@ set(RAYOMD_PACKAGE_SOURCES
     src/core/export_parse.cpp
     src/core/math_text.cpp
     src/core/math_plain.cpp
-    src/core/text_way.cpp
     src/core/table_columns.cpp)
 # Drawing: SVG pictures beside their SVG (DOCX, PPTX, ODT) and pages (PNG).
 set(RAYOMD_RASTER_SOURCES

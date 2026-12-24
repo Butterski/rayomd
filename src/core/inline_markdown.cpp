@@ -2,6 +2,7 @@
 
 #include "inline_markdown.h"
 #include "html.h"
+#include "text_way.h"
 #include "../common/text_utils.h"
 #include "../common/compiler.h"
 #include "../common/string_growth.h"
@@ -141,6 +142,14 @@ bool IsDroppedReference(uint32_t codePoint) {
     return codePoint == 0xAD || (codePoint >= 0x200C && codePoint <= 0x200F);
 }
 
+// But by letters that run from the right a joiner decides whether two of them join ("&zwnj;" within most Persian
+// verbs), and a mark where the words stand ("C++&lrm;"): those near the reference at `at` of `source` decide.
+RAYOMD_COLD bool DropsReference(uint32_t codePoint, std::string_view source, size_t at) {
+    constexpr size_t kNear = 256;
+    const size_t start = at > kNear ? at - kNear : 0;
+    return codePoint == 0xAD || !HasLetterFromRight(source.substr(start, at - start + kNear));
+}
+
 // The en, em and thin spaces, which WinAnsi text writes as a plain space.
 bool IsSpaceReference(uint32_t codePoint) {
     return codePoint == 0x2002 || codePoint == 0x2003 || codePoint == 0x2009;
@@ -148,9 +157,9 @@ bool IsSpaceReference(uint32_t codePoint) {
 
 // Appends the character a reference stands for in the encoding of the text being parsed.
 // CharacterReferenceNeed sends a document with one WinAnsi lacks to the Unicode renderer, so
-// the '?' only guards.
-RAYOMD_NOINLINE void AppendReference(std::string& out, uint32_t codePoint) {
-    if (IsDroppedReference(codePoint)) return;
+// the '?' only guards. The reference is at `at` of `source`.
+RAYOMD_NOINLINE void AppendReference(std::string& out, uint32_t codePoint, std::string_view source, size_t at) {
+    if (IsDroppedReference(codePoint) && DropsReference(codePoint, source, at)) return;
     if (!tWinAnsiReferences) {
         AppendUtf8(out, codePoint);
         return;
@@ -177,7 +186,7 @@ void AppendDecoded(std::string& out, std::string_view value) {
             i = amp + 1;
             continue;
         }
-        AppendReference(out, codePoint);
+        AppendReference(out, codePoint, value, amp);
         i = amp + length;
     }
 }
@@ -351,7 +360,7 @@ RAYOMD_NOINLINE void AppendDestination(std::string_view target, std::string& url
             urls.push_back(value[i + 1]);
             i += 2;
         } else if (value[i] == '&' && (length = MatchCharacterReference(value, i, codePoint)) != 0) {
-            AppendReference(urls, codePoint);
+            AppendReference(urls, codePoint, value, i);
             i += length;
         } else {
             urls.push_back(value[i]);
@@ -938,7 +947,7 @@ void AppendScriptText(InlineScanner& scan, std::string& text, size_t begin, size
             const size_t length = MatchCharacterReference(source, at, codePoint);
             if (length != 0 && at + length <= end) {
                 RAYOMD_TRACE(const size_t before = text.size();)
-                AppendReference(text, codePoint);
+                AppendReference(text, codePoint, source, at);
                 RAYOMD_TRACE(InlineTrace::Current().Thing(at, length, before);)
                 at += length;
                 continue;
@@ -1016,7 +1025,7 @@ RAYOMD_NOINLINE size_t WriteHtmlTag(InlineScanner& scan, RunWriter& writer, Inli
         out.text += "image: ";
         AppendDecoded(out.text, token.alt);
         break;
-    case Tag::Q: AppendReference(out.text, token.closing ? 0x201D : 0x201C); break;
+    case Tag::Q: AppendReference(out.text, token.closing ? 0x201D : 0x201C, {}, 0); break;
     case Tag::Br:
         if (!token.closing) writer.Break();
         break;
@@ -2081,7 +2090,7 @@ void ParseInlineRuns(std::string_view input, InlineRuns& out, bool recognizeMath
             uint32_t codePoint = 0;
             const size_t length = MatchCharacterReference(source, i, codePoint);
             if (length != 0) {
-                AppendReference(text, codePoint);
+                AppendReference(text, codePoint, source, i);
                 i += length;
             } else {
                 text.push_back('&');
