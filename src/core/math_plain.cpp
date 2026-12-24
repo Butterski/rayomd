@@ -2,6 +2,7 @@
 
 #include "math_plain.h"
 
+#include "inline_markdown.h"
 #include "markdown_parser.h"
 #include "math_layout.h"
 #include "math_parser.h"
@@ -411,6 +412,7 @@ std::string PlainText(std::string_view text) {
     plain.reserve(text.size());
     ForEachMathTextSegment(text, [&](std::string_view segment, bool isMath) {
         if (!isMath) plain += segment;
+        else if (segment[0] == kEmojiMark) plain += CurrentPictures() != nullptr ? CurrentPictures()->TextOf(segment) : std::string_view();
         else if (segment[0] != kNoteMark) AppendPlainMath(plain, segment);
     });
     return plain;

@@ -476,7 +476,12 @@ public:
     // A formula is always its own run: it never joins neighbouring text or another
     // formula, and it carries no emphasis, link, or code state.
     void Math(bool display) {
-        Add(out.text.size()).math = display ? InlineMath::Display : InlineMath::Inline;
+        InlineRun& run = Add(out.text.size());
+        run.math = display ? InlineMath::Display : InlineMath::Inline;
+        if (html.active && out.text[run.begin] == kEmojiMark) {     // but for an emoji's, which the link of an <a> takes in
+            run.urlBegin = html.urlBegin;
+            run.urlEnd = html.urlEnd;
+        }
     }
 
     // A footnote reference: its label as the text of a run of its own, like a formula.
@@ -534,6 +539,7 @@ public:
                 continue;
             }
             InlineRun& run = Add(out.text.size());
+            if (part.math == InlineMath::Inline) run.math = InlineMath::Inline;     // an emoji
             run.urlBegin = urlBegin;
             run.urlEnd = urlEnd;
             run.bold = bold || part.bold;
@@ -1113,6 +1119,10 @@ size_t FindMathClose(InlineScanner& scan, size_t from, MathOpener delimiter) {
             continue;
         }
         if (ch == '$') {
+            if (const size_t end = EmojiMarkEnd(source, i)) {     // ends no formula
+                i = end;
+                continue;
+            }
             if (delimiter == MathOpener::Dollar) return i;
             if (delimiter == MathOpener::DoubleDollar && i + 1 < source.size() && source[i + 1] == '$') return i;
         }
@@ -1133,6 +1143,10 @@ size_t FindMathClose(InlineScanner& scan, size_t from, MathOpener delimiter) {
 bool MatchMathAt(InlineScanner& scan, size_t i, MathMatch& match) {
     const std::string_view source = scan.source;
     if (source[i] == '$') {
+        if (const size_t end = EmojiMarkEnd(source, i)) {
+            match = { i + 1, end - 1, end, false };
+            return true;
+        }
         if (i + 1 < source.size() && source[i + 1] == '$') {
             match.end = i + 2;
             size_t close = FindMathClose(scan, i + 2, MathOpener::DoubleDollar);
@@ -2033,6 +2047,11 @@ bool PlainInline(std::string_view input) {
     return FindStops(input, 0) == input.size();
 }
 
+RAYOMD_COLD size_t EmojiMarkEndBehind(std::string_view source, size_t at) {
+    const size_t end = source.find('$', at);
+    return end != std::string_view::npos ? end + 1 : 0;
+}
+
 void ParseInlineRuns(std::string_view input, InlineRuns& out, bool recognizeMath, size_t lookaheadBudget, bool maySymbols) {
     // Only text with a status symbol needs a normalised copy; all other text is read in place.
     std::string normalized;
@@ -2207,7 +2226,7 @@ void ParseInlineRuns(std::string_view input, InlineRuns& out, bool recognizeMath
                 }
             }
         }
-        if (source[i] == '$' && recognizeMath) {
+        if (source[i] == '$' && (recognizeMath || EmojiMarkEnd(source, i) != 0)) {
             MathMatch math;
             if (MatchMathAt(scan, i, math)) {
                 pushMath(math);

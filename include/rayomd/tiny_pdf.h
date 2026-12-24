@@ -136,6 +136,8 @@ struct BuildResult {
     uint32_t pages = 0;
     // Standalone images that could not be loaded or decoded and show their fallback text.
     uint32_t failedImages = 0;
+    // PDF, PNG: the text has emoji, but the system no font that has them in colour (PdfOptions::emoji).
+    bool lacksEmojiFont = false;
 
     constexpr bool Ok() const { return error == BuildError::None; }
     constexpr explicit operator bool() const { return Ok(); }
@@ -158,6 +160,9 @@ struct SourceBlock {
 // which adds callouts with titles and their types, ==highlights==, %%comments%%, [[wiki links]] and
 // ![[embedded images]].
 enum class MarkdownDialect : uint8_t { GitHub, Obsidian };
+
+// How emoji are shown on PDF and PNG pages: as the text font has them, mostly not at all, or in colour.
+enum class EmojiStyle : uint8_t { Text, Color };
 
 // Where footnotes are set: after the text, as GitHub shows them, or at the foot of the page of
 // their first reference, as in a book.
@@ -278,6 +283,9 @@ struct PdfOptions {
     // Receives the faults of the names of figures, tables and others ("{#fig:x}") and of the references to
     // them ("@fig:x"), in a document or book that names one.
     ReferenceFaults* referenceFaults = nullptr;
+    // PDF, PNG: emoji in the colours of the system's emoji font, or of the one the environment variable
+    // RAYOMD_EMOJI_FONT names; without one as text (Text). The other formats leave them to their readers.
+    EmojiStyle emoji = EmojiStyle::Color;
 };
 
 // Legacy error reporting is retained for the bool-returning compatibility

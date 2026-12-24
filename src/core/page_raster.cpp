@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "page_scene.h"
 
+#include "color_tile.h"
 #include "content_painter.h"
 #include "export_shared.h"
 #include "helper_pool.h"
@@ -228,10 +229,16 @@ struct FormLimits {
 class PageHost final : public ContentHost {
 public:
     PageHost(const PageScene& scene, const PageFonts& fonts, PageImages& images, const FormLimits& limits, const std::atomic<bool>* cancel)
-        : scene_(scene), images_(images), limits_(limits), cancel_(cancel), text_(fonts, cancel) {}
+        : scene_(scene), images_(images), limits_(limits), cancel_(cancel), text_(fonts, cancel), emoji_(scene.emoji) {}
 
-    int Font(std::string_view name) override { return PageFonts::Number(name); }
-    void ShowText(ContentPainter& painter, const std::string& bytes) override { text_.Show(painter, bytes); }
+    int Font(std::string_view name) override {
+        const int emoji = emoji_.FontNumber(name);
+        return emoji != 0 ? emoji : PageFonts::Number(name);
+    }
+    void ShowText(ContentPainter& painter, const std::string& bytes) override {
+        if (painter.State().font >= EmojiTiles::kFirstFont) emoji_.Show(painter, bytes);
+        else text_.Show(painter, bytes);
+    }
     void Release() { text_.Release(); }   // once a page that was recorded is drawn
 
     void Draw(ContentPainter& painter, std::string_view name) override {
@@ -288,6 +295,7 @@ private:
     const FormLimits& limits_;
     const std::atomic<bool>* cancel_;
     PageText text_;
+    EmojiTiles emoji_;
     bool inForm_ = false;   // forms draw raster images only (SvgHost::AddImage)
 };
 

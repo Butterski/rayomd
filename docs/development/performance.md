@@ -41,6 +41,33 @@ said; a fresh export is a new `rayomd --export` process, start to exit.
   (4.0: digit-pair numbers, one-lookup widths, formulas without a string per
   word, the static runtime).
 
+## Emoji in colour (2026-12-24)
+
+Emoji in PDFs, PNGs and slides ([native_emoji.md](native_emoji.md)), measured against 6.2.1 with g++ 13.3 in Docker on a Ryzen 5
+PRO 4650GE that others used too: instructions (callgrind), and times as the lower quartile of 31 runs, start to exit.
+
+**All other documents** keep their bytes, and a warm PDF takes −0.20 to +0.29 % instructions (essay.md −0.01, README.md +0.26, polish.md
++0.27, tester.md without images +0.29). ASCII is not searched at all: `ChooseFonts` has read it. Two things cost more than the search:
+
+- The new units built at `-Os` stood first in the link order, and the linker kept their copies of inline functions that all units
+  share (`WriteFixed2`): +0.8 to +6 %. They stand last.
+- A call with eight arguments in `PaintMathCellLine`'s cold branch made every cell of a table save registers: +0.14 % of table-heavy.md.
+  It is in a function of its own.
+
+**Documents with emoji**, 17 different ones in a paragraph:
+
+| Font | PDF | PNG | First build | Later ones |
+|---|---:|---:|---:|---:|
+| none (`?`) | 2.5 ms | 3.2 ms | | |
+| layers (Twemoji) | 3.9 ms | 5.2 ms | 7.1 M instructions | 0.48 M |
+| paint graphs (Noto) | 6.5 ms | 6.1 ms | 20.1 M | 0.50 M |
+| pictures (Noto) | 7.1 ms | 10.5 ms | 27.7 M | 0.57 M |
+
+A glyph becomes PDF objects once a process. A strike's palette and rows go into the PDF as they lie in the font; only its mask is
+compressed, and it is decoded once (twice took 46.7 M).
+
+**Size**: `rayomd` 2,579,968 → 2,645,504 bytes (+64 KB).
+
 ## Photos turned and reduced (2026-12-24)
 
 `--image-dpi` and upright photos ([native_photos.md](native_photos.md)), measured on ten photos of 12 megapixels, 43.4 MB, reduced to

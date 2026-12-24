@@ -86,6 +86,7 @@ struct WinExportOptions {
     TinyPdf::SlideSyntax slides = TinyPdf::SlideSyntax::Auto;   // --slides[=marp|slidev], --no-slides
     int dpi = 144;               // --dpi=N
     int imageDpi = 0;            // --image-dpi[=N]
+    TinyPdf::EmojiStyle emoji = TinyPdf::EmojiStyle::Color;     // --emoji=color|text
     TinyPdf::PdfTheme theme;
     // Batch modes: subfolders too, mirrored under the output folder; documents whose PDF is
     // newer than their Markdown left as they are; a JSON Lines report ("-" for stdout).
@@ -389,6 +390,7 @@ TinyPdf::PdfOptions PdfOptionsFor(const WinExportOptions& exportOptions, const s
     options.slides = exportOptions.slides;
     options.dpi = exportOptions.dpi;
     options.imageDpi = exportOptions.imageDpi;
+    options.emoji = exportOptions.emoji;
     options.theme = exportOptions.theme;
     return options;
 }
@@ -534,6 +536,13 @@ bool ParseExportOptions(int argc, LPWSTR* argv, int start, WinExportOptions& opt
                 error = Utf8ToWide(RayoMd::Cli::kImageDpiError);
                 return false;
             }
+        } else if (lstrcmpiW(arg, L"--emoji=color") == 0) {
+            options.emoji = TinyPdf::EmojiStyle::Color;
+        } else if (lstrcmpiW(arg, L"--emoji=text") == 0) {
+            options.emoji = TinyPdf::EmojiStyle::Text;
+        } else if (_wcsnicmp(arg, L"--emoji", 7) == 0) {
+            error = L"--emoji must be color or text";
+            return false;
         } else if (_wcsnicmp(arg, L"--dpi=", 6) == 0) {
             if (!RayoMd::Cli::ParseDpi(WideToUtf8(arg + 6), options.dpi)) {
                 error = Utf8ToWide(RayoMd::Cli::kDpiError);

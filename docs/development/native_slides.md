@@ -158,8 +158,8 @@ Serif, Times New Roman, DejaVu Serif, Noto Serif, FreeSerif). Code is in a monos
 New, DejaVu Sans Mono, Noto Sans Mono, FreeMono). A face is read when text first asks for it, and embedded as a subset
 when it has shown some. A character that face lacks comes from the first of these that has it: the family's regular
 face, the font other documents get, up to two fallback fonts, those with the most of what is missing first; one beyond
-the BMP (emoji) from the font that has most of the deck's, with codes of the private use area whose ToUnicode is the
-character. What no font has is `?` and is reported. A diagram's text takes its characters the same way. In a deck with
+the BMP from the font that has most of the deck's, with codes of the private use area whose ToUnicode is the
+character. Emoji are in colour where the system has a font for them ([native_emoji.md](native_emoji.md)). What no font has is `?` and is reported. A diagram's text takes its characters the same way. In a deck with
 text from the right the first fallback font is the one for its letters (`FindScriptFont`), where the regular face lacks some.
 
 Alerts are GitHub's in every theme, with the theme's bar or marks in their colour. The colours of code and of

@@ -150,9 +150,40 @@ protected:
 
 // A laid-out formula. Default-constructible, movable, immutable after layout, safe to Emit many
 // times and from several threads. Holds no reference to the TeX source or the node arena.
+// Pictures that stand in text as formulas do, a build's emoji (emoji.h): a formula whose TeX is a mark that these know.
+class InlinePictures {
+public:
+    // The number and the width, in em of the text around it, of the picture of `mark`; false for what is no mark.
+    virtual bool Measure(std::string_view mark, uint32_t& picture, double& width) = 0;
+    // Appends the operators that show it in text of `size` from (x, baseline) on.
+    virtual void Show(std::string& content, uint32_t picture, double size, double x, double baseline) = 0;
+    // What it is as text (UTF-8).
+    virtual std::string_view TextOf(std::string_view mark) const = 0;
+
+protected:
+    ~InlinePictures() = default;
+};
+
+// Those of the build on this thread, or null.
+InlinePictures* CurrentPictures();
+class PicturesScope {
+public:
+    explicit PicturesScope(InlinePictures& pictures);
+    ~PicturesScope();
+    PicturesScope(const PicturesScope&) = delete;
+    PicturesScope& operator=(const PicturesScope&) = delete;
+
+private:
+    InlinePictures* const previous_;
+};
+
 class MathFormula {
 public:
     MathFormula() = default;
+
+    // The picture of `mark` (CurrentPictures) in text of `textSize` as a formula, which only Emit shows; an empty one for
+    // what is no mark.
+    static MathFormula Picture(std::string_view mark, double textSize);
 
     // Parses and lays out `tex` (TeX math subset) at `fontSize` points. Never fails: malformed
     // input is recovered and a hard limit shows the formula's own source as upright text.
@@ -210,6 +241,7 @@ public:
     // Hands the formula's pieces to `painter`; false, with nothing handed over, for an empty formula
     // and a source fallback. Only the engine library has it (RAYOMD_VIEWER).
     bool Paint(MathPainter& painter) const;
+    int32_t PictureNumber() const { return picture_; }     // InlinePictures', -1 for a formula
     double SvgPad() const { return 0.1 * size_; }
     double SvgOverhang() const { return 0.2 * size_; }
 
@@ -226,6 +258,7 @@ private:
     double scale_ = 1.0;                         // uniform fit scale applied by Emit (0.5 .. 1)
     double size_ = 0.0;                          // the base size laid out at, points
     bool hasStroke_ = false;
+    int32_t picture_ = -1;                       // Picture's number
     bool sourceFallback_ = false;
 };
 

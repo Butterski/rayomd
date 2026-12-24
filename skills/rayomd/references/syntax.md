@@ -60,6 +60,13 @@ within the lists below and the output looks as intended.
 - Other tags are removed and their text kept; `<script>`, `<style>` and the like are left out
   with their content.
 
+### Emoji
+
+- PDF, PNG and slides (releases after 6.2.1) show emoji in colour when the system has a font for them (Noto Color Emoji, Segoe UI
+  Emoji, or `RAYOMD_EMOJI_FONT`); else, and with `--emoji=text`, most print as `?` and ✅ ⚠ ❌ as `[OK]` `[!]` `[X]`.
+- Write the character itself: `:rocket:` and `&#128640;` stay text. `⚠` alone is text, `⚠️` (with U+FE0F) a picture.
+- In code, formulas and diagrams they are not in colour.
+
 ### Persian, Arabic, Hebrew, Urdu
 
 - Text from the right is set from the right in PDF, PNG and slides (releases after 6.2.1), EPUB and HTML: joined

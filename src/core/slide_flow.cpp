@@ -483,8 +483,9 @@ void SlideFlow::AddWords(std::string_view shown, const Run& like) {
 
 // Lays the formula `tex` out for `run`; false when it is to show its source.
 bool SlideFlow::LayFormula(Run& run, std::string_view tex, const Look& look, double width) {
-    MathFormula formula = MathFormula::Layout(tex, look.size * kSlideMathSize, run.display, fonts_.math, width, (look.face & kFaceBold) != 0,
-        std::max(cap, look.size));
+    const bool emoji = !tex.empty() && tex[0] == kEmojiMark;
+    MathFormula formula = emoji ? MathFormula::Picture(tex, look.size) : MathFormula::Layout(tex, look.size * kSlideMathSize, run.display,
+        fonts_.math, width, (look.face & kFaceBold) != 0, std::max(cap, look.size));
     if (formula.Empty() || formula.SourceFallback() || formula.Width() > width) return false;
     run.formula = static_cast<int>(formulas.size());
     run.width = formula.Width();
@@ -497,8 +498,9 @@ bool SlideFlow::LayFormula(Run& run, std::string_view tex, const Look& look, dou
     return true;
 }
 
-void SlideFlow::AddFormula(std::string_view tex, bool display, const Look& look, double width) {
+void SlideFlow::AddFormula(std::string_view tex, bool display, const Look& look, double width, int url) {
     Run run;
+    run.url = url;
     const uint8_t level = shaped_ ? NextLevel() : static_cast<uint8_t>(0);
     run.level = level;
     run.rgb = look.rgb;
@@ -512,6 +514,7 @@ void SlideFlow::AddFormula(std::string_view tex, bool display, const Look& look,
         return;
     }
     // One that is not typeset shows its source.
+    run.url = -1;
     const std::string mark = display ? "$$" : "$";
     run.display = false;
     run.face = kFaceCode;
@@ -583,7 +586,9 @@ void SlideFlow::ParseLine(std::string_view line, const Look& look, double width)
         }
         switch (found.math) {
         case InlineMath::Inline:
-        case InlineMath::Display: AddFormula(shown, found.math == InlineMath::Display, look, width); continue;
+        case InlineMath::Display: 
+            AddFormula(shown, found.math == InlineMath::Display, look, width, found.urlEnd == found.urlBegin ? -1 : Url(runs.Url(found)));
+            continue;
         case InlineMath::Note: {
             const auto number = notes_.numbers.find(NormalizeReferenceLabel(shown));
             AddReference(number != notes_.numbers.end() ? number->second : 0, shown, look);
@@ -975,6 +980,7 @@ void SlideFlow::DrawLine(const Look& look, double start, double at, double top) 
             item.x = x;
             item.y = at;
             item.width = first.width;
+            if (run.url >= 0) links.push_back({ x, at - item.width, item.width, item.width * 1.2, urls_[static_cast<size_t>(run.url)] });    // an emoji
             index++;
             continue;
         }

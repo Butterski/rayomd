@@ -174,7 +174,7 @@ private:
                 if (cellSpecial) special.push_back({ row, column, std::move(text) });
             }
         }
-        if (special.empty()) return;
+        if (!HasFormulas(special)) return;
         block.rows.ShowPlain(special);
         block.hasMath = true;
     }

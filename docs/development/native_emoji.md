@@ -1,0 +1,73 @@
+# Emoji In Colour
+
+How PDF and PNG pages, and slides in both, show emoji: as glyphs of the system's emoji font, in its colours, in the size of the
+text around them. The other formats write the characters and leave the picture to Word, LibreOffice, the browser or the e-reader.
+
+## What is an emoji
+
+- A character that Unicode shows as a picture by itself (`Emoji_Presentation`: ✅, 🚀), one past U+FFFF that is an emoji at all
+  (no font for text has it), and any other emoji with U+FE0F behind it (`⚠️`, `❤️`, `©️`). A bare `⚠`, `❤` or `©`, and
+  anything with U+FE0E, is text.
+- A sequence is one emoji: a skin tone, joined ones (👩‍💻), a flag of two letters or of tags, a keycap (2️⃣). `EmojiEnd` follows
+  the grammar of UTS #51. A sequence the font does not have falls apart into those of its parts that it has.
+- In code, in formulas and in diagrams an emoji is text, as before.
+
+## The font
+
+`RAYOMD_EMOJI_FONT`, else the first of the places where systems have one (`kEmojiFonts` in `src/core/font_families.cpp`): Noto Color
+Emoji on Linux, Segoe UI Emoji on Windows. Without one, and with `--emoji=text`, a document has the bytes it had before there were
+emoji; the warning about characters without a glyph then names the package to install. A font may have
+
+| Tables | Glyphs | Fonts |
+|---|---|---|
+| `CBDT`, `CBLC` | a PNG each, of the largest size (index formats 1 and 3, image formats 17 and 18) | Noto Color Emoji of Debian, Ubuntu, Arch |
+| `COLR` 0, `CPAL` | layers of one colour each | Twemoji, older Segoe UI Emoji |
+| `COLR` 1, `CPAL` | a graph of paints: colours, linear and radial gradients, moves, scales, transforms, layers, and the blends *over*, *in* and *soft light* | Noto Color Emoji of Fedora |
+
+A font whose `fsType` forbids embedding is not used. The first palette is taken, and of a variable font the default instance.
+
+## How it is shown
+
+1. `BuildWithEmoji` (`tiny_pdf.cpp`) writes each emoji of the source as a mark, `$`, the byte 4, a number in control characters and `$`
+   (`EmojiSet::Mark`). What is no text keeps its emoji: front matter, code, tags, addresses, names of links and notes, a picture's text.
+2. The parser takes a mark for a formula, wherever it is: also in the text of a link and in an HTML table. A table that has
+   emoji and no formula keeps the inline Markdown of its cells.
+3. The renderers lay a formula out as a box, so an emoji is a box 1.2 em wide or as wide as its font says, which moves no line
+   (`MathFormula::Picture`). The box is filled with one character of a Type 3 font, `/E1` and on, 255 emoji each. The text around it stays in
+   the document's font: a Latin document in the standard fonts.
+4. A PDF has each glyph once (`src/core/emoji_fonts.cpp`): a stream of operators for a painted one, for a strike its picture, whose palette
+   and rows are the font's own bytes, and a mask. Its code's ToUnicode entry is the whole emoji, so it is found and copied; under
+   `--pdfua` it is text of the paragraph, heading or cell it stands in.
+5. A PNG page draws the same glyph with `src/core/color_tile.cpp`, once a size and quarter of a pixel.
+
+**No mark is read on a page.** `EmojiSet` counts them: one becomes a box when it is measured. After a layout, a mark that did not, or that is found
+in painted text or in a link's address, has the document laid out again with the character that stood there; the other
+emoji stay as they are. A PNG page is handed over only after that. This ends after six layouts at the latest, then without colour.
+
+Details that viewers need:
+
+- A soft mask of a PDF replaces the one before it. Each side of a blend is a group of its own.
+- Every group has the box of its glyph. poppler's cairo backend loses what is in a much larger one.
+- Each font has a glyph named `m`, 0.6 em wide, that nothing uses: poppler takes the size of a Type 3 font's text from it, and without
+  it `pdftotext` moves emoji out of their sentences.
+
+## Untrusted fonts and text
+
+- Every read is checked against its table. A glyph is measured before it is shown (`ColorFont::Look`): at most 20,000 paints 24
+  deep, 300,000 points, 200 squares of an em to fill, four blends within each other, a reach of 4 em, strikes of 1,024
+  pixels. One beyond that is text. Noto's largest takes 6,665 paints, 77,000 points and 56 squares.
+- The marking pass goes over the source once, whatever it is made of. A build shows at most 100,000 emoji.
+- Core check 170 (`tests/emoji_tests.inc`) makes a font of each kind, and damages each byte of them; the fuzz target is `colorfont`.
+  The emoji properties of `unicode_props.inc` are generated (`scripts/generate_unicode_props.py`).
+
+## Limits
+
+- Not drawn: `sbix` (Apple) and OpenType-SVG fonts, sweep gradients, turned and slanted paints, gradients that repeat, and other blends.
+  An emoji that needs one is text.
+- Segoe UI Emoji has not been tested, neither its layers nor its paint graphs: the test machines have no Windows fonts.
+- Emoji in code, formulas, diagrams, SVG pictures, `<sup>` and `<sub>`, a theme's header and footer, and the text shown for a missing
+  picture are text.
+- `:rocket:` is text. So is a character reference such as `&#128640;`.
+- Obsidian's embedded notes (`![[note]]`): a document that prints any has its emoji as text.
+- A PPTX is not concerned: PowerPoint draws its emoji.
+- An editor's session (`BuildSession`) lays a document with emoji out whole on every change.

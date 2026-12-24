@@ -298,6 +298,10 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/bidi.cpp
         src/core/right_text.cpp
         src/core/shaping.cpp
+        src/core/color_font.cpp
+        src/core/emoji.cpp
+        src/core/emoji_fonts.cpp
+        src/core/color_tile.cpp
         src/core/epub.cpp
         src/core/epub_xhtml.cpp
         src/core/html_export.cpp
@@ -450,7 +454,10 @@ set(RAYOMD_CORE_SOURCES
     src/core/pdf_page.cpp
     src/core/pdf_read/document.cpp
     src/core/pdf_read/filters.cpp
-    src/core/pdf_read/syntax.cpp)
+    src/core/pdf_read/syntax.cpp
+    src/core/color_font.cpp
+    src/core/emoji.cpp
+    src/core/emoji_fonts.cpp)
 # The page layout and what only it needs: the core is compiled whole for the formats made of pages
 # (PDF, PPTX, PNG) and without these for the others. A unit EPUB calls stays shared.
 set(RAYOMD_PDF_ONLY_SOURCES
@@ -489,7 +496,10 @@ set(RAYOMD_PDF_ONLY_SOURCES
     src/core/pdf_page.cpp
     src/core/pdf_read/document.cpp
     src/core/pdf_read/filters.cpp
-    src/core/pdf_read/syntax.cpp)
+    src/core/pdf_read/syntax.cpp
+    src/core/color_font.cpp
+    src/core/emoji.cpp
+    src/core/emoji_fonts.cpp)
 # What the outputs without a layout of their own share (the parse, XML and ZIP), then what some of
 # them do, then each format's own, after the shared sources: the PDF build's link order stays as it
 # was. A unit in several lists is compiled once (REMOVE_DUPLICATES, below).
@@ -559,6 +569,7 @@ set(RAYOMD_PPTX_SOURCES
 set(RAYOMD_HTML_SOURCES src/core/html_export.cpp src/common/base64.cpp)
 set(RAYOMD_PNG_SOURCES
     src/core/page_raster.cpp
+    src/core/color_tile.cpp
     src/core/page_png.cpp
     src/core/page_text.cpp
     src/raster/jpeg.cpp
@@ -568,10 +579,20 @@ set(RAYOMD_ODT_SOURCES
     src/core/odt_body.cpp
     src/core/mathml.cpp
     src/core/table_columns.cpp)
+# What pages take of those to read a font of emoji (color_font.cpp) and its pictures.
+set(RAYOMD_EMOJI_SOURCES
+    src/core/face_files.cpp
+    src/core/png_codec.cpp
+    src/common/crc32.cpp
+    src/raster/path.cpp
+    src/raster/sfnt.cpp
+    src/raster/glyf.cpp)
 # The engine of this build's formats.
 set(RAYOMD_ENGINE_SOURCES ${RAYOMD_CORE_SOURCES})
 if(NOT (RAYOMD_FORMAT_PDF OR RAYOMD_FORMAT_PPTX OR RAYOMD_FORMAT_PNG))
     list(REMOVE_ITEM RAYOMD_ENGINE_SOURCES ${RAYOMD_PDF_ONLY_SOURCES})
+else()
+    list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_EMOJI_SOURCES})
 endif()
 if(RAYOMD_FORMAT_EPUB OR RAYOMD_FORMAT_DOCX OR RAYOMD_FORMAT_PPTX OR RAYOMD_FORMAT_ODT OR RAYOMD_FORMAT_HTML)
     list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_PACKAGE_SOURCES})

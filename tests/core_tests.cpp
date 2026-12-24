@@ -46,6 +46,10 @@
 #include "../src/core/text_way.h"
 #include "../src/core/bidi.h"
 #include "../src/core/right_text.h"
+#include "../src/core/color_font.h"
+#include "../src/core/color_tile.h"
+#include "../src/core/emoji.h"
+#include "../src/core/emoji_fonts.h"
 #include "../src/core/shaping.h"
 #include "../src/core/pdf_page.h"
 #include "../src/core/pdf_read/budget.h"
@@ -4825,12 +4829,14 @@ bool CheckSourceMap() {
 #include "tagged_two_tests.inc"
 #include "pdf_pages_tests.inc"
 #include "crossref_tests.inc"
+#include "emoji_tests.inc"
 
 } // namespace
 
 int main(int argc, char** argv) {
     // makepkg and other builders set it, and packages without a date of their own then have that one: the tests expect none.
     epub_tests::SetEnvironment("SOURCE_DATE_EPOCH", "");
+    TinyPdf::Internal::SetEmojiFont(nullptr);       // whatever fonts the system has; emoji_tests makes its own
     if (argc == 3 && std::string_view(argv[1]) == "--packed-parts") return packed_parts_tests::Write(argv[2]);
     if (!CheckFormatter()) return 1;
     if (!CheckClassicMarkdownPhaseOne()) return 48;
@@ -4939,6 +4945,7 @@ int main(int argc, char** argv) {
     if (!tagged_two_tests::Check()) return 166;
     if (!pdf_pages_tests::Check()) return 168;
     if (!crossref_tests::Check()) return 169;
+    if (!emoji_tests::Check()) return 170;
 #ifdef _WIN32
     if (!CheckDirectImageLinks()) return 123;
 #endif

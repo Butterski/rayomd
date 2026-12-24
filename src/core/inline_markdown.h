@@ -34,6 +34,14 @@ constexpr bool HoldsText(InlineMath math) {
     return math == InlineMath::None || math >= InlineMath::Sup;
 }
 
+// An emoji of a document whose emoji are shown in colour (emoji.h) is a formula: kEmojiMark and its number.
+constexpr char kEmojiMark = '\x04';
+// The end of "$", such a formula and "$" at source[at], a dollar sign; 0 for anything else.
+size_t EmojiMarkEndBehind(std::string_view source, size_t at);
+inline size_t EmojiMarkEnd(std::string_view source, size_t at) {
+    return at + 1 < source.size() && source[at + 1] == kEmojiMark ? EmojiMarkEndBehind(source, at + 1) : 0;
+}
+
 // InlineRun::decor and InlineSpan::decor bits: HTML's <u> and <ins>, and <mark>.
 constexpr uint8_t kDecorUnderline = 1;
 constexpr uint8_t kDecorMark = 2;

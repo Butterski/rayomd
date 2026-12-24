@@ -489,6 +489,26 @@ Press <kbd>Ctrl</kbd>+<kbd>C</kbd>, then <mark>paste</mark>: H<sub>2</sub>O, E =
 <p align="right"><a href="#top">back to top</a></p>
 ```
 
+### Emoji
+
+A PDF, a PNG image and a slide show emoji in the colours of the system's emoji font, in the size of the text around them:
+
+```markdown
+# Release 🎉
+
+✅ shipped, 🚀 fast, [📖 manual](https://example.com), by 👩‍💻 from 🇵🇱
+
+| Feature | State |
+|---|---|
+| **Export** | ⚠️ beta |
+```
+
+Joined emoji, flags, skin tones and keycaps are one picture each. The text keeps its font, so a Latin document stays small, and an
+emoji can be searched and copied as what was written. RayoMD brings no font: it takes Noto Color Emoji (on Debian and Ubuntu
+the package `fonts-noto-color-emoji`) or on Windows Segoe UI Emoji, or the font `RAYOMD_EMOJI_FONT` names. Without one, or with
+`--emoji=text`, emoji are as the text's font has them, mostly `?`. The other formats leave them to the program that shows the
+file. Which fonts work, and what is left out, is in [`native_emoji.md`](docs/development/native_emoji.md).
+
 ### Persian, Arabic, Hebrew and Urdu
 
 Text from the right is set as it is read, on the pages of a PDF, in PNG images and on slides as in EPUB
@@ -1083,8 +1103,8 @@ docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/w" ghcr.io/butterski/rayomd --e
 
 `--doctor` checks fonts, temporary output and a smoke export, and lists the build's output formats
 (`formats=pdf,epub,docx,pptx,odt,html,png`); `--bench` times repeated exports of one document;
-`--version` prints the version. `--help` also lists the exit codes and the font variables `RAYOMD_FONT` and
-`RAYOMD_FALLBACK_FONT`; every code is in the
+`--version` prints the version. `--help` also lists the exit codes and the font variables `RAYOMD_FONT`,
+`RAYOMD_FALLBACK_FONT` and `RAYOMD_EMOJI_FONT`; every code is in the
 [CLI Reference](https://github.com/Butterski/rayomd/wiki/CLI-Reference).
 
 ```sh
@@ -1113,6 +1133,8 @@ failing the export. By format:
 - **PDF**: lines are not justified, nor Arabic letters stretched to fill them (kashida). Under `--pdfua` a theme's cover
   page is tagged as decoration, and a formula with a command RayoMD does not know has its TeX as alternate text.
   Pages copied from PDF files lose their links, and encrypted files are not read.
+  Emoji in code, formulas and diagrams are not in colour, nor are Apple's emoji font and OpenType-SVG fonts read; Segoe UI
+  Emoji is not tested yet.
 - **EPUB**: fonts and pages are the reading system's; formulas and diagrams are SVG images, not
   MathML.
 - **DOCX**: Word lays the text out, so lines and pages break where Word breaks them, not where the

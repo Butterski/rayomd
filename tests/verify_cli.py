@@ -245,6 +245,56 @@ def verify_right_to_left(binary: Path, root: Path) -> None:
             raise AssertionError(f"{line!r} reads as {shown!r}")
 
 
+def verify_emoji(binary: Path, root: Path, formats: set[str]) -> None:
+    """Emoji in colour (--emoji, RAYOMD_EMOJI_FONT) with the fuzz seeds' fonts, one of layers, one of paint graphs, one of
+    pictures: a font of their own in a PDF whose text keeps the standard fonts, read by pdftotext in their places, drawn by
+    a PNG page as poppler draws them; --emoji=text and a system without such a font give the PDF of old, the latter with a
+    warning that says what to install; a book, and the source a PDF carries."""
+    folder = root / "emoji"
+    folder.mkdir()
+    fonts = sorted((Path(__file__).resolve().parent / "fuzz" / "seeds" / "colorfont").glob("*.font"))
+    assert len(fonts) == 3
+    line = "Shipped \u2705 by \U0001f469\u200d\U0001f4bb from \U0001f1f5\U0001f1f1 with a \U0001f680 inside."
+    note = folder / "note.md"
+    note.write_text(f"# Release \u2705\n\n{line}\n\n| [a](https://e.org/a) | \u2705 |\n|---|---|\n| **b** | x |\n\n"
+                    "In a formula \\( \U0001f680 \\) it is text.\n\n\\pagebreak\n\nThe end \U0001f680.\n", encoding="utf-8")
+    saved = os.environ["RAYOMD_EMOJI_FONT"]
+    try:
+        output = folder / "note.pdf"
+        for font in fonts:
+            os.environ["RAYOMD_EMOJI_FONT"] = str(font)
+            run(binary, "--export", str(note), str(output))
+            data = require_pdf(output, b"/Subtype /Type3", b"(https://e.org/a)")
+            if shutil.which("pdftotext"):
+                shown = subprocess.run(["pdftotext", str(output), "-"], capture_output=True, check=True, timeout=60).stdout.decode("utf-8")
+                if line not in shown or "Release \u2705" not in shown or any(ord(c) < 32 and c not in "\n\f" for c in shown):
+                    raise AssertionError(f"{font.name}: the page reads {shown!r}")
+            if "png" in formats and shutil.which("pdftocairo"):
+                pages = folder / font.stem
+                pages.mkdir()
+                compare_with_poppler(binary, pages, note)
+        run(binary, "--export", str(note), str(output), "--emoji=color")
+        if output.read_bytes() != data:
+            raise AssertionError("--emoji=color is not the default")
+        carried, back = folder / "carried.pdf", folder / "back.md"
+        run(binary, "--export", str(note), str(carried), "--embed-source")
+        run(binary, "--recover-source", str(carried), str(back))
+        if back.read_bytes() != note.read_bytes():
+            raise AssertionError("a PDF with emoji does not carry its source")
+        run(binary, "--book", str(note), str(back), str(folder / "book.pdf"), "--toc")
+        require_pdf(folder / "book.pdf", b"/Subtype /Type3")
+        run(binary, "--export", str(note), str(output), "--emoji=text")
+        plain = output.read_bytes()
+        run(binary, "--export", str(note), str(output), "--emoji=yes", expect=2)
+    finally:
+        os.environ["RAYOMD_EMOJI_FONT"] = saved
+    without = subprocess.run([str(binary), "--export", str(note), str(output)], capture_output=True, check=False, timeout=60)
+    if without.returncode != 0 or output.read_bytes() != plain or b"/Type3" in plain:
+        raise AssertionError("--emoji=text is not what a system without a font for emoji gives")
+    if b"character(s) have no glyph" in without.stderr and b"fonts-noto-color-emoji" not in without.stderr:
+        raise AssertionError(f"the warning does not name a font for emoji: {without.stderr!r}")
+
+
 def verify_highlight(binary: Path, root: Path) -> None:
     """Fenced code in a language GitHub knows takes its token colours, each run after its colour in
     one text object; --no-highlight shows it in one colour, as is a block in no known language."""
@@ -2533,6 +2583,8 @@ def verify(binary: Path, keep: Path | None) -> None:
     # Images are kept in a cache of this run's own: an earlier build's could hide a broken encoder.
     os.environ["XDG_CACHE_HOME"] = str(root / "user-cache")
     os.environ["LOCALAPPDATA"] = str(root / "user-cache")
+    # Whatever font for emoji the system has: verify_emoji brings its own. An empty variable is none on Windows.
+    os.environ["RAYOMD_EMOJI_FONT"] = str(root / "no-emoji-font") if os.name == "nt" else ""
     try:
         run(binary, "--version")
         run(binary, "--doctor")
@@ -2614,6 +2666,7 @@ def verify(binary: Path, keep: Path | None) -> None:
         verify_serve_json(binary, root)
         verify_footnotes(binary, root)
         verify_right_to_left(binary, root)
+        verify_emoji(binary, root, formats)
         verify_highlight(binary, root)
         verify_contents(binary, root)
         verify_book(binary, root)

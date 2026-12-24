@@ -122,6 +122,23 @@ constexpr const char* kScriptFonts[] = {
 };
 #endif
 
+// Fonts with emoji in colour, in the order they are tried.
+#ifdef _WIN32
+constexpr const char* kEmojiFonts[] = { "seguiemj.ttf" };
+#else
+constexpr const char* kEmojiFonts[] = {
+    "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",                    // Debian, Ubuntu
+    "/usr/share/fonts/noto/NotoColorEmoji.ttf",                             // Arch, Alpine
+    "/usr/share/fonts/google-noto-color-emoji-fonts/Noto-COLRv1.ttf",       // Fedora
+    "/usr/share/fonts/google-noto-color-emoji-fonts/NotoColorEmoji.ttf",
+    "/usr/share/fonts/google-noto-emoji/NotoColorEmoji.ttf",
+    "/usr/share/fonts/truetype/NotoColorEmoji.ttf",                         // openSUSE
+    "/usr/share/fonts/noto-emoji/NotoColorEmoji.ttf",                       // Gentoo
+    "/usr/share/fonts/twemoji/Twemoji.ttf",
+    "/usr/local/share/fonts/NotoColorEmoji.ttf",
+};
+#endif
+
 } // namespace
 
 bool NextSystemFamily(FontKind kind, size_t& next, std::string (&paths)[kFaceStyles]) {
@@ -150,6 +167,15 @@ std::string NextScriptFont(size_t& next) {
     return FontsFolder() + kScriptFonts[next++];
 #else
     return kScriptFonts[next++];
+#endif
+}
+
+std::string NextEmojiFont(size_t& next) {
+    if (next >= std::size(kEmojiFonts)) return std::string();
+#ifdef _WIN32
+    return FontsFolder() + kEmojiFonts[next++];
+#else
+    return kEmojiFonts[next++];
 #endif
 }
 

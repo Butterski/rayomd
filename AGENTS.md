@@ -262,6 +262,16 @@ below 0.5) over the same bytes, padded with spaces, so no offset or length moves
 `Mermaid::kPrintPalette` (the cache keys on the palette) and their form's colours the same pass;
 images keep theirs. A new paint needs nothing: its colour operator is rewritten with the rest.
 Without the flag nothing runs and the bytes stay as they are.
+Emoji in colour (contract: `docs/development/native_emoji.md`; `--emoji=color|text`, `PdfOptions::emoji`) in PDF, PNG and slides: nothing
+of it runs in a document without one. `ChooseFonts`' transcoding notes that a text may have some (`TakeEmojiHint`: ASCII and most
+Latin text is not searched again), `HasEmoji` looks, and `BuildWithEmoji` builds the document with each written as a mark that is a
+formula to the parser (`kEmojiMark`, in dollar signs) and a box to the renderers (`MathFormula::Picture`, `InlinePictures`), filled
+with a glyph of a Type 3 font (`AddEmojiFonts`) or a tile of a PNG page. `t_emoji` stands for the set of the build. A mark must never
+be read on a page: each is accounted for (`EmojiSet::Settle`), text painted and addresses are searched (`NoteEmojiText`), and
+the document is built again without those that found no box. So a new place that shows source text as something else than text
+or a formula needs nothing, one that hands text over before the build has ended (a page, a callback) must ask `EmojiSet::Whole`
+first. A table with emoji alone has `hasMath` false and its cells' Markdown; `HasBoxes` sends it to `RenderMathTable` all the same, whose
+cells then go through `PaintMarkdownLine`, as the lines of paragraphs with formulas do.
 Text from the right (Persian, Arabic, Hebrew, Urdu; contract: `docs/development/native_rtl.md`) in PDF, PNG and slides:
 nothing of it runs in a document without such a letter. The first one painted stops the layout (`UsedCidSet::fromRight`,
 `NeedsRight`), and `BuildUnicodePdfBytes` lays the document out again with a `RightLayout`, for which the Unicode renderer's
@@ -1051,8 +1061,28 @@ Important image/link details:
   goes up to the highest (`kRanges`, `NextCode`). `FaceFor` gives a letter its font: the script's, the text's own, others.
   Built at `-Os`; core check 163 (`tests/right_text_tests.inc`: orders held to the algorithm on random paragraphs, pages read back).
 
+- `src/core/emoji.h` and `src/core/emoji.cpp`
+  Emoji of a document: where one ends (`EmojiEnd`, the sequences of UTS #51 over `EmojiKindOf`), whether a text has any (`HasEmoji`,
+  128 bytes a step, asked of every document in a TrueType font: keep it so), the glyphs of one (`EmojiShaper`: `Shaper` with the font's
+  `ccmp`), the font (`EmojiFont`, once a process), and `EmojiSet`, the marks of a build: the pass that writes them (`Marker`: linear, every
+  failed search remembered), what became of each, the operators that show one. Built at `-Os`. Core check 170 (`tests/emoji_tests.inc`);
+  the core tests and `verify_cli.py` take no system font for emoji but their own.
+
+- `src/core/color_font.h` and `src/core/color_font.cpp`
+  A font with colours, mapped and untrusted: `cmap` format 12, the layers and paint graphs of `COLR`, the pictures of `CBDT`. `Look`
+  measures a glyph before it is drawn and keeps what it found for the process; `Paint` walks its graph for a `PaintSink`. Built at `-Os`;
+  fuzz target `colorfont`, whose seeds `tests/fuzz/seeds.py` makes.
+
+- `src/core/emoji_fonts.h` and `src/core/emoji_fonts.cpp`
+  The Type 3 fonts of a PDF's emoji. A glyph becomes objects once a process (`EmojiObjects`, kept up to 8 MiB), which refer to each other
+  by place and get numbers in each build. A strike's palette and rows are taken as they lie in the font. Built at `-Os`.
+
+- `src/core/color_tile.h` and `src/core/color_tile.cpp`
+  The same glyphs as pixels for PNG pages (`EmojiTiles`, one a thread, `PageHost`'s): a strike halved and scaled as any image, a paint
+  graph in float layers with exact coverage. Built at `-Os`, in PNG builds only.
+
 - `src/core/unicode_props.h` and `src/core/unicode_props.cpp`
-  What right-to-left text needs to know of characters: `Bidi_Class`, `Joining_Type` (one lookup in three small tables, no
+  Which characters are emoji (`EmojiKindOf`), and what right-to-left text needs to know of characters: `Bidi_Class`, `Joining_Type` (one lookup in three small tables, no
   search), mirrors, brackets, combining classes, the compositions of Hebrew and Arabic and Arabic's presentation forms.
   The tables, `src/core/unicode_props.inc` (9 KB), are generated.
 

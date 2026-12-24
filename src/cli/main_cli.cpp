@@ -279,6 +279,7 @@ struct CliExportOptions {
     TinyPdf::SlideSyntax slides = TinyPdf::SlideSyntax::Auto;   // --slides[=marp|slidev], --no-slides
     int dpi = 144;               // --dpi=N
     int imageDpi = 0;            // --image-dpi[=N]
+    TinyPdf::EmojiStyle emoji = TinyPdf::EmojiStyle::Color;     // --emoji=color|text
     TinyPdf::PdfTheme theme;
     unsigned workers = 0;
     // Batch modes: subfolders too, mirrored under the output folder; documents whose PDF is
@@ -363,6 +364,12 @@ bool ParseExportOptions(int argc, char** argv, int start, CliExportOptions& opti
                 error = RayoMd::Cli::kImageDpiError;
                 return false;
             }
+        }
+        else if (value == "--emoji=color") options.emoji = TinyPdf::EmojiStyle::Color;
+        else if (value == "--emoji=text") options.emoji = TinyPdf::EmojiStyle::Text;
+        else if (value.rfind("--emoji", 0) == 0) {
+            error = "--emoji must be color or text";
+            return false;
         }
         else if (value.rfind("--dpi=", 0) == 0) {
             if (!RayoMd::Cli::ParseDpi(std::string_view(value).substr(6), options.dpi)) {
@@ -610,6 +617,7 @@ TinyPdf::PdfOptions PdfOptionsFor(const CliExportOptions& options, const std::st
     pdfOptions.slides = options.slides;
     pdfOptions.dpi = options.dpi;
     pdfOptions.imageDpi = options.imageDpi;
+    pdfOptions.emoji = options.emoji;
     pdfOptions.theme = options.theme;
     return pdfOptions;
 }

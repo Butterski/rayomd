@@ -1936,6 +1936,27 @@ static constexpr std::array<StandardWordAdvances, 3> MakeStandardWordAdvances() 
 
 const std::array<StandardWordAdvances, 3> kStandardWordAdvances = MakeStandardWordAdvances();
 
+static thread_local InlinePictures* tPictures = nullptr;
+
+InlinePictures* CurrentPictures() { return tPictures; }
+
+PicturesScope::PicturesScope(InlinePictures& pictures) : previous_(tPictures) { tPictures = &pictures; }
+
+PicturesScope::~PicturesScope() { tPictures = previous_; }
+
+MathFormula MathFormula::Picture(std::string_view mark, double textSize) {
+    MathFormula formula;
+    uint32_t picture = 0;
+    double width = 0.0;
+    if (tPictures == nullptr || !tPictures->Measure(mark, picture, width)) return formula;
+    formula.picture_ = static_cast<int32_t>(picture);
+    formula.size_ = textSize;
+    formula.width_ = width * textSize;
+    formula.ascent_ = 0.93 * textSize;      // as emoji fonts have them, which moves no line
+    formula.descent_ = 0.2 * textSize;
+    return formula;
+}
+
 MathFormula MathFormula::Layout(std::string_view tex, double fontSize, bool display,
                                 const MathFallbackFont* fallback, double maxWidth, bool bold,
                                 double maxHeight) {
@@ -2010,6 +2031,10 @@ MathFormula MathFormula::LayoutParsed(const MathParseResult& parsed, std::string
 }
 
 void MathFormula::Emit(std::string& content, double x, double baseline, std::string_view rgb, MathGlyphUse* use) const {
+    if (picture_ >= 0) {
+        if (tPictures != nullptr) tPictures->Show(content, static_cast<uint32_t>(picture_), size_, x, baseline);
+        return;
+    }
     if (rgb.empty()) rgb = "0 0 0";
     size_t glyphs = 0, paths = 0, fallbacks = 0;
     for (const MathItem& item : items_) {

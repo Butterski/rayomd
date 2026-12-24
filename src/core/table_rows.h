@@ -123,4 +123,8 @@ private:
     std::unique_ptr<Table> table;
 };
 
+// Whether cells of a table, as ShowPlain takes them, have a formula or a note's mark besides emoji. A table with
+// emoji alone keeps the inline Markdown of its cells.
+bool HasFormulas(const std::vector<TableRows::Special>& cells);
+
 } // namespace TinyPdf::Internal

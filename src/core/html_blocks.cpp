@@ -415,6 +415,11 @@ private:
                 const char escaped[2] = { '\\', ch };
                 paragraph.append(escaped, 2);
             } else {
+                if (const size_t end = ch == '$' ? EmojiMarkEnd(html, run) : 0) {
+                    paragraph.append(html.data() + run, end - run);
+                    at = end;
+                    continue;
+                }
                 paragraph += ch == '~' ? "&#126;" : "&#36;";
             }
         }

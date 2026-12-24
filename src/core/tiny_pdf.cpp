@@ -29,6 +29,8 @@
 #include "crossref.h"
 #include "dialect.h"
 #include "embeds.h"
+#include "emoji.h"
+#include "emoji_fonts.h"
 #include "diagram_cache.h"
 #include "mermaid.h"
 #include "markdown_parser.h"
@@ -5947,13 +5949,17 @@ struct MathLineExtent {
     double below = 0.0;
 };
 
+// The emoji of the build on this thread (BuildWithEmoji), or null.
+static thread_local Internal::EmojiSet* t_emoji = nullptr;
+
 // Lays out one formula at the text size `size` so that it fits maxWidth x maxHeight; the
 // module shrinks it (re-layout to 75 %, then a uniform scale, never below 50 % overall).
 // False: the formula is empty, hit a hard limit, or does not fit even then, and the caller
 // shows the complete TeX source instead.
 RAYOMD_MATH_COLD static bool LayoutMathToFit(std::string_view tex, double size, bool display, bool bold,
     double maxWidth, double maxHeight, const MathFallbackFont* fallback, MathFormula& formula) {
-    formula = MathFormula::Layout(tex, size * kMathSizeFactor, display, fallback, maxWidth, bold, maxHeight);
+    formula = !tex.empty() && tex[0] == Internal::kEmojiMark ? MathFormula::Picture(tex, size)
+        : MathFormula::Layout(tex, size * kMathSizeFactor, display, fallback, maxWidth, bold, maxHeight);
     return !formula.Empty() && !formula.SourceFallback() && formula.Width() <= maxWidth &&
         formula.Ascent() + formula.Descent() <= maxHeight;
 }
@@ -5977,7 +5983,7 @@ public:
         const MathFallbackFont* fallback) {
         Item item;
         item.display = display;
-        laidOut = true;
+        laidOut = laidOut || tex.empty() || tex[0] != Internal::kEmojiMark;     // an emoji is text
         if (!LayoutMathToFit(tex, size, display, bold, maxWidth, maxHeight, fallback, item.formula)) return -1;
         items.push_back(std::move(item));
         return (int)items.size() - 1;
@@ -6053,6 +6059,8 @@ public:
     }
     bool IsDisplay(int index) const { return items[(size_t)index].display; }
 
+    // The number of the emoji it is (EmojiSet::Glyphs), -1 for a formula.
+    int PictureOf(int index) const { return items[(size_t)index].formula.PictureNumber(); }
     double Emit(int index, std::string& content, double x, double baseline, std::string_view rgb) {
         used = true;
         items[(size_t)index].formula.Emit(content, x, baseline, rgb, &glyphUse);
@@ -6125,6 +6133,7 @@ struct MathTableCell {
     std::vector<std::vector<Span>> formulaLines;   // when the cell has a formula
     Plain plain;                                   // otherwise
     bool formula = false;
+    bool markdown = false;                         // of a table with emoji alone: its text is inline Markdown
     bool fromRight = false;                        // its text runs from the right
     MathLineExtent letters;                        // what its letters then take over the usual pitch
     size_t Count() const { return formula ? formulaLines.size() : plain.Count(); }
@@ -6147,6 +6156,10 @@ static bool IsDisplayMathLine(const MathPool& math, const std::vector<SpanType>&
     return line.size() == 1 && line[0].math >= 0 && math.IsDisplay(line[0].math);
 }
 
+// A span's or word's `math` that is no formula of the pool: text, and in a build that shows emoji a <br>.
+constexpr int kNoFormula = -1;
+constexpr int kLineBreak = -2;
+
 // Source whitespace decides whether two words touch: "($x$)", "$n$-th", "[link](u)." and
 // "**a**b" stay tight, "a $x$ b" keeps its spaces. joins[i] != 0 means: no space and no
 // line break between word i and word i - 1, because word i starts a span (or is a formula)
@@ -6157,10 +6170,11 @@ RAYOMD_MATH_COLD static std::vector<unsigned char> MarkWordJoins(const std::vect
     size_t wordIndex = 0;
     bool gap = true;
     for (const SpanType& span : spans) {
-        if (span.math >= 0) {
-            if (wordIndex < wordCount) joins[wordIndex] = !gap && wordIndex > 0;
+        if (span.math != kNoFormula) {
+            const bool ends = span.math == kLineBreak;
+            if (wordIndex < wordCount) joins[wordIndex] = !gap && !ends && wordIndex > 0;
             wordIndex++;
-            gap = false;
+            gap = ends;
             continue;
         }
         bool inWord = false;
@@ -6277,6 +6291,22 @@ RAYOMD_MATH_COLD static void AppendMathFontResources(std::string& page, const st
     }
 }
 
+// The Type 3 fonts of the emoji the pages show, /E1 and on, among `resources`.
+RAYOMD_COLD static void AddEmojiFonts(PdfObjects& pdf, const Internal::EmojiSet& emoji, std::string& resources) {
+    if (emoji.Shown().empty()) return;
+    const int first = pdf.Reserve();
+    Internal::EmojiFonts made = Internal::MakeEmojiFonts(emoji, first);
+    for (size_t index = 1; index < made.objects.size(); index++) pdf.Reserve();
+    for (size_t index = 0; index < made.objects.size(); index++) pdf.Set(first + (int)index, std::move(made.objects[index]));
+    for (size_t index = 0; index < made.fonts.size(); index++) {
+        resources += " /E";
+        AppendSize(resources, index + 1);
+        resources += " ";
+        AppendInt(resources, made.fonts[index]);
+        resources += " 0 R";
+    }
+}
+
 // Footnotes at the foot of the page (FootnotePlacement::Page), defined after the block loop.
 template <typename RendererType>
 struct PageNoteLayout;
@@ -6322,13 +6352,19 @@ RAYOMD_SHARED static std::vector<TableColumn> MeasureTableColumns(RendererType& 
     return columns;
 }
 
+// Whether a table is one of boxes and text (RenderMathTable): with formulas or notes, or, in a build that has emoji, with some.
+static bool HasBoxes(const Block& block) {
+    return block.hasMath || (t_emoji != nullptr && block.rows.Text().find(Internal::kEmojiMark) != std::string_view::npos);
+}
+
 // The height of a row of a table with formulas (RenderMathTable).
 template <typename RendererType>
-RAYOMD_COLD static double MathTableRowHeight(RendererType& renderer, const Internal::TableRows& rows, size_t row,
-    const std::vector<TableColumn>& columns) {
+RAYOMD_COLD static double MathTableRowHeight(RendererType& renderer, const Block& block, size_t row, const std::vector<TableColumn>& columns) {
+    const Internal::TableRows& rows = block.rows;
     renderer.math.Clear();
     double tallest = kCellLine;
     decltype(renderer.mathTableCells) cells(1);
+    cells[0].markdown = !block.hasMath;
     for (size_t c = 0; c < columns.size(); c++) {
         renderer.WrapMathCell(rows[row][c], columns[c].text, kCellSize, row == 0, cells[0]);
         double height = static_cast<double>(cells[0].Count()) * kCellLine;
@@ -6356,6 +6392,7 @@ RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& b
     // Grows to the widest table; each row wraps its cells into these again.
     auto& cells = renderer.mathTableCells;
     if (cells.size() < columns) cells.resize(columns);
+    for (auto& cell : cells) cell.markdown = !block.hasMath;
 
     // A plain line keeps the line box; a formula line, or letters from the right, may grow it.
     const bool right = renderer.HasRight();
@@ -6799,7 +6836,7 @@ static void RenderBlockRange(RendererType& renderer, const Block* first, const B
         case BlockType::Code: renderer.RenderCode(block); break;
         case BlockType::MathBlock: renderer.RenderMath(block.text); break;
         case BlockType::Table:
-            if (block.hasMath) RenderMathTable(renderer, block);
+            if (HasBoxes(block)) RenderMathTable(renderer, block);
             else renderer.RenderTable(block);
             break;
         case BlockType::Rule: renderer.RenderRule(); break;
@@ -7573,7 +7610,8 @@ struct LeadRoom {
         const size_t count = std::min<size_t>(rows.size(), 2);
         double most = 3.0 + 5.0;
         const double line = r.MostCellLine();
-        bool wraps = block.hasMath || line != kCellLine;
+        const bool boxes = HasBoxes(block);
+        bool wraps = boxes || line != kCellLine;
         for (size_t row = 0; row < count; row++) {
             // No byte is wider than an em, most are much less, and lines are more than half full.
             double filled = 0.0;
@@ -7585,7 +7623,7 @@ struct LeadRoom {
             wraps = true;
             most += filled * 1.4 * line;
         }
-        if (!wraps || (!block.hasMath && r.y - r.textBottom > most + 80.0)) return most;
+        if (!wraps || (!boxes && r.y - r.textBottom > most + 80.0)) return most;
         double height = 3.0 + 5.0;
         for (size_t row = 0; row < count; row++) height += r.TableRowHeight(block, row, columns);
         return std::min(height, r.pageRoom - 1.0);
@@ -7881,7 +7919,7 @@ private:
     template <typename RendererType>
     friend struct LeadRoom;
     template <typename RendererType>
-    friend double MathTableRowHeight(RendererType&, const Internal::TableRows&, size_t, const std::vector<TableColumn>&);
+    friend double MathTableRowHeight(RendererType&, const Block&, size_t, const std::vector<TableColumn>&);
     template <typename RendererType>
     friend std::vector<TableColumn> MeasureTableColumns(RendererType&, const Internal::TableRows&);
     template <typename RendererType, typename Char>
@@ -8029,14 +8067,15 @@ private:
     }
     // Where on the page something `width` wide stands that was laid out at `x`.
     double PlaceOf(double x, double width) const { return Mirrored() ? pageW - x - width : x; }
-    // A formula of a line of text; tagged, a Formula with its words and its MathML.
-    RAYOMD_MATH_COLD double EmitFormula(int index, double x, double baseline, std::string_view color) {
+    // A formula of a line of text of `size`, laid out at `x`; tagged, a Formula with its words and its MathML. Or an emoji.
+    RAYOMD_MATH_COLD double EmitFormula(const StyledSpan& span, double x, double baseline, double size, std::string_view color) {
+        if (math.PictureOf(span.math) >= 0) return PaintEmoji(span, x, baseline, size);
         int tagged = -1;
         if (tags != nullptr) {
-            tagged = tags->BeginFormula(index);
+            tagged = tags->BeginFormula(span.math);
             tags->Content();
         }
-        const double width = math.Emit(index, content, x, baseline, color);
+        const double width = math.Emit(span.math, content, PlaceOf(x, math.Width(span.math)), baseline, color);
         TagEnd(tagged);
         return width;
     }
@@ -8369,7 +8408,7 @@ private:
         std::wstring wide = Utf8ToWide(text);
         if (!spans.empty() && spans.back().bold == bold && spans.back().italic == italic &&
             spans.back().strike == strike && spans.back().url == url && spans.back().code == code &&
-            spans.back().decor == decor && spans.back().math < 0) {
+            spans.back().decor == decor && spans.back().math == kNoFormula) {
             spans.back().text += wide;
         } else {
             spans.emplace_back();
@@ -8408,6 +8447,7 @@ private:
             return;
         }
         added.math = index;
+        if (t_emoji != nullptr) added.url = span.url;       // that of a link around an emoji
     }
 
     // A footnote reference as one box in the pool; one to a note the document lost, as written.
@@ -8471,6 +8511,10 @@ private:
                 PushMathSpan(spans, span, size, width, false);
                 continue;
             }
+            if (span.lineBreak && t_emoji != nullptr) {
+                MathAppend(spans).math = kLineBreak;
+                continue;
+            }
             PushSpan(spans, span.text, span.bold, span.italic, span.strike, std::move(span.url), span.code, span.decor);
         }
         return spans;
@@ -8502,8 +8546,10 @@ private:
     RAYOMD_MATH_COLD std::vector<StyledWord> SplitMathWords(const std::vector<StyledSpan>& spans) {
         std::vector<StyledWord> words;
         for (const StyledSpan& span : spans) {
-            if (span.math >= 0) {
-                MathAppend(words).math = span.math;
+            if (span.math != kNoFormula) {
+                StyledWord& box = MathAppend(words);
+                box.math = span.math;
+                box.span = &span;
                 continue;
             }
             const std::wstring_view text = span.text;
@@ -8606,10 +8652,18 @@ private:
             // The space before a word joins its span, in its face; a formula's or struck word's is unstyled.
             const double wordSpace = multiFace && word.math < 0 && !word.span->strike
                 ? TextWidth(SpanFont(word.span->bold, word.span->italic), L" ", size) : spaceWidth;
-            if (word.math >= 0 && math.IsDisplay(word.math)) {
-                flush();
-                MathAppend(MathAppend(lines)).math = word.math;
-                continue;
+            if (word.math != kNoFormula) {
+                if (word.math == kLineBreak) {
+                    // The line ends here, and one more after it leaves an empty line.
+                    if (!line.empty()) flush();
+                    else if (!lines.empty() && words[index - 1].math == kLineBreak) MathAppend(lines);
+                    continue;
+                }
+                if (math.IsDisplay(word.math)) {
+                    flush();
+                    MathAppend(MathAppend(lines)).math = word.math;
+                    continue;
+                }
             }
             const bool joined = joins[index] != 0;
             bool needsSpace = !line.empty() && !joined;
@@ -8633,7 +8687,9 @@ private:
                     appendText(L" ", false, word, false);
                     lineWidth += spaceWidth;
                 }
-                MathAppend(line).math = word.math;
+                StyledSpan& box = MathAppend(line);
+                box.math = word.math;
+                if (t_emoji != nullptr) box.url = word.span->url;
                 lineWidth += widths[index];
                 continue;
             }
@@ -8679,8 +8735,13 @@ private:
     }
 
     // Wraps heading or table-cell text that carries formulas (Block::hasMath).
-    RAYOMD_MATH_COLD std::vector<std::vector<StyledSpan>> WrapMathText(const std::string& text, double width, double size, bool bold) {
-        std::vector<StyledSpan> spans = MathTextSpans(text, size, width, bold);
+    // With `markdown` it is inline Markdown.
+    RAYOMD_MATH_COLD std::vector<std::vector<StyledSpan>> WrapMathText(const std::string& text, double width, double size, bool bold,
+        bool markdown = false) {
+        std::vector<StyledSpan> spans = markdown ? ParseInlineStyled(text, size, width) : MathTextSpans(text, size, width, bold);
+        if (markdown && bold && multiFace) {
+            for (StyledSpan& span : spans) span.bold = true;
+        }
         if (rtl != nullptr) ShapeSpans(spans, rtl->textRight, false);
         std::vector<StyledWord> words = SplitMathWords(spans);
         std::vector<std::vector<StyledSpan>> lines = WrapMathWords(words, MarkWordJoins(spans, words.size()), width, size);
@@ -8694,13 +8755,13 @@ private:
     // A table cell inside a table with formulas. A cell without a formula wraps
     // exactly as RenderTable wraps it. Not cold: it runs for every cell of such a table.
     RAYOMD_SHARED void WrapMathCell(std::string_view cell, double width, double size, bool bold, MathCell& out) {
-        out.formula = memchr(cell.data(), Internal::kMathTextOpen, cell.size()) != nullptr;
+        out.formula = memchr(cell.data(), Internal::kMathTextOpen, cell.size()) != nullptr || out.markdown;
         if (rtl != nullptr) {
             WrapRightCell(cell, width, size, bold, out);
             return;
         }
         if (out.formula) {
-            out.formulaLines = WrapMathText(std::string(cell), width, size, bold);
+            out.formulaLines = WrapMathText(std::string(cell), width, size, bold, out.markdown);
             return;
         }
         WideLines& plain = out.plain;
@@ -8720,7 +8781,7 @@ private:
         out.fromRight = RunsFromRight(cell, table);
         if (out.formula) {
             rtl->textRight = out.fromRight;
-            out.formulaLines = WrapMathText(std::string(cell), width, size, bold);
+            out.formulaLines = WrapMathText(std::string(cell), width, size, bold, out.markdown);
             rtl->textRight = table;
             NoteRightCell();
             out.letters = TakeRightRow();
@@ -8751,8 +8812,12 @@ private:
 
     RAYOMD_MATH_COLD void PaintMathCellLine(const MathCell& cell, size_t i, double x, double baseline, double size,
         std::string_view color, bool bold) {
-        if (cell.formula) PaintMathTextLine(cell.formulaLines[i], x, baseline, size, color, bold);
+        if (cell.formula) PaintBoxedCellLine(cell, i, x, baseline, size, color, bold);
         else PaintSpanText(x, baseline, size, cell.plain.Line(i), color, bold, false, false);
+    }
+    RAYOMD_COLD void PaintBoxedCellLine(const MathCell& cell, size_t i, double x, double baseline, double size, std::string_view color, bool bold) {
+        if (cell.markdown) PaintMarkdownLine(cell.formulaLines[i], x, baseline + size, baseline, size, kCellLine, color, bold);
+        else PaintMathTextLine(cell.formulaLines[i], x, baseline, size, color, bold);
     }
 
     double MathLineWidth(const std::vector<StyledSpan>& line, double size, bool bold) const {
@@ -8763,6 +8828,38 @@ private:
         return width;
     }
 
+    // Paints a line of inline Markdown with formulas or emoji, of a paragraph or a cell, from x: its text of `size` in
+    // `textColor` or what its style has, all of it `bold` in a header cell. Its box begins at `top` and is `lh` high.
+    RAYOMD_MATH_COLD void PaintMarkdownLine(const std::vector<StyledSpan>& line, double x, double top, double baseline, double size, double lh,
+        std::string_view textColor, bool bold) {
+        for (const StyledSpan& span : line) {
+            if (span.math >= 0) {
+                x += math.Script(span.math) != 0 ? PaintScript(span.math, x, baseline, textColor)
+                    : math.Note(span.math) != 0 ? PaintNote(span.math, x, baseline)
+                    : EmitFormula(span, x, baseline, size, textColor);
+                continue;
+            }
+            TagLinkRun(span.url);
+            const double width = TextWidth(SpanFont(bold || span.bold, span.italic), span.text, size);
+            if (span.code) CodeBackground(x, top, width, lh, span.text, size, textColors->codeFill);
+            const std::string_view color = span.url.empty() ? (span.code ? textColors->code : textColor) : linkColor;
+            if (span.decor & Internal::kDecorMark) PaintDecor(x, baseline, width, size, span.text, true, color);
+            PaintSpanText(x, baseline, size, span.text, color, bold || span.bold, span.italic, span.strike);
+            if (span.decor & Internal::kDecorUnderline) PaintDecor(x, baseline, width, size, span.text, false, color);
+            AddLink(x, baseline, width, size, span.url);
+            x += width;
+        }
+    }
+
+    // An emoji, which is text: a link may be around it, and a tagged PDF has it in the element of its paragraph.
+    RAYOMD_COLD double PaintEmoji(const StyledSpan& span, double x, double baseline, double size) {
+        const double width = math.Width(span.math);
+        TagLinkRun(span.url);
+        if (tags != nullptr) tags->Content(Utf8ToWide(t_emoji->Glyphs()[(size_t)math.PictureOf(span.math)].text));
+        AddLink(x, baseline, width, size, span.url);
+        return math.Emit(span.math, content, PlaceOf(x, width), baseline, {});
+    }
+
     // Paints a line of plain text and formulas in one colour (headings, table cells).
     RAYOMD_MATH_COLD void PaintMathTextLine(const std::vector<StyledSpan>& line, double x, double baseline, double size,
         std::string_view color, bool bold) {
@@ -8770,7 +8867,7 @@ private:
         for (const StyledSpan& span : line) {
             if (span.math >= 0) {
                 cursor += math.Note(span.math) != 0 ? PaintNote(span.math, cursor, baseline)
-                    : EmitFormula(span.math, PlaceOf(cursor, math.Width(span.math)), baseline, color);
+                    : EmitFormula(span, cursor, baseline, size, color);
                 continue;
             }
             PaintSpanText(cursor, baseline, size, span.text, color, bold || span.bold, span.italic, false);
@@ -8915,7 +9012,7 @@ private:
         if (span.math >= 0) {
             if (math.Script(span.math) != 0) PaintScript(span.math, x, baseline, textColors->text);
             else if (math.Note(span.math) != 0) PaintNote(span.math, x, baseline);
-            else EmitFormula(span.math, PlaceOf(x, math.Width(span.math)), baseline, textColors->text);
+            else EmitFormula(span, x, baseline, bodySize, textColors->text);
             return;
         }
         TagLinkRun(span.url);
@@ -10094,7 +10191,7 @@ private:
     // The height of a table's row as RenderTable or RenderMathTable draws it.
     RAYOMD_COLD double TableRowHeight(const Block& block, size_t row, const std::vector<TableColumn>& layout) {
         const size_t columns = layout.size();
-        if (block.hasMath) return MathTableRowHeight(*this, block.rows, row, layout);
+        if (HasBoxes(block)) return MathTableRowHeight(*this, block, row, layout);
         if (tableCells.size() < columns) tableCells = std::vector<StyledRuns>(columns);
         size_t lines = 1;
         wrapBold = multiFace && row == 0;
@@ -10328,8 +10425,6 @@ private:
     RAYOMD_MATH_COLD void RenderMathLines(const std::vector<std::vector<StyledSpan>>& lines, double x, double width, uint8_t align = 0,
         const Block* item = nullptr) {
         const std::string_view textColor = textColors->text;
-        const std::string_view codeColor = textColors->code;
-        const std::string_view codeFill = textColors->codeFill;
         const double more = rtl != nullptr ? RightLines(lineHeight, bodySize) - lineHeight : 0.0;   // between lines
         for (const auto& line : lines) {
             MathLineExtent extent = MeasureMathLine(math, line, bodySize, lineHeight);
@@ -10350,25 +10445,7 @@ private:
                 y -= lineHeight + extent.below;
                 continue;
             }
-            for (const StyledSpan& span : line) {
-                if (span.math >= 0) {
-                    cursor += math.Script(span.math) != 0 ? PaintScript(span.math, cursor, baseline, textColor)
-                        : math.Note(span.math) != 0 ? PaintNote(span.math, cursor, baseline)
-                        : EmitFormula(span.math, PlaceOf(cursor, math.Width(span.math)), baseline, textColor);
-                    continue;
-                }
-                TagLinkRun(span.url);
-                double spanWidth = TextWidth(SpanFont(span.bold, span.italic), span.text, bodySize);
-                if (span.code) CodeBackground(cursor, y, spanWidth, lineHeight, span.text, bodySize, codeFill);
-                const std::string_view color = span.url.empty() ? (span.code ? codeColor : textColor) : linkColor;
-                if (span.decor & Internal::kDecorMark) PaintDecor(cursor, baseline, spanWidth, bodySize, span.text, true, color);
-                PaintSpanText(cursor, baseline, bodySize, span.text, color, span.bold, span.italic, span.strike);
-                if (span.decor & Internal::kDecorUnderline) {
-                    PaintDecor(cursor, baseline, spanWidth, bodySize, span.text, false, color);
-                }
-                AddLink(cursor, baseline, spanWidth, bodySize, span.url);
-                cursor += spanWidth;
-            }
+            PaintMarkdownLine(line, cursor, y, baseline, bodySize, lineHeight, textColor, false);
             y -= lineHeight + extent.below;
         }
     }
@@ -12405,7 +12482,7 @@ private:
     template <typename RendererType>
     friend struct LeadRoom;
     template <typename RendererType>
-    friend double MathTableRowHeight(RendererType&, const Internal::TableRows&, size_t, const std::vector<TableColumn>&);
+    friend double MathTableRowHeight(RendererType&, const Block&, size_t, const std::vector<TableColumn>&);
     template <typename RendererType>
     friend std::vector<TableColumn> MeasureTableColumns(RendererType&, const Internal::TableRows&);
     template <typename RendererType, typename Char>
@@ -12782,7 +12859,7 @@ private:
 
     void PushAsciiSpan(std::vector<AsciiSpan>& spans, std::string&& text, SharedUrl&& url, uint8_t styleBits) {
         if (text.empty()) return;
-        if (!spans.empty() && spans.back().url == url && spans.back().style == styleBits && spans.back().math < 0) {
+        if (!spans.empty() && spans.back().url == url && spans.back().style == styleBits && spans.back().math == kNoFormula) {
             spans.back().text += text;
         } else {
             spans.emplace_back();
@@ -12819,6 +12896,7 @@ private:
             return;
         }
         added.math = index;
+        if (t_emoji != nullptr) added.url = span.url;       // that of a link around an emoji
     }
 
     // A footnote reference as one box in the pool; one to a note the document lost, as written.
@@ -12864,6 +12942,10 @@ private:
                 PushAsciiMathSpan(spans, span, size, width, false);
                 continue;
             }
+            if (span.lineBreak && t_emoji != nullptr) {
+                MathAppend(spans).math = kLineBreak;
+                continue;
+            }
             PushAsciiSpan(spans, std::move(span.text), std::move(span.url), SpanStyle(span));
         }
         return spans;
@@ -12891,8 +12973,10 @@ private:
     RAYOMD_MATH_COLD std::vector<AsciiWord> SplitAsciiMathWords(const std::vector<AsciiSpan>& spans) {
         std::vector<AsciiWord> words;
         for (const AsciiSpan& span : spans) {
-            if (span.math >= 0) {
-                MathAppend(words).math = span.math;
+            if (span.math != kNoFormula) {
+                AsciiWord& box = MathAppend(words);
+                box.math = span.math;
+                if (t_emoji != nullptr) box.url = span.url;
                 continue;
             }
             const size_t length = span.text.size();
@@ -12983,10 +13067,18 @@ private:
         bool groupOverflows = false;
         for (size_t index = 0; index < words.size(); index++) {
             const AsciiWord& word = words[index];
-            if (word.math >= 0 && math.IsDisplay(word.math)) {
-                flush();
-                MathAppend(MathAppend(lines)).math = word.math;
-                continue;
+            if (word.math != kNoFormula) {
+                if (word.math == kLineBreak) {
+                    // The line ends here, and one more after it leaves an empty line.
+                    if (!line.empty()) flush();
+                    else if (!lines.empty() && words[index - 1].math == kLineBreak) MathAppend(lines);
+                    continue;
+                }
+                if (math.IsDisplay(word.math)) {
+                    flush();
+                    MathAppend(MathAppend(lines)).math = word.math;
+                    continue;
+                }
             }
             // The space before a word is shown, and measured, in the font of that word.
             const double space = (word.style & kStyleCode) ? codeSpaceWidth : spaceWidth;
@@ -13012,7 +13104,9 @@ private:
                     appendText(" ", SharedUrl(), 0);
                     lineWidth += spaceWidth;
                 }
-                MathAppend(line).math = word.math;
+                AsciiSpan& box = MathAppend(line);
+                box.math = word.math;
+                if (t_emoji != nullptr) box.url = word.url;
                 lineWidth += widths[index];
                 continue;
             }
@@ -13052,8 +13146,10 @@ private:
     }
 
     // Wraps heading or table-cell text that carries formulas (Block::hasMath).
-    RAYOMD_MATH_COLD std::vector<std::vector<AsciiSpan>> WrapMathText(const std::string& text, double width, double size, bool bold) {
-        std::vector<AsciiSpan> spans = MathTextSpans(text, size, width, bold);
+    // With `markdown` it is inline Markdown.
+    RAYOMD_MATH_COLD std::vector<std::vector<AsciiSpan>> WrapMathText(const std::string& text, double width, double size, bool bold,
+        bool markdown = false) {
+        std::vector<AsciiSpan> spans = markdown ? ParseAsciiLinkSpans(text, size, width) : MathTextSpans(text, size, width, bold);
         std::vector<AsciiWord> words = SplitAsciiMathWords(spans);
         return WrapAsciiMathWords(words, MarkWordJoins(spans, words.size()), width, size, bold);
     }
@@ -13064,8 +13160,8 @@ private:
     // A table cell inside a table with formulas. A cell without a formula wraps
     // exactly as RenderTable wraps it.
     RAYOMD_MATH_COLD void WrapMathCell(std::string_view cell, double width, double size, bool bold, MathCell& out) {
-        out.formula = memchr(cell.data(), Internal::kMathTextOpen, cell.size()) != nullptr;
-        if (out.formula) out.formulaLines = WrapMathText(std::string(cell), width, size, bold);
+        out.formula = memchr(cell.data(), Internal::kMathTextOpen, cell.size()) != nullptr || out.markdown;
+        if (out.formula) out.formulaLines = WrapMathText(std::string(cell), width, size, bold, out.markdown);
         else WrapAsciiTextCold(cell, width, size, bold ? StandardTextFont::Bold : StandardTextFont::Regular, out.plain);
     }
 
@@ -13083,8 +13179,9 @@ private:
 
     RAYOMD_MATH_COLD void PaintMathCellLine(const MathCell& cell, size_t i, double x, double baseline, double size,
         std::string_view color, bool bold) {
-        if (cell.formula) PaintMathTextLine(cell.formulaLines[i], x, baseline, size, color, bold);
-        else Text(x, baseline, size, cell.plain.Text(i), bold ? "F2" : "F1", color);
+        if (!cell.formula) Text(x, baseline, size, cell.plain.Text(i), bold ? "F2" : "F1", color);
+        else if (cell.markdown) PaintMarkdownLine(cell.formulaLines[i], x, baseline + size, baseline, size, kCellLine, color, bold);
+        else PaintMathTextLine(cell.formulaLines[i], x, baseline, size, color, bold);
     }
 
     double MathLineWidth(const std::vector<AsciiSpan>& line, double size, bool bold) const {
@@ -13093,6 +13190,32 @@ private:
             width += span.math >= 0 ? math.Width(span.math) : MathTextWidth(span.text, size, false, bold);
         }
         return width;
+    }
+
+    // Paints a line of inline Markdown with formulas or emoji, of a paragraph or a cell, from x: its text of `size` in
+    // `textColor` or what its style has, all of it `bold` in a header cell. Its box begins at `top` and is `lh` high.
+    RAYOMD_MATH_COLD void PaintMarkdownLine(const std::vector<AsciiSpan>& line, double x, double top, double baseline, double size, double lh,
+        std::string_view textColor, bool bold) {
+        for (const AsciiSpan& span : line) {
+            if (span.math >= 0) {
+                if (t_emoji != nullptr) AddLink(x, baseline, math.Width(span.math), size, span.url);
+                x += math.Script(span.math) != 0 ? PaintScript(span.math, x, baseline, textColor)
+                    : math.Note(span.math) != 0 ? PaintNote(span.math, x, baseline)
+                    : math.Emit(span.math, content, x, baseline, textColor);
+                continue;
+            }
+            const uint8_t look = bold ? static_cast<uint8_t>(span.style | kStyleBold) : span.style;
+            const bool code = (look & kStyleCode) != 0;
+            const double width = MathTextWidth(span.text, size, code, (look & kStyleBold) != 0);
+            if (code) CodeBackground(x, top, width, lh, span.text, size, textColors->codeFill);
+            const std::string_view color = span.url.empty() ? (code ? textColors->code : textColor) : linkColor;
+            if (look & kStyleMark) PaintDecor(x, baseline, width, size, span.text, look, true, color);
+            Text(x, baseline, size, span.text, StyleFontName(look), color);
+            if (look & kStyleStrike) StrikeThrough(x, baseline, width, size, span.text, look, color);
+            if (look & kStyleUnderline) PaintDecor(x, baseline, width, size, span.text, look, false, color);
+            AddLink(x, baseline, width, size, span.url);
+            x += width;
+        }
     }
 
     // Paints a line of plain text and formulas in one colour (headings, table cells).
@@ -13628,7 +13751,7 @@ private:
     // The height of a table's row as RenderTable or RenderMathTable draws it.
     RAYOMD_COLD double TableRowHeight(const Block& block, size_t row, const std::vector<TableColumn>& layout) {
         const size_t columns = layout.size();
-        if (block.hasMath) return MathTableRowHeight(*this, block.rows, row, layout);
+        if (HasBoxes(block)) return MathTableRowHeight(*this, block, row, layout);
         AsciiRuns runs;
         AsciiLines plain;
         size_t lines = 1;
@@ -13853,8 +13976,6 @@ private:
     RAYOMD_MATH_COLD void RenderMathLines(const std::vector<std::vector<AsciiSpan>>& lines, double x, double width, uint8_t align = 0,
         const Block* item = nullptr) {
         const std::string_view textColor = textColors->text;
-        const std::string_view codeColor = textColors->code;
-        const std::string_view codeFill = textColors->codeFill;
         for (const auto& line : lines) {
             MathLineExtent extent = MeasureMathLine(math, line, bodySize, lineHeight);
             double extra = extent.above + extent.below;
@@ -13873,26 +13994,7 @@ private:
                 cursor = x + AlignShift(width, used, align);
             }
             double baseline = y - bodySize;
-            for (const AsciiSpan& span : line) {
-                if (span.math >= 0) {
-                    cursor += math.Script(span.math) != 0 ? PaintScript(span.math, cursor, baseline, textColor)
-                        : math.Note(span.math) != 0 ? PaintNote(span.math, cursor, baseline)
-                        : math.Emit(span.math, content, cursor, baseline, textColor);
-                    continue;
-                }
-                const bool code = (span.style & kStyleCode) != 0;
-                double spanWidth = MathTextWidth(span.text, bodySize, code, (span.style & kStyleBold) != 0);
-                if (code) CodeBackground(cursor, y, spanWidth, lineHeight, span.text, bodySize, codeFill);
-                const std::string_view color = span.url.empty() ? (code ? codeColor : textColor) : linkColor;
-                if (span.style & kStyleMark) PaintDecor(cursor, baseline, spanWidth, bodySize, span.text, span.style, true, color);
-                Text(cursor, baseline, bodySize, span.text, StyleFontName(span.style), color);
-                if (span.style & kStyleStrike) StrikeThrough(cursor, baseline, spanWidth, bodySize, span.text, span.style, color);
-                if (span.style & kStyleUnderline) {
-                    PaintDecor(cursor, baseline, spanWidth, bodySize, span.text, span.style, false, color);
-                }
-                AddLink(cursor, baseline, spanWidth, bodySize, span.url);
-                cursor += spanWidth;
-            }
+            PaintMarkdownLine(line, cursor, y, baseline, bodySize, lineHeight, textColor, false);
             y -= lineHeight + extent.below;
         }
     }
@@ -15235,6 +15337,29 @@ struct FallbackCheck;
 RAYOMD_COLD static bool NeedsRebuild(FallbackCheck& check, const TtfFont& font, const CidList& used, bool formulas, bool svg);
 RAYOMD_COLD static CidList CharactersOf(const CidList& used, const RightLayout& right);
 
+// After a layout of marked emoji: finds the marks that were painted as text, or are in the address of a link.
+template <typename RendererType>
+RAYOMD_COLD static void NoteEmojiText(RendererType& renderer, const std::string& content) {
+    constexpr bool wide = std::is_same<RendererType, Renderer>::value;
+    bool painted = true;
+    if constexpr (wide) {
+        const CidList& shown = renderer.UsedCids();
+        painted = std::find(shown.begin(), shown.end(), (uint16_t)Internal::kEmojiMark) != shown.end();
+    }
+    const std::vector<size_t>& starts = renderer.PageStarts();
+    for (size_t page = 0; painted && page < starts.size(); page++) {
+        // Not the gap after a page, which has what an earlier build left there.
+        const size_t end = page + 1 < starts.size() ? starts[page + 1] - PageGapBefore(page + 1) : content.size();
+        t_emoji->NoteText(std::string_view(content).substr(starts[page], end - starts[page]), wide);
+    }
+    for (const std::vector<LinkRect>& links : renderer.PageLinks()) {
+        for (const LinkRect& link : links) t_emoji->NoteText(link.url.View(), false);
+    }
+}
+
+// The source as the caller gave it, which a build of marked emoji has not.
+static const std::string& SourceGiven(const std::string& source);
+
 // Whether a layout that knows nothing of text from the right (RightLayout) has met some and is to be made again; a PPTX's is
 // not, as PowerPoint orders its text.
 RAYOMD_COLD static bool NeedsRight(const Renderer& renderer, const BuildExtras* extras) {
@@ -15268,6 +15393,8 @@ template <typename RendererType>
 RAYOMD_COLD static bool FinishWithoutPdf(RendererType& renderer, const LaidOut& b, FallbackCheck* check, size_t* missing) {
     const PdfOptions& options = b.options;
     const bool pages = b.extras.pages != nullptr;
+    // An emoji found no box: the document is built again before any page is given away.
+    if (pages && t_emoji != nullptr && !t_emoji->Whole()) return false;
     const std::vector<size_t>& starts = renderer.PageStarts();
     const double* const bottoms = renderer.PageBottoms();
     std::vector<std::string> overlays, bands;
@@ -15335,6 +15462,7 @@ RAYOMD_COLD static bool FinishWithoutPdf(RendererType& renderer, const LaidOut& 
         }
     }
     scene.serif = b.extras.deck != nullptr && b.extras.deck->theme == Internal::DeckTheme::SlidevSeriph && b.fonts == nullptr;
+    scene.emoji = t_emoji;
     scene.fallback = [] { return SceneFont(GetCachedFont()); };
     const BuildResult drawn = b.extras.pages->Take(scene);
     b.stats.failedImages += drawn.failedImages;
@@ -15437,6 +15565,7 @@ static bool BuildStandardPdfBytes(const std::string& text, const std::string& so
         else RenderWithFootnotes(renderer, blocks, footnotes, notesAtFoot);
     }
     if (BuildCancelled()) return CancelBuild();
+    if (t_emoji != nullptr) NoteEmojiText(renderer, pdfBytes);
     if (extras != nullptr && (extras->geometry != nullptr || extras->pages != nullptr)) {
         return FinishWithoutPdf(renderer, LaidOut{ options, *extras, source, book, !footnotes.notes.empty() || (bookParse && bookParse->files.notes),
             contents, palette, imageRegistry, StandardThemeText(), winAnsi, nullptr, pdfBytes, stats, nullptr, nullptr }, nullptr, nullptr);
@@ -15496,6 +15625,7 @@ static bool BuildStandardPdfBytes(const std::string& text, const std::string& so
     // no allocation, without formulas or images).
     std::string pageMathFonts, pageImages;
     AppendMathFontResources(pageMathFonts, mathFontIds);
+    if (t_emoji != nullptr) AddEmojiFonts(pdf, *t_emoji, pageMathFonts);
     if (timesFaces != 0) AddTimesFonts(pdf, timesFaces, pageMathFonts);
     AppendXObjectResources(pageImages, imageObjectIds);
     // --page-numbers' objects, written for all pages at once into the thread's buffer, which the
@@ -15596,7 +15726,7 @@ static bool BuildStandardPdfBytes(const std::string& text, const std::string& so
 #else
         pageIds, winAnsi, deck != nullptr, outline.value);
 #endif
-    if (options.embedSource) AddReversibleSource(pdf, catalog, source);
+    if (options.embedSource) AddReversibleSource(pdf, catalog, SourceGiven(source));
     AppendLit(catalog, " >>");
     int catalogId = pdf.Add(std::move(catalog));
     int infoId = pdf.Add(InfoDictionary(kStandardProducer, metadata, headings, winAnsi, deck != nullptr));
@@ -16623,6 +16753,7 @@ static bool LayOutUnicodePdf(const std::string& markdown, const TtfFont& documen
     }
     if (BuildCancelled()) return CancelBuild();
     if (NeedsRight(renderer, extras)) return needsRight = true;
+    if (t_emoji != nullptr) NoteEmojiText(renderer, pdfBytes);
     // Laid out to find a fallback font to draw the document in: it was found.
     if (renderer.Guess() != nullptr) {
         check->guess = renderer.Guess();
@@ -16752,6 +16883,7 @@ static bool LayOutUnicodePdf(const std::string& markdown, const TtfFont& documen
     // preview of 700 copies of tester.md has 4,200 pages; empty strings without formulas or images).
     std::string pageMathFonts, pageImages;
     AppendMathFontResources(pageMathFonts, mathFontIds);
+    if (t_emoji != nullptr) AddEmojiFonts(pdf, *t_emoji, pageMathFonts);
     AppendXObjectResources(pageImages, imageObjectIds);
     const Internal::PageNumberObjects* const numberObjects = options.pageNumbers && bands.empty()
         ? &Internal::WritePageNumbers(renderer.PageStarts().size(), renderer.Margin(), renderer.PageWidth(), "FN", bottoms,
@@ -16855,11 +16987,11 @@ static bool LayOutUnicodePdf(const std::string& markdown, const TtfFont& documen
     const std::string& source = deck != nullptr ? *extras->source : markdown;
     if (options.pdfa || tags) {
         AddArchivalCatalogEntries(pdf, catalog, metadata, headings, producer,
-            options.embedSource ? std::string_view(source) : std::string_view(), options.pdfa, structTreeRoot, deck != nullptr,
+            options.embedSource ? std::string_view(SourceGiven(source)) : std::string_view(), options.pdfa, structTreeRoot, deck != nullptr,
             ua2, !formulaNames.empty());
     }
     if (!formulaNames.empty()) catalog += " /Names << /EmbeddedFiles << /Names [" + formulaNames + "] >> >>";
-    if (options.embedSource) AddReversibleSource(pdf, catalog, source, !options.pdfa && !tags, ua2);
+    if (options.embedSource) AddReversibleSource(pdf, catalog, SourceGiven(source), !options.pdfa && !tags, ua2);
     AppendLit(catalog, " >>");
     int catalogId = pdf.Add(std::move(catalog));
     const std::vector<HeadingMark> noHeadings;      // PDF/A and PDF/UA: `metadata` has the title
@@ -17014,6 +17146,70 @@ RAYOMD_COLD static void TranscodeBook(BookSource& source, bool lossy) {
     for (std::string& text : source.titles) transcode(text);
 }
 
+static thread_local const std::string* t_sourceGiven = nullptr;
+
+static const std::string& SourceGiven(const std::string& source) {
+    return t_sourceGiven != nullptr ? *t_sourceGiven : source;
+}
+
+// Builds a document, or with `book` that book, with its emoji marked (emoji.h), the first at `from` or behind: `build(text,
+// book)` does. Where a mark found
+// no box, as in a formula, it is built again with the character that stood there; as long as each build finds a new one, but
+// not without end. -1 for a document without emoji or a system without a font for them, and where marks do not settle:
+// the caller then builds it as it is.
+template <typename Build>
+RAYOMD_COLD static int BuildWithEmoji(const std::string& markdown, size_t from, const PdfOptions& options, const BookSource* book, BuildResult& stats,
+    Build build) {
+    if (options.emoji != EmojiStyle::Color || t_emoji != nullptr || !Internal::HasEmoji(markdown, from)) return -1;
+    const Internal::ColorFont* const font = Internal::EmojiFont();
+    if (font == nullptr) {
+        stats.lacksEmojiFont = true;
+        return -1;
+    }
+    struct Scope {
+        Internal::EmojiSet emoji;
+        const Internal::PicturesScope pictures{ emoji };
+        Scope(const Internal::ColorFont& of, const std::string* source) : emoji(of) {
+            t_emoji = &emoji;
+            t_sourceGiven = source;
+        }
+        ~Scope() {
+            t_emoji = nullptr;
+            t_sourceGiven = nullptr;
+        }
+    } scope(*font, &markdown);
+    Internal::EmojiSet& emoji = scope.emoji;
+    constexpr int kMaxBuilds = 6;
+    for (int round = 0; round < kMaxBuilds; round++) {
+        emoji.Restart();
+        std::string marked;
+        std::unique_ptr<BookSource> own;
+        bool any = false;
+        if (book == nullptr) {
+            any = emoji.Mark(markdown, marked);
+        } else {
+            own = std::make_unique<BookSource>(*book);
+            marked = book->title;
+            for (size_t index = 0; index < book->texts.size(); index++) {
+                any = emoji.Mark(book->texts[index], own->texts[index]) || any;
+                marked += '\n';
+                marked += book->titles[index];
+                marked += '\n';
+                marked += own->texts[index];
+            }
+        }
+        if (!any) return -1;
+        const bool built = build(marked, own.get());
+        if (BuildCancelled()) return 0;
+        switch (emoji.Settle()) {
+        case Internal::EmojiSet::Outcome::Whole: return built ? 1 : 0;
+        case Internal::EmojiSet::Outcome::Lost: return -1;
+        case Internal::EmojiSet::Outcome::Again: g_lastError = 0;
+        }
+    }
+    return -1;
+}
+
 // A document, or with `book` that book, of which `markdown` is then all the text, in the fonts its
 // text takes (ChooseFonts); `missingCharacters` gets how many characters they could not show.
 static bool BuildDocument(const std::string& markdown, const PdfOptions& options, std::string& pdfBytes,
@@ -17024,11 +17220,21 @@ static bool BuildDocument(const std::string& markdown, const PdfOptions& options
     const std::string* transcoded = nullptr;
     const TextFonts fonts = book == nullptr ? SessionFonts(markdown, options, winAnsi, transcoded) : ChooseFonts(markdown, options, winAnsi);
     const std::string& standard = transcoded != nullptr ? *transcoded : winAnsi;
-    switch (fonts) {
 #else
     const std::string& standard = winAnsi;
-    switch (ChooseFonts(markdown, options, winAnsi)) {
+    const TextFonts fonts = ChooseFonts(markdown, options, winAnsi);
 #endif
+    // Emoji are in no text that is ASCII, nor in Latin text without status symbols: ChooseFonts has read it, but for a theme's
+    // font and where every font is embedded.
+    const size_t hint = fonts == TextFonts::Ascii ? std::string::npos
+        : options.pdfa || options.pdfua || !options.theme.fontPath.empty() ? 0 : RayoMd::Text::TakeEmojiHint(markdown);
+    if (hint != std::string::npos) {
+        const int built = BuildWithEmoji(markdown, hint, options, book, stats, [&](const std::string& marked, BookSource* own) {
+            return BuildDocument(marked, options, pdfBytes, stats, missingCharacters, own, extras);
+        });
+        if (built >= 0) return built != 0;
+    }
+    switch (fonts) {
     case TextFonts::Ascii:
         return BuildStandardPdfBytes(markdown, markdown, false, options, pdfBytes, stats, book, extras);
     case TextFonts::WinAnsi:
@@ -17148,7 +17354,7 @@ RAYOMD_COLD static bool BuildDeck(const std::string& markdown, const PdfOptions&
     if (BuildCancelled()) return CancelBuild();
     extras.blocks = &blocks;
     extras.notes = &notes;
-    extras.source = &markdown;
+    extras.source = &SourceGiven(markdown);
     extras.options = &options;
 
     const auto own = std::make_unique<PdfOptions>(options);
@@ -17210,10 +17416,14 @@ RAYOMD_COLD static bool BuildDeck(const std::string& markdown, const PdfOptions&
 // BuildPdf's deck: a PDF of its slides.
 RAYOMD_COLD static bool BuildSlides(const std::string& markdown, const PdfOptions& options, std::string& pdfBytes, BuildResult& stats,
     uint32_t& missingCharacters) {
-    const auto deck = std::make_unique<Internal::Deck>();
-    BuildExtras extras;
-    extras.deck = deck.get();
-    return BuildDeck(markdown, options, pdfBytes, stats, missingCharacters, extras);
+    const auto build = [&](const std::string& text, BookSource*) {
+        const auto deck = std::make_unique<Internal::Deck>();
+        BuildExtras extras;
+        extras.deck = deck.get();
+        return BuildDeck(text, options, pdfBytes, stats, missingCharacters, extras);
+    };
+    const int built = BuildWithEmoji(markdown, 0, options, nullptr, stats, build);
+    return built >= 0 ? built != 0 : build(markdown, nullptr);
 }
 
 // The options of a build that makes no PDF: without what is a PDF's alone.
@@ -17264,9 +17474,13 @@ RAYOMD_COLD BuildResult Internal::DrawPages(const std::string& markdown, const P
     if (BuildCancelled()) {
         built = 0;
     } else if (BuildsDeck(markdown, *own)) {
-        deck = std::make_unique<Deck>();
-        extras.deck = deck.get();
-        built = BuildDeck(markdown, *own, content, stats, missingCharacters, extras);
+        const auto build = [&](const std::string& text, BookSource*) {
+            deck = std::make_unique<Deck>();
+            extras.deck = deck.get();
+            return BuildDeck(text, *own, content, stats, missingCharacters, extras);
+        };
+        built = BuildWithEmoji(markdown, 0, *own, nullptr, stats, build);
+        if (built < 0) built = build(markdown, nullptr);
     } else if (options.dialect == MarkdownDialect::Obsidian && MayEmbedNotes(markdown, *own)) {
         built = BuildWithEmbeds(markdown, *own, content, stats, missingCharacters, &extras);
     }

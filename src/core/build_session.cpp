@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "build_session.h"
+#include "emoji.h"
 
 #include "../common/text_utils.h"
 
@@ -1788,7 +1789,7 @@ bool SameOptions(const PdfOptions& a, const PdfOptions& b) {
         a.footnotes == b.footnotes && a.vaultRoot == b.vaultRoot && a.embedsAsLinks == b.embedsAsLinks &&
         a.backlinks == b.backlinks && a.blackText == b.blackText && a.hideTags == b.hideTags &&
         a.embedFonts == b.embedFonts && a.slides == b.slides && a.dpi == b.dpi && a.pdfua2 == b.pdfua2 &&
-        a.imageDpi == b.imageDpi;
+        a.imageDpi == b.imageDpi && a.emoji == b.emoji;
 }
 
 } // namespace TinyPdf::Internal
@@ -1829,8 +1830,9 @@ BuildSession::~BuildSession() = default;
 
 BuildResult BuildSession::Build(const std::string& markdown, const PdfOptions& options, std::string& pdfBytes) {
     State& session = *state;
-    if (Internal::BuildsDeck(markdown, options)) {
-        // Slides are laid out whole, and nothing of them is kept.
+    const bool emoji = options.emoji == EmojiStyle::Color && Internal::HasEmoji(markdown) && Internal::EmojiFont() != nullptr;
+    if (emoji || Internal::BuildsDeck(markdown, options)) {
+        // Slides, and pages with emoji in colour, are laid out whole, and nothing of them is kept.
         Clear();
         session.layout.reuse = {};
         return BuildPdf(markdown, options, pdfBytes);

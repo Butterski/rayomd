@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: Apache-2.0
+
+#pragma once
+
+// Emoji on PNG pages: the glyphs a PDF has in Type 3 fonts (emoji_fonts.h), drawn as pictures the size they are shown in and
+// placed among the page's text. Built at -Os.
+
+#include "content_painter.h"
+#include "emoji.h"
+
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <unordered_map>
+
+namespace TinyPdf::Internal {
+
+// Draws the emoji of a build on one thread. Keeps the pictures it made for the next page.
+class EmojiTiles {
+public:
+    explicit EmojiTiles(const EmojiSet* emoji) : emoji_(emoji) {}      // null for a build without
+
+    // The number, from kFirstFont on, of the font named `name`, /E1 and on; 0 for any other.
+    int FontNumber(std::string_view name) const;
+    static constexpr int kFirstFont = 1000;
+    // Tj in such a font.
+    void Show(ContentPainter& painter, std::string_view codes);
+
+private:
+    using Picture = std::shared_ptr<const RayoMd::Raster::Image>;
+    Picture Kept(uint64_t key) const;
+    void Keep(uint64_t key, const Picture& picture);
+    void DrawStrike(ContentPainter& painter, uint16_t glyph, const RayoMd::Raster::Matrix& place);
+    void DrawPainted(ContentPainter& painter, uint16_t glyph, const RayoMd::Raster::Matrix& place);
+
+    const EmojiSet* const emoji_;
+    std::unordered_map<uint64_t, Picture> pictures_;
+    size_t pixels_ = 0;                 // of all of them
+};
+
+// A painted glyph, `scale` pixels for a unit of its font, in a picture whose top left is (left, top) from its origin, down
+// positive. False for one that is not drawable.
+bool DrawColorTile(const ColorFont& font, uint16_t glyph, double scale, double left, double top, RayoMd::Raster::Image& tile);
+
+} // namespace TinyPdf::Internal

@@ -32,6 +32,7 @@
 #define NonAsciiCodepoints TracedNonAsciiCodepoints
 #define WinAnsiReferences TracedWinAnsiReferences
 #define FootnoteLabels TracedFootnoteLabels
+#define EmojiMarkEndBehind TracedEmojiMarkEndBehind
 #include "inline_markdown.cpp"
 
 namespace TinyPdf::Internal {

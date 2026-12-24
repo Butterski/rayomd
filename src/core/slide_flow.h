@@ -435,7 +435,7 @@ private:
     void Join(Word& word);
     void AddWord(std::string_view text, uint32_t run, bool whole);
     bool LayFormula(Run& run, std::string_view tex, const Look& look, double width);
-    void AddFormula(std::string_view tex, bool display, const Look& look, double width);
+    void AddFormula(std::string_view tex, bool display, const Look& look, double width, int url);
     bool FormulasAgain(const Piece& piece, const Look& look, double width);
     void AddReference(int note, std::string_view label, const Look& look);
     int Url(std::string_view url);

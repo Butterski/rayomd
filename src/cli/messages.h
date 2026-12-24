@@ -29,7 +29,7 @@ inline std::string Reason(const std::string& why) {
     return why.empty() ? std::string() : " (" + why + ")";
 }
 
-// What RAYOMD_FONT and RAYOMD_FALLBACK_FONT name and nobody can read (defined below).
+// What RAYOMD_FONT, RAYOMD_FALLBACK_FONT and RAYOMD_EMOJI_FONT name and nobody can read (defined below).
 inline std::string UnreadableFontVariables();
 
 // "Error: native PDF export failed for <label> (code N)." and what the code means; no line break.
@@ -66,16 +66,20 @@ inline std::string ExportFailure(const TinyPdf::BuildResult& result, const std::
 
 // A warning, not an error: the PDF is written. With its line break, so a batch worker writes it
 // in one piece.
-inline std::string MissingCharactersWarning(const std::string& inputLabel, uint32_t count) {
+inline std::string MissingCharactersWarning(const std::string& inputLabel, const TinyPdf::BuildResult& result) {
     std::string message = "Warning: ";
     message += inputLabel.empty() ? std::string("the document") : inputLabel;
     message += ": ";
-    message += std::to_string(count);
+    message += std::to_string(result.missingCharacters);
     message += " character(s) have no glyph in the fonts found and are shown as a base letter or '?'."
         " Install a font that has them (DejaVu Sans or Noto Sans for most alphabets, DejaVu Sans or Noto"
         " Naskh Arabic for Persian and Arabic, Noto Sans CJK or WenQuanYi Micro Hei for Chinese, Japanese"
         " and Korean), or set RAYOMD_FONT or RAYOMD_FALLBACK_FONT"
         " to a .ttf, .otf or .ttc file.";
+    if (result.lacksEmojiFont) {
+        message += " Emoji are shown by a font of their own: install Noto Color Emoji (the package fonts-noto-color-emoji of Debian"
+            " and Ubuntu), or set RAYOMD_EMOJI_FONT.";
+    }
     message += UnreadableFontVariables();
     message += '\n';
     return message;
@@ -265,15 +269,15 @@ inline std::string ReadFailure(const RayoMd::File::Path& path, uint64_t maximum,
     return error != 0 ? SystemErrorText(error) : std::string();
 }
 
-// " RAYOMD_FONT=path cannot be read (why)." for each of RAYOMD_FONT and RAYOMD_FALLBACK_FONT that
+// " RAYOMD_FONT=path cannot be read (why)." for each of these variables that
 // names a file nobody can open, which the export passes over in silence; empty otherwise.
 inline std::string UnreadableFontVariables() {
     std::string said;
 #ifdef _WIN32
-    for (const wchar_t* name : { L"RAYOMD_FONT", L"RAYOMD_FALLBACK_FONT" }) {
+    for (const wchar_t* name : { L"RAYOMD_FONT", L"RAYOMD_FALLBACK_FONT", L"RAYOMD_EMOJI_FONT" }) {
         const wchar_t* value = _wgetenv(name);
 #else
-    for (const char* name : { "RAYOMD_FONT", "RAYOMD_FALLBACK_FONT" }) {
+    for (const char* name : { "RAYOMD_FONT", "RAYOMD_FALLBACK_FONT", "RAYOMD_EMOJI_FONT" }) {
         const char* value = std::getenv(name);
 #endif
         if (value == nullptr || *value == 0) continue;

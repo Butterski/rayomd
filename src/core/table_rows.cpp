@@ -235,4 +235,13 @@ void TableRows::ShowPlain(const std::vector<Special>& special) {
     }
 }
 
+bool HasFormulas(const std::vector<TableRows::Special>& cells) {
+    for (const TableRows::Special& cell : cells) {
+        for (size_t at = cell.text.find(kMathTextOpen); at != std::string::npos; at = cell.text.find(kMathTextOpen, at + 1)) {
+            if (cell.text[at + 1] != kEmojiMark) return true;
+        }
+    }
+    return false;
+}
+
 } // namespace TinyPdf::Internal
