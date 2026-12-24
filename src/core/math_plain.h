@@ -31,4 +31,8 @@ void AppendMathRuns(std::vector<MathRun>& out, std::string_view tex);
 // Heading or cell text (Block::hasMath) as it shows: its formulas so, its note references left out.
 std::string PlainText(std::string_view text);
 
+// `text` (UTF-8), of which the document shows an emoji or more as marks (emoji.h), with the emoji that were typed: for every use of it
+// but the one that shows it, as a bookmark, a title or an anchor. Its formulas stay as they are.
+std::string TypedText(std::string_view text);
+
 } // namespace TinyPdf::Internal

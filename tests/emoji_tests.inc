@@ -91,10 +91,16 @@ Bytes Words(std::initializer_list<long> values) {
     return out;
 }
 
-// The fonts have the characters of kCharacters as glyphs 1 and on, then their ligatures, then shapes that layers are of.
-constexpr uint32_t kCharacters[] = { 0x200D, 0x2705, 0x1F1F1, 0x1F1F5, 0x1F469, 0x1F4BB, 0x1F680 };
+// The glyphs of the fonts: characters, then their ligatures, then shapes that layers are of.
 enum Glyph : int { kJoiner = 1, kCheck, kL, kP, kWoman, kLaptop, kRocket, kCoder, kFlag, kSquare, kTriangle, kGlyphs };
 constexpr int kEm = 1000, kWide = 1200;
+struct Character {
+    uint32_t code;
+    int glyph;
+};
+constexpr Character kCharacters[] = { { '1', kCheck }, { 0x200D, kJoiner }, { 0x20E3, kRocket }, { 0x2139, kCheck }, { 0x2699, kCheck }, { 0x2705, kCheck },
+    { 0x2764, kCheck }, { 0x1F1F1, kL }, { 0x1F1F5, kP }, { 0x1F389, kCheck }, { 0x1F469, kWoman }, { 0x1F4BB, kLaptop }, { 0x1F4E6, kCheck }, { 0x1F680, kRocket },
+    { 0x1F6E0, kCheck } };
 
 // A closed outline of straight lines, points on the curve.
 Bytes Outline(const std::vector<std::pair<int, int>>& points) {
@@ -107,7 +113,7 @@ Bytes Outline(const std::vector<std::pair<int, int>>& points) {
     return out;
 }
 
-Bytes FontFile(std::vector<std::pair<std::string, Bytes>> tables, bool outlines, int rights = 0) {
+Bytes FontFile(std::vector<std::pair<std::string, Bytes>> tables, bool outlines, int rights = 0, const Bytes& shape = {}) {
     Bytes head(54, '\0'), maxp = Words({ 1, 0, kGlyphs }), hhea(36, '\0'), hmtx, cmap = Words({ 0, 1, 3, 10 }), rightsTable(78, '\0');
     head[18] = kEm >> 8;
     head[19] = static_cast<char>(kEm & 255);
@@ -120,11 +126,10 @@ Bytes FontFile(std::vector<std::pair<std::string, Bytes>> tables, bool outlines,
     Put32(cmap, 16 + 12 * static_cast<uint32_t>(std::size(kCharacters)));
     Put32(cmap, 0);
     Put32(cmap, static_cast<uint32_t>(std::size(kCharacters)));
-    uint32_t glyph = 1;
-    for (const uint32_t c : kCharacters) {
-        Put32(cmap, c);
-        Put32(cmap, c);
-        Put32(cmap, glyph++);
+    for (const Character& c : kCharacters) {
+        Put32(cmap, c.code);
+        Put32(cmap, c.code);
+        Put32(cmap, static_cast<uint32_t>(c.glyph));
     }
     rightsTable[9] = static_cast<char>(rights);
     const Bytes ligatures = shaping_tests::Layout("DFLT", { { "ccmp", { 0 } } }, { shaping_tests::Lookup(4, 0, {
@@ -133,7 +138,7 @@ Bytes FontFile(std::vector<std::pair<std::string, Bytes>> tables, bool outlines,
     tables.insert(tables.end(), { { "head", head }, { "maxp", maxp }, { "hhea", hhea }, { "hmtx", hmtx }, { "cmap", cmap }, { "OS/2", rightsTable },
         { "GSUB", ligatures } });
     if (outlines) {
-        const Bytes square = Outline({ { 100, 0 }, { 100, 800 }, { 900, 800 }, { 900, 0 } }), triangle = Outline({ { 100, 0 }, { 500, 800 }, { 900, 0 } });
+        const Bytes square = !shape.empty() ? shape : Outline({ { 100, 0 }, { 100, 800 }, { 900, 800 }, { 900, 0 } }), triangle = Outline({ { 100, 0 }, { 500, 800 }, { 900, 0 } });
         Bytes glyf, loca;
         for (int index = 0; index <= kGlyphs; index++) {
             Put32(loca, static_cast<uint32_t>(glyf.size()));
@@ -223,6 +228,16 @@ std::vector<std::pair<int, Bytes>> Graphs() {
     };
 }
 
+// A check mark of 7,650 times `leaf`: 30 layers that are the same 255, `shape` being the square.
+Bytes HeavyFont(const Bytes& leaf, const Bytes& shape) {
+    const auto layers = [](int count, long first) { return Bytes(1, '\x01') + Bytes(1, static_cast<char>(count)) + Words({ 0, first }); };
+    Bytes list, colr = Words({ 1, 0, 0, 0, 0, 0, 0, 0, 34, 0, 34 + 16, 0, 0, 0, 0, 0, 0 });
+    Put32(list, 30 + 255);
+    for (int index = 0; index < 30 + 255; index++) Put32(list, 4 + 4 * 285 + (index < 30 ? 0 : 6));
+    colr += Words({ 0, 1, kCheck, 0, 10 }) + layers(30, 0) + list + layers(255, 30) + leaf;
+    return FontFile({ { "COLR", colr }, { "CPAL", Palette() } }, true, 0, shape);
+}
+
 // Pictures of 16 by 16 pixels, 14 an em: a disc of red with soft edges, in a palette.
 Bytes PictureFont() {
     std::vector<uint32_t> pixels(256);
@@ -269,10 +284,9 @@ struct Loaded {
     explicit Loaded(const std::filesystem::path& folder, const char* name, const Bytes& bytes) {
         const std::filesystem::path path = folder / name;
         std::ofstream(path, std::ios::binary).write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
-        open = font.Open(path.u8string());
+        font = ColorFont::Open(path.u8string());
     }
-    ColorFont font;
-    bool open = false;
+    std::unique_ptr<const ColorFont> font;
 };
 
 bool Near(uint32_t pixel, int alpha, int red, int green, int blue) {
@@ -309,7 +323,6 @@ bool CheckGlyphs(const ColorFont& layers, const ColorFont& graphs) {
     };
     for (const Expected& at : kExpected) {
         const uint32_t pixel = PixelOf(graphs, at.glyph, at.x, at.y);
-        if (at.glyph == kRocket && at.x == 950) continue;       // outside of its box
         if (!Near(pixel, at.alpha, at.red, at.green, at.blue)) {
             char text[80];
             std::snprintf(text, sizeof(text), "glyph %d at %d, %d is %08X", at.glyph, at.x, at.y, static_cast<unsigned>(pixel));
@@ -441,9 +454,21 @@ bool CheckMarks() {
     }
     // Emoji among a formula's dollar signs and prices.
     if (!Build(u8"Cost $5 and $6 \u2705, $x$\u2705$y$ and $5\u27056 \\$\u2705\\$\n", pdf) || EmojiOf(pdf).size() != 4 || ShowsMark(pdf)) return Fail("emoji among dollar signs");
-    // A text that has the mark's character is left alone, and one of marks says nothing.
-    if (!Build(u8"\x04 \u2705\n", pdf) || pdf.find("/Type3") != std::string::npos) return Fail("a text with a mark's character");
+    // A text that has the mark's character is left alone, also as one of a book, and one of marks says nothing.
+    TinyPdf::Book typed;
+    typed.chapters.resize(2);
+    typed.chapters[0].markdown = "$\x04\x0E$ x\n";
+    typed.chapters[1].markdown = u8"\u2705\n";
+    if (!TinyPdf::BuildBookPdf(typed, {}, pdf).Ok() || pdf.find("/Type3") != std::string::npos) return Fail("a mark typed in another file");
+    for (const char* own : { u8"\x04 \u2705\n", u8"# A&#4;&#14;B \u2705\n", u8"# A&#x0004;&#xE;B \u2705\n" }) {
+        if (!Build(own, pdf) || pdf.find("/Type3") != std::string::npos) return Fail("a text with a mark's character");
+    }
     if (!Build(u8"$\x04\x0E$ and \x04\x0F\n", pdf)) return Fail("a forged mark");
+    // An emoji between two dollar signs is a formula, not a mark in signs of its own.
+    TinyPdf::PdfOptions words;
+    words.emoji = TinyPdf::EmojiStyle::Text;
+    std::string plain;
+    if (!Build(u8"before $\u2705$ after\n", pdf) || !Build(u8"before $\u2705$ after\n", plain, words) || pdf != plain) return Fail("an emoji as a formula");
     // Openers alone take one pass, in a paragraph and in many.
     for (const char* opener : { "[", "](", "`", "``` `", "<", "<!--", "![", "[^", "{#", "\\", "$", "<pre", "](( ", ":// ", "- ", "> ", "1. ", "[\n\n",
              "x `\n\n", "](\n\n", "<a\n\n", "```\nx\n", "> ```\n\n", "[a\n", "{#\n", "[a](((((((( ", "`` ` " }) {
@@ -455,6 +480,154 @@ bool CheckMarks() {
                 emoji.Mark(text, marked);
                 return marked.size() + 8 >= text.size();
             })) return false;
+    }
+    // So do sequences without end, for a search too, and brackets beside a link's name that has an emoji.
+    const std::string joined = math_markdown_tests::Repeat(u8"\U0001F469\u200D", size_t(1) << 20);
+    for (const std::string& text : { joined + u8"\U0001F469\uFE0E", joined + u8"\U0001F469", u8"[\U0001F680]: x\n\n" + std::string(size_t(1) << 20, '[') + "](x)\n",
+             u8"[\U0001F680]: x\n\n" + math_markdown_tests::Repeat("[a](", size_t(1) << 20) }) {
+        std::string marked;
+        TinyPdf::Internal::EmojiSet emoji(*TinyPdf::Internal::EmojiFont());
+        if (!parse_limits_tests::Bounded("emoji without end", 1.0, 256, [&] {
+                emoji.Restart();
+                emoji.Mark(text, marked);
+                return TinyPdf::Internal::HasEmoji(text);
+            })) return false;
+    }
+    return true;
+}
+
+// ---- Texts used twice -------------------------------------------------------------------------------------------------------
+
+// What a PDF says besides its pages: its title, bookmarks, alternate texts, and where its links go.
+std::vector<std::string> SaidBeside(const std::string& pdf) {
+    std::map<int, int> pages;
+    const size_t kids = pdf.find("/Kids [");
+    for (const char* at = kids == std::string::npos ? "]" : pdf.c_str() + kids + 7; *at != ']';) {
+        char* end = nullptr;
+        const int id = static_cast<int>(std::strtol(at, &end, 10));
+        if (end == at) break;
+        const int page = static_cast<int>(pages.size());
+        pages.emplace(id, page);
+        at = end + 4;                   // " 0 R"
+        while (*at == ' ') at++;
+    }
+    std::vector<std::string> said;
+    for (const std::string key : { "/Title ", "/Alt ", "<dc:title>", "/Dest [", "/D [", "/URI (" }) {
+        for (size_t at = pdf.find(key); at != std::string::npos; at = pdf.find(key, at + 1)) {
+            const size_t value = at + key.size();
+            if (key.back() == '[') {
+                // Of a link or a bookmark, as its dictionary begins; the page, and the place on it.
+                said.push_back(pdf.substr(pdf.rfind("<< /", at), 8) + key + std::to_string(pages[std::atoi(pdf.c_str() + value)]) +
+                    pdf.substr(pdf.find(" /XYZ", value), pdf.find(']', value) - pdf.find(" /XYZ", value)));
+                continue;
+            }
+            const char* const end = pdf[value] == '(' || key.back() == '(' ? ")" : key[0] == '<' ? "</dc:title>" : ">";
+            said.push_back(pdf.substr(at, pdf.find(end, value) - at));
+        }
+    }
+    // A link around text and an emoji has a rectangle for each.
+    said.erase(std::unique(said.begin(), said.end()), said.end());
+    // Tagged, a link is one element with its emoji, and an emoji never a formula.
+    for (const std::string element : { "/S /Link", "/S /Formula", "/S /Figure" }) {
+        size_t count = 0;
+        for (size_t at = pdf.find(element); at != std::string::npos; at = pdf.find(element, at + 1)) count++;
+        said.push_back(element + ' ' + std::to_string(count));
+    }
+    return said;
+}
+
+bool SameBeside(const char* name, const std::function<bool(const TinyPdf::PdfOptions&, std::string&)>& build, TinyPdf::PdfOptions options, size_t least) {
+    std::string color, text;
+    options.pageSize = TinyPdf::PdfPageSize{ 595, 1700 };       // so only breaks part it, not the width of an emoji
+    options.emoji = TinyPdf::EmojiStyle::Text;
+    if (!build(options, text)) return true;             // a system without a font that this needs
+    options.emoji = TinyPdf::EmojiStyle::Color;
+    if (!build(options, color) || color.find("/Type3") == std::string::npos) return Fail(std::string("no emoji in ") + name);
+    const std::vector<std::string> is = SaidBeside(color), was = SaidBeside(text);
+    if (was.size() < least) return Fail(std::string(name) + ": only " + std::to_string(was.size()) + " of " + std::to_string(least));
+    // Without a font for all text the emoji of a bookmark have none either.
+    if (text.find("/FontFile2") == std::string::npos && text.find("/FontFile3") == std::string::npos) return true;
+    for (size_t index = 0; index < std::max(is.size(), was.size()); index++) {
+        if (index < is.size() && index < was.size() && is[index] == was[index]) continue;
+        return Fail(std::string(name) + ": " + (index < is.size() ? is[index] : "nothing") + " where text has " + (index < was.size() ? was[index] : "nothing"));
+    }
+    return color.find("/FontFile") != std::string::npos || !ShowsMark(color) || Fail(std::string("a mark in ") + name);
+}
+
+// Whatever uses a text a second time has the emoji that were typed, as a document has with its emoji as text.
+bool CheckTexts() {
+    // An anchor as GitHub makes it, as typed, and as a browser writes it.
+    const std::string headings = u8"# \U0001F680 Launch `c` **d**\n\n[a](#-install) [b](#\uFE0F-config) [c](#%EF%B8%8F-build) [d](#1\uFE0F\u20E3-first) [e](#\u2139\uFE0F-info) "
+        u8"[f](#%EF%B8%8F-thanks) [g](#-done) [h](#-done-1) [i](#-launch-c-d) [j](#x\U0001F389) [k](#here) [l](#1%EF%B8%8F%E2%83%A3-first) [Go \U0001F680 on](https://e.org/2)\n\n"
+        u8"## \U0001F4E6 Install\n\n## \u2699\uFE0F Config\n\n## \U0001F6E0\uFE0F Build\n\n## 1\uFE0F\u20E3 First\n\n## \u2139\uFE0F Info\n\n<div style=\"page-break-after: always\"></div>\n\n"
+        u8"## \u2764\uFE0F Thanks\n\n## \U0001F389 Done\n\n## \U0001F389 Done\n\n<a id=\"x\U0001F389\"></a>\n\n### $x^2$ \U0001F680 y\n\n# \U0001F389\n\n## All {#here}\n\n"
+        u8"![\U0001F680 alt](missing.png) $a\\text{\U0001F389}$\n\n| \U0001F389 *h* |\n|---|\n| [x](#\uFE0F-config) |\n\nn[^1]\n\n[^1]: \U0001F389\n";
+    TinyPdf::PdfOptions plain, toc, archive, tagged, second, numbered, notes, source, theme;
+    for (bool* const option : { &toc.toc, &archive.pdfa, &tagged.pdfua, &tagged.toc, &second.pdfua, &second.pdfua2, &source.embedSource, &theme.theme.cover }) {
+        *option = true;
+    }
+    numbered.numberHeadings = 1;
+    notes.footnotes = TinyPdf::FootnotePlacement::Page;
+    theme.theme.headerLeft = "{title}";
+    const std::pair<const char*, const TinyPdf::PdfOptions*> all[] = { { "a page", &plain }, { "a page with contents", &toc }, { "PDF/A", &archive },
+        { "PDF/UA", &tagged }, { "PDF/UA-2", &second }, { "numbered headings", &numbered }, { "notes at the foot", &notes }, { "a page with its source", &source },
+        { "a theme", &theme } };
+    for (const std::string& letters : { std::string(), std::string(u8"\n\u0141\u00F3d\u017A\n") }) {
+        for (const auto& [name, options] : all) {
+            if (!SameBeside(name, [&](const TinyPdf::PdfOptions& with, std::string& pdf) { return Build(headings + letters, pdf, with); }, *options, 24)) return false;
+        }
+    }
+    const std::string slides = u8"# \U0001F680 One\n\n---\n\n## Two \u2764\uFE0F `c`\n\n[x](#1)\n\n---\n\n# \U0001F389\n";
+    TinyPdf::PdfOptions deck;
+    deck.slides = TinyPdf::SlideSyntax::On;
+    for (const char* front : { "---\nmarp: true\n---\n\n", "---\nlayout: cover\n---\n\n<Toc/>\n\n" }) {
+        if (!SameBeside(front, [&](const TinyPdf::PdfOptions& with, std::string& pdf) { return Build(front + slides, pdf, with); }, deck, 5)) return false;
+    }
+    TinyPdf::Book book;
+    book.chapters.resize(2);
+    book.chapters[0].path = "a.md";
+    book.chapters[0].markdown = u8"# A \U0001F389\n\n[x](b.md#\uFE0F-config) [y](b.md#-install)\n";
+    book.chapters[1].path = "b.md";
+    book.chapters[1].markdown = u8"# B \U0001F680\n\n## \u2699\uFE0F Config\n\n## \U0001F4E6 Install\n\n[z](a.md#a-)\n";
+    if (!SameBeside("a book", [&](const TinyPdf::PdfOptions& with, std::string& pdf) { return TinyPdf::BuildBookPdf(book, with, pdf).Ok(); }, toc, 8)) return false;
+    TinyPdf::PdfOptions vault;
+    vault.dialect = TinyPdf::MarkdownDialect::Obsidian;
+    vault.hideTags = true;
+    const std::string note = u8"# \U0001F389 Done\n\n[[#\U0001F389 Done]] text #\U0001F4E6private and #proj\U0001F680 end #\uFE0F\u20E3\n";
+    if (!SameBeside("a vault's note", [&](const TinyPdf::PdfOptions& with, std::string& pdf) { return Build(note, pdf, with); }, vault, 3)) return false;
+    std::string pdf;
+    if (!Build(note, pdf, vault) || EmojiOf(pdf).size() != 2) return Fail("a hidden tag with an emoji");
+    // Text has "[OK]" for a check mark: in a bookmark it is what was typed, and a link finds it by GitHub's anchor and by its text.
+    // U+FE0F, which nobody sees, may be missing in a link.
+    if (!Build(u8"# \u2705 Done\n\n[a](#-done) [[#\u2705 Done]] [b](#-config) - [c](#\uFE0F-config)\n\n# \u2699\uFE0F Config\n", pdf, vault) ||
+        pdf.find("/Title <FEFF27050020") == std::string::npos) return Fail("a heading with a check mark");
+    size_t links = 0;
+    for (size_t at = pdf.find("/Subtype /Link"); at != std::string::npos; at = pdf.find("/Subtype /Link", at + 1)) links += pdf.substr(at, pdf.find(">>", at) - at).find("/Dest [") != std::string::npos;
+    if (links != 4) return Fail(std::to_string(links) + " of 4 links to headings with emoji");
+    // A title that the page shows once more, in the fonts for text; a slide's, as the picture it is.
+    if (!Build(u8"# \U0001F680 Launch\n", pdf, theme) || pdf.find("(? Launch)") == std::string::npos) return Fail("a theme's title");
+    if (!Build(u8"---\nlayout: cover\n---\n\n<Toc/>\n\n---\n\n# \U0001F680\n", pdf, deck) || EmojiOf(pdf).size() != 2) return Fail("the emoji of a deck's contents");
+    return true;
+}
+
+// Chinese text with emoji fills its lines as it does without: as many fit on a page.
+bool CheckLines() {
+    std::string with, without;
+    for (int sentence = 0; sentence < 24; sentence++) {
+        const std::string text = math_markdown_tests::Repeat(u8"\u4E2D", 3 * 23);
+        with += text + u8"\U0001F680";
+        without += text + u8"\u4E2D\u4E2D";
+    }
+    TinyPdf::PdfOptions options;
+    options.pageSize = TinyPdf::PdfPageSize{ 300, 120 };
+    options.margin = TinyPdf::PdfMargin::CustomPoints(20);
+    std::string color, plain;
+    for (const char* line : { "", "# ", "- " }) {
+        const TinyPdf::BuildResult lines = TinyPdf::BuildPdf(line + with + "\n", options, color), usual = TinyPdf::BuildPdf(line + without + "\n", options, plain);
+        if (plain.find("/FontFile") == std::string::npos) return true;      // no font for it
+        if (!lines.Ok() || EmojiOf(color).size() != 24 || lines.pages > usual.pages) {
+            return Fail("Chinese text on " + std::to_string(lines.pages) + " pages in place of " + std::to_string(usual.pages));
+        }
     }
     return true;
 }
@@ -493,8 +666,8 @@ bool CheckPages(bool pictures) {
 
 bool Survives(const std::filesystem::path& folder, const Bytes& bytes) {
     const Loaded loaded(folder, "damaged.ttf", bytes);
-    if (!loaded.open) return true;
-    TinyPdf::Internal::EmojiSet emoji(loaded.font);
+    if (loaded.font == nullptr) return true;
+    TinyPdf::Internal::EmojiSet emoji(*loaded.font);
     std::string marked, content;
     emoji.Restart();
     emoji.Mark(u8"\u2705 \U0001F680 \U0001F469\u200D\U0001F4BB \U0001F1F5\U0001F1F1 \U0001F469 \U0001F4BB", marked);
@@ -507,7 +680,7 @@ bool Survives(const std::filesystem::path& folder, const Bytes& bytes) {
         const uint16_t glyph = emoji.Glyphs()[picture].glyph;
         png_tests::Image tile;
         tile.width = tile.height = 24;
-        TinyPdf::Internal::DrawColorTile(loaded.font, glyph, 24.0 / loaded.font.UnitsPerEm(), 0, -20, tile);
+        TinyPdf::Internal::DrawColorTile(*loaded.font, glyph, 24.0 / loaded.font->UnitsPerEm(), 0, -20, tile);
         at = end + 1;
     }
     const TinyPdf::Internal::EmojiFonts fonts = TinyPdf::Internal::MakeEmojiFonts(emoji, 7);
@@ -531,10 +704,23 @@ bool CheckDamage(const std::filesystem::path& folder) {
     const size_t groups = endless.find(Bytes("\x00\x0C\x00\x00", 4)) + 12;
     for (size_t at = 0; at < 4; at++) endless[groups + at] = '\xFF';
     if (!parse_limits_tests::Bounded("a cmap without end", 1.0, 64, [&] { return Survives(folder, endless); })) return false;
+    // Reading a glyph is charged as it goes: outlines of many points, and gradients, which a PDF writes out, of many colours.
+    std::vector<std::pair<int, int>> points;
+    for (int index = 0; index < 60000; index++) points.emplace_back(index % 2 * 10, index % 3 * 10);
+    const Bytes tiny = Outline({ { 0, 0 }, { 0, 10 }, { 10, 10 } });
+    Bytes stops = Bytes(1, '\0') + Words({ 256 });
+    for (int index = 0; index < 256; index++) stops += Words({ index * 64, 0, 16384 });
+    for (const auto& [name, bytes] : { std::make_pair("points", HeavyFont(InGlyph(kSquare, Solid(0)), Outline(points))),
+             std::make_pair("gradients", HeavyFont(InGlyph(kSquare, Linear(stops, { 0, 0, 10, 0, 0, 10 })), tiny)) }) {
+        const Loaded heavy(folder, "heavy.ttf", bytes);
+        if (heavy.font == nullptr || !parse_limits_tests::Bounded(name, 1.0, 64, [&, &font = *heavy.font] { return !font.Look(kCheck).drawable; })) return false;
+    }
+    const Loaded light(folder, "light.ttf", HeavyFont(InGlyph(kSquare, Solid(0)), tiny));
+    if (light.font == nullptr || !light.font->Look(kCheck).drawable) return Fail("a glyph of many layers");
     // Paints within themselves, and fonts that may not be embedded.
     const Loaded cycle(folder, "cycle.ttf", GraphFont({ { kCheck, Again(kCheck) }, { kRocket, InGlyph(kSquare, Again(kRocket)) } }));
-    if (!cycle.open || cycle.font.Look(kCheck).drawable || cycle.font.Look(kRocket).drawable) return Fail("a glyph within itself");
-    if (Loaded(folder, "restricted.ttf", LayerFont(2)).open) return Fail("a font that may not be embedded");
+    if (cycle.font == nullptr || cycle.font->Look(kCheck).drawable || cycle.font->Look(kRocket).drawable) return Fail("a glyph within itself");
+    if (Loaded(folder, "restricted.ttf", LayerFont(2)).font != nullptr) return Fail("a font that may not be embedded");
     return true;
 }
 
@@ -543,15 +729,15 @@ bool Check() {
     const TempFolder folder;
     const Loaded layers(folder.path, "layers.ttf", LayerFont()), graphs(folder.path, "graphs.ttf", GraphFont(Graphs())),
         pictures(folder.path, "pictures.ttf", PictureFont());
-    if (!layers.open || !graphs.open || !pictures.open) return Fail("a font does not open");
-    if (!CheckGlyphs(layers.font, graphs.font)) return false;
+    if (layers.font == nullptr || graphs.font == nullptr || pictures.font == nullptr) return Fail("a font does not open");
+    if (!CheckGlyphs(*layers.font, *graphs.font)) return false;
     bool passed = true;
     for (const Loaded* font : { &layers, &graphs, &pictures }) {
-        TinyPdf::Internal::SetEmojiFont(&font->font);
+        TinyPdf::Internal::SetEmojiFont(font->font.get());
         passed = passed && CheckDocuments();
     }
-    passed = passed && CheckMarks() && CheckSession() && CheckPages(true);
-    TinyPdf::Internal::SetEmojiFont(&layers.font);
+    passed = passed && CheckMarks() && CheckTexts() && CheckLines() && CheckSession() && CheckPages(true);
+    TinyPdf::Internal::SetEmojiFont(layers.font.get());
     passed = passed && CheckPages(false);
     TinyPdf::Internal::SetEmojiFont(nullptr);
     return passed && CheckDamage(folder.path);

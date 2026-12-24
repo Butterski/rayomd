@@ -152,6 +152,9 @@ public:
     // A link run of a paragraph: opens a Link for `url` unless the open one is for it; an empty
     // `url` closes an open Link.
     void LinkRun(std::string_view url);
+    // Before a formula or an emoji outside of a link: closes a run's Link, but not that of an entry of the contents, which has
+    // no address.
+    void EndLinkRun();
     // A link rectangle the renderer added to the current page (its page's PageLinks), with the
     // Link it belongs to.
     void LinkRect();

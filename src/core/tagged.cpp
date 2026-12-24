@@ -438,9 +438,7 @@ void StructTree::KeepFormula(int index, std::string_view tex, bool display) {
 }
 
 int StructTree::BeginFormula(int index) {
-    // A run's link ends before a formula, which is in none; that of an entry of the contents, which has no address, goes on.
-    const Element& around = elements[static_cast<size_t>(stack.back())];
-    if (around.link >= 0 && !links[static_cast<size_t>(around.link)].url.empty()) LinkRun({});
+    EndLinkRun();
     const KeptFormula& kept = formulas[static_cast<size_t>(index)];
     return BeginFormula(kept.tex, kept.display);
 }
@@ -682,6 +680,11 @@ void StructTree::LabelContent(std::u16string_view actualText) {
     if (!actualText.empty()) SetActualText(label, actualText);
     Open(label);
     label = -1;
+}
+
+void StructTree::EndLinkRun() {
+    const Element& around = elements[static_cast<size_t>(stack.back())];
+    if (around.link >= 0 && !links[static_cast<size_t>(around.link)].url.empty()) LinkRun({});
 }
 
 void StructTree::LinkRun(std::string_view url) {

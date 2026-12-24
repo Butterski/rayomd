@@ -286,6 +286,14 @@ def verify_emoji(binary: Path, root: Path, formats: set[str]) -> None:
         run(binary, "--export", str(note), str(output), "--emoji=text")
         plain = output.read_bytes()
         run(binary, "--export", str(note), str(output), "--emoji=yes", expect=2)
+        # Its emoji have words in the standard fonts: no character is missing, but the font is.
+        words = folder / "words.md"
+        words.write_text("\u2705 done\n", encoding="utf-8")
+        for font, why in ((folder / "none.ttf", b"cannot be read"), (note, b"names no font")):
+            os.environ["RAYOMD_EMOJI_FONT"] = str(font)
+            told = subprocess.run([str(binary), "--export", str(words), str(folder / "words.pdf")], capture_output=True, check=True, timeout=60)
+            if why not in told.stderr:
+                raise AssertionError(f"RAYOMD_EMOJI_FONT={font} is not reported: {told.stderr!r}")
     finally:
         os.environ["RAYOMD_EMOJI_FONT"] = saved
     without = subprocess.run([str(binary), "--export", str(note), str(output)], capture_output=True, check=False, timeout=60)

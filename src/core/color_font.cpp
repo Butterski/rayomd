@@ -18,9 +18,11 @@ namespace {
 
 // What a glyph may take. The largest of Noto Color Emoji have 6,665 paints ten deep, 77,000 points, 56 squares of an em to fill
 // and three blends within each other.
-constexpr int kMaxPaints = 20000;
 constexpr int kMaxDepth = 24;
-constexpr size_t kMaxPoints = 300000;
+// What one glyph may take, charged as it is read, before what was read is drawn: a point of an outline is 1.
+constexpr int64_t kMaxWork = 600000;
+constexpr int64_t kPaintWork = 15, kClipWork = 8, kStopWork = 16;
+constexpr uint32_t kPixelsOfWork = 16;
 constexpr double kMaxArea = 200.0;      // in squares of an em, each shape by its box
 constexpr int kMaxBlendDepth = 4;
 constexpr unsigned kMaxStops = 256;
@@ -59,7 +61,6 @@ public:
     explicit Meter(int unitsPerEm) : em_(unitsPerEm) {}
 
     void PushClip(const Path& path, const Matrix& m) override {
-        points_ += path.Points().size() + 8;
         Box box = whole_;
         const RectF bounds = path.Bounds();
         for (int corner = 0; corner < 4; corner++) {
@@ -91,7 +92,7 @@ public:
     void EndBlend(PaintBlend) override { blends_--; }
 
     bool Fits() const {
-        return reaches_ && points_ <= kMaxPoints && area_ <= kMaxArea * em_ * em_ && deepest_ <= kMaxBlendDepth && drawn_.left < drawn_.right &&
+        return reaches_ && area_ <= kMaxArea * em_ * em_ && deepest_ <= kMaxBlendDepth && drawn_.left < drawn_.right &&
             drawn_.bottom < drawn_.top;
     }
     void TakeBox(ColorFont::Glyph& glyph) const {
@@ -109,7 +110,6 @@ private:
     const double em_;
     std::vector<Box> clips_;
     Box drawn_ = whole_;
-    size_t points_ = 0;
     double area_ = 0;
     int blends_ = 0, deepest_ = 0;
     bool reaches_ = true;
@@ -119,7 +119,8 @@ private:
 
 struct ColorFont::Walk {
     PaintSink& sink;
-    int paints = kMaxPaints;            // left
+    int64_t work = kMaxWork;            // left
+    bool Charge(int64_t taken) { return (work -= taken) >= 0; }
 };
 
 std::string_view ColorFont::Table(const char* tag) const {
@@ -135,7 +136,13 @@ std::string_view ColorFont::Table(const char* tag) const {
     return {};
 }
 
-bool ColorFont::Open(const std::string& path) {
+std::unique_ptr<const ColorFont> ColorFont::Open(const std::string& path) {
+    std::unique_ptr<ColorFont> font(new ColorFont());
+    if (!font->Read(path)) return nullptr;
+    return font;
+}
+
+bool ColorFont::Read(const std::string& path) {
     file_ = OpenFontFile(path);
     if (file_ == nullptr) return false;
     // OS/2's fsType: whether its glyphs may stand in a document, and its outlines or only its pictures.
@@ -201,12 +208,15 @@ const ColorFont::Glyph& ColorFont::Look(uint16_t glyph) const {
         found.drawable = true;
         return found;
     }
+    const uint32_t strike = found.work;
     found = Glyph();
     Meter meter(unitsPerEm_);
-    if (PaintGlyph(glyph, meter) && meter.Fits()) {
+    Walk walk{ meter };
+    if (PaintGlyph(glyph, walk) && meter.Fits()) {
         found.drawable = true;
         meter.TakeBox(found);
     }
+    found.work = strike + static_cast<uint32_t>(kMaxWork - std::max<int64_t>(walk.work, 0));
     return found;
 }
 
@@ -243,7 +253,7 @@ size_t ColorFont::BasePaint(uint16_t glyph) const {
 // Paints what the table at `at` describes. A variable font's formats are drawn as its default instance: they are the others
 // with the place of their deltas behind.
 bool ColorFont::PaintAt(size_t at, const Matrix& m, int depth, Walk& walk) const {
-    if (depth > kMaxDepth || --walk.paints < 0 || at >= colr_.size()) return false;
+    if (depth > kMaxDepth || !walk.Charge(kPaintWork) || at >= colr_.size()) return false;
     const auto word = [&](size_t offset) { return static_cast<double>(S16(colr_, at + offset)); };
     const auto fraction = [&](size_t offset) { return Fraction(colr_, at + offset); };
     // What the table paints, moved, scaled or slanted first.
@@ -271,7 +281,7 @@ bool ColorFont::PaintAt(size_t at, const Matrix& m, int depth, Walk& walk) const
     case 4: case 5: {               // LinearGradient
         Brush brush;
         brush.kind = Brush::Kind::Linear;
-        if (!ReadStops(at + U24(colr_, at + 1), format == 5, brush)) return false;
+        if (!ReadStops(at + U24(colr_, at + 1), format == 5, brush) || !walk.Charge(static_cast<int64_t>(brush.stops.size()) * kStopWork)) return false;
         brush.x0 = word(4);
         brush.y0 = word(6);
         // Its colours change across the line from the first point to the third: the second one's place on the normal of that.
@@ -286,7 +296,7 @@ bool ColorFont::PaintAt(size_t at, const Matrix& m, int depth, Walk& walk) const
     case 6: case 7: {               // RadialGradient
         Brush brush;
         brush.kind = Brush::Kind::Radial;
-        if (!ReadStops(at + U24(colr_, at + 1), format == 7, brush)) return false;
+        if (!ReadStops(at + U24(colr_, at + 1), format == 7, brush) || !walk.Charge(static_cast<int64_t>(brush.stops.size()) * kStopWork)) return false;
         brush.x0 = word(4);
         brush.y0 = word(6);
         brush.r0 = U16(colr_, at + 8);
@@ -297,9 +307,7 @@ bool ColorFont::PaintAt(size_t at, const Matrix& m, int depth, Walk& walk) const
         return true;
     }
     case 10: {                      // Glyph
-        Path path;
-        if (!RayoMd::Raster::GlyphOutline(file_->face, static_cast<uint16_t>(U16(colr_, at + 4)), path)) return false;
-        walk.sink.PushClip(path, m);
+        if (!PushOutline(U16(colr_, at + 4), m, walk)) return false;
         const bool painted = PaintAt(at + U24(colr_, at + 1), m, depth + 1, walk);
         walk.sink.PopClip();
         return painted;
@@ -333,24 +341,35 @@ bool ColorFont::PaintAt(size_t at, const Matrix& m, int depth, Walk& walk) const
     }
 }
 
-bool ColorFont::PaintGlyph(uint16_t glyph, PaintSink& sink) const {
-    if (const size_t paint = BasePaint(glyph)) {
-        Walk walk{ sink };
-        return PaintAt(paint, Matrix(), 0, walk);
+// Clips to an outline of the font; false for none, and past the glyph's work.
+bool ColorFont::PushOutline(unsigned glyph, const Matrix& m, Walk& walk) const {
+    Path path;
+    if (!RayoMd::Raster::GlyphOutline(file_->face, static_cast<uint16_t>(glyph), path) ||
+        !walk.Charge(static_cast<int64_t>(path.Points().size()) + kClipWork)) {
+        return false;
     }
+    walk.sink.PushClip(path, m);
+    return true;
+}
+
+void ColorFont::Paint(uint16_t glyph, PaintSink& sink) const {
+    Walk walk{ sink };
+    PaintGlyph(glyph, walk);
+}
+
+bool ColorFont::PaintGlyph(uint16_t glyph, Walk& walk) const {
+    if (const size_t paint = BasePaint(glyph)) return PaintAt(paint, Matrix(), 0, walk);
     // Layers of one colour each, the lowest first.
     const size_t base = FindGlyph(colr_, U32(colr_, 4), U16(colr_, 2), 6, glyph);
     if (base == 0) return false;
     const unsigned count = U16(colr_, base + 4);
     for (unsigned index = 0; index < count; index++) {
         const size_t layer = U32(colr_, 8) + (size_t(U16(colr_, base + 2)) + index) * 4;
-        Path path;
-        if (index == static_cast<unsigned>(kMaxPaints) || !RayoMd::Raster::GlyphOutline(file_->face, static_cast<uint16_t>(U16(colr_, layer)), path)) return false;
+        if (!walk.Charge(kPaintWork) || !PushOutline(U16(colr_, layer), Matrix(), walk)) return false;
         Brush brush;
         brush.color = ColorOf(U16(colr_, layer + 2), 1);
-        sink.PushClip(path, Matrix());
-        sink.Fill(brush, Matrix());
-        sink.PopClip();
+        walk.sink.Fill(brush, Matrix());
+        walk.sink.PopClip();
     }
     return count != 0;
 }
@@ -377,6 +396,7 @@ bool ColorFont::FindStrike(uint16_t glyph, Glyph& found) const {
         if (png > cbdt_.size() || size > cbdt_.size() - png || size < 33) return false;
         found.png = cbdt_.substr(png, size);
         if (U32(found.png, 16) - 1 >= kMaxStrikeSide || U32(found.png, 20) - 1 >= kMaxStrikeSide) return false;
+        found.work = U32(found.png, 16) * U32(found.png, 20) / kPixelsOfWork;
         const float unit = static_cast<float>(unitsPerEm_) / static_cast<float>(U8(cblc_, strike_ + 45));
         const int height = static_cast<int>(U8(cbdt_, at)), width = static_cast<int>(U8(cbdt_, at + 1));
         const int left = static_cast<int8_t>(U8(cbdt_, at + 2)), top = static_cast<int8_t>(U8(cbdt_, at + 3));

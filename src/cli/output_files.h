@@ -297,7 +297,11 @@ inline int RunExport(const ExportJob& job, const TinyPdf::PdfOptions& given, con
     if (!faults.repeated.empty()) {
         writers.warn(ReferencesWarning(job.label, "named more than once:", faults.repeated, "references go to the first"));
     }
-    if (result.missingCharacters != 0) writers.warn(MissingCharactersWarning(job.label, result));
+    if (result.missingCharacters != 0) {
+        writers.warn(MissingCharactersWarning(job.label, result));
+    } else if (const std::string warning = EmojiFontWarning(job.label, result); !warning.empty()) {
+        writers.warn(warning);
+    }
     if (result.failedImages != 0) {
         writers.warn(FailedImagesWarning(job.label, result.failedImages, options.enableUrlImages, options.allowUnsafeLocalImages));
     }

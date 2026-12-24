@@ -39,6 +39,11 @@ A font whose `fsType` forbids embedding is not used. The first palette is taken,
    and rows are the font's own bytes, and a mask. Its code's ToUnicode entry is the whole emoji, so it is found and copied; under
    `--pdfua` it is text of the paragraph, heading or cell it stands in.
 5. A PNG page draws the same glyph with `src/core/color_tile.cpp`, once a size and quarter of a pixel.
+6. Whatever uses a text once more, as a bookmark, a title, an anchor or a theme's `{title}`, takes it through `TypedText`, which puts back
+   what was typed; Slidev's `<Toc/>` shows the mark again. Core check 170 compares all of that with the document's emoji as text.
+
+A line of Chinese, Japanese or Korean text is filled up to its end with emoji in it as without, where it is one word that is wider than
+the line; around formulas such text breaks only where it touches them, as before.
 
 **No mark is read on a page.** `EmojiSet` counts them: one becomes a box when it is measured. After a layout, a mark that did not, or that is found
 in painted text or in a link's address, has the document laid out again with the character that stood there; the other
@@ -53,10 +58,14 @@ Details that viewers need:
 
 ## Untrusted fonts and text
 
-- Every read is checked against its table. A glyph is measured before it is shown (`ColorFont::Look`): at most 20,000 paints 24
-  deep, 300,000 points, 200 squares of an em to fill, four blends within each other, a reach of 4 em, strikes of 1,024
-  pixels. One beyond that is text. Noto's largest takes 6,665 paints, 77,000 points and 56 squares.
-- The marking pass goes over the source once, whatever it is made of. A build shows at most 100,000 emoji.
+- Every read is checked against its table. A glyph is measured before it is shown (`ColorFont::Look`), and charged while it is read:
+  1 for a point of an outline, 15 for a paint, 8 for a clip, 16 for a colour of a gradient, 1 for 16 pixels of a strike. A glyph may
+  take 600,000, the emoji of a document 16 million; Noto's largest takes 198,000, all of its glyphs 10 million. Besides that a glyph is at
+  most 24 paints deep and fills 200 squares of an em, with four blends within each other and a reach of 4 em; a strike has at most
+  1,024 pixels a side. What is beyond that is text.
+- The marking pass goes over the source once. What it searches for is charged to 32 times the text's size, past which the rest of the
+  text keeps its emoji as text. An emoji has at most 128 bytes (Unicode's longest sequence has 35), a build at most 100,000 of them.
+- A document that has the byte 4 of the marks, or `&#4;`, in any file of a book, has its emoji as text.
 - Core check 170 (`tests/emoji_tests.inc`) makes a font of each kind, and damages each byte of them; the fuzz target is `colorfont`.
   The emoji properties of `unicode_props.inc` are generated (`scripts/generate_unicode_props.py`).
 
@@ -68,6 +77,8 @@ Details that viewers need:
 - Emoji in code, formulas, diagrams, SVG pictures, `<sup>` and `<sub>`, a theme's header and footer, and the text shown for a missing
   picture are text.
 - `:rocket:` is text. So is a character reference such as `&#128640;`.
-- Obsidian's embedded notes (`![[note]]`): a document that prints any has its emoji as text.
+- Obsidian's embedded notes (`![[note]]`): a document that prints any has its emoji as text. So have the slides that a Slidev deck
+  takes from other files (`src:`).
+- `--black-text` is for the text: emoji keep their colours. `--emoji=text` goes with it where a printer has only black.
 - A PPTX is not concerned: PowerPoint draws its emoji.
 - An editor's session (`BuildSession`) lays a document with emoji out whole on every change.

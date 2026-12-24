@@ -412,10 +412,27 @@ std::string PlainText(std::string_view text) {
     plain.reserve(text.size());
     ForEachMathTextSegment(text, [&](std::string_view segment, bool isMath) {
         if (!isMath) plain += segment;
-        else if (segment[0] == kEmojiMark) plain += CurrentPictures() != nullptr ? CurrentPictures()->TextOf(segment) : std::string_view();
+        else if (segment[0] == kEmojiMark) plain += TypedText(segment);
         else if (segment[0] != kNoteMark) AppendPlainMath(plain, segment);
     });
     return plain;
+}
+
+std::string TypedText(std::string_view text) {
+    const InlinePictures* const pictures = CurrentPictures();
+    if (pictures == nullptr) return std::string(text);
+    std::string typed;
+    for (size_t at = 0;;) {
+        const size_t mark = std::min(text.find(kEmojiMark, at), text.size());
+        // In heading text a mark is between the bytes that hold a formula.
+        const bool held = mark > at && mark < text.size() && text[mark - 1] == kMathTextOpen;
+        typed += text.substr(at, mark - at - (held ? 1 : 0));
+        if (mark == text.size()) return typed;
+        at = mark + 1;
+        while (at < text.size() && text[at] >= '\x0E' && text[at] <= '\x17') at++;
+        typed += pictures->TextOf(text.substr(mark, at - mark));
+        if (held && at < text.size() && text[at] == kMathTextClose) at++;
+    }
 }
 
 } // namespace TinyPdf::Internal

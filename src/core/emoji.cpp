@@ -26,6 +26,8 @@ namespace {
 constexpr uint32_t kTextSelector = 0xFE0E, kPictureSelector = 0xFE0F, kKeycap = 0x20E3, kJoiner = 0x200D;
 // Marks a build may have; the emoji after them are text.
 constexpr size_t kMaxMarks = 100000;
+constexpr size_t kMaxEmojiBytes = 128;      // of one emoji: more than three times the longest of Unicode's
+constexpr uint64_t kMaxFontWork = 16000000; // of the emoji of a build (ColorFont::Glyph::work): all of Noto's take 10 million
 // N in decimal, in ten characters from this one on: none is part of a name, a number or a heading's anchor.
 constexpr char kDigitZero = 0x0E;
 
@@ -73,6 +75,7 @@ bool gIsChosen = false;
 } // namespace
 
 size_t EmojiEnd(std::string_view text, size_t at) {
+    text = text.substr(0, at + kMaxEmojiBytes);     // one is asked for at each of its characters
     size_t end = at;
     const uint32_t c = Next(text, end);
     if ((c >= '0' && c <= '9') || c == '#' || c == '*') {
@@ -131,6 +134,17 @@ bool HasEmoji(std::string_view text, size_t from) {
     return false;
 }
 
+bool TypesMark(std::string_view text) {
+    if (text.find(kEmojiMark) != std::string_view::npos) return true;
+    for (size_t at = text.find("&#"); at != std::string_view::npos; at = text.find("&#", at + 2)) {
+        size_t digit = at + 2;
+        if ((ByteAt(text, digit) | 0x20) == 'x') digit++;
+        while (ByteAt(text, digit) == '0') digit++;
+        if (ByteAt(text, digit) == '4' && ByteAt(text, digit + 1) == ';') return true;
+    }
+    return false;
+}
+
 static ShapeFont ShapeFontOf(const ColorFont& font) {
     ShapeFont shape;
     shape.gsub = font.Table("GSUB");
@@ -168,18 +182,17 @@ void EmojiShaper::Shape(std::string_view emoji, std::vector<uint16_t>& glyphs) {
 const ColorFont* EmojiFont() {
     if (gIsChosen) return gChosen;
     static const ColorFont* const found = []() -> const ColorFont* {
-        static ColorFont font;
 #ifdef _WIN32
         const wchar_t* const variable = _wgetenv(L"RAYOMD_EMOJI_FONT");
-        if (variable != nullptr) return font.Open(RayoMd::File::PathToUtf8(variable)) ? &font : nullptr;
+        if (variable != nullptr) return ColorFont::Open(RayoMd::File::PathToUtf8(variable)).release();
 #else
         const char* const variable = std::getenv("RAYOMD_EMOJI_FONT");
-        if (variable != nullptr) return font.Open(variable) ? &font : nullptr;
+        if (variable != nullptr) return ColorFont::Open(variable).release();
 #endif
         for (size_t next = 0;;) {
             const std::string path = NextEmojiFont(next);
             if (path.empty()) return nullptr;
-            if (font.Open(path)) return &font;
+            if (std::unique_ptr<const ColorFont> font = ColorFont::Open(path)) return font.release();
         }
     }();
     return found;
@@ -247,14 +260,15 @@ void EmojiSet::Restart() {
 }
 
 // The pass that writes the marks. It leaves alone what is not text: code, tags, addresses and the names links go by. It need
-// not be exact, as Settle finds what it takes too much of; what it misses stays text. Each search that fails is
-// remembered, so that text of openers alone takes one pass.
+// not be exact, as Settle finds what it takes too much of; what it misses stays text. Searches that fail are remembered, and
+// all of them are charged to what the text's size allows (Find): past that the rest stays as it is.
 struct EmojiSet::Marker {
     EmojiSet& set;
     const std::string_view text;
     std::string& out;
     size_t at = 0;
     size_t copied = 0;              // of `text`, what is in `out`
+    size_t work = text.size() * 32 + 65536;     // left, in bytes searched
     bool any = false;
 
     size_t paragraphEnd = 0;        // the next blank line, or the end
@@ -266,6 +280,7 @@ struct EmojiSet::Marker {
     size_t fenceQuotes = 0;
     size_t fenceColumn = 0;         // of the item its first line begins
     bool labels = false;            // a link's name defined below has an emoji
+    size_t linked = 0;              // up to there text is that of links with an address
 
     size_t LineEnd() {
         if (at >= lineEnd) lineEnd = std::min(text.find('\n', at), text.size());
@@ -281,11 +296,18 @@ struct EmojiSet::Marker {
         return paragraphEnd = text.size();
     }
 
+    // Where `wanted` is next, from `from` on and whole before `limit`; `limit` for nowhere.
+    size_t Find(std::string_view wanted, size_t from, size_t limit) {
+        const size_t found = std::min(text.substr(0, limit).find(wanted, from), limit);
+        work -= std::min(work, found - std::min(from, found));
+        return found;
+    }
+
     // Goes on behind the next `closer`, searched from `from` on, before `limit`; false when there is none.
     bool SkipTo(Search search, std::string_view closer, size_t from, size_t limit) {
         if (at < failed[search]) return false;
-        const size_t found = text.substr(0, limit).find(closer, from);
-        if (found == std::string_view::npos) {
+        const size_t found = Find(closer, from, limit);
+        if (found == limit) {
             failed[search] = limit;
             return false;
         }
@@ -296,7 +318,7 @@ struct EmojiSet::Marker {
     void Mark() {
         SkipFrontMatter();
         labels = DefinesLabels();
-        for (bool begins = true; at < text.size();) {
+        for (bool begins = true; at < text.size() && work != 0;) {
             if (begins && SkipLine()) continue;
             begins = text[at] == '\n';
             if (!SkipSyntax()) MarkEmoji();
@@ -386,7 +408,7 @@ struct EmojiSet::Marker {
             const size_t limit = ParagraphEnd();
             size_t close = at < failed[search] ? limit : run;
             while (close < limit) {
-                close = std::min(text.substr(0, limit).find(text.substr(at, size), close), limit);
+                close = Find(text.substr(at, size), close, limit);
                 const size_t behind = close < limit ? std::min(text.find_first_not_of('`', close), text.size()) : limit;
                 if (close < limit && behind - close == size) break;
                 close = behind;
@@ -419,7 +441,7 @@ struct EmojiSet::Marker {
                 const size_t open = at + 1, limit = ParagraphEnd();
                 if (!SkipTo(kParenthesis, ")", open, limit)) break;
                 // As many more as are opened within.
-                for (size_t inner = text.find('(', open + 1); inner < at && at < limit; inner = text.find('(', inner + 1)) {
+                for (size_t inner = Find("(", open + 1, at); inner < at && at < limit; inner = Find("(", inner + 1, at)) {
                     if (!SkipTo(kParenthesis, ")", at, limit)) break;
                 }
                 return true;
@@ -428,16 +450,24 @@ struct EmojiSet::Marker {
             break;
         case '[':
             if (next == '^' && SkipTo(kBracket, "]", at, ParagraphEnd())) return true;
-            if (next == '[' && ObsidianDialect() && SkipTo(kBracket, "]]", at, ParagraphEnd())) return true;
-            if (labels) {
+            if (next == '[' && ObsidianDialect()) break;        // "[[note]]", whose text is its address too
+            if (labels && at >= linked) {
                 const size_t before = at;
                 if (!SkipTo(kBracket, "]", at, ParagraphEnd())) break;
                 // "[text](address)" and "[text][name]" have their text here.
                 const char behind = ByteAt(text, at) == '[' ? static_cast<char>(ByteAt(text, at + 1) == ']' ? 0 : '(') : static_cast<char>(ByteAt(text, at));
                 if (behind != '(') return true;
+                linked = at;        // each bracket before finds the same one
                 at = before;
             }
             break;
+        case '#':
+            // A tag that is left out goes with its emoji.
+            if (HiddenTags() && next != ' ' && (at == 0 || std::string_view(" \t\n").find(text[at - 1]) != std::string_view::npos)) {
+                at = std::min(text.find_first_of(" \t\r\n", at), text.size());
+                return true;
+            }
+            return false;           // or a keycap
         case '{':
             if (next == '#' && SkipTo(kBraceEnd, "}", at, LineEnd())) return true;
             break;
@@ -475,9 +505,7 @@ bool EmojiSet::Mark(std::string_view markdown, std::string& out) {
     out.clear();
     out.reserve(markdown.size() + markdown.size() / 8 + 16);
     Marker marker{ *this, markdown, out };
-    // A text with the mark's own character is left as it is.
-    if (markdown.find(kEmojiMark) != std::string_view::npos) out = markdown;
-    else marker.Mark();
+    marker.Mark();
     return marker.any;
 }
 
@@ -489,7 +517,10 @@ const std::vector<uint32_t>& EmojiSet::ShapesOf(std::string_view emoji) {
     std::vector<uint16_t> glyphs;
     shaper_.Shape(emoji, glyphs);
     for (const uint16_t glyph : glyphs) {
-        if (glyph == 0 || !font_.Look(glyph).drawable) return shapes;
+        if (glyph == 0 || work_ > kMaxFontWork) return shapes;
+        const ColorFont::Glyph& look = font_.Look(glyph);
+        work_ += look.work;
+        if (!look.drawable) return shapes;
     }
     for (size_t index = 0; index < glyphs.size(); index++) {
         shapes.push_back(static_cast<uint32_t>(shapes_.size()));

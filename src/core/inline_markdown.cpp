@@ -1147,7 +1147,7 @@ bool MatchMathAt(InlineScanner& scan, size_t i, MathMatch& match) {
             match = { i + 1, end - 1, end, false };
             return true;
         }
-        if (i + 1 < source.size() && source[i + 1] == '$') {
+        if (i + 1 < source.size() && source[i + 1] == '$' && EmojiMarkEnd(source, i + 1) == 0) {
             match.end = i + 2;
             size_t close = FindMathClose(scan, i + 2, MathOpener::DoubleDollar);
             if (close == std::string_view::npos) return false;

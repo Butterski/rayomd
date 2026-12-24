@@ -550,6 +550,17 @@ std::string BandText(std::string_view markdown) {
     return std::string(Trim(text));
 }
 
+// A slide's title for <Toc>, where an emoji's mark (emoji.h) is one once more.
+std::string TitleText(std::string_view markdown) {
+    std::string title = StripInlineMarkdown(markdown);
+    for (size_t at = title.find(kEmojiMark); at != std::string::npos; at = title.find(kEmojiMark, at + 2)) {
+        title.insert(at, 1, '$');
+        const size_t end = title.find_first_not_of("\x0E\x0F\x10\x11\x12\x13\x14\x15\x16\x17", at + 2);
+        title.insert(std::min(end, title.size()), 1, '$');
+    }
+    return title;
+}
+
 // What the files of a deck share while they are read.
 struct Reading {
     Deck& deck;
@@ -1650,7 +1661,7 @@ void FileReader::AddSlide(std::string_view note) {
             const std::string_view level = setting("level"sv);
             r_.titles.push_back({ static_cast<uint32_t>(deck_.slides.size()),
                 level.size() == 1 && IsDigit(level[0]) ? level[0] - '0' : std::max(titleLevel_, 1),
-                StripInlineMarkdown(title.substr(0, SectionName(title))) });
+                TitleText(title.substr(0, SectionName(title))) });
         }
     }
 }

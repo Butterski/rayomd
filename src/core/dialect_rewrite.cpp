@@ -6,7 +6,9 @@
 
 #include "dialect.h"
 
+#include "inline_markdown.h"
 #include "markdown_parser.h"
+#include "math_layout.h"
 #include "../common/text_utils.h"
 
 #include <algorithm>
@@ -136,7 +138,13 @@ bool EqualsLower(std::string_view text, std::string_view lower) {
 // `text` in link text, shown as written: what would be syntax there escaped (the escapes the inline
 // parser takes; not parentheses, as "\(" starts a formula).
 void AppendEscaped(std::string& out, std::string_view text) {
-    for (const char c : text) {
+    for (size_t at = 0; at < text.size(); at++) {
+        const char c = text[at];
+        if (const size_t end = c == '$' ? EmojiMarkEnd(text, at) : 0) {
+            out += text.substr(at, end - at);
+            at = end - 1;
+            continue;
+        }
         if (c == '\\' || c == '`' || c == '*' || c == '_' || c == '[' || c == ']' || c == '$') out += '\\';
         out += c;
     }
@@ -149,9 +157,20 @@ void AppendAlt(std::string& out, std::string_view text) {
     }
 }
 
-// `text` as a link destination in angle brackets.
+// `text` as a link destination in angle brackets; an emoji's mark as what was typed, percent-encoded, as the text may be WinAnsi.
 void AppendDestination(std::string& out, std::string_view text) {
-    for (const char c : text) {
+    for (size_t at = 0; at < text.size(); at++) {
+        const char c = text[at];
+        if (const size_t end = c == '$' ? EmojiMarkEnd(text, at) : 0) {
+            for (const char byte : CurrentPictures() != nullptr ? CurrentPictures()->TextOf(text.substr(at + 1, end - at - 2)) : std::string_view()) {
+                constexpr const char* kHex = "0123456789ABCDEF";
+                out += '%';
+                out += kHex[static_cast<unsigned char>(byte) >> 4];
+                out += kHex[static_cast<unsigned char>(byte) & 15];
+            }
+            at = end - 1;
+            continue;
+        }
         if (c == '<' || c == '>' || c == '\\') out += '\\';
         out += c;
     }

@@ -5137,15 +5137,20 @@ RAYOMD_COLD static const std::vector<HeadingMark>& TitledHeadings(const std::vec
     return out;
 }
 
-// Whether heading text has formulas, which a bookmark and a title show as plain text (PlainHeading): "x^2" as "x\u00B2".
-// A deck's (`deck`, in what writes them) show the TeX.
+// Whether heading text has formulas.
 static bool HasFormulas(std::string_view text) {
     return memchr(text.data(), Internal::kMathTextOpen, text.size()) != nullptr;
 }
-// In UTF-8, whatever the text is in.
-RAYOMD_COLD static std::string PlainHeading(std::string_view text, bool winAnsi) {
-    if (winAnsi && !IsAllAscii(text)) return Internal::PlainText(RayoMd::Text::WinAnsiToUtf8(text));
-    return Internal::PlainText(text);
+// Whether a bookmark or a title says heading text in other words (PlainHeading): one with formulas, which a deck (`deck`)
+// shows as their TeX, or with marks for emoji.
+static bool NeedsPlainHeading(std::string_view text, bool deck) {
+    return (!deck && HasFormulas(text)) ||
+        (Internal::CurrentPictures() != nullptr && text.find(Internal::kEmojiMark) != std::string_view::npos);
+}
+// Its formulas as plain text, "x^2" as "x\u00B2", and its emoji as typed. In UTF-8, whatever the text is in.
+RAYOMD_COLD static std::string PlainHeading(std::string_view text, bool winAnsi, bool deck) {
+    const std::string utf8 = winAnsi && !IsAllAscii(text) ? RayoMd::Text::WinAnsiToUtf8(text) : std::string(text);
+    return deck ? Internal::TypedText(utf8) : Internal::PlainText(utf8);
 }
 
 // Writes `text`, a heading as the parser left it, as a PDF text string: ASCII as a literal,
@@ -5313,13 +5318,13 @@ RAYOMD_COLD static void AddOutline(PdfObjects& pdf, std::string& catalog, const 
         }
 #endif
         std::string plain;
-        const bool formulas = !deck && HasFormulas(heading.text);
-        if (formulas) plain = PlainHeading(heading.text, winAnsi);
-        const std::string_view title = formulas ? std::string_view(plain) : heading.text;
+        const bool reworded = NeedsPlainHeading(heading.text, deck);
+        if (reworded) plain = PlainHeading(heading.text, winAnsi, deck);
+        const std::string_view title = reworded ? std::string_view(plain) : heading.text;
         const size_t room = title.size() * 4 + 6 + kEntryBytes;
         if (scratch.size() < room) scratch.resize(room);
         out = lit(&scratch[0], "<< /Title ");
-        out = WriteTextString(out, title, winAnsi && !formulas);
+        out = WriteTextString(out, title, winAnsi && !reworded);
         out = lit(out, " /Parent ");
         out = number(out, entry.parent == kNone ? (size_t)rootId : id(entry.parent));
         out = lit(out, " 0 R");
@@ -5395,7 +5400,7 @@ RAYOMD_COLD static std::string InfoDictionary(const char* producer, const Docume
     if (!metadata.title.empty()) {
         field(" /Title ", metadata.title, false);
     } else if (!headings.empty()) {
-        if (!deck && HasFormulas(headings.front().text)) field(" /Title ", PlainHeading(headings.front().text, winAnsi), false);
+        if (NeedsPlainHeading(headings.front().text, deck)) field(" /Title ", PlainHeading(headings.front().text, winAnsi, deck), false);
         else field(" /Title ", headings.front().text, winAnsi);
     }
     field(" /Author ", metadata.author, false);
@@ -5427,7 +5432,7 @@ RAYOMD_COLD static void AddArchivalCatalogEntries(PdfObjects& pdf, std::string& 
     const std::vector<HeadingMark>& headings, const char* producer, std::string_view source, bool pdfa,
     int structTreeRoot, bool deck, bool ua2 = false, bool attached = false) {
     metadata.title = Internal::PdfaText(!metadata.title.empty() || headings.empty() ? metadata.title
-        : deck ? std::string(headings.front().text) : PlainHeading(headings.front().text, false));
+        : PlainHeading(headings.front().text, false, deck));
     metadata.author = Internal::PdfaText(metadata.author);
     metadata.subject = Internal::PdfaText(metadata.subject);
     metadata.keywords = Internal::PdfaText(metadata.keywords);
@@ -5558,8 +5563,14 @@ public:
             return true;
         }
         if (!indexed) Index();
+        const bool emoji = Internal::CurrentPictures() != nullptr;
+        if (emoji) DropSymbols(fragment, false);
         auto found = anchors.find(fragment);
         if (found == anchors.end()) found = anchors.find(HeadingSlug(fragment));
+        if (found == anchors.end() && emoji) {
+            DropSymbols(fragment, true);
+            found = anchors.find(HeadingSlug(fragment));
+        }
         if (found != anchors.end()) {
             const size_t index = found->second.heading;
             const HeadingMark& heading = Mark(index);
@@ -5586,6 +5597,16 @@ private:
         int repeats = 0;        // of the anchor in later headings
     };
 
+    // The anchor of a heading with emoji keeps their U+FE0F, which few who write a link see, and which WinAnsi text has lost. So
+    // in a build with emoji all go without. An address in WinAnsi text also has "[OK]", "[!]" and "[X]" for three of them, which an
+    // anchor, made of what was typed, has not (`words`).
+    RAYOMD_COLD static void DropSymbols(std::string& text, bool words) {
+        for (const std::string_view symbol : { "\xEF\xB8\x8F", "[OK]", "[!]", "[X]" }) {
+            for (size_t at; (at = text.find(symbol)) != std::string::npos;) text.erase(at, symbol.size());
+            if (!words) return;
+        }
+    }
+
     // Every heading's anchor, a repeated one numbered "-1", "-2", ... as on GitHub, skipping a
     // number that is already another heading's anchor; then every HTML id that is no heading's.
     RAYOMD_COLD void Index() {
@@ -5594,7 +5615,10 @@ private:
         for (size_t index = 0; index < headings.size(); index++) {
             std::string_view text = headings[index].text;
             if (winAnsi && !IsAllAscii(text)) text = utf8 = RayoMd::Text::WinAnsiToUtf8(text);
+            const bool emoji = Internal::CurrentPictures() != nullptr;
+            if (emoji) text = utf8 = Internal::TypedText(text);
             std::string anchor = HeadingSlug(text);
+            if (emoji) DropSymbols(anchor, false);
             const auto found = anchors.find(anchor);
             if (found != anchors.end()) {
                 int& repeats = found->second.repeats;
@@ -5608,6 +5632,7 @@ private:
         for (size_t index = 0; ids != nullptr && index < ids->size(); index++) {
             std::string id((*ids)[index].text);
             if (winAnsi && !IsAllAscii(id)) id = RayoMd::Text::WinAnsiToUtf8(id);
+            if (Internal::CurrentPictures() != nullptr) DropSymbols(id, false);
             anchors.emplace(std::move(id), Anchor{ headings.size() + index, 0 });
         }
     }
@@ -8067,18 +8092,6 @@ private:
     }
     // Where on the page something `width` wide stands that was laid out at `x`.
     double PlaceOf(double x, double width) const { return Mirrored() ? pageW - x - width : x; }
-    // A formula of a line of text of `size`, laid out at `x`; tagged, a Formula with its words and its MathML. Or an emoji.
-    RAYOMD_MATH_COLD double EmitFormula(const StyledSpan& span, double x, double baseline, double size, std::string_view color) {
-        if (math.PictureOf(span.math) >= 0) return PaintEmoji(span, x, baseline, size);
-        int tagged = -1;
-        if (tags != nullptr) {
-            tagged = tags->BeginFormula(span.math);
-            tags->Content();
-        }
-        const double width = math.Emit(span.math, content, PlaceOf(x, math.Width(span.math)), baseline, color);
-        TagEnd(tagged);
-        return width;
-    }
     // An HTML alignment, which means a side of the page, where the block is laid out.
     uint8_t AlignOf(uint8_t align) const { return Mirrored() && (align & 1) != 0 ? (uint8_t)(4 - align) : align; }
 
@@ -8646,7 +8659,20 @@ private:
             lineWidth = 0.0;
         };
 
+        // Whether the words from `first` that touch are wider than a line and have Chinese, Japanese or Korean text: with emoji in it
+        // that fills its lines as it does without, where it is one word.
+        const auto fillsLines = [&](size_t first, double groupWidth) {
+            if (t_emoji == nullptr || groupWidth <= width) return false;
+            for (size_t next = first; next < words.size() && (next == first || joins[next] != 0); next++) {
+                for (const wchar_t ch : words[next].text) {
+                    if (ch >= 0x2E80 && (ch <= 0x9FFF || (ch >= 0xAC00 && ch <= 0xFAFF))) return true;
+                }
+            }
+            return false;
+        };
+
         bool groupOverflows = false;
+        bool fills = false;
         for (size_t index = 0; index < words.size(); index++) {
             const StyledWord& word = words[index];
             // The space before a word joins its span, in its face; a formula's or struck word's is unstyled.
@@ -8678,13 +8704,15 @@ private:
                     needsSpace = false;
                 }
                 groupOverflows = lineWidth + groupWidth + (needsSpace ? wordSpace : 0.0) > width;
-            } else if (groupOverflows && !line.empty() && lineWidth + widths[index] > width) {
+                fills = fillsLines(index, groupWidth);
+            } else if (groupOverflows && !line.empty() && lineWidth + widths[index] > width && !(fills && word.math < 0)) {
                 // Words that touch but are wider than a line together break where they touch.
                 flush();
             }
             if (word.math >= 0) {
                 if (needsSpace) {
-                    appendText(L" ", false, word, false);
+                    // Between a link's text and its emoji the space is the link's.
+                    appendText(L" ", false, word, t_emoji != nullptr && !line.empty() && !word.span->url.empty() && line.back().url == word.span->url);
                     lineWidth += spaceWidth;
                 }
                 StyledSpan& box = MathAppend(line);
@@ -8693,16 +8721,16 @@ private:
                 lineWidth += widths[index];
                 continue;
             }
-            if (widths[index] > width) {
+            if (widths[index] > width || (fills && lineWidth + widths[index] > width)) {
                 // A word wider than the line is split by character, as PushWrappedWord does.
-                flush();
+                if (!fills) flush();
                 std::wstring part;
-                double partWidth = 0.0;
+                double partWidth = lineWidth;
                 const double scale = size * 0.001;
                 for (wchar_t ch : word.text) {
                     double chWidth = CodepointWidth(SpanFont(word.span->bold, word.span->italic), (uint16_t)ch, scale);
-                    if (!part.empty() && partWidth + chWidth > width) {
-                        appendText(part, false, word, true);
+                    if (partWidth > 0.0 && partWidth + chWidth > width) {
+                        if (!part.empty()) appendText(part, false, word, true);
                         flush();
                         part.clear();
                         partWidth = 0.0;
@@ -8854,10 +8882,24 @@ private:
     // An emoji, which is text: a link may be around it, and a tagged PDF has it in the element of its paragraph.
     RAYOMD_COLD double PaintEmoji(const StyledSpan& span, double x, double baseline, double size) {
         const double width = math.Width(span.math);
-        TagLinkRun(span.url);
+        if (span.url.empty() && tags != nullptr) tags->EndLinkRun();
+        else TagLinkRun(span.url);
         if (tags != nullptr) tags->Content(Utf8ToWide(t_emoji->Glyphs()[(size_t)math.PictureOf(span.math)].text));
         AddLink(x, baseline, width, size, span.url);
         return math.Emit(span.math, content, PlaceOf(x, width), baseline, {});
+    }
+
+    // A formula of a line of text of `size`, laid out at `x`; tagged, a Formula with its words and its MathML. Or an emoji.
+    RAYOMD_MATH_COLD double EmitFormula(const StyledSpan& span, double x, double baseline, double size, std::string_view color) {
+        if (math.PictureOf(span.math) >= 0) return PaintEmoji(span, x, baseline, size);
+        int tagged = -1;
+        if (tags != nullptr) {
+            tagged = tags->BeginFormula(span.math);
+            tags->Content();
+        }
+        const double width = math.Emit(span.math, content, PlaceOf(x, math.Width(span.math)), baseline, color);
+        TagEnd(tagged);
+        return width;
     }
 
     // Paints a line of plain text and formulas in one colour (headings, table cells).
@@ -13101,7 +13143,8 @@ private:
             }
             if (word.math >= 0) {
                 if (needsSpace) {
-                    appendText(" ", SharedUrl(), 0);
+                    const bool linked = t_emoji != nullptr && !line.empty() && line.back().url == word.url;     // the space of a link's text and its emoji
+                    appendText(" ", linked ? word.url : SharedUrl(), 0);
                     lineWidth += spaceWidth;
                 }
                 AsciiSpan& box = MathAppend(line);
@@ -14881,7 +14924,7 @@ RAYOMD_COLD static void LayOutTheme(const PdfOptions& options, const Internal::T
     const Internal::ThemePage& page, double coverHeight, const Internal::ThemeLogoImage& logo, const ThemePalette& palette,
     std::vector<std::string>& bands, std::string& cover) {
     const std::string title = !metadata.title.empty() || headings.empty() ? metadata.title
-        : winAnsi ? RayoMd::Text::WinAnsiToUtf8(headings.front().text) : std::string(headings.front().text);
+        : PlainHeading(headings.front().text, winAnsi, true);
     const Internal::ThemeDocument document{ title, metadata.author, metadata.subject, metadata.date };
     // PDF/A's and PDF/UA's page numbers too: a footer in the document's font, as Helvetica is not
     // embedded.
@@ -17161,6 +17204,8 @@ template <typename Build>
 RAYOMD_COLD static int BuildWithEmoji(const std::string& markdown, size_t from, const PdfOptions& options, const BookSource* book, BuildResult& stats,
     Build build) {
     if (options.emoji != EmojiStyle::Color || t_emoji != nullptr || !Internal::HasEmoji(markdown, from)) return -1;
+    // `markdown` is all the text there is, a book's too: one that has the marks' own character has its emoji as text.
+    if (Internal::TypesMark(markdown)) return -1;
     const Internal::ColorFont* const font = Internal::EmojiFont();
     if (font == nullptr) {
         stats.lacksEmojiFont = true;

@@ -69,6 +69,7 @@ public:
     struct Glyph {
         bool drawable = false;          // it has a picture, and one within the limits
         float left = 0, bottom = 0, right = 0, top = 0;     // around it, in the font's units
+        uint32_t work = 0;              // what measuring it took, and drawing it takes again: about its points and pixels
         std::string_view png;           // of a strike, which fills that box; empty for a painted glyph
         // What emoji_fonts.cpp makes of it once a PDF shows it, and for that the pixels of the strike, which it lets go: of a
         // font's first kMaxPictures. Under a lock of its own.
@@ -76,8 +77,8 @@ public:
         mutable std::shared_ptr<const RayoMd::Raster::Image> picture;
     };
 
-    // The font at `path` (UTF-8); false for one that cannot be read, has no colours or may not be embedded (fsType).
-    bool Open(const std::string& path);
+    // The font at `path` (UTF-8); null for one that cannot be read, has no colours or may not be embedded (fsType).
+    static std::unique_ptr<const ColorFont> Open(const std::string& path);
 
     uint16_t GlyphOf(uint32_t codePoint) const;     // 0 for a character it lacks
     uint16_t Advance(uint16_t glyph) const;
@@ -88,11 +89,14 @@ public:
     // Kept for the process, as the font is.
     const Glyph& Look(uint16_t glyph) const;
     // Paints a drawable glyph that has no strike.
-    void Paint(uint16_t glyph, PaintSink& sink) const { PaintGlyph(glyph, sink); }
+    void Paint(uint16_t glyph, PaintSink& sink) const;
 
 private:
     struct Walk;
-    bool PaintGlyph(uint16_t glyph, PaintSink& sink) const;
+    ColorFont() = default;
+    bool Read(const std::string& path);
+    bool PaintGlyph(uint16_t glyph, Walk& walk) const;
+    bool PushOutline(unsigned glyph, const RayoMd::Raster::Matrix& m, Walk& walk) const;
     bool PaintAt(size_t at, const RayoMd::Raster::Matrix& m, int depth, Walk& walk) const;
     size_t BasePaint(uint16_t glyph) const;
     PaintColor ColorOf(unsigned entry, double alpha) const;

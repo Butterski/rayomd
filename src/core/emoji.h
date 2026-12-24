@@ -32,6 +32,8 @@ size_t EmojiEnd(std::string_view text, size_t at);
 // Whether `text` has any; 128 bytes at a time where there is none.
 // From `from` on, where the character that ends the first one may be.
 bool HasEmoji(std::string_view text, size_t from = 0);
+// Whether `text` has a mark's character (kEmojiMark) of its own, as it is or as the reference "&#4;".
+bool TypesMark(std::string_view text);
 // Finds the glyphs of emoji by the sequences of a font (its GSUB table).
 class EmojiShaper {
 public:
@@ -70,8 +72,8 @@ public:
 
     // Forgets the marks of the last build, but not which emoji stay text.
     void Restart();
-    // `markdown` with its emoji as marks, but for those in code, addresses and tags; whether there are any. Of a book's
-    // files one after the other.
+    // `markdown`, which types none (TypesMark), with its emoji as marks, but for those in code, addresses and tags;
+    // whether there are any. Of a book's files one after the other.
     bool Mark(std::string_view markdown, std::string& out);
     // Finds marks in what a build painted as text, `wide` in codes of two bytes, or has as the address of a link.
     void NoteText(std::string_view painted, bool wide);
@@ -107,6 +109,7 @@ private:
     std::vector<Placed> marks_;         // by their numbers
     std::vector<bool> text_;            // by the source's emoji: those that stay text
     uint32_t met_ = 0;                  // of those, in this build
+    uint64_t work_ = 0;                 // that the font's glyphs have taken
     bool lost_ = false;
 };
 

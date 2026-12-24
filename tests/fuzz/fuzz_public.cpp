@@ -476,8 +476,9 @@ int ColorFont(const uint8_t* data, size_t size) {
     if (!file) Fail("cannot write the font file");
     const bool written = std::fwrite(data, 1, size, file) == size;
     if (std::fclose(file) != 0 || !written) Fail("cannot write the font file");
-    TinyPdf::Internal::ColorFont font;
-    if (!font.Open(path)) return 0;
+    const std::unique_ptr<const TinyPdf::Internal::ColorFont> opened = TinyPdf::Internal::ColorFont::Open(path);
+    if (opened == nullptr) return 0;
+    const TinyPdf::Internal::ColorFont& font = *opened;
 
     EmojiSet emoji(font);
     std::string marked, content;
