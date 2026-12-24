@@ -153,6 +153,7 @@
                 StripInlineMarkdownKeepMath(ResolveReferenceLinks(trimmed, definitions), headingHasMath);
             Block& block = AppendBlock(blocks, BlockType::Heading);
             block.level = setextLevel;
+            block.task = trimmed.back() == '}' && NamesSection(trimmed);
             block.text = std::move(heading);
             block.hasMath = headingHasMath;
             i += 2;
@@ -241,6 +242,9 @@
                     if (!text.empty()) text += "\n";
                     text.append(lastContent.data(), lastContent.size());
                 }
+                if (const std::string_view last = infos[close].trimmed; info.level != kBracketFence && last.back() == '}') {
+                    text += last.substr(FindDisplayClose(last) + 2);   // its name, which CrossReference takes off
+                }
                 AppendBlock(blocks, BlockType::MathBlock).text = std::move(text);
                 i = close + 1;
                 continue;
@@ -315,6 +319,7 @@
                 StripInlineMarkdownKeepMath(ResolveReferenceLinks(info.text, definitions), headingHasMath);
             Block& block = AppendBlock(blocks, BlockType::Heading);
             block.level = info.level;
+            block.task = !info.text.empty() && info.text.back() == '}' && NamesSection(info.text);
             block.text = std::move(heading);
             block.hasMath = headingHasMath;
             i++;

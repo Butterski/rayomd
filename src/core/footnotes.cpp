@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "footnotes.h"
+
+#include "crossref.h"
 #include "embeds.h"
 
 #include "../common/text_utils.h"
@@ -254,6 +256,7 @@ void AppendPendingHeading(std::vector<Block>& blocks, int level, std::string_vie
     Block& block = blocks.back();
     block.type = BlockType::Heading;
     block.level = level;
+    block.task = !text.empty() && text.back() == '}' && NamesSection(text);
     block.text = definitions.empty() ? std::string(text) : ResolveReferenceLinks(text, definitions);
     block.notesPending = 1;
     notes.pending = true;

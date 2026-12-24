@@ -659,12 +659,14 @@ private:
 };
 
 // Every image of `blocks` not yet given a folder resolves from EmbedSet::folders[base - 1].
-void SetImageBase(const std::vector<Block>& blocks, uint32_t base) {
-    for (const Block& block : blocks) {
+void SetImageBase(std::vector<Block>& blocks, uint32_t base) {
+    for (Block& block : blocks) {
         if (block.image != nullptr) {
             // emplace: an image of a nested note keeps its own folder.
             tEmbeds->imageBases.emplace(block.image.get(), base);
             for (const ImageSource& image : block.image->row) tEmbeds->imageBases.emplace(&image, base);
+        } else if (block.type == BlockType::Paragraph && block.number == 0 && block.text.find("#fig:") != std::string::npos) {
+            block.number = static_cast<int>(base);   // a figure that CrossReference makes an image of
         }
         if (!block.children.empty()) SetImageBase(block.children, base);
     }
@@ -751,6 +753,10 @@ uint32_t EmbedImageBase(const ImageSource& image) {
     if (tEmbeds == nullptr) return 0;
     const auto found = tEmbeds->imageBases.find(&image);
     return found == tEmbeds->imageBases.end() ? 0 : found->second;
+}
+
+void KeepImageBase(const ImageSource& image, uint32_t base) {
+    if (tEmbeds != nullptr && base != 0) tEmbeds->imageBases.emplace(&image, base);
 }
 
 bool RewriteDocument(std::string_view markdown, std::string& out) {

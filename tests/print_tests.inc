@@ -433,6 +433,8 @@ bool CheckHideTags() {
         { "a\t#t b", "a\tb" },
         { "a #b\r\n", "a\r\n" },
         { "# Head #h", "# Head" },
+        { "![A](a.png){.wide #fig:a} #fig", "![A](a.png){.wide #fig:a}" },
+        { "At #sec: keys #fig:a", "At: keys:a" },
     };
     for (const auto& [text, expected] : cases) {
         std::string out;

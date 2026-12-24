@@ -4,6 +4,7 @@
 
 #include "../common/text_utils.h"
 
+#include "crossref.h"
 #include "deck.h"
 #include "dialect.h"
 #include "embeds.h"
@@ -1703,6 +1704,16 @@ std::vector<Block> ParseInSession(const std::string& markdown, Footnotes& footno
         blocks = parse(&whole);
         valid = whole.ended && whole.valid;
     }
+    if (NamesCrossReferences(blocks, markdown)) {
+        // Captions and anchors go in after the parse, and one name may renumber all: as with embeds.
+        store.blocks.swap(blocks);
+        UndoParse(store);
+        store.parsed = true;
+        store.pending.reset();
+        blocks = parse(nullptr);
+        store.made = blocks.size();
+        return blocks;
+    }
     if (!valid || !store.reusable) store.spare = std::move(store.pending);
     return blocks;
 }
@@ -1756,9 +1767,9 @@ static bool SameTheme(const PdfTheme& a, const PdfTheme& b) {
         a.footerRight == b.footerRight && a.logoPath == b.logoPath && a.cover == b.cover;
 }
 
-// Whether two builds take the same options: all of them but `cancel` and `sourceMap`.
+// Whether two builds take the same options: all of them but `cancel`, `sourceMap` and `referenceFaults`.
 #if defined(__GLIBCXX__) && defined(__x86_64__)
-static_assert(sizeof(PdfOptions) == 664, "a new option: compare it in SameOptions");
+static_assert(sizeof(PdfOptions) == 672, "a new option: compare it in SameOptions");
 static_assert(sizeof(PdfTheme) == 440, "a new theme field: compare it in SameTheme");
 static_assert(sizeof(PdfTheme::Palette) == 17 * sizeof(int32_t), "a palette without padding: memcmp compares it");
 #endif
@@ -1831,6 +1842,7 @@ BuildResult BuildSession::Build(const std::string& markdown, const PdfOptions& o
         session.options = options;
         session.options.cancel = nullptr;
         session.options.sourceMap = nullptr;
+        session.options.referenceFaults = nullptr;
         session.built = true;
     }
     // Blocks that the build changes after the parse (a table of contents put in, page breaks before

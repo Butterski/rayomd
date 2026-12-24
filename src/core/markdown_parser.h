@@ -58,7 +58,8 @@ struct Block {
     int level = 0;
     int number = 0;
     // Bullet and Numbered only: 1 for a task list item "[ ]", 2 for a done one "[x]". In the
-    // padding after `number`, which keeps the moves of a block as they were.
+    // padding after `number`, which keeps the moves of a block as they were. Heading: 1 when its Markdown ends with a
+    // name, "{#sec:x}" (NamesSection), which cannot be told from code once it is plain; CrossReference takes it.
     uint8_t task = 0;
     // Quote only: the GitHub alert it is, 1 to 5 for [!NOTE], [!TIP], [!IMPORTANT], [!WARNING]
     // and [!CAUTION], or 0 for a plain quote. In the same padding.

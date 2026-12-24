@@ -24,7 +24,7 @@ namespace TinyPdf::Internal {
 // The standard structure types of PDF 1.7 (ISO 32000-1, 14.8.4) that Markdown needs.
 enum class StructType : uint8_t {
     Document, P, H1, H2, H3, H4, H5, H6, L, LI, Lbl, LBody, BlockQuote, Div, Code, Table, THead,
-    TBody, TR, TH, TD, Figure, Formula, Link, Reference, Note, TOC, TOCI, Caption,
+    TBody, TR, TH, TD, Figure, Formula, Link, Reference, Note, TOC, TOCI, Caption, Sect,
 };
 
 // The kind of a list, for its /ListNumbering.
@@ -136,6 +136,11 @@ public:
     void LeaveBlocks();
     // `depth` is the list nesting of the item's marker, for a bullet list's /ListNumbering.
     void Block(bool listItem, ListKind kind, int level, int depth);
+    // A picture, table or listing and its caption, the two blocks after BeginCaptioned in either order, are a Sect, in which
+    // the caption is a Caption: not in the Figure, whose alternative text stands for all that is in it, nor in a Div,
+    // which PDF/UA-2 looks through. Captioned before each block of a sequence, `caption` for a paragraph.
+    void BeginCaptioned();
+    void Captioned(bool caption);
     // The next `characters` of text painted are the open list item's label ("2. "), which the
     // renderer paints after LabelContent(); TakeLabel returns and clears the count. A bullet's
     // marker and a task's checkbox, drawn as paths, are the label's content, with the character
@@ -271,6 +276,13 @@ private:
     int tableRow = -1;
     bool tableHead = false;
     std::vector<int> tableCells;
+    // BeginCaptioned's Sect, the Caption open in it, and how many of its two blocks are to come.
+    struct Group {
+        int sect = -1;
+        int caption = -1;
+        int blocks = 0;
+    } group;
+    void EndCaptioned();
     // The flow's state while an element opened by BeginUnder is open (set there, read by EndUnder).
     struct Flow {
         size_t labelCharacters;
@@ -281,6 +293,7 @@ private:
         int tableRow;
         bool tableHead;
         int heading;
+        Group group;
     } flow;
     std::vector<int> flowCells;
     std::vector<KeptFormula> flowFormulas;

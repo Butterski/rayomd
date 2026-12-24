@@ -693,6 +693,16 @@ bool TagHider::Run() {
     return true;
 }
 
+// Whether the '#' at `at`, whose tag would end at `end`, begins the name of a figure or the like among attributes,
+// "{.wide #fig:x}" (crossref.h).
+RAYOMD_COLD bool NamesReference(std::string_view text, size_t at, size_t end) {
+    const std::string_view tag = text.substr(at + 1, end - at - 1), before = text.substr(0, at);
+    if (tag != "fig" && tag != "tbl" && tag != "eq" && tag != "lst" && tag != "sec") return false;
+    if (end + 1 >= text.size() || text[end] != ':' || !IsTagByte(static_cast<unsigned char>(text[end + 1]))) return false;
+    const size_t open = before.rfind('{');
+    return open != kNone && before.find('}', open) == kNone;
+}
+
 // The line [lineStart, lineEnd) from `from` on: escapes, code spans, formulas, comments and wiki
 // links skipped as Converter::Convert reads them, the tags in the text dropped.
 void TagHider::Scan(size_t lineStart, size_t lineEnd, size_t from) {
@@ -714,7 +724,7 @@ void TagHider::Scan(size_t lineStart, size_t lineEnd, size_t from) {
                     word |= text[end] < '0' || text[end] > '9';
                 }
             }
-            if (word) {
+            if (word && !NamesReference(text, i, end)) {
                 // The tag and the space after it, else the space before it.
                 size_t dropFrom = lineStart + i;
                 size_t dropTo = lineStart + end;

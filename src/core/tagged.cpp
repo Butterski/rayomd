@@ -22,9 +22,9 @@ namespace {
 constexpr char kTypeNames[][11] = {
     "Document", "P", "H1", "H2", "H3", "H4", "H5", "H6", "L", "LI", "Lbl", "LBody", "BlockQuote", "Div",
     "Code", "Table", "THead", "TBody", "TR", "TH", "TD", "Figure", "Formula", "Link", "Reference", "Note", "TOC",
-    "TOCI", "Caption",
+    "TOCI", "Caption", "Sect",
 };
-static_assert(sizeof(kTypeNames) / sizeof(kTypeNames[0]) == static_cast<size_t>(StructType::Caption) + 1);
+static_assert(sizeof(kTypeNames) / sizeof(kTypeNames[0]) == static_cast<size_t>(StructType::Sect) + 1);
 
 // Their lengths, so that writing a name measures nothing.
 constexpr std::array<uint8_t, sizeof(kTypeNames) / sizeof(kTypeNames[0])> MakeTypeNameLengths() {
@@ -241,7 +241,8 @@ void StructTree::End(int element) {
 }
 
 int StructTree::BeginUnder(int parent, StructType type) {
-    flow = { labelCharacters, label, artifacts, table, tableSection, tableRow, tableHead, heading };
+    flow = { labelCharacters, label, artifacts, table, tableSection, tableRow, tableHead, heading, group };
+    group = {};
     flowCells.swap(tableCells);
     flowFormulas.swap(formulas);
     flowIds.swap(waitingIds);
@@ -268,6 +269,7 @@ void StructTree::EndUnder(int element) {
     tableSection = flow.tableSection;
     tableRow = flow.tableRow;
     tableHead = flow.tableHead;
+    group = flow.group;
     tableCells.swap(flowCells);
     formulas.swap(flowFormulas);
     waitingIds.clear();
@@ -468,6 +470,7 @@ bool StructTree::CanHoldContent(StructType type) const {
     case StructType::L:
     case StructType::LI:
     case StructType::Div:
+    case StructType::Sect:
     case StructType::Table:
     case StructType::THead:
     case StructType::TBody:
@@ -572,11 +575,31 @@ void StructTree::PageBreak() {
     linkRects.emplace_back();
 }
 
+void StructTree::BeginCaptioned() {
+    EndCaptioned();
+    CloseLists(-1);
+    group = { Begin(StructType::Sect), -1, 2 };
+}
+
+void StructTree::Captioned(bool caption) {
+    if (group.sect < 0) return;
+    End(group.caption);
+    group.caption = -1;
+    if (group.blocks-- == 0) EndCaptioned();
+    else if (caption) group.caption = Begin(StructType::Caption);
+}
+
+void StructTree::EndCaptioned() {
+    End(group.sect);
+    group = {};
+}
+
 void StructTree::EnterBlocks() {
     scope++;
 }
 
 void StructTree::LeaveBlocks() {
+    EndCaptioned();
     CloseLists(-1);
     scope--;
 }

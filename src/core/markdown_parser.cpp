@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "markdown_parser.h"
+#include "crossref.h"
 #include "dialect.h"
 #include "embeds.h"
 #include "footnotes.h"
@@ -1049,7 +1050,9 @@ static size_t FindMathBlockClose(const std::vector<LineInfo>& infos, size_t open
         } else {
             size_t close = FindDisplayClose(trimmed);
             if (close != std::string_view::npos) {
-                if (!TrimView(trimmed.substr(close + 2)).empty()) break;
+                const std::string_view rest = TrimView(trimmed.substr(close + 2));
+                // Its name, "$$ {#eq:x}" (crossref.h), or text, and then no display formula.
+                if (!rest.empty() && (rest.front() != '{' || rest.back() != '}' || rest.find("#eq:") == std::string_view::npos)) break;
                 lastContent = TrimView(trimmed.substr(0, close));
                 return hasContent || !lastContent.empty() ? index : std::string_view::npos;
             }

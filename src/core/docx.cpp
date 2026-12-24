@@ -1189,6 +1189,7 @@ public:
         next_->options = parse_.Options();
         next_->options.cancel = nullptr;
         next_->options.sourceMap = nullptr;
+        next_->options.referenceFaults = nullptr;
         next_->markdown = *parse_.documentText;
         next_->blocks = parse_.TakeBlocks();
         next_->sources = tDocxSource->body;

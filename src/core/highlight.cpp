@@ -2048,7 +2048,8 @@ uint8_t FenceLanguage(std::string_view info) {
     while (at < info.size() && IsOneOf(info[at], " \t{.")) at++;
     size_t end = at;
     while (end < info.size() && !IsOneOf(info[end], " \t\r,{}:")) end++;
-    return end - at == 7 && SameCaseless(info.data() + at, "mermaid", 7) ? kMermaidCode : 0;
+    if (end - at == 7 && SameCaseless(info.data() + at, "mermaid", 7)) return kMermaidCode;
+    return info.find("#lst:") != std::string_view::npos ? kNamedCode : 0;
 }
 
 void ClassifyCode(uint8_t language, std::string_view code, uint8_t* classes) {

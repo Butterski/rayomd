@@ -174,6 +174,12 @@ enum class SlideSyntax : uint8_t {
     Slidev,
 };
 
+// PdfOptions::referenceFaults: names, each once and at most 20 a list.
+struct ReferenceFaults {
+    std::vector<std::string> unknown;    // asked for and given to nothing: the reference stays as typed
+    std::vector<std::string> repeated;   // given more than once: references go to the first
+};
+
 struct PdfOptions {
     PdfStyle style = PdfStyle::Elegant;
     PdfMargin margin = PdfMargin::Normal();
@@ -268,6 +274,9 @@ struct PdfOptions {
     // All but PNG: JPEG photos in the document are reduced to the pixels their place on the page needs at this many
     // an inch, 96 to 600; 0 leaves them as they are.
     int imageDpi = 0;
+    // Receives the faults of the names of figures, tables and others ("{#fig:x}") and of the references to
+    // them ("@fig:x"), in a document or book that names one.
+    ReferenceFaults* referenceFaults = nullptr;
 };
 
 // Legacy error reporting is retained for the bool-returning compatibility

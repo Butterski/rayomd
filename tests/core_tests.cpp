@@ -2,6 +2,7 @@
 
 #include "rayomd/tiny_pdf.h"
 #include "../src/core/access_policy.h"
+#include "../src/core/crossref.h"
 #include "../src/common/batch_report.h"
 #include "../src/common/exact_math.h"
 #include "../src/common/file_io.h"
@@ -4822,6 +4823,7 @@ bool CheckSourceMap() {
 #include "spoken_tests.inc"
 #include "tagged_two_tests.inc"
 #include "pdf_pages_tests.inc"
+#include "crossref_tests.inc"
 
 } // namespace
 
@@ -4935,6 +4937,7 @@ int main(int argc, char** argv) {
     if (!spoken_tests::Check()) return 165;
     if (!tagged_two_tests::Check()) return 166;
     if (!pdf_pages_tests::Check()) return 168;
+    if (!crossref_tests::Check()) return 169;
 #ifdef _WIN32
     if (!CheckDirectImageLinks()) return 123;
 #endif

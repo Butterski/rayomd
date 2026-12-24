@@ -2,6 +2,8 @@
 
 #include "book.h"
 
+#include "crossref.h"
+
 #include "dialect.h"
 #include "embeds.h"
 #include "footnotes.h"
@@ -672,6 +674,7 @@ void ParseBookFiles(const std::vector<BookChapter>& chapters, const std::vector<
         if (options.pageBreakBeforeLevel > 0) BreakBeforeHeadings(blocks, options.pageBreakBeforeLevel);
     });
     if (!parsed) return;
+    CrossReferenceBook(chapters, texts, titles, files.blocks, files.footnotes, !files.winAnsi, options);
     bool marker = false;
     for (size_t index = 0; index < count; index++) {
         marker = marker || markers[index] != 0;

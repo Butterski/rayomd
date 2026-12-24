@@ -26,6 +26,7 @@
 #include "image_info.h"
 #include "inflate.h"
 #include "contents.h"
+#include "crossref.h"
 #include "dialect.h"
 #include "embeds.h"
 #include "diagram_cache.h"
@@ -6523,7 +6524,8 @@ static double HeadingKeep(RendererType& renderer, const Block& heading, const Bl
     const double fullH = renderer.fullH;
     const int own = std::max(1, std::min(6, heading.level));
     double keep = own <= 2 ? 8.0 : 5.0;
-    for (; next != end && keep <= fullH && (next->type == BlockType::Heading || next->type == BlockType::Anchor); next++) {
+    for (; next != end && keep <= fullH && (next->type == BlockType::Heading ||
+        (next->type == BlockType::Anchor && next->number != Internal::kCaptionedAnchor)); next++) {
         if (next->type == BlockType::Anchor) continue;
         const int level = std::max(1, std::min(6, next->level));
         keep += (level <= 2 ? 20.0 : 13.0) + kHeadingSizes[level] * 1.35;
@@ -6803,7 +6805,10 @@ static void RenderBlockRange(RendererType& renderer, const Block* first, const B
         case BlockType::PageBreak: break;
         case BlockType::Image: renderer.RenderImage(block); break;
         case BlockType::Contents: renderer.RenderContents(); break;
-        case BlockType::Anchor: renderer.MarkAnchor(block.text); break;
+        case BlockType::Anchor:
+            if (block.number != 0) LeadRoom<RendererType>::ReserveNamed(renderer, at, end);
+            renderer.MarkAnchor(block.text);
+            break;
         }
         if (mapped) {
             NoteSourceBlock(*renderer.sourceMap, block, start, renderer.pageStarts, renderer.y, renderer.pageH, renderer.margin,
@@ -7495,7 +7500,10 @@ struct LeadRoom {
     // Of the first of blocks [at, end) that draws something. Laid out for it are only what decides it and only
     // where the page may be too short: a diagram or image, which the registry keeps, a formula and two rows.
     RAYOMD_COLD static double Of(RendererType& r, const Block* at, const Block* end) {
-        while (at != end && at->type == BlockType::Anchor) at++;
+        while (at != end && at->type == BlockType::Anchor) {
+            if (at->number == Internal::kCaptionedAnchor) return Captioned(r, at, end, 0.0);
+            at++;
+        }
         if (at == end) return 0.0;
         const Block& block = *at;
         const double text = r.lineHeight * 2.0;
@@ -7525,6 +7533,7 @@ struct LeadRoom {
     // The same for blocks after a heading that takes `used` points of the page with what lies between them. What
     // does not fit one page with it is left to the next, but for an image, which is made up to a half smaller.
     RAYOMD_COLD static double After(RendererType& r, const Block* at, const Block* end, double used) {
+        if (at->type == BlockType::Anchor && at->number == Internal::kCaptionedAnchor) return Captioned(r, at, end, used);
         const double most = r.pageRoom - used - 1.0;
         const double needed = Of(r, at, end);
         if (needed <= most) return needed;
@@ -7534,6 +7543,26 @@ struct LeadRoom {
             return most;
         }
         return r.lineHeight * 2.0;
+    }
+
+    // Before an anchor of CrossReference's: what it names begins on its page.
+    RAYOMD_COLD static void ReserveNamed(RendererType& r, const Block* anchor, const Block* end) {
+        const double room = anchor->number == Internal::kCaptionedAnchor ? Captioned(r, anchor, end, 0.0)
+            : anchor + 1 == end ? 0.0 : Of(r, anchor + 1, end) + 12.0;   // the space above a heading
+        r.Ensure(std::min(room, r.pageRoom - 1.0));
+        if (anchor->number == Internal::kCaptionedAnchor) r.TagCaptioned();
+    }
+
+    // An anchor of CrossReference's with the picture, table or code and the caption after it,
+    // which stay together, after `used` points as After has them.
+    RAYOMD_COLD static double Captioned(RendererType& r, const Block* anchor, const Block* end, double used) {
+        const Block* const next = anchor + 1;
+        if (next == end || next + 1 == end) return 0.0;
+        const bool above = next->type == BlockType::Paragraph;
+        // No more lines than its bytes can fill.
+        const double filled = static_cast<double>(next[above ? 0 : 1].text.size()) * r.bodySize * 0.6 / r.textW;
+        const double room = (1.0 + static_cast<double>(static_cast<int>(filled))) * r.lineHeight + 6.0;
+        return room + After(r, above ? next + 1 : next, end, used + room);
     }
 
     // A table's head and first row, as high as they are drawn: wrapped only where the page has no room for as many
@@ -9934,9 +9963,14 @@ private:
         if (rtl != nullptr) ChooseWay(block, end);
         if (tags == nullptr || block.type == BlockType::Anchor) return;
         const bool item = block.type == BlockType::Bullet || block.type == BlockType::Numbered;
+        tags->Captioned(block.type == BlockType::Paragraph);
         tags->Block(item, block.task != 0 ? Internal::ListKind::Task
             : block.type == BlockType::Numbered ? Internal::ListKind::Ordered : Internal::ListKind::Bullet, block.level,
             listDepth + block.level);
+    }
+    // The next two blocks are a caption and what it captions.
+    void TagCaptioned() {
+        if (tags != nullptr) tags->BeginCaptioned();
     }
     void TagArtifact() {
         if (tags != nullptr) tags->Artifact();
@@ -12563,6 +12597,7 @@ private:
     static constexpr bool StopRender() { return false; }
     void TagLeaveBlocks() {}
     void TagBlock(const Block&, const Block*) {}
+    void TagCaptioned() {}
     void TagArtifact() {}
     void TagFile(size_t) {}
     int TagBeginNote(size_t) { return -1; }
@@ -14869,7 +14904,8 @@ RAYOMD_COLD static std::vector<std::string> ContentsOverlays(RendererType& rende
 
 // A book's files parsed (Internal::ParseBookFiles), and the entries of its table of contents.
 RAYOMD_COLD static std::vector<Internal::ContentsEntry> ParseBook(const BookSource& source, const PdfOptions& options,
-    BookParse& parse) {
+    BookParse& parse, bool winAnsi) {
+    parse.files.winAnsi = winAnsi;
     Internal::ParseBookFiles(source.book->chapters, &source.texts, source.titles, options, parse.files);
     parse.contentsFirst = options.toc;
     parse.noteMarks.resize(source.book->chapters.size());
@@ -15350,6 +15386,7 @@ static bool BuildStandardPdfBytes(const std::string& text, const std::string& so
         } else if (book == nullptr) {
             blocks = ParseMarkdown(text, &ownNotes);
             if (options.pageBreakBeforeLevel > 0) Internal::BreakBeforeHeadings(blocks, options.pageBreakBeforeLevel);
+            if (Internal::NamesCrossReferences(blocks, text)) Internal::CrossReference(blocks, ownNotes, text, false, options);
 #ifdef RAYOMD_BUILD_SESSION
             // A session's parse it keeps for the next build holds no marker: nothing to place.
             if (options.toc || !Internal::SessionParseUnmarked())
@@ -15357,7 +15394,7 @@ static bool BuildStandardPdfBytes(const std::string& text, const std::string& so
             contents = Internal::PlaceContents(blocks, options.toc, options.tocDepth);
         } else {
             bookParse = std::make_unique<BookParse>();
-            contents = ParseBook(*book, options, *bookParse);
+            contents = ParseBook(*book, options, *bookParse, true);
         }
     }
     if (BuildCancelled()) return CancelBuild();
@@ -16501,6 +16538,7 @@ static bool LayOutUnicodePdf(const std::string& markdown, const TtfFont& documen
         } else if (book == nullptr) {
             blocks = ParseMarkdown(markdown, &ownNotes);
             if (options.pageBreakBeforeLevel > 0) Internal::BreakBeforeHeadings(blocks, options.pageBreakBeforeLevel);
+            if (Internal::NamesCrossReferences(blocks, markdown)) Internal::CrossReference(blocks, ownNotes, markdown, true, options);
 #ifdef RAYOMD_BUILD_SESSION
             // A session's parse it keeps for the next build holds no marker: nothing to place.
             if (options.toc || !Internal::SessionParseUnmarked())
@@ -16508,7 +16546,7 @@ static bool LayOutUnicodePdf(const std::string& markdown, const TtfFont& documen
             contents = Internal::PlaceContents(blocks, options.toc, options.tocDepth);
         } else {
             bookParse = std::make_unique<BookParse>();
-            contents = ParseBook(*book, options, *bookParse);
+            contents = ParseBook(*book, options, *bookParse, false);
         }
     }
     if (BuildCancelled()) return CancelBuild();
@@ -17103,6 +17141,7 @@ RAYOMD_COLD static bool BuildDeck(const std::string& markdown, const PdfOptions&
         const Internal::KeepSymbolsScope symbols(extras.geometry != nullptr);
         blocks = ParseMarkdown(deck.text, &notes);
     }
+    Internal::CrossReferenceSlides(blocks, notes, deck.text, markdown, options);
     Internal::MarkContents(blocks);
     Internal::DivideDeck(deck, blocks, notes);
     if (BuildCancelled()) return CancelBuild();

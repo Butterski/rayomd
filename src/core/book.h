@@ -24,6 +24,7 @@ struct BookFiles {
     std::vector<Footnotes> footnotes;         // each file's
     std::vector<ContentsEntry> contents;      // the book's table of contents, none without one
     bool notes = false;                       // some file has footnotes
+    bool winAnsi = false;                     // set before: the texts are WinAnsi bytes, not UTF-8
 
     BookFiles();
     ~BookFiles();

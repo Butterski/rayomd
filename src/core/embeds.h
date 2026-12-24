@@ -83,6 +83,8 @@ const std::string* EmbedFolder(uint32_t base);
 // 0 for an image of the document, which resolves from its folder; for one of a note it embeds,
 // that note's folder plus one.
 uint32_t EmbedImageBase(const ImageSource& image);
+// The same folder for an image made of a paragraph of a note (Block::number of a paragraph with a figure's name).
+void KeepImageBase(const ImageSource& image, uint32_t base);
 
 // RewriteObsidian (dialect.h) of a document of Obsidian's dialect (ParseMarkdown): in a build that
 // embeds notes (EmbedScope; its document is the only text it parses so) the document's embed lines
