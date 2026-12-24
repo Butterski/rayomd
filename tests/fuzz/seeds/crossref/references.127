@@ -1,0 +1,1 @@
+@fig:a, [@fig:b; @fig:a; @tbl:t], [-@eq:e] and [see @lst:l, p. 3]: @Sec:s. @fig:no [@fig:a; @fig:no]

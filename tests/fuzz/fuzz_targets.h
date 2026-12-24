@@ -46,6 +46,12 @@ int BuildOdt(const uint8_t* data, size_t size);
 // with "\x01" is a part, its title the rest. The options are BuildPdf's. A PDF that ends in %%EOF, well-formed
 // EPUB entries, a DOCX, an ODT and HTML pages as BuildDocx, BuildOdt and BuildHtml check them.
 int BuildBook(const uint8_t* data, size_t size);
+// Markdown files, one or several as BuildBook takes them, behind one that names a figure, a table, a formula, a
+// listing and a section (TinyPdf::Internal::CrossReference): built as HTML, a PDF and a DOCX and checked as BuildHtml,
+// BuildPdf and BuildDocx check them, every link at its target. And the same text beside a name that nothing in it
+// asks for, whose blocks must stay as the parse gave them. The first byte: bit 0 a book, 1 chapters, 2 numbered headings,
+// 3 a PDF, 4 a DOCX, 5 PDF/UA, 6 with it PDF/UA-2.
+int Crossref(const uint8_t* data, size_t size);
 // A PDF through RayoMd::PdfSource::Inspect, with and without recovering the source.
 int PdfSource(const uint8_t* data, size_t size);
 // A PDF of any kind through TinyPdf::Internal::PdfFile, by a rule the first byte chooses: its first pages and its last looked at and

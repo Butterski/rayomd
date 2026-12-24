@@ -13,6 +13,7 @@
 
 #include "rayomd/tiny_pdf.h"
 #include "core/cff.h"
+#include "core/crossref.h"
 #include "core/docx.h"
 #include "core/epub.h"
 #include "core/xml_check.h"
@@ -594,6 +595,103 @@ int BuildBook(const uint8_t* data, size_t size) {
         std::abort();
     }
     CheckOdtEntries(entries);
+    return 0;
+}
+
+namespace {
+
+// The texts of the blocks and of their children and cells, each with its type.
+void AppendTexts(const std::vector<TinyPdf::Internal::Block>& blocks, std::string& out) {
+    for (const TinyPdf::Internal::Block& block : blocks) {
+        out += static_cast<char>('A' + static_cast<int>(block.type));
+        out += block.text;
+        out += '\n';
+        out += block.rows.Text();
+        AppendTexts(block.children, out);
+    }
+}
+
+// References that nothing answers, and text without any, are left alone.
+void CheckUntouched(std::string text) {
+    for (char& c : text) {
+        if (c == '{') c = '(';   // no names but the one below
+    }
+    if (text.find("\\@") != std::string::npos || text.find("sec:0") != std::string::npos) return;   // "\@fig:x" loses its backslash
+    text = "# H {#sec:0}\n\n" + text;
+    TinyPdf::Internal::Footnotes notes;
+    std::vector<TinyPdf::Internal::Block> blocks = TinyPdf::Internal::ParseMarkdown(text, &notes);
+    std::string before, after;
+    // The heading loses its label, and an anchor stands before it.
+    if (blocks.empty() || blocks[0].text != "H {#sec:0}") return;
+    blocks[0].text = "H {#sec:0}";
+    AppendTexts(blocks, before);
+    AppendTexts(notes.notes, before);
+    if (!TinyPdf::Internal::NamesCrossReferences(blocks, text)) Fail("a named heading was not found");
+    TinyPdf::Internal::CrossReference(blocks, notes, text, true, TinyPdf::PdfOptions());
+    AppendTexts(blocks, after);
+    AppendTexts(notes.notes, after);
+    const size_t first = before.find('\n'), second = after.find('\n', after.find('\n') + 1);
+    if (before.substr(first) != after.substr(second)) Fail("text without references to a name changed");
+}
+
+} // namespace
+
+int Crossref(const uint8_t* data, size_t size) {
+    if (size < 1) return 0;
+    const bool several = (data[0] & 1) != 0;
+    std::string rest(reinterpret_cast<const char*>(data) + 1, size - 1);
+    CheckUntouched(rest);
+    TinyPdf::PdfOptions options;
+    options.numberHeadings = (data[0] & 4) != 0 ? 3 : 0;
+    options.sourcePath = ScratchDir() + "/doc.md";
+    options.pdfua = (data[0] & 32) != 0;
+    options.pdfua2 = (data[0] & 64) != 0;
+    TinyPdf::ReferenceFaults faults;
+    options.referenceFaults = &faults;
+    const std::string names = std::string((data[0] & 2) != 0 ? "---\nchapters: true\n---\n" : "") +
+        "# S {#sec:s}\n\n![A *b*](rgba.png){#fig:a width=20%}\n\n![C](rgb.png){.c #fig:b}\n\n: T {#tbl:t}\n\n| a | b |\n|---|---|\n| 1 | @fig:a |\n\n"
+        "$$ x^2 $$ {#eq:e}\n\n```{#lst:l .python caption=\"L\"}\nx = 1\n```\n\n";
+    std::string html, pdf;
+    std::vector<TinyPdf::Internal::PackageEntry> entries;
+    if (!several) {
+        const std::string markdown = names + rest;
+        if (!TinyPdf::BuildHtml(markdown, options, html).Ok()) Fail("BuildHtml failed");
+        CheckHtml(HtmlChecks::Problems(html));
+        if ((data[0] & 8) != 0) {
+            const TinyPdf::BuildResult result = TinyPdf::BuildPdf(markdown, options, pdf);
+            if (result.Ok()) CheckPdf(pdf, options);
+            else if (!AllowedError(options, result.error)) Fail("BuildPdf failed");
+        }
+        if ((data[0] & 16) != 0) {
+            if (!TinyPdf::Internal::BuildDocxEntries(markdown, options, entries).Ok()) Fail("BuildDocxEntries failed");
+            CheckDocxEntries(entries);
+        }
+        return 0;
+    }
+    TinyPdf::Book book;
+    book.directory = ScratchDir();
+    rest = names + '\0' + rest;
+    for (size_t index = 0, at = 0; index < 5 && at <= rest.size(); index++) {
+        const size_t end = std::min(rest.find('\0', at), rest.size());
+        TinyPdf::BookChapter chapter;
+        chapter.markdown = rest.substr(at, end - at);
+        chapter.path = book.directory + (index % 2 == 1 ? "/sub/a (b)#" : "/f") + std::to_string(index) + ".md";
+        chapter.depth = static_cast<int>(index % 3);
+        book.chapters.push_back(std::move(chapter));
+        at = end + 1;
+    }
+    std::vector<TinyPdf::OutputFile> site;
+    if (!TinyPdf::BuildBookSite(book, options, site).Ok()) Fail("BuildBookSite failed");
+    CheckHtml(HtmlChecks::SiteProblems(site, false));
+    if ((data[0] & 8) != 0) {
+        const TinyPdf::BuildResult result = TinyPdf::BuildBookPdf(book, options, pdf);
+        if (result.Ok()) CheckPdf(pdf, options);
+        else if (!AllowedError(options, result.error)) Fail("BuildBookPdf failed");
+    }
+    if ((data[0] & 16) != 0) {
+        if (!TinyPdf::Internal::BuildBookDocxEntries(book, options, entries).Ok()) Fail("BuildBookDocxEntries failed");
+        CheckDocxEntries(entries);
+    }
     return 0;
 }
 

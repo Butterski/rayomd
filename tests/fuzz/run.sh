@@ -24,7 +24,7 @@ while [ $# -gt 0 ] && [ "$1" != "--" ]; do
     shift
 done
 [ $# -gt 0 ] && shift
-[ -n "$targets" ] || targets="buildpdf buildepub builddocx buildodt buildhtml buildpng builddeck buildbook pdfsource pdfpage theme font cff image jpeg photo shaping svg mermaid math serve_request"
+[ -n "$targets" ] || targets="buildpdf buildepub builddocx buildodt buildhtml buildpng builddeck buildbook crossref pdfsource pdfpage theme font cff image jpeg photo shaping svg mermaid math serve_request"
 
 corpus=$build/fuzz-corpus
 artifacts=$build/fuzz-artifacts
@@ -49,6 +49,7 @@ for target in $targets; do
         buildpng) max_len=65536 dict=markdown.dict ;;
         buildodt) max_len=131072 dict=markdown.dict ;;
         buildbook) max_len=131072 dict=markdown.dict ;;
+        crossref) max_len=16384 dict=markdown.dict ;;
         pdfsource) max_len=262144 dict="" ;;
         pdfpage) max_len=65536 dict=pdf.dict ;;
         theme) max_len=8192 dict="" ;;

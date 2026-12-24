@@ -854,6 +854,23 @@ BOOKS = {
 }
 
 
+# Texts for the crossref target, behind the file of names it adds; NUL bytes between a book's files.
+CROSSREFS = {
+    "references": "@fig:a, [@fig:b; @fig:a; @tbl:t], [-@eq:e] and [see @lst:l, p. 3]: @Sec:s. @fig:no [@fig:a; @fig:no]\n",
+    "beside": "show $x$, @eq:e holds, $A$. `@fig:a` @fig:b `c` $5 @tbl:t $6 $$ @fig:a $$ \\( @fig:a \\) \\@fig:a\n\n"
+              "[to @fig:a](http://e.org) <a href=\"@fig:a\">@fig:b</a> *@fig:a* **[@fig:b]** \u201c@fig:a\u201d me@fig:a [[@fig:a]\n",
+    "names": "- item\n\n  ![In *a* [list](u)](rgb.png){#fig:c .x}\n\n> ![Quote](rgb.png){#fig:c}\n\n| a |\n|---|\n| $x$ @fig:c |\n\n"
+             "Table: Late {#tbl:u}\n\ntext $$ y $$ {#eq:f} more\n\n## Sub {#sec:u .unnumbered}\n\n@tbl:u [^n]\n\n[^n]: @eq:f\n",
+    "book": "# Two {#sec:t}\n\n@fig:a @fig:z\n\0![Z](rgba.png){#fig:z}\n\n@sec:t [@fig:a; @fig:z; @fig:b]\n\0## Last\n\n@fig:z\n",
+}
+
+
+def make_crossref_seeds():
+    for name, text in CROSSREFS.items():
+        for first in (0, 1, 58, 127):
+            write(SEEDS / "crossref" / ("%s.%d" % (name, first)), bytes([first]) + text.encode("utf-8"))
+
+
 def make_book_seeds():
     for name, files in BOOKS.items():
         text = "\0".join(files).encode("utf-8")
@@ -1679,6 +1696,7 @@ def generate(args):
     write(SEEDS / "cff" / "tiny.cff", struct.pack(">H", count) + cff)
     make_text_seeds(images)
     make_book_seeds()
+    make_crossref_seeds()
     make_mermaid_seeds()
     make_shaping_seeds()
     make_pdf_page_seeds()

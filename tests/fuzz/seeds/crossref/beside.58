@@ -1,0 +1,3 @@
+:show $x$, @eq:e holds, $A$. `@fig:a` @fig:b `c` $5 @tbl:t $6 $$ @fig:a $$ \( @fig:a \) \@fig:a
+
+[to @fig:a](http://e.org) <a href="@fig:a">@fig:b</a> *@fig:a* **[@fig:b]** “@fig:a” me@fig:a [[@fig:a]
