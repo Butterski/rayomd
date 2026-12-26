@@ -1297,6 +1297,17 @@ bool CheckInflate() {
         early.Take(text.size() - 100) == nullptr || early.Take(1000) != nullptr || early.Left() != 100) {
         return Fail("what is left of the output where the data ends");
     }
+    // Cut data has nothing left, also where zeros that are not there would be the end of a block of the fixed code.
+    for (const size_t length : { 5, 20, 60 }) {
+        const std::string little = Deflated(text.substr(0, length));
+        for (size_t cut = 3; cut <= little.size(); cut++) {
+            RayoMd::Inflate::ZlibReader reader;
+            if (!reader.Start(reinterpret_cast<const uint8_t*>(little.data()), cut, length + 1, length + 1)) return Fail("short data");
+            if (reader.Take(length + 1) != nullptr) continue;    // zeros were letters: up to 64 bits, which Finish tells
+            const bool ends = Inflated(std::string_view(little).substr(0, cut), out, SIZE_MAX) == Result::Ok;
+            if (reader.Left() != (ends ? length : 0)) return Fail("what is left of " + std::to_string(length) + " bytes cut after " + std::to_string(cut));
+        }
+    }
     size_t last = 0;
     for (size_t cut = 0; cut + 5 < whole.size(); cut += 1 + cut / 7) {
         const Result result = Inflated(whole.substr(0, cut), out, SIZE_MAX);

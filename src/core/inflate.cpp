@@ -597,7 +597,9 @@ const uint8_t* ZlibReader::Take(size_t bytes) {
 }
 
 size_t ZlibReader::Left() const {
-    return state_->mode == State::Mode::Done ? state_->out - state_->read : 0;
+    // Data cut within its last block may end by bits that are not there.
+    const bool whole = state_->mode == State::Mode::Done && state_->overread * 8 <= state_->bitsleft;
+    return whole ? state_->out - state_->read : 0;
 }
 
 void ZlibReader::Unread(size_t bytes) { state_->read -= bytes; }
