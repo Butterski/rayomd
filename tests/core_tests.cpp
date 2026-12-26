@@ -66,6 +66,7 @@
 #include "../src/core/form_raster.h"
 #include "../src/core/image_source.h"
 #include "../src/core/inline_trace.h"
+#include "../src/core/reference_trace.h"
 #include "../src/core/deck.h"
 #include "../src/core/deck_looks.h"
 #include "../src/core/font_families.h"

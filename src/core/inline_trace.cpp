@@ -126,4 +126,34 @@ void TraceInlineRuns(std::string_view input, InlineRuns& out, std::vector<Inline
     pieces.swap(LastPieces());
 }
 
+void ComposePieces(const std::vector<InlinePiece>& inner, size_t shift, const std::vector<InlinePiece>& outer,
+    std::vector<InlinePiece>& out) {
+    const auto add = [&out](size_t at, size_t length, size_t from, size_t size, bool copied) {
+        out.push_back({ static_cast<uint32_t>(at), static_cast<uint32_t>(length), static_cast<uint32_t>(from), static_cast<uint32_t>(size), copied });
+    };
+    size_t index = 0;
+    const auto end = [&](size_t k) { return static_cast<size_t>(outer[k].at) + outer[k].length; };
+    for (const InlinePiece& piece : inner) {
+        const size_t from = piece.from + shift, to = from + piece.size;
+        while (index < outer.size() && end(index) <= from) index++;
+        if (piece.copied) {
+            for (size_t k = index; k < outer.size() && outer[k].at < to; k++) {
+                const size_t begin = std::max<size_t>(outer[k].at, from), stop = std::min(end(k), to);
+                const size_t at = piece.at + (begin - from);
+                const bool copied = outer[k].copied;
+                add(at, stop - begin, outer[k].from + (copied ? begin - outer[k].at : 0), copied ? stop - begin : outer[k].size, copied);
+            }
+            continue;
+        }
+        if (index >= outer.size() || outer[index].at > from) continue;
+        size_t last = index;
+        while (last < outer.size() && end(last) < to) last++;
+        if (last >= outer.size() || outer[last].at >= to) continue;
+        const size_t begin = outer[index].copied ? outer[index].from + (from - outer[index].at) : outer[index].from;
+        const size_t stop = outer[last].copied ? outer[last].from + (to - outer[last].at)
+                                               : static_cast<size_t>(outer[last].from) + outer[last].size;
+        if (stop >= begin) add(piece.at, piece.length, begin, stop - begin, false);
+    }
+}
+
 } // namespace TinyPdf::Internal

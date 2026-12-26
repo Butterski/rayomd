@@ -1261,6 +1261,8 @@ BuildResult BuildDocxEntries(const std::string& markdown, const PdfOptions& opti
 BuildResult BuildDocxEntriesWithSource(const std::string& markdown, const PdfOptions& options,
     std::vector<PackageEntry>& entries, DocxSource& source, DocxSession* session) {
     source = DocxSource();
+    const std::shared_ptr<ReferenceTrace> references = std::make_shared<ReferenceTrace>();
+    const ReferenceTrace::Scope tracing(*references);
     DocxSource* const outer = tDocxSource;
     DocxSession* const outerSession = tDocxSession;
     tDocxSource = &source;
@@ -1268,6 +1270,7 @@ BuildResult BuildDocxEntriesWithSource(const std::string& markdown, const PdfOpt
     const BuildResult result = BuildDocxEntries(markdown, options, entries);
     tDocxSource = outer;
     tDocxSession = outerSession;
+    if (references->Named()) source.references = references;
     return result;
 }
 

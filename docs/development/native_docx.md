@@ -384,6 +384,16 @@ it) has what rayomd-gui's DOCX view needs, in internal headers:
   compiled a second time with notes in it). Text is marked only where its bytes are the source's:
   over 7,000 test documents, in both dialects, no mark was wrong, and of the text of the real ones
   among them 0.1 % had none (HTML blocks, alt texts, generated text).
+- What `CrossReference` wrote is found as it was typed ([native_crossref.md](native_crossref.md)): it notes in a `ReferenceTrace`
+  (`reference_trace.h`) the text each block had before, and `SourceText` looks for that one. A reference or a group of
+  them is one thing over all its `w:t` and links, the source `@fig:x` or `[@fig:a; @tbl:b]`. A caption's paragraph has the range of its
+  words, in the picture's brackets, in a paragraph of their own or in a fence's `caption="..."`, and the "Figure 1: " before
+  them no source. A figure's picture and a formula with a label have the whole Markdown of theirs, a heading's
+  range ends before its label. A caption and what it belongs to are one `DocxBlock` with the lines of both, as are the parts of a
+  paragraph cut in pieces by such formulas; a session always writes them anew.
+- `DocxSource::references` keeps the names of the build: `ReferenceTrace::Write` gives a paragraph's Markdown with its references as the
+  document shows them, so that a viewer can tell what an edit will show before it makes it. Null for a document
+  without names, whose builds are as they were.
 - `DocxSession` keeps a build for the next one of the same document: a top-level block takes its markup
   from it when its lines are byte for byte the same and parsed to the same block, its links lead where
   they led (those new to the document get the relationship ids they had), and what is counted over the
@@ -395,7 +405,7 @@ it) has what rayomd-gui's DOCX view needs, in internal headers:
   hands a formula's glyphs, rules and shapes to a viewer that draws glyphs itself.
 
 Core check 143 (`tests/viewer_tests.inc`) holds the traced parse to `ParseInlineRuns` on 20,000
-random texts, the marks to the Markdown's bytes and the text shown to the DOCX's, a session's builds of
+random texts, the marks, those of captions and references too, to the Markdown's bytes and the text shown to the DOCX's, a session's builds of
 documents edited at random to builds without one, and the pixels to the PNG's.
 
 ## Command line

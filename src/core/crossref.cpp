@@ -13,6 +13,16 @@
 #include "math_plain.h"
 #include "../common/text_utils.h"
 
+// For a viewer that edits (docx.h's BuildDocxEntriesWithSource) the walks note what they made of what; the command lines have
+// none of it.
+#ifdef RAYOMD_VIEWER
+#include "export_shared.h"
+#include "reference_trace.h"
+#define RAYOMD_TYPED(statement) statement
+#else
+#define RAYOMD_TYPED(statement)
+#endif
+
 #include <algorithm>
 #include <iterator>
 #include <unordered_map>
@@ -96,7 +106,7 @@ struct Names {
     const Words words;
     const bool utf8;
     const bool slides;   // whose headings are still Markdown (SlideTextScope)
-    ReferenceFaults* const faults;
+    ReferenceFaults* faults;
     std::unordered_map<std::string, Target> targets{};
 
     std::string_view Space() const { return utf8 ? "\xC2\xA0" : "\xA0"; }
@@ -215,7 +225,9 @@ private:
     }
 
     // The anchor and the caption, "Figure 1: words", with `picture` between them; what else has a caption stands under it.
-    void Caption(std::string_view name, Label::Kind kind, std::string_view words, const Block& like, Blocks& out, Block* picture = nullptr) {
+    // `words` lie in the text of `said`.
+    void Caption(std::string_view name, Label::Kind kind, std::string_view words, [[maybe_unused]] const Block& said, const Block& like,
+        Blocks& out, Block* picture = nullptr) {
         Target target = Numbered(kind);
         const std::string number = target.number;
         Anchor(name, std::move(target), like, out, kCaptionedAnchor);
@@ -225,7 +237,9 @@ private:
         caption.text += number;
         caption.text += names_.words.delim;
         caption.text += ' ';
-        caption.text += Trim(words);
+        words = Trim(words);
+        caption.text += words;
+        RAYOMD_TYPED(Note(caption.text, words, said, said.type == BlockType::Anchor ? ReferenceTrace::Typed::Listing : ReferenceTrace::Typed::Caption);)
         // On slides a table and code stand where the theme has its text.
         caption.align = names_.slides && kind != Label::Figure ? 0 : 2;
     }
@@ -288,7 +302,7 @@ private:
         if (caption && !out.empty() && out.back().type == of && captioned != out.size()) {
             Block owner = std::move(out.back());
             out.pop_back();
-            Caption(label.name, label.kind, words, owner, out);
+            Caption(label.name, label.kind, words, block, owner, out);
             out.push_back(std::move(owner));
             captioned = out.size();
             return true;
@@ -305,7 +319,7 @@ private:
             return true;
         }
         if (!caption || next.type != of) return false;
-        Caption(label.name, label.kind, words, block, out);
+        Caption(label.name, label.kind, words, block, block, out);
         captioned = out.size() + 1;
         return true;
     }
@@ -318,8 +332,10 @@ private:
         const std::string_view text = noted.text;
         const size_t blank = text.find(' ');
         const std::string_view after = noted.task == 1 && index + 2 < blocks.size() ? ListingWords(blocks[index + 2]) : std::string_view();
-        const std::string_view words = after.empty() ? text.substr(blank + 1) : after;
-        if (!words.empty()) Caption(text.substr(0, blank), Label::Listing, words, noted, out);
+        // Those of the paragraph before it stand in the anchor already (Paragraph).
+        const Block& said = !after.empty() ? blocks[index + 2] : noted.task == 2 ? blocks[index - 1] : noted;
+        const std::string_view words = !after.empty() ? after : noted.task == 2 ? ListingWords(said) : text.substr(blank + 1);
+        if (!words.empty()) Caption(text.substr(0, blank), Label::Listing, words, said, noted, out);
         out.push_back(std::move(blocks[index + 1]));
         if (!words.empty()) captioned = out.size();
         return after.empty() ? 1 : 2;
@@ -370,10 +386,11 @@ private:
         }
         Html::SetImageSize(source, label.Value("width"), label.Value("height"), true);
         Block image = Made(BlockType::Image, block, Typed(alt));
+        RAYOMD_TYPED(if (!image.text.empty()) Note(image.text, text, block, ReferenceTrace::Typed::Part);)
         image.align = 2;
         image.image = std::make_unique<ImageSource>(std::move(source));
         if (block.type == BlockType::Paragraph) KeepImageBase(*image.image, static_cast<uint32_t>(block.number));
-        Caption(label.name, Label::Figure, caption, block, out, &image);
+        Caption(label.name, Label::Figure, caption, block, block, out, &image);
         return true;
     }
     // Whether no bracket ends in a caption that did not begin there, as one between two images would.
@@ -448,9 +465,13 @@ private:
         const std::vector<Formula> formulas = FormulasOf(block.text);
         if (formulas.empty()) return false;
         const std::string_view text = block.text;
+        // Each part is noted with the whole text: not those of a paragraph of many.
+        RAYOMD_TYPED(const bool noted = formulas.size() <= 16;)
         const auto rest = [&](std::string_view part) {
             part = Trim(part);
-            if (!part.empty()) out.emplace_back(Made(BlockType::Paragraph, block, part)).align = block.align;
+            if (part.empty()) return;
+            out.emplace_back(Made(BlockType::Paragraph, block, part)).align = block.align;
+            RAYOMD_TYPED(if (noted) Note(part, part, block, ReferenceTrace::Typed::Part);)
         };
         size_t done = 0;
         for (const Formula& formula : formulas) {
@@ -458,6 +479,7 @@ private:
             std::string tex(Trim(text.substr(formula.open + 2, formula.close - formula.open - 2)));
             Anchor(formula.label.name, Tagged(tex), block, out, kNamedAnchor);
             out.emplace_back(Made(BlockType::MathBlock, block, tex));
+            RAYOMD_TYPED(if (noted) Note(tex, text.substr(formula.open, formula.label.end - formula.open), block, ReferenceTrace::Typed::Part);)
             done = formula.label.end;
         }
         rest(text.substr(done));
@@ -506,6 +528,26 @@ private:
         return names_.utf8 || ascii ? shown : tex;
     }
 
+#ifdef RAYOMD_VIEWER
+    // The block's text `written` shows `words`, a part of the text of `said`, at its end; a formula is not its TeX.
+    void Note(std::string_view written, std::string_view words, const Block& said, ReferenceTrace::Typed::Kind kind) const {
+        if (trace_ == nullptr) return;
+        ReferenceTrace::Typed typed;
+        typed.kind = kind;
+        typed.text = said.text;
+        typed.begin = static_cast<size_t>(words.data() - said.text.data());
+        typed.end = typed.begin + words.size();
+        if (written.size() >= words.size() && written.substr(written.size() - words.size()) == words && !words.empty()) {
+            typed.pieces.push_back({ static_cast<uint32_t>(written.size() - words.size()), static_cast<uint32_t>(words.size()),
+                static_cast<uint32_t>(typed.begin), static_cast<uint32_t>(words.size()), true });
+        }
+        typed.line = said.sourceLine;
+        typed.lines = said.sourceLines;
+        trace_->Note(written, std::move(typed));
+    }
+    ReferenceTrace* const trace_ = ReferenceTrace::Current();
+#endif
+
     static constexpr int kLevels = 6;
 
     Names& names_;
@@ -530,7 +572,18 @@ public:
         file_ = &file;
         Write(file.blocks);
         Write(file.notes);
+        RAYOMD_TYPED(NoteBodies(file.notes);)
     }
+
+#ifdef RAYOMD_VIEWER
+    // ReferenceTrace::Write's.
+    void Write(std::string& text, std::vector<InlinePiece>& pieces, bool plain) {
+        tracing_ = true;
+        pieces_.clear();
+        Write(text, plain);
+        pieces.swap(pieces_);
+    }
+#endif
 
 private:
     void Write(std::vector<Block>& blocks) {
@@ -566,7 +619,9 @@ private:
         FindMarks();
         if (marks_.empty()) return;
         if (!plain) AskWhatShows();
-        text = Written();
+        std::string written = Written();
+        RAYOMD_TYPED(if (trace_ != nullptr) Note(written);)
+        text = std::move(written);
     }
 
     // Code, or the formulas of plain text.
@@ -747,22 +802,33 @@ private:
         }
     }
 
-    std::string Written() const {
+    std::string Written() {
         std::string out;
         out.reserve(in_.size() + marks_.size() * 24);
         size_t done = 0;
+        RAYOMD_TYPED(pieces_.clear();)
         for (const Mark& mark : marks_) {
             if (mark.shown == Shown::Not) continue;
+            RAYOMD_TYPED(Copied(out.size(), done, mark.begin - done);)
             out += in_.substr(done, mark.begin - done);
             done = mark.end;
+            RAYOMD_TYPED(const size_t at = out.size();)
             const std::string_view typed = in_.substr(mark.begin, mark.end - mark.begin);
             const Reference* const first = references_.data() + mark.first;
             const Reference* const last = references_.data() + mark.last;
-            if (mark.form == Form::Escaped) out += typed.substr(1);
-            // One unknown among them: all stays as typed, for a citation processor or the reader.
-            else if (AreKnown(first, last)) Append(first, last, mark.shown == Shown::Link, out);
-            else out += typed;
+            if (mark.form == Form::Escaped) {
+                out += typed.substr(1);
+                RAYOMD_TYPED(Thing(at, 1, mark.begin, 2); Copied(at + 1, mark.begin + 2, typed.size() - 2);)
+            } else if (AreKnown(first, last)) {
+                Append(first, last, mark.shown == Shown::Link, out);
+                RAYOMD_TYPED(NoteReference(at, out, mark);)
+            } else {
+                // One unknown among them: all stays as typed, for a citation processor or the reader.
+                RAYOMD_TYPED(Copied(at, mark.begin, typed.size());)
+                out += typed;
+            }
         }
+        RAYOMD_TYPED(Copied(out.size(), done, in_.size() - done);)
         out += in_.substr(done);
         return out;
     }
@@ -870,6 +936,85 @@ private:
         }
     }
 
+#ifdef RAYOMD_VIEWER
+    // ---- what the text written comes from, for ReferenceTrace ----
+    void Copied(size_t at, size_t from, size_t size) {
+        if (!tracing_ || size == 0) return;
+        const InlinePiece piece = { static_cast<uint32_t>(at), static_cast<uint32_t>(size), static_cast<uint32_t>(from),
+            static_cast<uint32_t>(size), true };
+        if (!pieces_.empty() && pieces_.back().copied && pieces_.back().from + pieces_.back().size == piece.from) {
+            pieces_.back().length += piece.length;
+            pieces_.back().size += piece.size;
+            return;
+        }
+        pieces_.push_back(piece);
+    }
+    void Thing(size_t at, size_t length, size_t from, size_t size) {
+        if (tracing_ && length != 0) {
+            pieces_.push_back({ static_cast<uint32_t>(at), static_cast<uint32_t>(length), static_cast<uint32_t>(from),
+                static_cast<uint32_t>(size), false });
+        }
+    }
+    // The reference or group `mark`, written into `out` from `at` on; a '!' before it may have got a backslash (AppendLink).
+    void NoteReference(size_t at, std::string_view out, const Mark& mark) {
+        if (at > 0 && in_[mark.begin - 1] == '!' && out[at - 1] == '\\' && !pieces_.empty() && pieces_.back().copied) {
+            InlinePiece& before = pieces_.back();
+            before.length--;
+            before.size--;
+            if (before.length == 0) pieces_.pop_back();
+            Thing(at - 1, 2, mark.begin - 1, 1);
+            at++;
+        }
+        Thing(at, out.size() - at, mark.begin, mark.end - mark.begin);
+    }
+    void Note(std::string_view written) {
+        if (written == in_) return;
+        ReferenceTrace::Typed typed;
+        typed.text = in_;
+        typed.end = in_.size();
+        typed.pieces = pieces_;
+        // One of Naming's: through the text it had made.
+        if (const std::vector<ReferenceTrace::Typed>* const made = trace_->Find(in_)) {
+            for (ReferenceTrace::Typed one : *made) {
+                std::vector<InlinePiece> pieces;
+                ComposePieces(pieces_, 0, one.pieces, pieces);
+                one.pieces.swap(pieces);
+                trace_->Note(written, std::move(one));
+            }
+            return;
+        }
+        trace_->Note(written, std::move(typed));
+    }
+    // A note's text is written without the number the parser put before it.
+    void NoteBodies(const std::vector<Block>& notes) {
+        for (size_t index = 0; index < notes.size() && trace_ != nullptr; index++) {
+            const std::string_view text = notes[index].text;
+            const std::vector<ReferenceTrace::Typed>* const found = trace_->Find(text);
+            const size_t number = text.size() - NoteBody(notes[index], index + 1).size();
+            if (found == nullptr || number == 0) continue;
+            ReferenceTrace::Typed typed = found->front();
+            typed.text.erase(0, number);
+            typed.end = typed.text.size();
+            // Nothing in it was written anew: the first piece is copied from its beginning on.
+            InlinePiece& first = typed.pieces.front();
+            const uint32_t cut = static_cast<uint32_t>(number);
+            first.length -= cut;
+            first.size -= cut;
+            for (InlinePiece& piece : typed.pieces) {
+                if (&piece == &first) continue;
+                piece.at -= cut;
+                piece.from -= cut;
+            }
+            if (first.length == 0) typed.pieces.erase(typed.pieces.begin());
+            trace_->Note(text.substr(number), std::move(typed));
+        }
+    }
+
+    ReferenceTrace* const trace_ = ReferenceTrace::Current();
+    bool tracing_ = trace_ != nullptr;
+    std::vector<InlinePiece> pieces_;   // of the text just written
+#endif
+
     const Names& names_;
     const File* file_ = nullptr;
     // Of the text being read:
@@ -890,14 +1035,71 @@ void Run(Names& names, const std::vector<HeadingNumber>* shown, const std::vecto
     for (const File& file : files) referring.Write(file);
 }
 
-} // namespace
-
-void CrossReference(std::vector<Block>& blocks, Footnotes& notes, std::string_view markdown, bool utf8, const PdfOptions& options) {
-    if (!notes.named) return;
-    Names names{ Words(markdown), utf8, false, options.referenceFaults };
+void RunDocument(Names& names, std::vector<Block>& blocks, Footnotes& notes, const PdfOptions& options) {
     std::vector<HeadingNumber> shown;
     if (options.numberHeadings > 0) shown = NumberHeadings(blocks, options.numberHeadings);
     Run(names, options.numberHeadings > 0 ? &shown : nullptr, { { blocks, notes.notes } });
+}
+
+} // namespace
+
+#ifdef RAYOMD_VIEWER
+struct ReferenceTrace::Kept {
+    Names names;
+};
+
+namespace {
+thread_local ReferenceTrace* tTrace = nullptr;
+} // namespace
+
+ReferenceTrace::ReferenceTrace() = default;
+ReferenceTrace::~ReferenceTrace() = default;
+ReferenceTrace::Scope::Scope(ReferenceTrace& trace) : outer_(tTrace) { tTrace = &trace; }
+ReferenceTrace::Scope::~Scope() { tTrace = outer_; }
+ReferenceTrace* ReferenceTrace::Current() { return tTrace; }
+
+const std::vector<ReferenceTrace::Typed>* ReferenceTrace::Find(std::string_view written) const {
+    const auto found = typed_.find(std::string(written));
+    return found != typed_.end() ? &found->second : nullptr;
+}
+
+void ReferenceTrace::Note(std::string_view written, Typed&& typed) {
+    std::vector<Typed>& all = typed_[std::string(written)];
+    if (all.size() == kMaxTyped) return;
+    for (const Typed& one : all) {
+        if (one.line == typed.line && one.kind == typed.kind && one.begin == typed.begin && one.text == typed.text) return;
+    }
+    all.push_back(std::move(typed));
+}
+
+std::string ReferenceTrace::Write(std::string_view markdown, std::vector<InlinePiece>* pieces, bool plain) const {
+    std::string text(markdown);
+    std::vector<InlinePiece> made;
+    if (kept_ != nullptr) Referring(kept_->names).Write(text, made, plain);
+    if (pieces != nullptr) {
+        pieces->swap(made);
+        const uint32_t size = static_cast<uint32_t>(text.size());
+        if (pieces->empty() && size != 0) pieces->push_back({ 0, size, 0, size, true });
+    }
+    return text;
+}
+#endif
+
+void CrossReference(std::vector<Block>& blocks, Footnotes& notes, std::string_view markdown, bool utf8, const PdfOptions& options) {
+    if (!notes.named) return;
+#ifdef RAYOMD_VIEWER
+    if (ReferenceTrace* const trace = ReferenceTrace::Current()) {
+        std::unique_ptr<ReferenceTrace::Kept> kept(new ReferenceTrace::Kept{ { Words(markdown), utf8, false, options.referenceFaults } });
+        RunDocument(kept->names, blocks, notes, options);
+        // What is only the build's.
+        kept->names.faults = nullptr;
+        for (auto& target : kept->names.targets) target.second.file = nullptr;
+        trace->kept_ = std::move(kept);
+        return;
+    }
+#endif
+    Names names{ Words(markdown), utf8, false, options.referenceFaults };
+    RunDocument(names, blocks, notes, options);
 }
 
 void CrossReferenceSlides(std::vector<Block>& blocks, Footnotes& notes, std::string_view markdown, const PdfOptions& options) {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Needs docx_tests (docx_tests.inc) and src/core/docx.h, inline_trace.h and form_raster.h.
+// Needs docx_tests (docx_tests.inc) and src/core/docx.h, inline_trace.h, reference_trace.h and form_raster.h.
 // What the engine library has for a viewer in which a document is edited where it is shown
 // (RAYOMD_VIEWER; core check 143): the inline parse that says which bytes its text stands for, a
 // DOCX's parts with where their text comes from in the Markdown, and pictures drawn into pixels.
@@ -246,6 +246,40 @@ bool CheckSource() {
         { "> a\n>\n> - \n>\n> - b\n", "{a} a\n{line 3} \n{b} b\n", "", false },
         { "> [!NOTE]\n> - \n", "?Note?\n{line 2} \n", "", false },
         { "> \n> - ```\n>   x\n>   ```\n", "\n{x} x\n", "", false },
+        // Names, captions and references (reference_trace.h).
+        { "![A *b* @tbl:t](gone.png){#fig:x}\n\nsee @fig:x, **@fig:x**\nand \\@fig:x[^1] wow!@fig:x\n\n"
+          ": C {#tbl:t}\n\n| @fig:x |\n|---|\n| [@fig:x; @tbl:t] |\n\n[^1]: In @tbl:t.\n",
+          "{![A *b* @tbl:t](gone.png){#fig:x}} ?A b tbl.\xC2\xA0""1?\n"
+          "{A *b* @tbl:t} ?Figure\xC2\xA0""1: ?A b <@tbl:t=tbl.\xC2\xA0""1>\n{see @fig:x, **@fig:x**\n"
+          "and \\@fig:x[^1] wow!@fig:x} see <@fig:x=fig.\xC2\xA0""1>, <@fig:x=fig.\xC2\xA0""1><\n"
+          "= >and <\\@=@>fig:x<<[^1]>> wow<!=!><@fig:x=fig.\xC2\xA0""1>\n{C} ?Table\xC2\xA0""1: ?C\n{@fig:x} <@fig:x=fig.\xC2\xA0""1>\n"
+          "{[@fig:x; @tbl:t]} <[@fig:x; @tbl:t]=fig.\xC2\xA0""1><[@fig:x; @tbl:t]=, ><[@fig:x; @tbl:t]=tbl.\xC2\xA0""1>\n",
+          "\n\n{In @tbl:t.} ? ?In <@tbl:t=tbl.\xC2\xA0""1>.\n", false },
+        { "# One {#sec:a}\n\n## See @sec:a *it* {#sec:b} ##\n\n- [ ] ![C](gone.png){#fig:y}\n\n> q\n> [@fig:y;\n"
+          "> @sec:a]\n",
+          "{One} One\n{See @sec:a *it*} See <@sec:a=sec.\xC2\xA0""1> it\n?\xE2\x98\x90 ?\n{![C](gone.png){#fig:y}} ?C?\n"
+          "{C} ?Figure\xC2\xA0""1: ?C\n{q\n> [@fig:y;\n> @sec:a]} q<\n> = ><[@fig:y;\n> @sec:a]=fig.\xC2\xA0""1><[@fig:y;\n"
+          "> @sec:a]=, ><[@fig:y;\n> @sec:a]=sec.\xC2\xA0""1>\n",
+          "", false },
+        { "| a |\n|---|\n| b |\n\n: After *it* {#tbl:t}\n\nListing: Words {#lst:l}\n\n```c\nx\n```\n\n"
+          "```{#lst:m .c caption=\"Cap *z*\"}\ny\n```\n\n```{#lst:n}\nz\n```\n\n: Beside\n",
+          "{After *it*} ?Table\xC2\xA0""1: ?After it\n{a} a\n{b} b\n{Words} ?Listing\xC2\xA0""1: ?Words\n{x} x\n"
+          "{Cap *z*} ?Listing\xC2\xA0""2: ?Cap z\n{y} y\n{Beside} ?Listing\xC2\xA0""3: ?Beside\n{z} z\n",
+          "", false },
+        { "a $$ y $$ {#eq:b} and *c*.\n\n- $$ w $$ {#eq:d}\n\n> a\n>\n> b $$ v $$ {#eq:f}\n>\n> a\n",
+          "{a} a\n{$$ y $$ {#eq:b}} <<$$ y $$ {#eq:b}>>\n{and *c*.} and c.\n\n"
+          "{$$ w $$ {#eq:d}} <<$$ w $$ {#eq:d}>>\n{a} a\n{b} b\n{$$ v $$ {#eq:f}} <<$$ v $$ {#eq:f}>>\n{a} a\n",
+          "", false },
+        { "> ![One\n> two](gone.png){#fig:x}\n>\n> : T {#tbl:x}\n>\n> | a |\n> |---|\n> | b |\n>\n> | c |\n> |---|\n"
+          "> | d |\n>\n> : T {#tbl:x}\n>\n> @tbl:nope @Fig:x\n\n![](gone.png){#fig:z}\n",
+          "{![One\n> two](gone.png){#fig:x}} ?One two?\n{One\n> two} ?Figure\xC2\xA0""1: ?One<\n> = >two\n"
+          "{T} ?Table\xC2\xA0""1: ?T\n{a} a\n{b} b\n{T} ?Table\xC2\xA0""2: ?T\n{c} c\n{d} d\n"
+          "{@tbl:nope @Fig:x} @tbl:nope <@Fig:x=Fig.\xC2\xA0""1>\n{![](gone.png){#fig:z}} ?gone.png?\n"
+          "{line 18} ?Figure\xC2\xA0""2: ?\n",
+          "", false },
+        // An empty listing below its caption, an empty line of code in a quote, a picture that is a link.
+        { "Listing: W {#lst:x}\n\n```c\n\n```\n\n> ```\n> \n> ```\n\n[![A](gone.png)](u)\n",
+          "{W} ?Listing\xC2\xA0""1: ?W\n{line 4} \n{line 8} \n{[![A](gone.png)](u)} ?A?\n", "", false },
     };
     std::string body, notes;
     for (const auto& item : cases) {
@@ -335,7 +369,10 @@ bool CheckSession() {
         "| a | b |\n|---|---|\n| $x$ | [p](https://e.com/3) |\n\n", "```c\nint x;\n```\n\n", "    code\n\n", "$$\ny\n$$\n\n", "$z^2$\n\n", "---\n\n",
         "a[^1] b[^2]\n\n", "[^1]: one\n\n", "[^2]: two [q](https://e.com/4)\n\n", "<a id=\"here\"></a>\n\n", "[r][s]\n\n",
         "[s]: https://e.com/5\n\n", "\\pagebreak\n\n", "<div align=\"center\">\n\nmiddle\n\n</div>\n\n", "![gone](gone.png)\n\n",
-        "```mermaid\ngraph TD; A-->B\n```\n\n", "[TOC]\n\n", "x" };
+        "```mermaid\ngraph TD; A-->B\n```\n\n", "[TOC]\n\n", "x",
+        "![Fig @tbl:t](gone.png){#fig:x}\n\n", ": Tab {#tbl:t}\n\n| a |\n|---|\n| @fig:x |\n\n", "| a |\n|---|\n| b |\n\n: Tab {#tbl:u}\n\n",
+        "See @fig:x and [@tbl:t; @eq:e].\n\n", "A $$x$$ {#eq:e} *b*\n\n", "# Sec @fig:x {#sec:s}\n\n",
+        "```{#lst:l caption=\"L @eq:e\"}\ncode\n```\n\n", "> ![Q](gone.png){#fig:q}\n\n" };
     uint32_t seed = 7;
     const auto next = [&seed](size_t below) {
         seed = seed * 1664525u + 1013904223u;
@@ -544,8 +581,40 @@ bool CheckMathPainter() {
     return formula.Paint(painter) && painter.text.find("\xC5\xBC") != std::string::npos ? true : Fail("a formula's fallback text");
 }
 
+// The references of a paragraph are written as the build wrote them, with what each comes from.
+bool CheckReferences() {
+    std::vector<PackageEntry> entries;
+    DocxSource source;
+    const std::string markdown = "---\nfigPrefix: [Abb., Abb.]\n---\n\n![A](gone.png){#fig:a}\n\n![B](gone.png){#fig:b}\n\n$$ x \\tag{*} $$ {#eq:e}\n";
+    if (!TinyPdf::Internal::BuildDocxEntriesWithSource(markdown, {}, entries, source).Ok() || source.references == nullptr) return Fail("a document's names");
+    static const char* const kCases[][2] = {
+        { "none here", "none here" },
+        { "see @fig:b, *@fig:c* and [@fig:b; @fig:a] at a@fig:a", "see <@fig:b=[Abb.~2](#fig:b)>, *@fig:c* and <[@fig:b; @fig:a]=Abb.~[1](#fig:a), [2](#fig:b)> at a@fig:a" },
+        { "!@eq:e `@fig:a` \\@fig:a", "<!=\\!><@eq:e=[eq.~&#42;](#eq:e)> `@fig:a` <\\@=@>fig:a" },
+    };
+    for (const auto& item : kCases) {
+        std::vector<InlinePiece> pieces;
+        const std::string input = item[0], written = source.references->Write(input, &pieces);
+        std::string shown;
+        size_t at = 0;
+        for (const InlinePiece& piece : pieces) {
+            if (piece.at != at) return Fail("a reference's pieces: " + input);
+            const std::string text = written.substr(piece.at, piece.length), from = input.substr(piece.from, piece.size);
+            shown += piece.copied ? text : "<" + from + "=" + text + ">";
+            if (piece.copied && text != from) return Fail("a copied piece: " + input);
+            at += piece.length;
+        }
+        for (size_t blank = shown.find("\xC2\xA0"); blank != std::string::npos; blank = shown.find("\xC2\xA0")) shown.replace(blank, 2, "~");
+        if (at != written.size() || shown != item[1]) return Fail("references of \"" + input + "\": " + shown);
+    }
+    // A heading's are looked for in the text it shows, and stay text.
+    if (source.references->Write("On `@fig:a`, \\@fig:a", nullptr, true) != "On `Abb.\xC2\xA0""1`, @fig:a") return Fail("references of a heading");
+    return TinyPdf::Internal::BuildDocxEntriesWithSource("no names, @fig:a\n", {}, entries, source).Ok() && source.references == nullptr
+        ? true : Fail("a document without names");
+}
+
 bool CheckViewer() {
-    return CheckTrace() && CheckSource() && CheckSession() && CheckEpubBlocks() && CheckEpubFormulas() && CheckMathPainter() && CheckPixels();
+    return CheckTrace() && CheckSource() && CheckReferences() && CheckSession() && CheckEpubBlocks() && CheckEpubFormulas() && CheckMathPainter() && CheckPixels();
 }
 
 } // namespace viewer_tests

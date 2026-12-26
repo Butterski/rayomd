@@ -380,7 +380,7 @@ public:
     // Takes the blocks from `at` on from the last build, when it wrote them from the same: the index
     // after them, or 0.
     size_t Take(const std::vector<Block>& blocks, size_t at) {
-        if (b.last == nullptr || !pending.empty() || blocks[at].sourceLine == kNoSourceLine) return 0;
+        if (b.last == nullptr || !pending.empty() || blocks[at].sourceLine == kNoSourceLine || b.source->GoesOn(blocks[at])) return 0;
         const DocxSession::Kept& last = *b.last;
         const std::vector<WrittenBlock>& wrote = last.written;
         const WrittenBlock* was = nullptr;
@@ -436,11 +436,22 @@ public:
         return next;
     }
 
-    // Top-level block `block`, or without one note `number`, begins at the end of `out`.
-    void EnterSource(const Block* block, size_t number = 0) {
+    // Top-level block `block`, before `next` if there is one, or without one note `number`, begins at the end of `out`.
+    void EnterSource(const Block* block, const Block* next = nullptr, size_t number = 0) {
         if (b.source == nullptr) return;
+        if (block != nullptr && block->type == BlockType::Anchor && block->number != 0) return;   // CrossReference's: it writes nothing
+        if (block != nullptr && b.source->GoesOn(*block)) {
+            // One DocxBlock with those before it, which can be taken from the last build only together.
+            openSource = &b.sourceBlocks.body;
+            step.own = true;
+            if (b.next == nullptr || step.source < b.sourceBlocks.body.size()) return;
+            auto first = b.next->written.rbegin();
+            while (first->sources == 0) ++first;
+            first->own = true;
+            return;
+        }
         LeaveSource();
-        if (!(block != nullptr ? b.source->EnterBlock(*block) : b.source->EnterNote(number))) return;
+        if (!(block != nullptr ? b.source->EnterBlock(*block, next) : b.source->EnterNote(number))) return;
         openSource = out == &b.notes ? &b.sourceBlocks.notes : &b.sourceBlocks.body;
         openSource->push_back({ b.source->Begin(), b.source->End(), out->size(), out->size() });
     }
@@ -654,7 +665,7 @@ public:
                 BeginBlock(at);
             }
 #endif
-            RAYOMD_SOURCE(EnterSource(&blocks[at]);)
+            RAYOMD_SOURCE(EnterSource(&blocks[at], at + 1 < blocks.size() ? &blocks[at + 1] : nullptr);)
             at = WriteBlockAt(blocks, at);
             RAYOMD_SOURCE(if (b.next != nullptr) { LeaveSource(); EndBlock(blocks, at); })
         }
@@ -1344,7 +1355,7 @@ public:
     void WriteMathBlock(const Block& block) {
         std::string_view tex = block.text;
         while (!tex.empty() && tex.back() == '\n') tex.remove_suffix(1);
-        RAYOMD_SOURCE(if (b.source != nullptr) b.source->Whole(BlockType::MathBlock);)
+        RAYOMD_SOURCE(if (b.source != nullptr) b.source->Whole(BlockType::MathBlock, block.text);)
         displayMath.clear();
         current.para = Para();
         if (AppendFormula(displayMath, tex, true)) {
@@ -1572,7 +1583,7 @@ public:
         // A picture alone is centred, a row of them begins at the left, as in the PDF.
         p.align = block.align == 0 && !image.row.empty() ? 1 : block.align == 2 ? 0 : block.align;
         Contain(p);
-        RAYOMD_SOURCE(if (b.source != nullptr) b.source->Whole(BlockType::Image);)
+        RAYOMD_SOURCE(if (b.source != nullptr) b.source->Whole(BlockType::Image, block.text);)
         StartParagraph(p);
         const double maxW = PictureRoom();
         bool firstItem = true;
@@ -1643,7 +1654,7 @@ public:
         p.style = TextStyle();
         p.align = block.align;
         Contain(p);
-        RAYOMD_SOURCE(if (b.source != nullptr) b.source->Whole(BlockType::Image);)
+        RAYOMD_SOURCE(if (b.source != nullptr) b.source->Whole(BlockType::Image, block.text);)
         StartParagraph(p);
         if (image.row.empty() && image.link.empty()) {
             std::string fallback = block.text.empty() ? image.src : block.text;
@@ -1989,7 +2000,7 @@ public:
         for (size_t at = 0; at < queue.size() && !Stopped(); at++) {
             const size_t number = queue[at];
             const Block& note = f.notes->notes[number - 1];
-            RAYOMD_SOURCE(EnterSource(nullptr, number);)
+            RAYOMD_SOURCE(EnterSource(nullptr, nullptr, number);)
             {
                 XmlTail w(*out);
                 w.Lit("<w:");
@@ -2038,7 +2049,7 @@ public:
         if (labels[index] == 0) labels[index] = referencedNotes + ++appendedLabels;
         Para p;
         p.style = NoteTextStyle(b.footnotes);
-        RAYOMD_SOURCE(EnterSource(nullptr, number);)
+        RAYOMD_SOURCE(EnterSource(nullptr, nullptr, number);)
         RAYOMD_SOURCE(if (b.source != nullptr) b.source->Text(NoteBody(f.notes->notes[index], number));)
         StartParagraph(p);
         const uint32_t id = BookmarkStart(f.noteTargets[index]);

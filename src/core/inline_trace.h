@@ -37,6 +37,11 @@ struct InlinePiece {
 void TraceInlineRuns(std::string_view input, InlineRuns& out, std::vector<InlinePiece>& pieces,
     const std::unordered_map<std::string, int>* notes = nullptr);
 
+// `inner`, pieces that come from a text (its bytes counted from `shift` on), whose own bytes come from where `outer` says: adds
+// to `out` the pieces `inner` makes of that. What outer lacks (a destination the parser put in) stays without a source.
+void ComposePieces(const std::vector<InlinePiece>& inner, size_t shift, const std::vector<InlinePiece>& outer,
+    std::vector<InlinePiece>& out);
+
 // The notes one parse takes, at the places inline_markdown.cpp names with RAYOMD_TRACE.
 class InlineTrace {
 public:

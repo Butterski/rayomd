@@ -14,12 +14,15 @@
 
 namespace TinyPdf::Internal {
 
+class ReferenceTrace;
+
 // Every part of the DOCX in package order ([Content_Types].xml first), uncompressed: BuildDocx
 // zips them (ZipPackage); the tests and the fuzz target read them.
 BuildResult BuildDocxEntries(const std::string& markdown, const PdfOptions& options, std::vector<PackageEntry>& entries);
 BuildResult BuildBookDocxEntries(const Book& book, const PdfOptions& options, std::vector<PackageEntry>& entries);
 
-// A top-level block of the Markdown, or a footnote's definition, and its markup in a DOCX's body.
+// A top-level block of the Markdown, or a footnote's definition, and its markup in a DOCX's body. What a caption belongs to is
+// one block with it, and so are the parts of a paragraph that formulas with labels cut in pieces.
 struct DocxBlock {
     size_t source = 0;      // its lines: bytes [source, sourceEnd) of the Markdown
     size_t sourceEnd = 0;
@@ -29,6 +32,7 @@ struct DocxBlock {
 struct DocxSource {
     std::vector<DocxBlock> body;     // in document order; markup in none of them was generated
     std::vector<DocxBlock> notes;    // of word/endnotes.xml or word/footnotes.xml
+    std::shared_ptr<const ReferenceTrace> references;   // with the document's names (reference_trace.h); null when it has none
 };
 
 // BuildDocxEntries for a viewer in which the document is edited where it is shown (rayomd-gui): the
@@ -39,6 +43,8 @@ struct DocxSource {
 //   <w:t s="B" e="E">     (w:tab, w:br alike) one thing written as [B, E): an escape, a character
 //                         reference, the line end between two lines of a paragraph
 //   <w:src s="B" e="E"/>  the formula, picture or note reference that follows is written as [B, E)
+// A reference, "@fig:x" or a group "[@fig:a; @fig:b]", is one thing, however many w:t it has: all name it. A caption's
+// content is its words, wherever they are written; the "Figure 1: " before them is text without a place.
 // Text without them has no place in the Markdown of its own (generated, from an embedded note, or
 // from HTML blocks). Only the engine library has it (docx_source.h).
 //

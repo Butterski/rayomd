@@ -7,6 +7,7 @@
 // (docx_body.cpp) tells which block it writes; the text of each paragraph, a Block's, is then found
 // again in the lines the block came from: every line of a block's text is a line of the Markdown
 // without the markers in front of it, so the longest end of a line that the text goes on with is it.
+// A text that CrossReference wrote is looked for as it was typed (reference_trace.h).
 // What the lines do not have byte for byte (HTML blocks, embedded notes, generated text) has no
 // source and is not marked. Compiled in the engine library and the core tests only
 // (RAYOMD_VIEWER); the command lines carry none of it. Built at -Os.
@@ -14,6 +15,7 @@
 #include "rayomd/tiny_pdf.h"
 #include "inline_trace.h"
 #include "markdown_parser.h"
+#include "reference_trace.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -34,8 +36,12 @@ public:
 
     // ---- where the writer is --------------------------------------------------------------------
     // A top-level block (Block::sourceLine) begins: false for one without lines of its own. From here
-    // on texts are looked for in its lines, in order.
-    bool EnterBlock(const Block& block);
+    // on texts are looked for in its lines, in order. A caption has those of its paragraph and of `next`,
+    // the block after it, whose caption it then is.
+    bool EnterBlock(const Block& block, const Block* next);
+    // Whether a top-level block's lines are among those of the last one entered: its caption, what it is
+    // the caption of, or the next part of a paragraph that formulas with labels cut in pieces.
+    bool GoesOn(const Block& block) const;
     // The Markdown's bytes that are the lines of the blocks from `first` to `last`; false without any.
     bool LinesOf(const Block& first, const Block& last, size_t& begin, size_t& end) const;
     // Note `number` begins: its definition's lines.
@@ -55,7 +61,8 @@ public:
     void Cell(size_t row, size_t column, std::string_view text, bool visible);   // `visible`: Block::hasMath
     void Code(std::string_view text);                    // before its lines
     void CodeLine(std::string_view line);                // a part of Code's text
-    void Whole(BlockType type);                          // a formula, picture, diagram or rule: its lines
+    // A formula, picture, diagram or rule: its lines, or what `written`, the block's text, was typed as.
+    void Whole(BlockType type, std::string_view written = {});
     // The range the last of those found, once; false when it found none.
     bool TakeRange(size_t& begin, size_t& end);
 
@@ -106,6 +113,8 @@ private:
     }
     static size_t First(const Traced& traced, size_t offset);
 
+    using Typed = ReferenceTrace::Typed;
+
     std::string_view Line(size_t line) const;            // of the parsed text, without its line end
     size_t LineAt(size_t offset) const;
     void Starts(std::string_view line, std::vector<uint32_t>& starts) const;
@@ -115,12 +124,17 @@ private:
         std::vector<InlinePiece>& pieces);
     size_t FindLine(BlockType type) const;
     void SetBlock(std::string_view text, std::vector<InlinePiece>& pieces);
+    const std::vector<Typed>* TypedAs(std::string_view text) const { return references_ != nullptr ? references_->Find(text) : nullptr; }
+    static const Typed* CaptionOf(const std::vector<Typed>* typed);
+    template <typename Matches>
+    bool MatchTyped(std::string_view text, const Matches& matches);
+    bool FindPart(std::string_view text, const Typed& typed);
+    bool FindListing(std::string_view text, const Typed& typed);
+    void SetTyped(std::string_view text, const Typed& typed);
     void ToOriginal(std::vector<InlinePiece>& pieces) const;
     size_t Original(size_t offset, bool end) const;
     void MapLine(size_t line, std::vector<InlinePiece>& pieces) const;
     void SetRange(size_t begin, size_t end);
-    static void Compose(const std::vector<InlinePiece>& inner, size_t shift, const std::vector<InlinePiece>& outer,
-        std::vector<InlinePiece>& out);
 
     const std::string& original_;
     std::string rewritten_;                 // Obsidian's syntax turned into RayoMD's; empty when nothing was
@@ -131,10 +145,16 @@ private:
     std::vector<uint32_t> noteLines_;       // the line of note N's definition at [N - 1]; kNoSourceLine without
     bool noteLinesFound_ = false;
 
+    const ReferenceTrace* references_;      // null in a document without names
+
     size_t base_ = 0;
     size_t baseEnd_ = 0;
-    size_t cursor_ = 0;                     // the first line of the block no text has taken yet
+    size_t first_ = 0;                      // the first line of the block
+    size_t cursor_ = 0;                     // the first one no text has taken yet
+    size_t caption_ = 0;                    // the first one no caption has: they stand before or behind what they belong to
     size_t end_ = 0;                        // the line after its last
+    const Typed* part_ = nullptr;           // the last part found of a paragraph in pieces, and where that begins
+    size_t partLine_ = 0;
     size_t budget_ = 0;                     // lines the block's texts may still look at
     size_t tableLine_ = kNoLine;            // the header of the table whose cells come
     bool ranged_ = false;
@@ -144,7 +164,7 @@ private:
     Traced runs_;
     std::string blockText_;                 // the text of a cell or heading that block_ views
     // Kept from text to text for their room.
-    std::vector<InlinePiece> pieces_, trace_, rawPieces_;
+    std::vector<InlinePiece> pieces_, typed_, trace_, rawPieces_;
     std::vector<uint32_t> starts_;
     std::string raw_;
     InlineRuns scratch_;
