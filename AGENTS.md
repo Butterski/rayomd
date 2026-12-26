@@ -1092,8 +1092,8 @@ Important image/link details:
 
 - `src/core/color_font.h` and `src/core/color_font.cpp`
   A font with colours, mapped and untrusted: `cmap` format 12, the layers and paint graphs of `COLR`, the pictures of `CBDT`. `Look`
-  measures a glyph before it is drawn and keeps what it found for the process, of a strike how opaque it is (`DecodePngOpacity`: the
-  indexes of its palette are read, no pixels made); `Paint` walks its graph for a `PaintSink`. Built at `-Os`;
+  measures a glyph before it is drawn and keeps what it found for the process, of a strike the indexes of its palette
+  (`ReadPngIndexes`): a PDF makes its mask of them, a page its pixels. `Paint` walks its graph for a `PaintSink`. Built at `-Os`;
   fuzz target `colorfont`, whose seeds `tests/fuzz/seeds.py` makes.
 
 - `src/core/emoji_fonts.h` and `src/core/emoji_fonts.cpp`
@@ -1799,7 +1799,7 @@ exactly the binary without the protocol, every PDF the same. Such a build answer
 `--serve --json` with exit 2 and `--doctor` prints `serve_json=disabled`, which
 `tests/verify_cli.py` reads; CI builds and verifies it. Releases keep the default, ON.
 `-DRAYOMD_EMOJI=OFF` leaves out emoji in colour (`emoji.cpp`, `color_font.cpp`, `emoji_fonts.cpp`, `color_tile.cpp`, and behind
-`#if RAYOMD_EMOJI` what calls them): 73,728 bytes less on Linux, every document without `--emoji` the same. Such a build answers
+`#if RAYOMD_EMOJI` what calls them): 77,824 bytes less on Linux, every document without `--emoji` the same. Such a build answers
 `--emoji` with exit 2 and `--doctor` prints `emoji=disabled`, which `tests/verify_cli.py` reads; CI builds and verifies it. In the
 engine library `PdfOptions::emoji` stays and does nothing. The core tests need the default, ON, as releases have it.
 `-DRAYOMD_FORMATS=pdf` or any list of `pdf;epub;docx;pptx;odt;html;png` (the default, all of them) compiles

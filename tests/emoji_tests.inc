@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Needs <algorithm>, <cstdio>, <filesystem>, <fstream>, <string>, <vector>, ../src/core/color_font.h, color_tile.h, tile_kernels.h, emoji.h,
+// Needs <algorithm>, <cmath>, <cstdio>, <filesystem>, <fstream>, <string>, <vector>, ../src/core/color_font.h, color_tile.h, tile_kernels.h, emoji.h,
 // emoji_fonts.h, png_codec.h, flate.h, rayomd_pdf_source.h, libdeflate.h; shaping_tests::Pack and Layout,
 // png_tests::Built, parse_limits_tests::Bounded, math_markdown_tests::Repeat, session_tests, so it is included after them.
 // Emoji in colour (emoji.h, color_font.h, emoji_fonts.h, color_tile.h) with fonts made here: which characters are emoji, the
@@ -199,7 +199,7 @@ Bytes Scaled(double x, double y, const Bytes& paint) { return Paint(Bytes(1, '\x
 Bytes Composite(const Bytes& above, int mode, const Bytes& below) { return Paint(Bytes(1, '\x20'), above, Bytes(1, static_cast<char>(mode)), below); }
 Bytes Again(int glyph) { return Bytes(1, '\x0B') + Words({ glyph }); }
 
-Bytes GraphFont(const std::vector<std::pair<int, Bytes>>& paints) {
+Bytes GraphFont(const std::vector<std::pair<int, Bytes>>& paints, const Bytes& square = {}) {
     Bytes list, bodies;
     Put32(list, static_cast<uint32_t>(paints.size()));
     for (const auto& [glyph, paint] : paints) {
@@ -208,7 +208,7 @@ Bytes GraphFont(const std::vector<std::pair<int, Bytes>>& paints) {
         bodies += paint;
     }
     Bytes colr = Words({ 1, 0, 0, 0, 0, 0, 0, 0, 34, 0, 0, 0, 0, 0, 0, 0, 0 });
-    return FontFile({ { "COLR", colr + list + bodies }, { "CPAL", Palette() } }, true);
+    return FontFile({ { "COLR", colr + list + bodies }, { "CPAL", Palette() } }, true, 0, square);
 }
 
 std::vector<std::pair<int, Bytes>> Graphs() {
@@ -233,19 +233,19 @@ Bytes HeavyFont(const Bytes& leaf, const Bytes& shape) {
     return FontFile({ { "COLR", colr }, { "CPAL", Palette() } }, true, 0, shape);
 }
 
-// The PNG of a picture of 16 by 16 pixels in the colours of a palette: 0 clear, 1 red at half, 2 red, its rows in two chunks.
-std::string PalettePng(const std::vector<uint32_t>& pixels) {
+// The PNG of a picture in the colours of a palette, its rows in two chunks.
+std::string PalettePng(std::string_view indexes, size_t width, std::string_view palette, std::string_view transparency) {
     std::string rows, png;
-    for (size_t at = 0; at < pixels.size(); at++) {
-        if (at % 16 == 0) rows += '\0';
-        rows += static_cast<char>(pixels[at] >> 24 == 255 ? 2 : pixels[at] != 0 ? 1 : 0);
+    for (size_t at = 0; at < indexes.size(); at += width) {
+        rows += '\0';
+        rows += indexes.substr(at, width);
     }
     RayoMd::Flate::Scratch scratch;
     std::string packed(RayoMd::Flate::ZlibBound(rows.size()), '\0');
     packed.resize(RayoMd::Flate::ZlibCompress(rows, reinterpret_cast<uint8_t*>(&packed[0]), scratch));
-    TinyPdf::Internal::StartPng(png, 16, 16, '\x03');
-    TinyPdf::Internal::AppendPngChunk(png, "PLTE", std::string_view("\xFF\0\0\xFF\0\0\xFF\0\0", 9));
-    TinyPdf::Internal::AppendPngChunk(png, "tRNS", std::string_view("\0\x80", 2));
+    TinyPdf::Internal::StartPng(png, width, indexes.size() / width, '\x03');
+    TinyPdf::Internal::AppendPngChunk(png, "PLTE", palette);
+    TinyPdf::Internal::AppendPngChunk(png, "tRNS", transparency);
     TinyPdf::Internal::AppendPngChunk(png, "IDAT", std::string_view(packed).substr(0, 9));
     TinyPdf::Internal::AppendPngChunk(png, "IDAT", std::string_view(packed).substr(9));
     TinyPdf::Internal::AppendPngChunk(png, "IEND", {});
@@ -262,7 +262,11 @@ std::string DiscPng(bool palette) {
             pixels[static_cast<size_t>(y * 16 + x)] = alpha << 24 | alpha << 16;
         }
     }
-    if (palette) return PalettePng(pixels);
+    if (palette) {
+        std::string indexes;        // 0 clear, 1 red at half, 2 red
+        for (const uint32_t pixel : pixels) indexes += static_cast<char>(pixel >> 24 == 255 ? 2 : pixel != 0 ? 1 : 0);
+        return PalettePng(indexes, 16, std::string_view("\xFF\0\0\xFF\0\0\xFF\0\0", 9), std::string_view("\0\x80", 2));
+    }
     std::string png;
     TinyPdf::Internal::PngRows rows;
     TinyPdf::Internal::EncodePng(pixels.data(), 16, 16, rows, png);
@@ -363,7 +367,6 @@ bool CheckRows() {
     const auto parts = [&](std::vector<float>& of, double from, double to) {
         for (float& value : of) value = random() % 5 == 0 ? static_cast<float>(random() % 2) : static_cast<float>(between(from, to));
     };
-    const RayoMd::Raster::Kernels &fast = RayoMd::Raster::ActiveKernels(), &plain = RayoMd::Raster::ScalarKernels();
     GradientTable table;
     std::vector<float> colors(std::size(table.colors) * 4), cover(40), under(160), from(160);
     for (int round = 0; round < 20000; round++) {
@@ -398,33 +401,64 @@ bool CheckRows() {
             tile.pack(from.data(), rows.packed.data(), count);
             return rows;
         };
-        if (!(draw(ActiveTileKernels(), fast) == draw(ScalarTileKernels(), plain))) return Fail("a row in " + std::string(ActiveTileKernels().isa) + ", round " + std::to_string(round));
+        const Rows expected = draw(ScalarTileKernels(), RayoMd::Raster::ScalarKernels());
+        if (!(draw(ActiveTileKernels(), RayoMd::Raster::ActiveKernels()) == expected)) return Fail("a row in " + std::string(ActiveTileKernels().isa) + ", round " + std::to_string(round));
+        if (!(draw(Sse2TileKernels(), RayoMd::Raster::Sse2Kernels()) == expected)) return Fail("a row in sse2, round " + std::to_string(round));
     }
     return true;
 }
 
-// A strike's opacity is that of its pixels, and one that cannot be read has neither: also with any byte of it changed.
-bool CheckOpacity() {
+// The indexes of a picture in a palette's colours give the pixels and the opacity that its rows give, and there are none where it
+// cannot be read: `png`, whole or damaged. `read` counts those that can be.
+bool SameByIndexes(const std::string& png, size_t& read) {
     using namespace TinyPdf::Internal;
-    for (const bool palette : { false, true }) {
-        const std::string whole = DiscPng(palette);
-        size_t read = 0;
-        for (size_t at = 0; at < whole.size() * 4; at++) {
-            std::string png = whole;
-            if (at != 0) png[at / 4] = static_cast<char>(png[at / 4] ^ (1 << (at % 4 * 2 + 1)));
-            png_tests::Image image;
-            std::string opacity;
-            uint64_t budget = 1 << 20, other = budget;
-            const bool pixels = DecodePng(png, image, budget), mask = DecodePngOpacity(png, opacity, other);
-            if (pixels != mask || budget != other) return Fail("whether a damaged strike is read, byte " + std::to_string(at / 4));
-            if (!pixels) continue;
-            read++;
-            if (opacity.size() != image.pixels.size()) return Fail("the size of a strike's opacity");
-            for (size_t pixel = 0; pixel < opacity.size(); pixel++) {
-                if (static_cast<unsigned char>(opacity[pixel]) != image.pixels[pixel] >> 24) return Fail("the opacity of a strike, byte " + std::to_string(at / 4));
-            }
+    PngParts parts;
+    if (!ReadPngParts(png, parts) || !parts.Indexed()) return true;
+    png_tests::Image image;
+    std::string indexes, opacity;
+    uint64_t budget = 1 << 20, other = budget;
+    const bool pixels = DecodePng(png, image, budget);
+    if (ReadPngIndexes(parts, indexes, other) != pixels || budget != other) return false;
+    if (!pixels) return true;
+    read++;
+    PngOpacity(parts, indexes, opacity);
+    if (opacity.size() != image.pixels.size()) return false;
+    for (size_t at = 0; at < opacity.size(); at++) {
+        if (static_cast<unsigned char>(opacity[at]) != image.pixels[at] >> 24) return false;
+    }
+    for (int shift = 0; shift < 4; shift++) {
+        png_tests::Image again;
+        if (!DecodePng(png, image, budget, shift) || !DecodePng(png, again, budget, shift, false, &indexes) || again.pixels != image.pixels || again.opaque != image.opaque) return false;
+    }
+    return true;
+}
+
+bool CheckIndexes() {
+    using namespace TinyPdf::Internal;
+    const std::string whole = DiscPng(true);
+    size_t read = 0;
+    for (size_t at = 0; at < whole.size() * 4; at++) {
+        std::string png = whole;
+        if (at != 0) png[at / 4] = static_cast<char>(png[at / 4] ^ (1 << (at % 4 * 2 + 1)));
+        if (!SameByIndexes(png, read)) return Fail("the indexes of a strike with byte " + std::to_string(at / 4) + " damaged");
+    }
+    if (read < 50) return Fail("strikes that are read");
+    // Pictures of all sizes, with runs of a colour, with and without a clear one, some with an index past the palette.
+    std::mt19937 random(11);
+    read = 0;
+    for (int round = 0; round < 2000; round++) {
+        const size_t width = 1 + random() % 40, height = 1 + random() % 8, colors = 2 + random() % 200;
+        std::string indexes(width * height, '\0'), palette(colors * 3, '\0'), transparency(random() % (colors + 1), '\0');
+        for (char& byte : palette) byte = static_cast<char>(random());
+        for (char& byte : transparency) byte = static_cast<char>(random() % 4 == 0 ? round % 3 != 0 ? 0 : 1 : random() | 1);
+        for (size_t at = 0; at < indexes.size();) {
+            const char index = static_cast<char>(random() % colors);
+            for (size_t run = 1 + random() % 50; run > 0 && at < indexes.size(); run--) indexes[at++] = index;
         }
-        if (read < 50) return Fail("strikes that are read");
+        const bool past = round % 5 == 0;
+        if (past) indexes[random() % indexes.size()] = static_cast<char>(colors);
+        const size_t before = read;
+        if (!SameByIndexes(PalettePng(indexes, width, palette, transparency), read) || (read == before) != past) return Fail("the indexes of picture " + std::to_string(round));
     }
     // The same disc either way, whole and reduced.
     for (int shift = 0; shift < 4; shift++) {
@@ -470,7 +504,7 @@ bool CheckReduced() {
 bool CheckRoom(const ColorFont& font) {
     TinyPdf::Internal::TileRoom used;
     for (int round = 0; round < 60; round++) {
-        const int glyph = kCheck + round % (kFlag - kCheck + 1), side = 20 + round * 37 % 90;
+        const int glyph = kCheck + round % (kFlag - kCheck + 1), side = round % 20 < 2 ? 600 : 20 + round * 37 % 90;
         png_tests::Image tile, other;
         tile.width = other.width = side;
         tile.height = other.height = side + round % 7;
@@ -481,6 +515,10 @@ bool CheckRoom(const ColorFont& font) {
             !TinyPdf::Internal::DrawColorTile(font, static_cast<uint16_t>(glyph), scale, 0, -side, fresh, other) || tile.pixels != other.pixels) {
             return Fail("a tile in used room, round " + std::to_string(round));
         }
+        size_t most = used.area.capacity();
+        for (const TinyPdf::Internal::TileRoom::Layer& layer : used.layers) most = std::max(most, layer.pixels.capacity());
+        for (const TinyPdf::Internal::TileRoom::Mask& mask : used.masks) most = std::max(most, mask.cover.capacity());
+        if (most > TinyPdf::Internal::TileRoom::kMaxKept) return Fail("the room kept of a large tile");
     }
     return true;
 }
@@ -499,6 +537,55 @@ std::string Inflated(const std::string& pdf, size_t object) {
     libdeflate_free_decompressor(decompressor);
     out.resize(inflated ? size : 0);
     return out;
+}
+
+// The points of outlines in a PDF: as they are in the font, or with one decimal in a shape that is scaled.
+bool CheckOutlines(const std::filesystem::path& folder) {
+    std::mt19937 random(5);
+    for (int round = 0; round < 300; round++) {
+        const bool large = round % 2 == 0, scaled = round % 3 != 0;
+        const int em = large ? 16384 : kEm, reach = large ? 16000 : round % 5 == 0 ? 12 : 1900;
+        std::vector<std::pair<int, int>> points;
+        for (int count = 3 + static_cast<int>(random() % 5); count > 0; count--) {
+            points.emplace_back(static_cast<int>(random() % (2 * reach)) - reach, static_cast<int>(random() % (2 * reach)) - reach);
+        }
+        const auto scale = [&] { return scaled ? (static_cast<double>(random() % 63) * 2 + 1) / 64 * (random() % 2 == 0 ? 1 : -1) : 1.0; };
+        const double across = scale(), up = scale();
+        const Bytes shape = InGlyph(kSquare, Solid(0));
+        Bytes bytes = GraphFont({ { kCheck, scaled ? Scaled(across, up, shape) : shape } }, Outline(points));
+        const auto byte = [&](size_t at) { return static_cast<size_t>(static_cast<unsigned char>(bytes[at])); };
+        const size_t entry = bytes.find("head") + 8, head = byte(entry + 2) << 8 | byte(entry + 3);
+        bytes.replace(head + 18, 2, Words({ em }));
+        const Loaded loaded(folder, "outline.ttf", bytes);
+        if (loaded.font == nullptr) return Fail("a font with an outline");
+        std::string expected = "1 0 0 rg ";
+        for (size_t at = 0; at < points.size(); at++) {
+            for (const double value : { points[at].first * across, points[at].second * up }) {
+                char number[32];
+                const long tenths = std::lround(value * 10);
+                std::snprintf(number, sizeof(number), tenths % 10 == 0 ? "%.0f " : "%.1f ", static_cast<double>(tenths) / 10);
+                expected += tenths == 0 ? "0 " : number;
+            }
+            expected += at == 0 ? "m " : "l ";
+        }
+        expected += "h f";
+        TinyPdf::Internal::EmojiSet emoji(*loaded.font);
+        std::string marked, content;
+        emoji.Restart();
+        emoji.Mark(u8"\u2705", marked);
+        marked = TinyPdf::Internal::ShowMarks(marked);
+        uint32_t picture = 0;
+        double width = 0;
+        const size_t mark = marked.find('\x04');
+        if (mark == std::string::npos || !emoji.Measure(std::string_view(marked).substr(mark, marked.find('$', mark) - mark), picture, width)) {
+            return Fail("an emoji with an outline, round " + std::to_string(round));
+        }
+        emoji.Show(content, picture, 10, 0, 0);
+        std::string shown;
+        for (const std::string& object : TinyPdf::Internal::MakeEmojiFonts(emoji, 7).objects) shown += Inflated(object, 0);
+        if (shown.find(expected) == std::string::npos) return Fail("an outline is " + shown.substr(0, 300) + "\nand not " + expected);
+    }
+    return true;
 }
 
 // The emoji a reader finds in a PDF, in the order they are painted, as UTF-16 in hexadecimal; "?" for a wrong code.
@@ -1204,7 +1291,7 @@ bool Check() {
     const Loaded layers(folder.path, "layers.ttf", LayerFont()), graphs(folder.path, "graphs.ttf", GraphFont(Graphs())),
         pictures(folder.path, "pictures.ttf", PictureFont()), palette(folder.path, "palette.ttf", PictureFont(true));
     if (layers.font == nullptr || graphs.font == nullptr || pictures.font == nullptr || palette.font == nullptr) return Fail("a font does not open");
-    if (!CheckGlyphs(*layers.font, *graphs.font) || !CheckRows() || !CheckOpacity() || !CheckReduced() || !CheckRoom(*layers.font) || !CheckRoom(*graphs.font)) return false;
+    if (!CheckGlyphs(*layers.font, *graphs.font) || !CheckRows() || !CheckIndexes() || !CheckReduced() || !CheckOutlines(folder.path) || !CheckRoom(*layers.font) || !CheckRoom(*graphs.font)) return false;
     bool passed = true;
     for (const Loaded* font : { &layers, &graphs, &pictures, &palette }) {
         TinyPdf::Internal::SetEmojiFont(font->font.get());

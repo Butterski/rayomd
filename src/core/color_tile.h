@@ -19,6 +19,8 @@ namespace TinyPdf::Internal {
 #if RAYOMD_EMOJI
 // Room for the layers and masks of a tile, kept from one to the next. Between two of them every layer is clear.
 struct TileRoom {
+    static constexpr size_t kMaxKept = size_t(4) << 16;     // floats of each layer and mask, behind a larger tile
+
     // How much of each pixel of `box` a path covers, row by row.
     struct Mask {
         RayoMd::Raster::RectI box;

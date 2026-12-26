@@ -76,6 +76,9 @@ struct PngParts {
     std::string_view rows;              // a zlib stream
     std::string joined;                 // that of several chunks
 
+    // Whether the rows are indexes of the palette, a byte each.
+    bool Indexed() const { return color == 3 && depth == 8; }
+
     PngParts() = default;
     PngParts(const PngParts&) = delete;
     PngParts& operator=(const PngParts&) = delete;
@@ -88,10 +91,13 @@ bool ReadPngParts(std::string_view png, PngParts& parts);
 // than `budget` pixels, which it takes from `budget`. With `shift` the picture is reduced as it is read,
 // each pixel the mean of a square of 2^shift pixels a side, so only the reduced one takes memory. `page`:
 // as viewers show it in a PDF, a side to kMaxPageImageSide and an index past the palette its last colour.
-bool DecodePng(std::string_view bytes, RayoMd::Raster::Image& image, uint64_t& budget, int shift = 0, bool page = false);
+// `indexes` are those of the picture (ReadPngIndexes) where they have been read: its rows are not read again.
+bool DecodePng(std::string_view bytes, RayoMd::Raster::Image& image, uint64_t& budget, int shift = 0, bool page = false,
+    const std::string* indexes = nullptr);
 
-// How opaque each pixel of a PNG is, a byte each; false where DecodePng is, and `budget` as there. Of a palette's picture its
-// indexes are read, and no pixel is made.
-bool DecodePngOpacity(std::string_view png, std::string& opacity, uint64_t& budget);
+// The rows of an Indexed() picture, a byte a pixel; false where DecodePng is, and `budget` as there.
+bool ReadPngIndexes(const PngParts& png, std::string& indexes, uint64_t& budget);
+// How opaque each of those pixels is.
+void PngOpacity(const PngParts& png, std::string_view indexes, std::string& opacity);
 
 } // namespace TinyPdf::Internal

@@ -23,7 +23,7 @@ option(RAYOMD_USE_CURL "Use libcurl for HTTP/HTTPS image URLs on non-Windows" OF
 # `--serve --json` with an error (exit 2); everything else and every PDF stay the same.
 option(RAYOMD_SERVE_JSON "Build --serve --json (protocol 1 for front ends)" ON)
 # Emoji in the colours of the system's emoji font (--emoji, docs/development/native_emoji.md): the reader of such fonts, the marks
-# and the glyphs of PDF and PNG pages, 72 KB of the Linux binary. OFF answers `--emoji` with an error (exit 2); every document
+# and the glyphs of PDF and PNG pages, 76 KB of the Linux binary. OFF answers `--emoji` with an error (exit 2); every document
 # without the option stays the same.
 option(RAYOMD_EMOJI "Build --emoji (emoji in colour in PDF and PNG)" ON)
 option(RAYOMD_ENABLE_LTO "Enable interprocedural optimization for measured release experiments" OFF)

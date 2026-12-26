@@ -221,6 +221,14 @@ const ColorFont::Glyph& ColorFont::Look(uint16_t glyph) const {
     return found;
 }
 
+std::shared_ptr<const std::string> ColorFont::Indexes(uint16_t glyph, bool last) const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    const auto looked = looked_.find(glyph);
+    if (looked == looked_.end()) return nullptr;
+    std::shared_ptr<const std::string>& kept = looked->second.indexes;
+    return last ? std::move(kept) : kept;
+}
+
 // ---- COLR ---------------------------------------------------------------------------------------------------------------
 
 PaintColor ColorFont::ColorOf(unsigned entry, double alpha) const {
@@ -404,10 +412,17 @@ bool ColorFont::FindStrike(uint16_t glyph, Glyph& found) const {
         found.right = static_cast<float>(left + width) * unit;
         found.top = static_cast<float>(top) * unit;
         found.bottom = static_cast<float>(top - height) * unit;
-        std::string mask;
+        PngParts parts;
+        if (!ReadPngParts(found.png, parts)) return false;
         uint64_t budget = uint64_t(kMaxStrikeSide) * kMaxStrikeSide;
-        if (!DecodePngOpacity(found.png, mask, budget)) return false;
-        if (looked_.size() <= kMaxMasks) found.mask = std::move(mask);
+        if (parts.Indexed()) {
+            const auto indexes = std::make_shared<std::string>();
+            if (!ReadPngIndexes(parts, *indexes, budget)) return false;
+            if (looked_.size() <= kMaxIndexes) found.indexes = indexes;
+        } else {
+            RayoMd::Raster::Image image;
+            if (!DecodePng(found.png, image, budget)) return false;
+        }
         const float reach = static_cast<float>(kMaxReach) * static_cast<float>(unitsPerEm_);
         return width != 0 && height != 0 && found.right < reach && found.top < reach && found.left > -reach && found.bottom > -reach;
     }

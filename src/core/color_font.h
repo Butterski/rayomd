@@ -70,10 +70,9 @@ public:
         float left = 0, bottom = 0, right = 0, top = 0;     // around it, in the font's units
         uint32_t work = 0;              // what measuring it took, and drawing it takes again: about its points and pixels
         std::string_view png;           // of a strike, which fills that box; empty for a painted glyph
-        // What emoji_fonts.cpp makes of it once a PDF shows it, and for that how opaque the pixels of the strike are
-        // (DecodePngOpacity), which it lets go: of a font's first kMaxMasks. Under a lock of its own.
+        // What emoji_fonts.cpp makes of it once a PDF shows it, under a lock of its own.
         mutable std::shared_ptr<const EmojiObjects> objects;
-        mutable std::string mask;
+        std::shared_ptr<const std::string> indexes;         // for Indexes, under the font's lock
     };
 
     // The font at `path` (UTF-8); null for one that cannot be read, has no colours or may not be embedded (fsType).
@@ -87,6 +86,9 @@ public:
 
     // Kept for the process, as the font is.
     const Glyph& Look(uint16_t glyph) const;
+    // The indexes of a strike that Look has seen (ReadPngIndexes), of the font's first kMaxIndexes; null for others, for a strike
+    // of another kind, and once the font was told to let them go (`last`), as a PDF needs a strike once and a page each time.
+    std::shared_ptr<const std::string> Indexes(uint16_t glyph, bool last) const;
     // Paints a drawable glyph that has no strike.
     void Paint(uint16_t glyph, PaintSink& sink) const;
 
@@ -108,7 +110,7 @@ private:
     int unitsPerEm_ = 0;
     uint16_t glyphCount_ = 0;
     uint16_t advances_ = 0;
-    static constexpr size_t kMaxMasks = 256;
+    static constexpr size_t kMaxIndexes = 256;
     mutable std::mutex mutex_;
     mutable std::unordered_map<uint16_t, Glyph> looked_;
 };

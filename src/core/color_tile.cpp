@@ -24,9 +24,8 @@ namespace {
 
 // Pictures larger than this are drawn at this size and enlarged.
 constexpr double kMaxTileSide = 768.0;
-// What a thread keeps from page to page: of pictures, and of each part of a tile's room.
+// What a thread keeps from page to page.
 constexpr size_t kMaxKeptPixels = size_t(4) << 20;
-constexpr size_t kMaxKeptFloats = size_t(4) << 16;
 
 int Pixel(double value, int limit) { return value > 0 ? static_cast<int>(std::min<double>(value, limit)) : 0; }
 
@@ -121,17 +120,17 @@ public:
             bottom = std::max(bottom, at.y);
         }
         RectI box{ Pixel(left, width_), Pixel(top, height_), Pixel(right + 1.0, width_), Pixel(bottom + 1.0, height_) };
-        if (const Mask* const outer = Clip()) box = box.Intersect(outer->box);
-        if (box.Empty()) box = {};
-        if (room_.masks.size() == clips_) room_.masks.emplace_back();
+        if (room_.masks.size() == clips_) room_.masks.emplace_back();       // before `outer`, which that may move
         const Mask* const outer = Clip();
+        if (outer != nullptr) box = box.Intersect(outer->box);
+        if (box.Empty()) box = {};
         Mask& mask = room_.masks[clips_++];
         Coverage coverage(box, room_.area);
         if (!box.Empty()) RayoMd::Raster::Flatten(path, to, 0.1f, coverage);
         coverage.Finish(mask);
-        for (int y = box.y0; outer != nullptr && y < box.y1; y++) {
+        float* row = mask.cover.data();
+        for (int y = box.y0; outer != nullptr && y < box.y1; y++, row += box.Width()) {
             const float* const around = outer->Row(y) + (box.x0 - outer->box.x0);
-            float* const row = mask.cover.data() + (mask.Row(y) - mask.cover.data());
             for (int x = 0; x < box.Width(); x++) row[x] *= around[x];
         }
     }
@@ -205,7 +204,7 @@ public:
         kernels_.pack(layer.pixels.data(), pixels, static_cast<size_t>(width_) * static_cast<size_t>(height_));
         Clear(layer);
         const auto trim = [](std::vector<float>& kept) {
-            if (kept.capacity() > kMaxKeptFloats) kept = {};
+            if (kept.capacity() > TileRoom::kMaxKept) std::vector<float>().swap(kept);
         };
         for (TileRoom::Layer& kept : room_.layers) trim(kept.pixels);
         for (Mask& kept : room_.masks) trim(kept.cover);
@@ -357,15 +356,16 @@ void EmojiTiles::Keep(uint64_t key, const Picture& picture) {
 
 EmojiTiles::Picture EmojiTiles::Strike(uint16_t glyph, double width) {
     const std::string_view png = emoji_->Font().Look(glyph).png;
+    PngParts parts;
+    ReadPngParts(png, parts);
     // Halved as often as it stays at least as large as it is shown.
-    const int columns = static_cast<unsigned char>(png[18]) << 8 | static_cast<unsigned char>(png[19]);
     int level = 0;
-    while (level < 3 && columns >> (level + 1) >= width) level++;
+    while (level < 3 && parts.width >> (level + 1) >= width) level++;
     const uint64_t key = static_cast<uint64_t>(glyph) << 2 | static_cast<uint64_t>(level);
     if (const Picture kept = Kept(key)) return kept;
     const auto read = std::make_shared<Image>();
     uint64_t budget = UINT64_MAX;       // Look has seen how large it is
-    if (!DecodePng(png, *read, budget, level)) return nullptr;
+    if (!DecodePng(png, *read, budget, level, false, emoji_->Font().Indexes(glyph, false).get())) return nullptr;
     Keep(key, read);
     return read;
 }

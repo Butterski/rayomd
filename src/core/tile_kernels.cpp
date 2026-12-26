@@ -185,10 +185,6 @@ RAYOMD_AVX2 void PackAvx2(const float* from, uint32_t* to, size_t count) {
 }
 #endif
 
-#if RAYOMD_TILE_SSE2
-constexpr TileKernels kSse2TileKernels = { Solid<PutOverSse2>, Steps<PutOverSse2>, Layer<PutOverSse2>, CirclesSse2, PackSse2, "sse2" };
-#endif
-
 } // namespace
 
 const TileKernels& ScalarTileKernels() {
@@ -196,15 +192,22 @@ const TileKernels& ScalarTileKernels() {
     return kernels;
 }
 
-const TileKernels& ActiveTileKernels() {
-#if RAYOMD_TILE_AVX2
-    static const TileKernels kernels = RayoMd::Cpu::HasAvx2() ? TileKernels{ SolidAvx2, StepsAvx2, LayerAvx2, CirclesSse2, PackAvx2, "avx2" } : kSse2TileKernels;
+const TileKernels& Sse2TileKernels() {
+#if RAYOMD_TILE_SSE2
+    static constexpr TileKernels kernels = { Solid<PutOverSse2>, Steps<PutOverSse2>, Layer<PutOverSse2>, CirclesSse2, PackSse2, "sse2" };
     return kernels;
-#elif RAYOMD_TILE_SSE2
-    return kSse2TileKernels;
 #else
     return ScalarTileKernels();
 #endif
+}
+
+const TileKernels& ActiveTileKernels() {
+#if RAYOMD_TILE_AVX2
+    static constexpr TileKernels kernels = { SolidAvx2, StepsAvx2, LayerAvx2, CirclesSse2, PackAvx2, "avx2" };
+    static const bool avx2 = RayoMd::Cpu::HasAvx2();
+    if (avx2) return kernels;
+#endif
+    return Sse2TileKernels();
 }
 
 } // namespace TinyPdf::Internal

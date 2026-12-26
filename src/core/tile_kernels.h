@@ -41,5 +41,6 @@ struct TileKernels {
 
 const TileKernels& ActiveTileKernels();         // the fastest here, asked of the CPU once
 const TileKernels& ScalarTileKernels();         // the references, which the tests hold those to
+const TileKernels& Sse2TileKernels();           // for the tests where the CPU has AVX2; the references where there is no SSE2
 
 } // namespace TinyPdf::Internal

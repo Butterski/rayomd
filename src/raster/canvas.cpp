@@ -227,7 +227,6 @@ struct Canvas::Impl {
         if (cov.size() < n) {
             cov.resize(n);
             src.resize(n);
-            steps.resize(n);
             full.resize(n, 255);
         }
     }
@@ -466,6 +465,7 @@ struct Canvas::Impl::GradientSink final : SpanSink {
         const double uy = inv.b * px + inv.d * py + inv.f - g.p0.y;
         const double t0 = (ux * gx + uy * gy) / g2;
         const double dt = (inv.a * gx + inv.b * gy) / g2;
+        if (c.steps.size() < static_cast<size_t>(w)) c.steps.resize(static_cast<size_t>(w));
         uint16_t* const steps = c.steps.data();
         c.k.gradientRow(t0, dt, 255.0, static_cast<size_t>(w), steps);
         for (int i = 0; i < w; ++i) colors[i] = c.lut[steps[i]];

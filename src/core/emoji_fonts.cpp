@@ -67,6 +67,27 @@ void AppendNumber(std::string& out, double value, int places = 2) {
     out.append(first, static_cast<size_t>(digits + sizeof(digits) - first));
 }
 
+// The same for a point of an outline, less than 10^5 in size, with one decimal at most. Returns the end of what it wrote.
+char* PutNumber(char* to, double value, int places) {
+    const double scaled = places == 0 ? value : value * 10;
+    const int32_t units = static_cast<int32_t>(scaled < 0 ? scaled - 0.5 : scaled + 0.5);
+    if (units < 0) *to++ = '-';
+    uint32_t whole = static_cast<uint32_t>(units < 0 ? -units : units), decimal = 0;
+    if (places != 0) {
+        decimal = whole % 10;
+        whole /= 10;
+    }
+    to += whole < 10 ? 1 : whole < 100 ? 2 : whole < 1000 ? 3 : whole < 10000 ? 4 : 5;
+    char* digit = to;
+    do *--digit = static_cast<char>('0' + whole % 10); while ((whole /= 10) != 0);
+    if (decimal != 0) {
+        *to++ = '.';
+        *to++ = static_cast<char>('0' + decimal);
+    }
+    *to++ = ' ';
+    return to;
+}
+
 void AppendNumbers(std::string& out, std::initializer_list<double> values, int places = 2) {
     for (const double value : values) AppendNumber(out, value, places);
 }
@@ -186,12 +207,16 @@ private:
         std::string out;
         const PathView<PointF> points = path.Points();
         const bool scaled = m.a != 1 || m.b != 0 || m.c != 0 || m.d != 1;
-        const auto put = [&out, places = scaled ? 1 : places_](double x, double y) { AppendNumbers(out, { x, y }, places); };
+        // A verb has six numbers at most, each of nine characters: a drawable glyph lies within four em, of 16,384 units at most.
+        ResizeForOverwrite(out, path.Verbs().size() * 64);
+        char* to = &out[0];
+        const auto put = [&to, places = scaled ? 1 : places_](double x, double y) { to = PutNumber(PutNumber(to, x, places), y, places); };
         PointF pen;
         size_t next = 0;
         for (const Verb verb : path.Verbs()) {
             if (verb == Verb::Close) {
-                out += "h ";
+                *to++ = 'h';
+                *to++ = ' ';
                 continue;
             }
             const PointF from = pen;
@@ -204,8 +229,10 @@ private:
                 pen = m.Apply(points[next++]);      // TrueType outlines have no cubic curves
             }
             put(pen.x, pen.y);
-            out += verb == Verb::MoveTo ? "m " : verb == Verb::LineTo ? "l " : "c ";
+            *to++ = verb == Verb::MoveTo ? 'm' : verb == Verb::LineTo ? 'l' : 'c';
+            *to++ = ' ';
         }
+        out.resize(static_cast<size_t>(to - out.data()));
         return out;
     }
 
@@ -322,12 +349,23 @@ bool TakePalette(const PngParts& png, std::string& entries) {
     return true;
 }
 
-// A strike as an image and its mask, which `opacity` is where it was kept. Look has read it once, so all of it can be.
-void AddPicture(uint16_t glyph, const ColorFont::Glyph& look, std::string opacity, EmojiObjects& objects) {
+// A strike as an image and its mask. Look has read it once, so all of it can be.
+void AddPicture(const ColorFont& font, uint16_t glyph, const ColorFont::Glyph& look, EmojiObjects& objects) {
     PngParts png;
     ReadPngParts(look.png, png);
-    const uint64_t pixels = static_cast<uint64_t>(png.width) * png.height;
-    if (uint64_t budget = pixels; opacity.empty()) DecodePngOpacity(look.png, opacity, budget);
+    uint64_t budget = static_cast<uint64_t>(png.width) * png.height;
+    std::string opacity;
+    RayoMd::Raster::Image image;
+    if (png.Indexed()) {
+        const std::shared_ptr<const std::string> kept = font.Indexes(glyph, true);
+        std::string read;
+        if (kept == nullptr) ReadPngIndexes(png, read, budget);
+        PngOpacity(png, kept != nullptr ? *kept : read, opacity);
+    } else {
+        DecodePng(look.png, image, budget);
+        ResizeForOverwrite(opacity, image.pixels.size());
+        for (size_t at = 0; at < opacity.size(); at++) opacity[at] = static_cast<char>(image.pixels[at] >> 24);
+    }
     std::string size = "<< /Type /XObject /Subtype /Image /Width ";
     AppendNumber(size, png.width);
     size += "/Height ";
@@ -345,9 +383,6 @@ void AddPicture(uint16_t glyph, const ColorFont::Glyph& look, std::string opacit
         AppendStream(picture.rest, png.rows);
     } else {
         picture.text += "/ColorSpace /DeviceRGB /BitsPerComponent 8";
-        RayoMd::Raster::Image image;
-        uint64_t budget = pixels;
-        DecodePng(look.png, image, budget);
         std::string colors;
         colors.reserve(image.pixels.size() * 3);
         for (const uint32_t pixel : image.pixels) {
@@ -368,11 +403,9 @@ std::shared_ptr<const EmojiObjects> ObjectsOf(const ColorFont& font, uint16_t gl
     const ColorFont::Glyph& look = font.Look(glyph);
     static std::mutex mutex;
     static size_t kept = 0;
-    std::string mask;
     {
         const std::lock_guard<std::mutex> lock(mutex);
         if (look.objects != nullptr) return look.objects;
-        mask = std::move(look.mask);
     }
     const auto objects = std::make_shared<EmojiObjects>();
     std::string& content = objects->content;
@@ -383,7 +416,7 @@ std::shared_ptr<const EmojiObjects> ObjectsOf(const ColorFont& font, uint16_t gl
         font.Paint(glyph, sink);
         content += sink.Content();
     } else {
-        AddPicture(glyph, look, std::move(mask), *objects);
+        AddPicture(font, glyph, look, *objects);
     }
     std::string stream = "<<";
     AppendPacked(stream, content);

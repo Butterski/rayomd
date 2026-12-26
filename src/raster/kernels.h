@@ -55,5 +55,7 @@ struct Kernels {
 const Kernels& ActiveKernels();
 // The C++ references, which the tests hold the vector kernels to.
 const Kernels& ScalarKernels();
+// Those of a CPU without AVX2, which the tests hold to the references on any; the references where there is no SSE2.
+const Kernels& Sse2Kernels();
 
 } // namespace RayoMd::Raster

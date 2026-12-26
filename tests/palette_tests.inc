@@ -77,9 +77,8 @@ bool CheckEntries() {
     return true;
 }
 
-bool CheckKernels() {
+bool CheckKernels(const R::Kernels& vector) {
     Random random;
-    const R::Kernels& vector = R::ActiveKernels();
     const R::Kernels& scalar = R::ScalarKernels();
     uint8_t ramp[32];
     for (uint32_t step = 0; step < 32; step++) ramp[step] = static_cast<uint8_t>(step == 0 ? 7 : random());
@@ -568,7 +567,7 @@ bool CheckRepeats() {
 }
 
 bool Check() {
-    return CheckEntries() && CheckKernels() && CheckSmallShapes() && CheckCanvas() && CheckDisplayList() && CheckWriter() && CheckRepeats();
+    return CheckEntries() && CheckKernels(R::ActiveKernels()) && CheckKernels(R::Sse2Kernels()) && CheckSmallShapes() && CheckCanvas() && CheckDisplayList() && CheckWriter() && CheckRepeats();
 }
 
 } // namespace palette_tests

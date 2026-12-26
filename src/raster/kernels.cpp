@@ -682,22 +682,29 @@ const Kernels& ScalarKernels() {
     return kernels;
 }
 
-const Kernels& ActiveKernels() {
+const Kernels& Sse2Kernels() {
+#if RAYOMD_RASTER_SSE2
+    static const Kernels kernels{ AccumulateRowSse2, CoverRowSse2, BlendSolidSse2, BlendSpanSse2, BilinearRowSse2, BlendMaskSse2,
 #if RAYOMD_RASTER_AVX2
-    static const Kernels kernels =
-        RayoMd::Cpu::HasAvx2()
-            ? Kernels{ AccumulateRowAvx2, CoverRowSse2, BlendSolidAvx2, BlendSpanAvx2, BilinearRowAvx2, BlendMaskAvx2, RampRowSsse3, RampMaskAvx2, GradientRowSse2,
-                       "avx2" }
-            : Kernels{ AccumulateRowSse2, CoverRowSse2, BlendSolidSse2, BlendSpanSse2, BilinearRowSse2, BlendMaskSse2,
-                       RayoMd::Cpu::HasSsse3() ? RampRowSsse3 : RampRow, RayoMd::Cpu::HasSsse3() ? RampMaskSsse3 : RampMask, GradientRowSse2,
-                       "sse2" };
-    return kernels;
-#elif RAYOMD_RASTER_SSE2
-    static const Kernels kernels{ AccumulateRowSse2, CoverRowSse2, BlendSolidSse2, BlendSpanSse2, BilinearRowSse2, BlendMaskSse2, RampRow, RampMask, GradientRowSse2, "sse2" };
+                                  RayoMd::Cpu::HasSsse3() ? RampRowSsse3 : RampRow, RayoMd::Cpu::HasSsse3() ? RampMaskSsse3 : RampMask,
+#else
+                                  RampRow, RampMask,
+#endif
+                                  GradientRowSse2, "sse2" };
     return kernels;
 #else
     return ScalarKernels();
 #endif
+}
+
+const Kernels& ActiveKernels() {
+#if RAYOMD_RASTER_AVX2
+    static constexpr Kernels kernels{ AccumulateRowAvx2, CoverRowSse2, BlendSolidAvx2, BlendSpanAvx2, BilinearRowAvx2, BlendMaskAvx2, RampRowSsse3, RampMaskAvx2,
+                                      GradientRowSse2, "avx2" };
+    static const bool avx2 = RayoMd::Cpu::HasAvx2();
+    if (avx2) return kernels;
+#endif
+    return Sse2Kernels();
 }
 
 } // namespace RayoMd::Raster

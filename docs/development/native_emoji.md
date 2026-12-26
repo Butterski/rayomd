@@ -8,7 +8,7 @@ Without the option (`--emoji=text` says the same) every document has the bytes o
 instructions within 0.1 %: a build asks once whether colour is wanted, looks for no emoji and opens no font. Most emoji then print as `?`, ✅ ⚠️ ❌ as `[OK]` `[!]` `[X]`, and the
 warning about characters without a glyph names the option.
 
-`-DRAYOMD_EMOJI=OFF` (CMake) builds RayoMD without it, 72 KB smaller: `--emoji` is then an error (exit 2), `--doctor` prints
+`-DRAYOMD_EMOJI=OFF` (CMake) builds RayoMD without it, 76 KB smaller: `--emoji` is then an error (exit 2), `--doctor` prints
 `emoji=disabled`, and `EmojiStyle::Color` does nothing in the engine library.
 
 ## What is an emoji
@@ -83,7 +83,7 @@ Details that viewers need:
 - A document that has the byte 4 of the marks, or `&#4;`, in any file of a book, has its emoji as text.
 - Core check 170 (`tests/emoji_tests.inc`) parses 30,000 random documents of prices, formulas, comments, tags, links, callouts, pictures and emoji in
   five syntaxes, and with embedded notes and slides of other files, with and without marks, which have to say the same; it makes a font of each kind, and damages each byte of them.
-  It holds the vector rows to their C++ references and a strike's opacity to its pixels. The fuzz target is `colorfont`.
+  It holds the vector rows to their C++ references and a strike's indexes to its pixels, and the numbers of outlines to those of the font. The fuzz target is `colorfont`.
   The emoji properties of `unicode_props.inc` are generated (`scripts/generate_unicode_props.py`).
 
 ## Limits
