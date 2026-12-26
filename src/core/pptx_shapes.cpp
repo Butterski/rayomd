@@ -548,9 +548,9 @@ void SlideWriter::Impl::WriteVariants(const Shape& shape) {
     nextId = id;
     gap = savedGap;
     officeMath = false;
-    const uint32_t failed = w.pictures.failed;   // counted once
+    const uint32_t failed = w.pictures.failures.Count();   // counted once
     shape();
-    w.pictures.failed = failed;
+    w.pictures.failures.Forget(failed);
     officeMath = true;
     Lit(o, "</mc:Fallback></mc:AlternateContent>");
 }

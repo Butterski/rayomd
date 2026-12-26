@@ -1039,6 +1039,62 @@ bool CheckElsewhere(Folder& folder) {
     return (predicted.ok && predicted.Shows(rows) && CountOccurrences(predicted.pdf, "/DP ") == 1) || Fail("the parameters of a page's filter");
 }
 
+// A result names the first image of the document that could not be shown, as the document has it: not one that a second look at
+// its source shows, and not a theme's logo.
+bool CheckFailedImage(Folder& folder) {
+    const std::string pages = folder.Put(Pages(3).Write()) + "#pages=";
+    const std::string gone = "![x](gone.png)\n\n![y](later.png)\n\n", heading = "# Title[^n]\n\n[^n]: Note.\n\n";
+    const std::string data = "data:image/png;base64," + std::string(10000, 'A');
+    const struct {
+        std::string markdown;
+        uint32_t count;
+        std::string first;
+        bool logo;
+    } cases[] = {
+        { heading + "![p](" + pages + "1-)\n", 0, "", false },
+        { heading + "![p](" + pages + "1-)\n\n" + gone, 2, "gone.png", false },
+        { heading + "![p](" + pages + "7-)\n\n" + gone, 3, pages + "7-", false },
+        { heading + "![e](\xC3\xA9.png)\n", 1, "\xC3\xA9.png", false },
+        { heading + "![a](\xC4\x85.png)\n", 1, "\xC4\x85.png", false },
+        { "![d](" + data + ")\n", 1, data.substr(0, 4096), false },
+        { "Text.\n", 1, "", true },
+        { gone, 3, "gone.png", true },
+    };
+    for (const auto& item : cases) {
+        for (const bool atFoot : { false, true }) {
+            PdfOptions options = folder.Options();
+            if (atFoot) options.footnotes = TinyPdf::FootnotePlacement::Page;
+            if (item.logo) {
+                options.theme.logoPath = (folder.path / "nologo.png").u8string();
+                options.theme.headerLeft = "{logo}";
+            }
+            std::string pdf, first = "left from a build before";
+            options.failedImage = &first;
+            const TinyPdf::BuildResult result = TinyPdf::BuildPdf(item.markdown, options, pdf);
+            if (!result.Ok() || result.failedImages != item.count || first != item.first) {
+                return Fail("the first failed image of \"" + item.markdown.substr(0, 60) + "\": " + std::to_string(result.failedImages) + ", " + first);
+            }
+        }
+    }
+    std::string out;
+    struct Ignored final : TinyPdf::PngPages {
+        bool Page(size_t, size_t, const std::string&) override { return true; }
+    } ignored;
+    for (int format = 0; format < 6; format++) {
+        std::string first;
+        PdfOptions options = folder.Options();
+        options.failedImage = &first;
+        const TinyPdf::BuildResult result = format == 0 ? TinyPdf::BuildEpub(gone, options, out) : format == 1 ? TinyPdf::BuildDocx(gone, options, out)
+            : format == 2 ? TinyPdf::BuildPptx(gone, options, out) : format == 3 ? TinyPdf::BuildOdt(gone, options, out)
+            : format == 4 ? TinyPdf::BuildHtml(gone, options, out) : TinyPdf::BuildPng(gone, options, ignored);
+        if (result.error == TinyPdf::BuildError::FontUnavailable) continue;
+        if (!result.Ok() || result.failedImages != 2 || first != "gone.png") {
+            return Fail("the first failed image in format " + std::to_string(format) + ": " + std::to_string(result.failedImages) + ", " + first);
+        }
+    }
+    return true;
+}
+
 // RayoMd::Inflate::InflateAll: all of the data, and of cut data all that comes before the cut.
 bool CheckInflate() {
     using RayoMd::Inflate::Result;
@@ -1084,7 +1140,7 @@ bool Check() {
     Folder folder;
     return CheckInflate() && CheckPlaces(folder) && CheckShared(folder) && CheckPageTree() && CheckRanges(folder) && CheckKept(folder) && CheckLeftOut(folder) &&
         CheckAppearances(folder) && CheckRefused(folder) && CheckBalanced(folder) && CheckScanForms() && CheckArchive(folder) && CheckHostile(folder) && CheckAccount(folder) &&
-        CheckElsewhere(folder);
+        CheckElsewhere(folder) && CheckFailedImage(folder);
 }
 
 } // namespace pdf_pages_tests

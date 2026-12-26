@@ -101,7 +101,7 @@ public:
     PhotoFitter photos;
     std::vector<Picture> all;
     size_t otherFiles = 0;   // the package's media files that are no pictures (an ODT's formulas)
-    uint32_t failed = 0;
+    ImageFailures failures;
 
 private:
     bool Cancelled() const;

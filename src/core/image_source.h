@@ -26,6 +26,35 @@ namespace TinyPdf::Internal {
 // The largest image file or download read.
 constexpr size_t kMaxImageBytes = 32u * 1024u * 1024u;
 
+// The images a build could not show: how many, and in PdfOptions::failedImage, if it is asked for, the source of the first
+// that the document names.
+class ImageFailures {
+public:
+    explicit ImageFailures(const PdfOptions& options) : first_(options.failedImage) {
+        if (first_ != nullptr) first_->clear();
+    }
+    // `source`: none for an image the document does not name, as a theme's logo.
+    void Add(std::string_view source = {}) {
+        constexpr size_t kMaxSource = 4096;   // a path; a data: URI may have 32 MiB
+        if (first_ != nullptr && first_->empty() && !source.empty()) {
+            *first_ = source.substr(0, kMaxSource);
+            firstAt_ = count_;
+        }
+        count_++;
+    }
+    uint32_t Count() const { return count_; }
+    // Back to the first `count` of them.
+    void Forget(uint32_t count) {
+        if (first_ != nullptr && firstAt_ >= count) first_->clear();
+        count_ = count;
+    }
+
+private:
+    std::string* first_;
+    uint32_t count_ = 0;
+    uint32_t firstAt_ = 0;   // how many there were before the first
+};
+
 inline bool IsHttpUrl(std::string_view src) {
     return src.compare(0, 7, "http://") == 0 || src.compare(0, 8, "https://") == 0;
 }

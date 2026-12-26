@@ -1138,7 +1138,7 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Layou
         entries.back().file = std::move(pictures[index].file);
     }
     BuildResult result;
-    result.failedImages = builder.pictures.failed;
+    result.failedImages = builder.pictures.failures.Count();
     result.photosLeft = builder.pictures.photos.left;
     return result;
 }
@@ -1191,6 +1191,7 @@ public:
         next_->options.cancel = nullptr;
         next_->options.sourceMap = nullptr;
         next_->options.referenceFaults = nullptr;
+        next_->options.failedImage = nullptr;
         next_->markdown = *parse_.documentText;
         next_->blocks = parse_.TakeBlocks();
         next_->sources = tDocxSource->body;

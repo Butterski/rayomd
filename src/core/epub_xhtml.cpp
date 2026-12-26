@@ -7,7 +7,6 @@
 #include "embeds.h"
 #include "highlight.h"
 #include "html.h"
-#include "image_source.h"
 #include "inline_markdown.h"
 #include "math_layout.h"
 #include "mermaid.h"
@@ -1009,7 +1008,7 @@ public:
         }
         size_t shown = 0;
         for (const Shown& item : items) {
-            if (item.name.empty()) b.failedImages++;
+            if (item.name.empty()) b.failures.Add(item.source->src);
             else shown++;
         }
         if (shown == 0) {
@@ -1181,7 +1180,7 @@ public:
         const std::string name = ShowImage(image);
         const bool linked = !target.link.empty() && OpenLink(target.link);
         if (name.empty()) {
-            b.failedImages++;
+            b.failures.Add(image.src);
             out->Text(ImageFallbackText(image, std::string(alt)));
         } else {
             b.visual = true;
@@ -1503,7 +1502,7 @@ const char* PageKey(const SourceFile& file) {
 }
 
 Builder::Builder(const PdfOptions& options, const ExportParse& parse, Flavour outputFlavour)
-    : flavour(outputFlavour), impl(new Impl(*this, options, parse)) {
+    : flavour(outputFlavour), failures(options), impl(new Impl(*this, options, parse)) {
     turned = parse.fromRight;
     files.reserve(parse.files.size());
     for (const ParsedFile& file : parse.files) {
@@ -1986,7 +1985,7 @@ void AppendCover(std::string& body, const std::string& logo, const std::string& 
         Lit(body, "\" alt=\"\"/></p>\n");
         builder.visual = true;
     } else if (!logo.empty()) {
-        builder.failedImages++;   // as the PDF counts a logo it cannot show
+        builder.failures.Add();   // as the PDF counts a logo it cannot show
     }
     Lit(body, "<h1>");
     AppendXmlText(body, title);

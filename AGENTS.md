@@ -631,7 +631,8 @@ Important image/link details:
   sooner): its image streams a few percent larger, the same pixels. Without it the PDF bytes stay
   as they are; its streams are kept apart in both image caches.
 - Failed images should degrade to useful fallback text instead of failing the
-  whole conversion. A source that failed (the policy refused it, the file is missing, it cannot be
+  whole conversion. Each is counted through `ImageFailures` (`image_source.h`) with its source, of which `PdfOptions::failedImage` gets
+  the first; a layout that is thrown away takes its own back (`Forget`). A source that failed (the policy refused it, the file is missing, it cannot be
   read or decoded) fails at once for the rest of its build (`ImageRegistry::FailSource`: index -1
   under its `source:` key), as one that resolved takes its index: a missing file shown 700 times
   cost 700 `realpath` walks a build. Not one the decode budget refused or a cancel ended.

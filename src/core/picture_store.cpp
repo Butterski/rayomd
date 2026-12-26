@@ -59,7 +59,7 @@ void AppendTurn(std::string& out, uint8_t orientation) {
     if (kMirrored[orientation]) out += " flipH=\"1\"";
 }
 
-PictureStore::PictureStore(const PdfOptions& options) : photos(options), options_(options), policy_(options) {}
+PictureStore::PictureStore(const PdfOptions& options) : photos(options), failures(options), options_(options), policy_(options) {}
 
 bool PictureStore::Cancelled() const {
     return CancelSet(options_.cancel);
@@ -77,7 +77,7 @@ FormRasterizer& PictureStore::Raster() {
 uint32_t PictureStore::Show(const ImageSource& source, std::string_view folder) {
     if (Cancelled()) return kNoPicture;
     const uint32_t picture = Resolve(source, folder);
-    if (picture == kNoPicture) failed++;
+    if (picture == kNoPicture) failures.Add(source.src);
     return picture;
 }
 
@@ -246,7 +246,7 @@ uint32_t PictureStore::Logo() {
     if (local && RayoMd::File::ReadAll(RayoMd::File::PathFromUtf8(path), kMaxImageBytes, bytes)) {
         logo_ = AddBytes(std::move(bytes), "logo");
     }
-    if (logo_ == kNoPicture) failed++;   // as the PDF counts a logo it cannot show
+    if (logo_ == kNoPicture) failures.Add();   // as the PDF counts a logo it cannot show
     return logo_;
 }
 

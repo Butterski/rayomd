@@ -1766,9 +1766,9 @@ static bool SameTheme(const PdfTheme& a, const PdfTheme& b) {
         a.footerRight == b.footerRight && a.logoPath == b.logoPath && a.cover == b.cover;
 }
 
-// Whether two builds take the same options: all of them but `cancel`, `sourceMap` and `referenceFaults`.
+// Whether two builds take the same options: all of them but `cancel`, `sourceMap`, `referenceFaults` and `failedImage`.
 #if defined(__GLIBCXX__) && defined(__x86_64__)
-static_assert(sizeof(PdfOptions) == 680, "a new option: compare it in SameOptions");
+static_assert(sizeof(PdfOptions) == 688, "a new option: compare it in SameOptions");
 static_assert(sizeof(PdfTheme) == 440, "a new theme field: compare it in SameTheme");
 static_assert(sizeof(PdfTheme::Palette) == 17 * sizeof(int32_t), "a palette without padding: memcmp compares it");
 #endif
@@ -1843,6 +1843,7 @@ BuildResult BuildSession::Build(const std::string& markdown, const PdfOptions& o
         session.options.cancel = nullptr;
         session.options.sourceMap = nullptr;
         session.options.referenceFaults = nullptr;
+        session.options.failedImage = nullptr;
         session.built = true;
     }
     // Blocks that the build changes after the parse (a table of contents put in, page breaks before

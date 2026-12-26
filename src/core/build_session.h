@@ -392,7 +392,7 @@ public:
 
 // Whether two blocks are written and laid out the same way, wherever in the Markdown each stands.
 bool SameBlock(const Block& a, const Block& b);
-// Whether two builds take the same options: all of them but `cancel` and `sourceMap`.
+// Whether two builds take the same options: all of them but `cancel` and what a build hands back.
 bool SameOptions(const PdfOptions& a, const PdfOptions& b);
 
 // The session of the build running on this thread (BuildSession::Build), or null. Builds without

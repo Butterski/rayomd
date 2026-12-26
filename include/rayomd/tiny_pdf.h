@@ -286,6 +286,9 @@ struct PdfOptions {
     // Receives the faults of the names of figures, tables and others ("{#fig:x}") and of the references to
     // them ("@fig:x"), in a document or book that names one.
     ReferenceFaults* referenceFaults = nullptr;
+    // Receives the source of the first of BuildResult::failedImages, as the document has it, at most 4,096 bytes; empty for
+    // none, or a theme's logo alone.
+    std::string* failedImage = nullptr;
     // PDF, PNG: emoji in the colours of the system's emoji font, or of the one the environment variable
     // RAYOMD_EMOJI_FONT names; without one as text (Text). The other formats leave them to their readers.
     EmojiStyle emoji = EmojiStyle::Color;

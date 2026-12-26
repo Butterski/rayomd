@@ -357,7 +357,7 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Packa
     }
     BuildResult result;
     result.pages = static_cast<uint32_t>(builder.chapters.size());
-    result.failedImages = builder.failedImages;
+    result.failedImages = builder.failures.Count();
     result.photosLeft = builder.photosLeft;
     return result;
 }

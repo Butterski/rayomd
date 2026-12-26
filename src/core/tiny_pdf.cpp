@@ -3961,7 +3961,7 @@ public:
         SharedPdfImage shared = LoadDecodedImageFromCache(key, none);
         if (shared) {
             if (!budget.Take(shared->decodedPixels)) {
-                failed++;
+                failures.Add();
                 return -1;
             }
         } else {
@@ -3971,7 +3971,7 @@ public:
                 : DecodeImageBytes(std::vector<uint8_t>(bytes.begin(), bytes.end()), image, {}, false, &budget);
             if (!budget.refused) g_svgImageDecodes.fetch_add(1, std::memory_order_relaxed);
             if (!decoded) {
-                if (budget.refused) failed++;
+                if (budget.refused) failures.Add();
                 else if (!BuildCancelled()) StoreFailure(key, none);
                 return -1;
             }
@@ -3988,10 +3988,10 @@ public:
     // `image` is the image's source: of the document, or of a note it embeds (EmbedImageBase).
     bool Resolve(const std::string& src, const std::string& alt, int& index, const Internal::ImageSource& image) {
         const bool resolved = ResolveSource(src, alt, index, embedImages ? Internal::EmbedImageBase(image) : 0, image);
-        failed += !resolved;
+        if (!resolved) failures.Add(src);
         return resolved;
     }
-    uint32_t FailedImages() const { return failed; }
+    uint32_t FailedImages() const { return failures.Count(); }
     uint32_t PhotosLeft() const { return photos ? photos->left : 0; }
     // Whether an image can be shown, for a row of PDF pages (Internal::PageRowHost).
     // `pages`, if any, gets the number of pages of the file it is one of.
@@ -4005,7 +4005,7 @@ public:
         return true;
     }
     // Images looked at ahead of their place, which are counted there.
-    void ForgetFailures(uint32_t count) { failed = count; }
+    void ForgetFailures(uint32_t count) { failures.Forget(count); }
     // What a layout that is thrown away (the measuring of page footnotes, SetNotesAside) changed:
     // its images, failures and decode budget go back to a snapshot, so the layout that is kept
     // finds them as if the other had not run.
@@ -4014,7 +4014,7 @@ public:
         uint32_t failed = 0;
         DecodeBudget budget;
     };
-    Snapshot Save() const { return { images.size(), failed, budget }; }
+    Snapshot Save() const { return { images.size(), failures.Count(), budget }; }
     RAYOMD_COLD void Restore(const Snapshot& snapshot) {
         if (images.size() != snapshot.images) {
             for (auto it = indexByKey.begin(); it != indexByKey.end();) {
@@ -4022,7 +4022,7 @@ public:
             }
             images.resize(snapshot.images);
         }
-        failed = snapshot.failed;
+        failures.Forget(snapshot.failed);
         budget = snapshot.budget;
     }
     // --image-dpi: the photos of `blocks` reduced on the helper threads, while they are laid out.
@@ -4086,11 +4086,11 @@ public:
         // Theme assets are local files: a UNC, device or network-drive path is refused before
         // anything opens it, so a theme cannot make the build connect to a share.
         if (!Internal::IsLocalThemeFile(pathUtf8)) {
-            failed++;
+            failures.Add();
             return false;
         }
         if (!TryCanonicalForPolicy(PathFromUtf8(pathUtf8), normalized)) {
-            failed++;
+            failures.Add();
             return false;
         }
         stamp = RayoMd::File::StampOf(normalized);
@@ -4098,13 +4098,13 @@ public:
         // Resolved with one stat while it is the file resolved before (Internal::KeptImagePath, no root).
         RayoMd::File::Path absolute;
         if (!RayoMd::File::Absolute(PathFromUtf8(pathUtf8), absolute)) {
-            failed++;
+            failures.Add();
             return false;
         }
         normalized = Internal::KeptImagePath(absolute, {}, stamp);
         if (normalized.empty()) {
             if (!TryCanonicalForPolicy(absolute, normalized)) {
-                failed++;
+                failures.Add();
                 return false;
             }
             stamp = RayoMd::File::StampOf(normalized);
@@ -4120,7 +4120,7 @@ public:
         std::string keyStorage;
         SharedPdfImage sharedImage = LoadDecodedImageFromCache(CacheKey(key, keyStorage), stamp);
         if (sharedImage && !budget.Take(sharedImage->decodedPixels)) {
-            failed++;
+            failures.Add();
             return false;
         }
         if (!sharedImage) {
@@ -4130,7 +4130,7 @@ public:
                 (!ReadLocalImageFile(PathToUtf8(normalized), bytes) || bytes.size() > kMaxImageBytes ||
                 !Decode(key, stamp, bytes, sharedImage)))) {
                 if (!BuildCancelled() && !budget.refused) StoreFailure(FailureKey(key), stamp);
-                failed++;
+                failures.Add();
                 return false;
             }
         }
@@ -4541,7 +4541,7 @@ private:
     std::vector<SharedPdfImage> images;
     std::unordered_map<std::string, int> indexByKey;
     std::string chapterFolder;   // a book's file's folder and a NUL, before its sources' keys (SetChapter)
-    uint32_t failed = 0;
+    Internal::ImageFailures failures{ options };
     const TtfFont* svgFont = nullptr;   // the document's TrueType font (SetFont), or none
     UsedCidSet* svgCids = nullptr;
     const TtfFont* svgBoldFont = nullptr;   // a theme's bold face (SetFont), /F2 of the forms, or none
@@ -4803,13 +4803,13 @@ void ImageRegistry::ReplaySvgText(const std::vector<Internal::SvgTextRun>& runs)
 bool ImageRegistry::ConvertSvgFile(const std::string& key, const RayoMd::File::Stamp& stamp, std::string_view svg,
     SharedPdfImage& shared) {
     const size_t base = images.size();
-    const uint32_t refused = failed;   // AddDecoded counts an image the budget refused
+    const uint32_t refused = failures.Count();   // AddDecoded counts an image the budget refused
     const std::shared_ptr<Internal::ConvertedSvg> kept = Internal::NewConvertedSvg();
     Internal::CountSvgFileConversion();
     PdfImage image;
     if (!ConvertSvgImage(svg, image, svgFont != nullptr ? &kept->runs : nullptr)) return false;
     shared = std::make_shared<PdfImage>(std::move(image));
-    if (failed != refused || BuildCancelled()) return true;
+    if (failures.Count() != refused || BuildCancelled()) return true;
     const Internal::SvgForm& form = *shared->svg;
     size_t bytes = form.content.size() + form.extGStates.size() + form.shadings.size();
     for (size_t index = base; index < images.size(); index++) {
