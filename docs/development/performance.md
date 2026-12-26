@@ -100,17 +100,17 @@ compressed, and it is decoded once (twice took 46.7 M).
 
 **Size**: `rayomd` 2,752,040 → 2,821,672 bytes (+68 KB).
 
-## Photos turned and reduced (2026-12-24)
+## Photos turned and reduced (2026-12-26)
 
 `--image-dpi` and upright photos ([native_photos.md](native_photos.md)): ten photos of 12 megapixels, 25 MB, two of them from
 phones, to 150 pixels an inch; g++ 13.3, Ryzen 5 PRO 4650GE that others used too. User and system time of whole processes on one
-core, the lower quartile of 7, and core cycles of the work alone, all variants in turn over the ten:
+core, the lower quartile of 5, and core cycles of the work alone, that of 7, all variants in turn over the ten:
 
 | | First form | Now | libjpeg-turbo 2.1.5 |
 |---|---:|---:|---:|
-| Reduced, baseline files | 608 ms, 1,898 M | 403 ms, 1,204 M | 551 ms, 1,532 M |
-| Reduced, progressive | 2,042 ms, 6,545 M | 1,062 ms, 3,594 M | 1,832 ms, 5,354 M |
-| Turned without loss, as a DOCX | 2,139 ms, 9,375 M | 1,051 ms, 4,437 M | 2,350 ms, 6,727 M |
+| Reduced, baseline files | 556 ms, 1,715 M | 373 ms, 1,062 M | 505 ms, 1,389 M |
+| Reduced, progressive | 1,732 ms, 4,744 M | 888 ms, 2,654 M | 1,564 ms, 4,169 M |
+| Turned without loss, as a DOCX | 1,874 ms, 4,988 M | 825 ms, 2,252 M | 2,178 ms, 3,188 M |
 
 libjpeg-turbo's are `djpeg -scale 1/4 | cjpeg -quality 85 -optimize`, which does not meet the size, and `jpegtran -rotate 90 -optimize`;
 its cycles are of the library's calls, without RGB between them (progressive: with it, which is faster) and turned without
@@ -119,20 +119,46 @@ first form. What brought it:
 
 - **The bit register in registers.** Its address was taken, so GCC stored it after each coefficient. A function gets it by value, or
   is inlined. The bytes come without their stuffing (SSE2, 16 at a time), a window that has the next MCU: a refill has no branch.
-- **Two coefficients and the end of a block in one look** of 10 bits: 4 % of the whole over one with its end, in tables as large. 12 bits: 6 %
-  slower, as the tables leave no room in the first cache.
+- **Two coefficients and the end of a block in one look** of 10 bits: 11 % of the whole over one, in tables as large. 11 bits: 2 %
+  slower, 12 bits 7 %, as the tables leave no room in the first cache.
 - **The scaler sums frequencies**, down the picture first, so that a row of pixels is worked out along it once: 95 to 51 M
   instructions a photo. Coefficients lie two rows side by side from the decoder on, and four pixels' weights too: no shuffles.
 - **Progressive files**: 64 bits a block say which coefficients are there; the DCs lie apart, one bit each in their second scan;
   what is not there is never cleared nor read; 36 MB on large pages.
 - **The turn** keeps its symbols, four bytes each, where it read all levels twice, and asks for blocks before it comes to them.
+  `jpeg_encode.cpp` at `-O2`: 8 to 13 % of a turn for 3.5 KB; reducing takes what it took at `-Os`.
 - **The encoder** divides by two multiplications of 16 bits instead of floating point, and moves only levels that are not 0.
 - **One photo on several threads** by its restart markers: a PDF of one of the phones' photos takes 43 instead of 62 ms, of the other 35
   instead of 56, on a machine with little to spare.
 - **A picture that stays whole** is not read for its size but for its first 4 KB, as without the option.
 
 Kept from the first form: the coefficients go straight to the reduced picture (the decoder of PNG pages to RGB and means of it took three
-times as long). **All other documents** keep their bytes and their time. Tried, and lost:
+times as long).
+
+**Small JPEGs.** The tables are filled a code at a time, what follows a first coefficient made once for all; a scan of fewer than 500
+blocks takes tables of one coefficient a look, which it is read sooner with than two are made. Asking for each of the 1,024 entries by
+itself took 0.86 M instructions a file, which made pages of icons up to nine times as dear to decode. Measure a change of the tables
+here, not on photos alone. Thousands of instructions for decoding one file, with a sum over its pixels:
+
+| | 16 x 16 | 32 x 32 | 64 x 64 | 128 x 128 | 256 x 256 | 32 x 32, progressive | 64 x 64 | 128 x 128 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| First form | 54 | 136 | 436 | 1,586 | 5,962 | 218 | 695 | 2,533 |
+| Now | 51 | 116 | 362 | 1,323 | 4,886 | 190 | 550 | 1,911 |
+
+**All other documents** keep their bytes, and their time where they have no JPEG. One of 200 different icons, M instructions of a whole export, 6.2.1 and now:
+
+| | PDF | PNG | DOCX | ODT | PPTX | EPUB | HTML |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 32 x 32 | 6.17, 6.20 | 166.9, 164.4 | 7.92, 7.96 | 6.29, 6.31 | 13.82, 13.93 | 6.11, 6.12 | 5.23, 5.24 |
+| 64 x 64 | 6.46, 6.49 | 468.2, 456.9 | 8.22, 8.25 | 6.56, 6.58 | 14.30, 14.41 | 6.37, 6.38 | 5.40, 5.41 |
+
+What is left, 50 to 550 instructions a picture, is what each picture is asked since 6.2.1: its orientation, the option, whether its
+name asks for a page of a PDF file. The header is walked once for it, a second time in a PDF only behind an APP1 segment.
+
+**Size**: the five files of `src/raster/` that read and write JPEGs have 69.7 KB of code, 41.3 in the first form: 18 of the 28 KB more
+are `jpeg.cpp`, whose loop over a scan's blocks is compiled for each kind of scan.
+
+Tried, and lost:
 
 - BMI2's shifts for the decoder: 0.6 %, for a second copy of it.
 - Skipping rows of a block that are empty, or a path for blocks of a DC alone: within noise, as the branch is not foreseen.

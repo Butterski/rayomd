@@ -129,7 +129,7 @@ thread-local scope, as `ParseBudget` already passes per-parse state.
    (basename without `.md`, as Obsidian resolves them) added to `BookTargets::FileOfLink`.
    `[[a\|b]]` in tables as in Obsidian.
 4. **Embeds.** `![[image.png]]` and `![[image.png|300]]` (width) through the image path and
-   `ApplySizeHints`, under the local-image policy. Note embeds `![[Note]]` (transclusion) come
+   `PlacePicture`, under the local-image policy. Note embeds `![[Note]]` (transclusion) come
    later, confined to the book's folder like chapters.
 5. **Comments** `%%...%%`, inline and as blocks, are left out of the PDF.
 

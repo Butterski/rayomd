@@ -85,7 +85,7 @@ that table cells lay out as text. Elements dropped with their content and script
 close tag, so each byte is read once. HTML blocks give `Block::align` (2 centre, 3 right take the
 cold `RenderAlignedParagraph`/`RenderAlignedHeading`, each line moved by what it leaves; 0 and 1
 keep the unchanged renderers), image sizes (`ImageSource::widthHint`/`heightHint`, applied before
-the fit to the page by `ApplySizeHints`) and rows (`ImageSource::row`, `RenderImageRow`: 6 points
+the fit to the page by `PlacePicture`) and rows (`ImageSource::row`, `RenderImageRow`: 6 points
 apart, one bottom per line, the alt texts joined by " · " when one image cannot be shown), and
 `BlockType::Anchor`, a `#id` target where the next block starts (`MarkAnchor`, the renderers'
 `ids`). Of `style` and `class` only page breaks are read (`PageBreaks` in `html_blocks.cpp`:
@@ -1533,7 +1533,8 @@ Important image/link details:
   component's blocks to the pixels of the reduced picture, a `Part` of the rows a thread, `EncodeJpeg` writes libjpeg-turbo's bytes and
   `TurnLevels` jpegtran's. `ShrinkPhoto` and `TurnPhoto` in `jpeg.cpp` read the file for them, on several threads by its restart markers
   (`PhotoTarget::crew`). Every vector form has a C++ one that core check 167 holds it to. A change of their output needs new goldens from
-  libjpeg-turbo, never from RayoMD, and another `photo 3` in `PhotoFitter::Make`. The encoder is built at `-Os`, the others at `-O2`.
+  libjpeg-turbo, never from RayoMD, and another `photo 3` in `PhotoFitter::Make`. All are built at `-O2`. `MakeLook` runs
+  for every small JPEG on a PNG page: measure icons too.
 
 - `src/core/form_raster.h` and `src/core/form_raster.cpp`
   The PNGs of SVG pictures (DOCX, PPTX, ODT): `FormRasterizer` draws a `ConvertSvg` form at two pixels a point

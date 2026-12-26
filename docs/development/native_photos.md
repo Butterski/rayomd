@@ -66,7 +66,7 @@ places after it; so it does once the reduced ones take what the file does. Any o
    plans read backwards.
 7. **Reading** (`raster/jpeg_bits.h`, `raster/jpeg.cpp`): the scan's bytes come without the zeros stuffed after 0xFF, a
    window at a time that always has the next MCU, so a refill of the bit register asks nothing. A look of 10 bits gives up
-   to two coefficients, their zeros and an end of block. An entry that takes more than its block has is taken again a
+   to two coefficients, their zeros and an end of block; in a scan of fewer than 500 blocks one, whose tables are made sooner. An entry that takes more than its block has is taken again a
    symbol at a time. A progressive file's scans know from 64 bits a block which coefficients are there: a scan that refines
    them goes from one to the next, and the DCs lie apart.
 8. **What is kept** of a file that is written anew: the ICC profile, as phones write Display P3. Its EXIF goes, and with
@@ -117,6 +117,6 @@ A photo that cannot be reduced or turned is never lost: its file goes in as it d
   where nothing is kept (`CheckPairs`).
 - `tests/verify_cli.py` (`verify_photos`): every orientation in every format, sizes, page operators, options, and the image cache filled by the formats in either order.
 - Fuzz targets `photo` and `jpeg`.
-- Speed: ten photos of 12 megapixels (25 MB) to 150 pixels an inch take 0.40 s on one core of a Ryzen 5 PRO 4650GE
-  (2026-12-24), about 40 ms each with the export; `djpeg -scale 1/4 | cjpeg -optimize` of libjpeg-turbo 0.55 s
+- Speed: ten photos of 12 megapixels (25 MB) to 150 pixels an inch take 0.37 s on one core of a Ryzen 5 PRO 4650GE
+  (2026-12-26), about 37 ms each with the export; `djpeg -scale 1/4 | cjpeg -optimize` of libjpeg-turbo 0.51 s
   ([performance.md](performance.md)).

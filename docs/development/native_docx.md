@@ -198,7 +198,7 @@ page, as the PDF does.
   from their headers (`ImagePixelSize`); only a JPEG that is to be turned (EXIF) or reduced (`--image-dpi`) is written anew
   ([native_photos.md](native_photos.md)). A picture is sized as the PDF
   sizes it: 96 pixels to the inch (the file's resolution is not read, as in
-  the PDF), an `<img>`'s width and height (`ApplySizeHints`), then fitted to the text width and
+  the PDF), an `<img>`'s width and height (`PlacePicture`), then fitted to the text width and
   the page's height. It is an inline `wp:inline` drawing (no floating objects), its alt text the
   `descr`, centred (`Figure`); a linked image inside `w:hyperlink`; image rows side by side in one
   paragraph, at the left as in the PDF. One among text, in a sentence, a list item or a cell, stands there
