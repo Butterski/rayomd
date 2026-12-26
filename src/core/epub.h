@@ -30,7 +30,8 @@ struct EpubBlock {
 };
 
 // BuildEpubEntries, with where the chapters' markup comes from in the Markdown, in document order, for
-// a viewer that keeps an editor and the EPUB together (rayomd-gui). Only the engine library has it.
+// a viewer that keeps an editor and the EPUB together (rayomd-gui). Its formulas are their <svg> elements
+// without the drawing, label and size alone. Only the engine library has it.
 BuildResult BuildEpubEntriesWithSource(const std::string& markdown, const PdfOptions& options,
     std::vector<PackageEntry>& entries, std::vector<EpubBlock>& blocks);
 

@@ -215,7 +215,9 @@ holds the chapter count.
 
 The engine library (`RAYOMD_VIEWER`) also has `BuildEpubEntriesWithSource` (`src/core/epub.h`) for a
 viewer that keeps an editor and the EPUB together: `BuildEpubEntries`' entries, and for each top-level
-block of the Markdown (of a list, each item) its lines and its markup's place in its chapter.
+block of the Markdown (of a list, each item) its lines and its markup's place in its chapter. A formula
+there is its `<svg>` element without the drawing (`<svg class="mi" ... aria-label="x^2" style="..."/>`):
+the viewer sets it from its label. It shows its source where the EPUB's does.
 
 ## Command line
 

@@ -415,6 +415,34 @@ bool CheckEpubBlocks() {
     return got == expected;
 }
 
+// A viewer's formulas are the EPUB's without their drawings, also where 64 MiB of them have been shown.
+bool CheckEpubFormulas() {
+    std::string markdown = "# $a$\n\nText $\\frac{x}{y}$ and $x$[^n] and $\\unknown$.\n\n$$\n\\sum_{i=1}^n i\n$$\n\n[^n]: $n$\n\n";
+    for (int k = 0; k < 3000; k++) markdown += "$abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz$\n\n";
+    std::vector<TinyPdf::Internal::PackageEntry> entries, plain;
+    std::vector<TinyPdf::Internal::EpubBlock> blocks;
+    if (!TinyPdf::Internal::BuildEpubEntriesWithSource(markdown, {}, entries, blocks).Ok() ||
+        !TinyPdf::Internal::BuildEpubEntries(markdown, {}, plain).Ok() || plain.size() != entries.size()) {
+        return Fail("an EPUB of formulas");
+    }
+    size_t drawn = 0, sources = 0;
+    for (size_t k = 0; k < plain.size(); k++) {
+        const std::string_view text = plain[k].Bytes();
+        std::string expected;
+        size_t at = 0;
+        for (size_t next; (next = text.find("<svg class=\"mi", at)) != std::string_view::npos; drawn++) {
+            const size_t end = text.find('"', text.find("margin:0 ", next)) + 1;
+            expected.append(text, at, end - at);
+            expected += "/>";
+            at = text.find("</svg>", end) + 6;
+        }
+        expected.append(text, at, std::string_view::npos);
+        if (entries[k].name != plain[k].name || entries[k].Bytes() != expected) return Fail("formulas without their drawings: " + plain[k].name);
+        for (size_t next = 0; (next = expected.find("<p><code>$abc", next)) != std::string::npos; next++) sources++;
+    }
+    return (drawn > 1000 && sources > 100) || Fail("formulas drawn " + std::to_string(drawn) + ", as source " + std::to_string(sources));
+}
+
 bool CheckPixels() {
     TinyPdf::PdfOptions options;
     TinyPdf::Internal::FormRasterizer rasterizer(options);
@@ -515,7 +543,7 @@ bool CheckMathPainter() {
 }
 
 bool CheckViewer() {
-    return CheckTrace() && CheckSource() && CheckSession() && CheckEpubBlocks() && CheckMathPainter() && CheckPixels();
+    return CheckTrace() && CheckSource() && CheckSession() && CheckEpubBlocks() && CheckEpubFormulas() && CheckMathPainter() && CheckPixels();
 }
 
 } // namespace viewer_tests

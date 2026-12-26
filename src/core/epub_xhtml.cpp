@@ -270,6 +270,7 @@ public:
     size_t diagramBytes = 0;
     struct Formula {
         std::string element;   // <svg ...>; empty: shown as its source
+        size_t bytes = 0;      // of the element with its drawing
         uint32_t glyphs = 0;   // an HTML page's: in formulaGlyphs
     };
     std::unordered_map<std::string, Formula> formulas;
@@ -1429,7 +1430,9 @@ public:
                 if (!formula.Empty() && !formula.SourceFallback() &&
                     (Html() ? formula.EmitSvgUses(svg, glyphs) : formula.EmitSvgElement(svg)) &&
                     formulaBytes + svg.size() <= kMaxFormulaBytes) {
-                    const bool wide = AppendInlineFormula(entry.element, formula, tex, svg);
+                    const std::string_view drawing = DrawsFormulas() ? std::string_view(svg) : "<svg/>";
+                    const bool wide = AppendInlineFormula(entry.element, formula, tex, drawing);
+                    entry.bytes = entry.element.size() + svg.size() - drawing.size();
                     if (wide && !display) b.wideFormula = true;
                     if (Html()) {
                         formulaBytes += svg.size();
@@ -1449,8 +1452,8 @@ public:
                 for (int word = 0; word < 4; word++) page.bits[face][word] |= own.bits[face][word];
             }
         } else {
-            if (formulaBytes + formula.element.size() > kMaxFormulaBytes) return false;
-            formulaBytes += formula.element.size();
+            if (formulaBytes + formula.bytes > kMaxFormulaBytes) return false;
+            formulaBytes += formula.bytes;
             b.svgChapters.resize(b.chapters.size());
             b.svgChapters[chapter] = 1;
         }
@@ -1458,6 +1461,15 @@ public:
         out->Bytes(before);
         out->Bytes(formula.element);
         return true;
+    }
+
+    // False for a viewer, which sets a formula from its label: outlines are most of a chapter with formulas.
+    bool DrawsFormulas() const {
+#ifdef RAYOMD_VIEWER
+        return b.sourceBlocks == nullptr;
+#else
+        return true;
+#endif
     }
 
     // `svg` ("<svg ...", EmitSvgElement, EmitSvgUses) of `formula` with its label, and its size and place
