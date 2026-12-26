@@ -3,7 +3,7 @@
 // quality tables and integer DCT (jfdctint.c), and Huffman codes made for the picture (T.81 annex K.2).
 // The entropy-coded bytes are libjpeg-turbo's for the same samples ("cjpeg -dct int -optimize"), and for a
 // turned file jpegtran's ("-perfect -optimize"): the tests hold them to its output. The DCT is SSE2 on
-// x86-64 and C++ elsewhere, integers in both, and held to the C++ form's levels. Built at -Os.
+// x86-64 and C++ elsewhere, integers in both, and held to the C++ form's levels. Built at -O2.
 #pragma once
 
 #include <atomic>
@@ -14,7 +14,7 @@
 
 namespace RayoMd::Raster {
 
-// The most pixels of a picture that is encoded: its tokens may take six bytes each.
+// The most pixels of a picture that is encoded: its symbols may take four bytes each.
 constexpr uint64_t kMaxEncodedPixels = uint64_t(1) << 26;
 
 // The samples as a file in `out`: Y is `width` x `height`, Cb and Cr half as wide and high, rounded up (4:2:0);

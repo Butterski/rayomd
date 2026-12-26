@@ -41,49 +41,61 @@ uint32_t HuffmanTable::LongCode(uint32_t next16) const {
     return 0xFFFF0000u;
 }
 
-// The entry of the first symbol in the lowest `bits` bits of `prefix`; one without bits is its code (LongCode), 0 where that is longer.
-HuffmanTable::Entry HuffmanTable::One(uint32_t prefix, int bits, Kind kind) const {
-    const uint32_t code = LongCode(prefix << (16 - bits) & 0xFFFF);
-    const int length = code >> 8 & 31, symbol = static_cast<int>(code >> 16);
-    if (length > bits || symbol > 255) return 0;
+// The entries of one symbol each. The codes come in the order of the bits they begin with, so each fills those behind the last's.
+void HuffmanTable::MakeSingle(Kind kind) {
+    Entry* at = look_;
+    const auto fill = [&at](uint32_t entry, int bits) {
+        for (Entry* const end = at + (size_t(1) << bits); at != end; at++) *at = entry;
+    };
     const bool dc = kind == Kind::Dc;
-    if (symbol == 0) return static_cast<Entry>((dc ? 0 : kEnds + 1) << 8 | length);
-    const int extra = dc ? symbol : symbol & 15;
-    if (extra == 0 || extra > 15 || length + extra > bits || (kind == Kind::Refining && extra != 1)) return code;
-    BitReader rest;
-    rest.bits = static_cast<uint64_t>(prefix) << (64 - bits + length);
-    const uint32_t value = static_cast<uint32_t>(rest.TakeSigned(static_cast<uint32_t>(extra)));
-    return value << 16 | static_cast<uint32_t>((dc ? 0 : (symbol >> 4) + 1) << 8 | (length + extra));
+    for (int length = 1, k = 0; length <= kLookBits; length++) {
+        const int rest = kLookBits - length;
+        for (int32_t code = k - valueOffset_[length]; code <= maxCode_[length]; code++, k++) {
+            const uint32_t symbol = symbols_[k];
+            const int extra = static_cast<int>(dc ? symbol : symbol & 15), step = dc ? 0 : static_cast<int>(symbol >> 4) + 1;
+            if (symbol == 0) {
+                fill(static_cast<uint32_t>((dc ? 0 : kEnds + 1) << 8 | length), rest);
+            } else if (extra == 0 || extra > rest || (kind == Kind::Refining && extra != 1)) {
+                fill(symbol << 16 | static_cast<uint32_t>(length) << 8, rest);
+            } else {
+                for (int more = 0; more < 1 << extra; more++) {
+                    const int value = more >> (extra - 1) != 0 ? more : more + 1 - (1 << extra);
+                    fill(static_cast<uint32_t>(value) << 16 | static_cast<uint32_t>(step << 8 | (length + extra)), rest - extra);
+                }
+            }
+        }
+    }
+    std::fill(at, look_ + (size_t(1) << kLookBits), Entry(0));   // longer codes, or none
 }
 
-RAYOMD_COLD void HuffmanTable::MakeLook(Kind kind) {
+void HuffmanTable::MakeLook(Kind kind) {
     if (kind == kind_) return;
     kind_ = kind;
-    const auto upper = [](int step, int value) { return static_cast<Entry>(static_cast<uint32_t>(value) << 16 | static_cast<uint32_t>(step) << 8) << 32; };
-    for (uint32_t prefix = 0; prefix < (1u << kLookBits); prefix++) {
-        Entry entry = One(prefix, kLookBits, kind);
-        int left = kLookBits - static_cast<int>(Bits(entry));
-        if (kind != Kind::Dc && kind != Kind::Refining && left != kLookBits) {
-            int step = 0, value = 0;
-            // What follows, and is whole there: a coefficient, and an end of block, which has no place of its own.
-            const auto follow = [&](bool end) {
-                const Entry next = left == 0 ? 0 : One(prefix, left, kind);
-                if (Bits(next) == 0 || (Step(next) > kEnds) != end) return;
-                step += end ? kEnds : Step(next);
-                value += Value(next);
-                left -= static_cast<int>(Bits(next));
-                entry += Bits(next);
-            };
-            if (Step(entry) > kEnds) {
-                entry -= static_cast<Entry>(kEnds) << 8;
-                step = kEnds;
-            } else {
-                if (kind == Kind::Ac) follow(false);
-                follow(true);
+    MakeSingle(kind);
+    if (kind != Kind::OneAndEnd && kind != Kind::TwoAndEnd) return;
+    // What an entry gets from the bits behind its first symbol, if they have it whole: a coefficient, and an end of block, which
+    // has no place of its own. That is the same behind each symbol, so it is made once: of n bits `bits` at 1 << n | bits.
+    Entry behind[1 << (kLookBits - 1)] = {};
+    for (int n = 1; n < kLookBits - 1; n++) {
+        for (uint32_t bits = 0; bits < 1u << n; bits++) {
+            const Entry next = look_[bits << (kLookBits - n)];
+            const int left = n - static_cast<int>(Bits(next));
+            if (left == n || left < 0) continue;
+            Entry& entry = behind[1u << n | bits];
+            if (Step(next) > kEnds) {
+                entry = Entry(kEnds) << 40 | Bits(next);
+            } else if (kind == Kind::TwoAndEnd) {
+                entry = (next & ~Entry(255)) << 32 | Bits(next);
+                const Entry end = look_[(bits << (kLookBits - left)) & ((1u << kLookBits) - 1)];
+                if (Step(end) > kEnds && static_cast<int>(Bits(end)) <= left) entry += Entry(kEnds) << 40 | Bits(end);
             }
-            entry |= upper(step, value);
         }
-        look_[prefix] = entry;
+    }
+    for (uint32_t prefix = 0; prefix < 1u << kLookBits;) {
+        const Entry first = look_[prefix];
+        const uint32_t count = Bits(first) == 0 || Step(first) > kEnds ? 1 : 1u << (kLookBits - Bits(first));
+        for (uint32_t bits = 0; count != 1 && bits < count; bits++) look_[prefix + bits] = first + behind[count | bits];
+        prefix += count;
     }
 }
 

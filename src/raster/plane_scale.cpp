@@ -10,7 +10,7 @@
 #include <emmintrin.h>
 #define RAYOMD_SCALE_SSE2 1
 #endif
-// AVX2 compiled for one function, the CPU asked once a component: the build stays baseline x86-64.
+// AVX2 compiled for two functions, the CPU asked once a process: the build stays baseline x86-64.
 #if RAYOMD_SCALE_SSE2 && (defined(__GNUC__) || defined(__clang__))
 #include "../common/cpu_features.h"
 

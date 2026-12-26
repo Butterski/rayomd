@@ -3153,22 +3153,29 @@ static std::string HexBytes(const std::string& bytes) {
     return out;
 }
 
-// The orientation a JPEG's EXIF says, and the size of the upright picture where it is another than the file's.
+// The size of an image file (ImagePixelSize); and for `image` the orientation a JPEG's EXIF says, with the size of the upright
+// picture where it is another than the file's.
+static bool ReadPixelSize(std::string_view bytes, uint32_t& width, uint32_t& height, PdfImage& image) {
+    if (!Internal::ImagePixelSize(bytes, width, height, image.orientation)) return false;
+    if (image.orientation == 1) return true;
+    image.shownWidth = (int)(image.orientation >= 5 ? height : width);
+    image.shownHeight = (int)(image.orientation >= 5 ? width : height);
+    return true;
+}
 static void ReadOrientation(std::string_view bytes, PdfImage& image) {
     uint32_t width = 0;
     uint32_t height = 0;
-    if (!Internal::ImagePixelSize(bytes, width, height, image.orientation) || image.orientation == 1) return;
-    image.shownWidth = (int)(image.orientation >= 5 ? height : width);
-    image.shownHeight = (int)(image.orientation >= 5 ? width : height);
+    ReadPixelSize(bytes, width, height, image);
 }
 
-// What the header of a JPEG that goes into a PDF as it is tells of it; its bytes become image.stream.
+// What the header of a JPEG that goes into a PDF as it is tells of it.
 static bool ReadJpegHeader(std::string_view text, PdfImage& image) {
     const auto* const bytes = reinterpret_cast<const uint8_t*>(text.data());
     const size_t size = text.size();
     if (size < 4 || bytes[0] != 0xff || bytes[1] != 0xd8) return false;
 
     size_t i = 2;
+    bool told = false;   // an APP1 segment, where EXIF has the orientation
     while (i + 3 < size) {
         while (i < size && bytes[i] != 0xff) i++;
         while (i < size && bytes[i] == 0xff) i++;
@@ -3198,10 +3205,11 @@ static bool ReadJpegHeader(std::string_view text, PdfImage& image) {
             image.height = height;
             image.bitsPerComponent = 8;
             image.filter = "/DCTDecode";
-            ReadOrientation(text, image);
+            if (told) ReadOrientation(text, image);
             return true;
         }
 
+        told = told || marker == 0xe1;
         i += length;
     }
 
@@ -4248,7 +4256,8 @@ private:
             budget.refused = false;
             bool loaded = false;
             if (!photoBytes.empty()) {
-                loaded = KeepPhoto(key, stamp, photoBytes, bytes, sharedImage);
+                KeepPhoto(key, stamp, photoBytes, bytes, sharedImage);
+                loaded = true;
             } else if (unread) {
                 loaded = false;
             } else if (isUrl) {
@@ -4322,17 +4331,16 @@ private:
         const RayoMd::File::Stamp& stamp;
     };
     // The file `text` that is not reduced: a JPEG as `shared`, which takes its bytes; any other in `bytes`, for Decode.
-    RAYOMD_COLD bool KeepPhoto(const std::string& key, const RayoMd::File::Stamp& stamp, std::string& text, std::vector<uint8_t>& bytes,
+    RAYOMD_COLD void KeepPhoto(const std::string& key, const RayoMd::File::Stamp& stamp, std::string& text, std::vector<uint8_t>& bytes,
         SharedPdfImage& shared) {
         PdfImage image;
         if (!ReadJpegHeader(text, image)) {
             bytes.assign(text.begin(), text.end());
-            return true;
+            return;
         }
         image.stream = std::move(text);
         std::string keyStorage;
         shared = StoreDecodedImageInCache(CacheKey(key, keyStorage), stamp, std::move(image));
-        return true;
     }
 
     // --image-dpi: `reduced` and its key for a photo that is reduced, unless the build has it already; else the key stays,
@@ -4466,11 +4474,10 @@ private:
     RAYOMD_COLD bool KeepBytes(std::string_view bytes, PdfImage& image) {
         uint32_t width = 0;
         uint32_t height = 0;
-        if (!Internal::ImagePixelSize(bytes, width, height) || (bytesOf == ImageBytes::Drawable && !IsDrawable(bytes)) ||
+        if (!ReadPixelSize(bytes, width, height, image) || (bytesOf == ImageBytes::Drawable && !IsDrawable(bytes)) ||
             !KeepSize(width, height, bytes.substr(0, 2) == "\xFF\xD8" ? bytes.size() : 0, image)) {
             return false;
         }
-        ReadOrientation(bytes, image);
         if (bytesOf == ImageBytes::Drawable) image.stream.assign(bytes);
         return true;
     }
@@ -4503,11 +4510,7 @@ private:
         std::shared_ptr<const RayoMd::File::KeptFile> file = Internal::KeepResolvedImage(source, options, [&](std::string_view head) {
             using Internal::HeadTells;
             if (Internal::LooksLikePdf(head)) return HeadTells::Nothing;
-            if (sized) {
-                ReadOrientation(head, image);
-                return Internal::ImagePixelSize(head, width, height) ? HeadTells::All : HeadTells::More;
-            }
-            return ReadJpegHeader(head, image) ? HeadTells::All : HeadTells::More;
+            return (sized ? ReadPixelSize(head, width, height, image) : ReadJpegHeader(head, image)) ? HeadTells::All : HeadTells::More;
         });
         if (file == nullptr) return false;
         if (sized) {

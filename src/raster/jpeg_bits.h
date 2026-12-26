@@ -81,15 +81,15 @@ struct HuffmanTable {
     static int Step(Entry entry) { return entry >> 8 & 255; }
     static int SecondValue(Entry entry) { return static_cast<int16_t>(entry >> 48); }
     static int SecondStep(Entry entry) { return entry >> 40 & 255; }
-    // What an end of block adds to the second step.
+    // What an end of block adds to the last step.
     static constexpr int kEnds = 128;
 
     // The code of `counts` codes of each length, 1 to 16, for `symbols`. False for one whose codes do not fit their lengths or
     // use all ones (libjpeg refuses those too).
     bool Build(const uint8_t* counts, const uint8_t* symbols, int total);
-    // What the entries are made for: a DC's differences; AC coefficients, up to two and an end of block; or one alone, for a scan
-    // that refines, where other bits come between.
-    enum class Kind : uint8_t { None, Dc, Ac, First, Refining };
+    // What the entries are made for: a DC's differences; AC coefficients, one a look, one and an end of block, or two and an end;
+    // or one of a scan that refines, where other bits come between.
+    enum class Kind : uint8_t { None, Dc, One, OneAndEnd, TwoAndEnd, Refining };
     void MakeLook(Kind kind);
 
     RAYOMD_HOT_INLINE Entry Look(const BitReader& in) const { return look_[in.bits >> (64 - kLookBits)]; }
@@ -106,7 +106,7 @@ struct HuffmanTable {
 private:
     // The code at the head of 16 bits: its symbol << 16 and its length << 8.
     uint32_t LongCode(uint32_t next16) const;
-    Entry One(uint32_t prefix, int bits, Kind kind) const;
+    void MakeSingle(Kind kind);
 
     int total_ = 0;
     Kind kind_ = Kind::None;        // of look_

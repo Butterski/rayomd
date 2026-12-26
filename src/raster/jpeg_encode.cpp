@@ -3,6 +3,7 @@
 
 #include "jpeg_bits.h"
 #include "jpeg_kernels.h"
+#include "jpeg_sse2.h"
 #include "../common/compiler.h"
 #include "../common/large_room.h"
 
@@ -10,11 +11,6 @@
 #include <cstddef>
 #include <cstring>
 #include <vector>
-
-#if defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64)
-#include <emmintrin.h>
-#define RAYOMD_ENCODE_SSE2 1
-#endif
 
 namespace RayoMd::Raster {
 namespace {
@@ -38,25 +34,7 @@ constexpr int kPassBits = 2;
 constexpr int k0_298 = 2446, k0_390 = 3196, k0_541 = 4433, k0_765 = 6270, k0_899 = 7373, k1_175 = 9633, k1_501 = 12299,
     k1_847 = 15137, k1_961 = 16069, k2_053 = 16819, k2_562 = 20995, k3_072 = 25172;
 
-#if RAYOMD_ENCODE_SSE2
-inline void Transpose(__m128i (&r)[8]) {
-    __m128i a[8], b[8];
-    const auto step = [](const __m128i* in, __m128i* out) RAYOMD_HOT_LAMBDA {
-        for (int i = 0; i < 4; i++) {
-            out[i * 2] = _mm_unpacklo_epi16(in[i], in[i + 4]);
-            out[i * 2 + 1] = _mm_unpackhi_epi16(in[i], in[i + 4]);
-        }
-    };
-    step(r, a);
-    step(a, b);
-    step(b, r);
-}
-
-// Factors of two inputs in turn, for _mm_madd_epi16.
-inline __m128i Factors(int first, int second) {
-    return _mm_set1_epi32(static_cast<int>(static_cast<uint32_t>(second) << 16 | (static_cast<uint32_t>(first) & 0xFFFF)));
-}
-
+#if RAYOMD_JPEG_SSE2
 // Eight sums of 32 bits, rounded, shifted by `kShift` and narrowed.
 template <int kShift>
 inline __m128i Descale(__m128i low, __m128i high) {
@@ -279,7 +257,7 @@ void MakeCode(const uint32_t* counted, HuffmanCode& code) {
 class BitWriter {
 public:
     explicit BitWriter(char* at) : at_(at) {}
-    // At most 32 bits: a code and its extra ones.
+    // At most 31 bits: a code and its extra ones.
     RAYOMD_HOT_INLINE void Put(uint32_t value, int count) {
         free_ -= count;
         if (free_ >= 0) {
@@ -431,7 +409,7 @@ void LevelsReference(const uint8_t* samples, size_t stride, const LevelDivisors&
 
 uint64_t Levels(const uint8_t* samples, size_t stride, const LevelDivisors& divisors, int16_t* levels) {
     uint64_t places = 0;
-#if RAYOMD_ENCODE_SSE2
+#if RAYOMD_JPEG_SSE2
     const __m128i zero = _mm_setzero_si128();
     const __m128i middle = _mm_set1_epi16(128);
     __m128i r[8];

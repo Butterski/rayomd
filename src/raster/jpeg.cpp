@@ -34,6 +34,7 @@ constexpr int kMaxScans = 1000;
 constexpr int kMaxPasses = 32;
 constexpr int kMaxPhotoPasses = 8;   // of a document's photo
 constexpr int kMaxMcuBlocks = 10;    // T.81 B.2.3
+constexpr uint64_t kFewBlocks = 500;   // a scan of fewer is read sooner than the tables of two coefficients a look are made
 
 // Where a block's coefficients go, by the place k of the next one in zigzag order: at[k] is the k-1st's. Behind an end of block, whose
 // k has HuffmanTable::kEnds more, the same; those past the last place, by two runs of zeros at most, go to that.
@@ -465,14 +466,19 @@ bool Decoder::DecodeScan() {
     // what bounds the work, not the data size.
     uint64_t blocks = 0;
     for (int i = 0; i < scanCount_; i++) {
-        Component& c = components_[scanComponents_[i]];
+        const Component& c = components_[scanComponents_[i]];
         blocks += scanCount_ == 1 ? static_cast<uint64_t>(c.widthBlocks) * static_cast<uint64_t>(c.heightBlocks)
                                   : static_cast<uint64_t>(c.blocksW) * static_cast<uint64_t>(c.blocksH);
-        if (ss_ == 0 && ah_ == 0) c.dcCodes->MakeLook(HuffmanTable::Kind::Dc);
-        if (se_ != 0) c.acCodes->MakeLook(ah_ != 0 ? HuffmanTable::Kind::Refining : progressive_ ? HuffmanTable::Kind::First : HuffmanTable::Kind::Ac);
     }
     work_ += blocks * static_cast<uint64_t>(se_ - ss_ + 1);
     if (work_ > maxWork_) return false;
+    using Kind = HuffmanTable::Kind;
+    const Kind kind = ah_ != 0 ? Kind::Refining : blocks < kFewBlocks ? Kind::One : progressive_ ? Kind::OneAndEnd : Kind::TwoAndEnd;
+    for (int i = 0; i < scanCount_; i++) {
+        const Component& c = components_[scanComponents_[i]];
+        if (ss_ == 0 && ah_ == 0) c.dcCodes->MakeLook(Kind::Dc);
+        if (se_ != 0) c.acCodes->MakeLook(kind);
+    }
     switch (mode_) {
     case ScanMode::Sequential:
         return DecodeSequential();
@@ -734,7 +740,7 @@ RAYOMD_HOT_INLINE bool Decoder::Coefficients(BitReader& in, const HuffmanTable& 
 // so many places that have none.
 RAYOMD_HOT_INLINE bool Decoder::Refine(BitReader& in, const HuffmanTable& codes, int16_t* levels, uint64_t& places, int& eobRun) const {
     const int last = se_, shift = al_;
-    uint64_t there = places & ~uint64_t(0) >> (63 - last);
+    const uint64_t there = places & ~uint64_t(0) >> (63 - last);
     int k = ss_;
     // A bit for each coefficient of `some`, whose lowest place is k.
     const auto correct = [&](uint64_t some) RAYOMD_HOT_LAMBDA {
@@ -784,7 +790,6 @@ RAYOMD_HOT_INLINE bool Decoder::Refine(BitReader& in, const HuffmanTable& codes,
         if (value == 0) continue;
         if (place > last) return false;
         levels[place] = static_cast<int16_t>(value);
-        there |= uint64_t(1) << place;
         places |= uint64_t(1) << place;
     }
     if (eobRun > 0) {
@@ -811,25 +816,19 @@ bool Decoder::DecodeSequential() {
             return Coefficients<true>(in, *c.acCodes, 1, 63, kZigzagOrder, c.levels.data() + at * 64, c.places[at], strand.eobRun);
         });
     }
-    if (Photo()) {
-        return Scan([this](Strand& strand, BitReader& in, int index, int bx, int by) {
-            const Component& c = components_[index];
-            alignas(32) int16_t block[64] = {};
-            uint64_t none = 0;
-            if (!Difference(in, *c.dcCodes, strand.dcs[index]) || !Coefficients<false>(in, *c.acCodes, 1, 63, kScalerOrder, block, none, strand.eobRun)) return false;
-            block[0] = static_cast<int16_t>(strand.dcs[index]);
-            c.scaler.Block(strand.parts[index], block, bx, by);
-            return true;
-        });
-    }
-    return Scan([this](Strand& strand, BitReader& in, int index, int bx, int by) {
+    const Order& order = Photo() ? kScalerOrder : kNaturalOrder;
+    return Scan([this, &order](Strand& strand, BitReader& in, int index, int bx, int by) {
         Component& c = components_[index];
-        alignas(16) int16_t block[64] = {};
+        alignas(32) int16_t block[64] = {};
         uint64_t none = 0;
-        if (!Difference(in, *c.dcCodes, strand.dcs[index]) || !Coefficients<false>(in, *c.acCodes, 1, 63, kNaturalOrder, block, none, strand.eobRun)) return false;
+        if (!Difference(in, *c.dcCodes, strand.dcs[index]) || !Coefficients<false>(in, *c.acCodes, 1, 63, order, block, none, strand.eobRun)) return false;
         block[0] = static_cast<int16_t>(strand.dcs[index]);
-        Dequantize(block, c.quant);
-        Store(c, block, bx, by);
+        if (Photo()) {
+            c.scaler.Block(strand.parts[index], block, bx, by);
+        } else {
+            Dequantize(block, c.quant);
+            Store(c, block, bx, by);
+        }
         return true;
     });
 }

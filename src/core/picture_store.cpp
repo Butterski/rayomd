@@ -162,10 +162,7 @@ uint32_t PictureStore::AddPhoto(FittedPhoto&& photo, size_t size) {
 }
 
 uint32_t PictureStore::AddBytes(std::string&& bytes, const std::string& key, const ImageSource* source) {
-    FittedPhoto photo;
     const size_t size = bytes.size();
-    // Not where the file itself has no room.
-    if (!turnsFrames && charged_ + size <= kMaxAllImageBytes && Room(1) && photos.Turn(key, source, bytes, photo)) return AddPhoto(std::move(photo), size);
     const char* extension = "";
     bool stored = true;
     const char* type = ImageType(bytes, extension, stored);
@@ -177,8 +174,10 @@ uint32_t PictureStore::AddBytes(std::string&& bytes, const std::string& key, con
         charged_ + size > kMaxAllImageBytes || !Room(1)) {
         return kNoPicture;
     }
-    if (!turnsFrames && orientation > 1) {   // a file that cannot be turned stands as it is
-        photos.Leave(key, bytes);
+    if (!turnsFrames && orientation > 1) {
+        FittedPhoto photo;
+        if (photos.Turn(key, source, bytes, photo)) return AddPhoto(std::move(photo), size);
+        photos.Leave(key, bytes);   // it stands as it is
         orientation = 1;
     }
     if (orientation >= 5) std::swap(width, height);

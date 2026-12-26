@@ -1592,7 +1592,7 @@ public:
     }
 
     // An inline picture at the PDF's size: 96 pixels to the inch (an SVG's own size), an <img>'s
-    // width and height (ApplySizeHints), then fitted to the text width and the page's height.
+    // width and height (PlacePicture), then fitted to the text width and the page's height.
     void WriteDrawing(uint32_t index, const ImageSource& source, const std::string& alt, double maxW) {
         double w = 0, h = 0;
         FitPicture(b.pictures.all[index], source, maxW, layout.fitHeight, w, h);

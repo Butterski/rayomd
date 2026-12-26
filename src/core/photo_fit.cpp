@@ -360,16 +360,17 @@ void PhotoFitter::StartAhead() {
 
 PhotoFitter::Outcome PhotoFitter::Reduce(std::string& key, const ImageSource* source, File& file, std::string& bytes, FittedPhoto& photo) {
     bytes.clear();
-    if (known_.count(key) == 0) {
+    auto known = known_.find(key);
+    if (known == known_.end()) {
         Facts facts;
         if (file.Source() == nullptr || !LookAtHead(*file.Source(), options_, facts)) {
             if (!file.Read(bytes)) return Outcome::Unread;
             facts = Look(bytes);
         }
-        known_.emplace(key, static_cast<uint32_t>(facts_.size()));
+        known = known_.emplace(key, static_cast<uint32_t>(facts_.size())).first;
         facts_.push_back(facts);
     }
-    Facts& facts = facts_[known_.find(key)->second];
+    Facts& facts = facts_[known->second];
     uint32_t width = 0, height = 0;
     if (facts.whole || !Target(facts, source, width, height)) {
         facts.whole = true;
@@ -413,8 +414,8 @@ void PhotoFitter::Leave(const std::string& key, std::string_view bytes) {
 }
 
 bool PhotoFitter::Turn(const std::string& key, const ImageSource* source, std::string_view bytes, FittedPhoto& photo) {
-    if (Look(bytes).orientation <= 1) return false;
     Facts& facts = facts_[Look(key, bytes)];
+    if (facts.orientation <= 1) return false;
     if (blocks_ != nullptr && source != nullptr) StartAhead();
     if (!Charge(facts) || (!(ahead_ && ahead_->Take(key, source, bytes.size(), 0, 0, photo.bytes)) &&
             !Make(bytes, facts, 0, 0, kCoefficientBytes, photo.bytes))) {

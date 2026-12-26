@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 #include "jpeg_kernels.h"
-
-#if defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64)
-#include <emmintrin.h>
-#define RAYOMD_JPEG_SSE2 1
-#endif
+#include "jpeg_sse2.h"
 
 namespace RayoMd::Raster {
 namespace {
@@ -43,45 +39,28 @@ inline uint8_t Clamp(int value) {
 #if RAYOMD_JPEG_SSE2
 // Pass on eight columns at once: rows[k] has the k-th input of each, and gets the k-th output, saturated.
 inline void PassSse2(__m128i (&rows)[8], int shift) {
-    const auto pair = [](int a, int b) { return _mm_set1_epi32(static_cast<int>(static_cast<uint32_t>(b) << 16 | (static_cast<uint32_t>(a) & 0xFFFF))); };
     const __m128i half = _mm_set1_epi32(1 << (shift - 1));
     __m128i out[2][8];   // of columns 0 to 3 and 4 to 7
     for (int side = 0; side < 2; side++) {
         const auto zip = [side](__m128i a, __m128i b) { return side == 0 ? _mm_unpacklo_epi16(a, b) : _mm_unpackhi_epi16(a, b); };
         const __m128i i04 = zip(rows[0], rows[4]), i26 = zip(rows[2], rows[6]);
         const __m128i i75 = zip(rows[7], rows[5]), i31 = zip(rows[3], rows[1]);
-        const __m128i sum = _mm_madd_epi16(i04, pair(1 << kConstBits, 1 << kConstBits));
-        const __m128i difference = _mm_madd_epi16(i04, pair(1 << kConstBits, -(1 << kConstBits)));
-        const __m128i tmp2 = _mm_madd_epi16(i26, pair(kEven[0][0], kEven[0][1]));
-        const __m128i tmp3 = _mm_madd_epi16(i26, pair(kEven[1][0], kEven[1][1]));
+        const __m128i sum = _mm_madd_epi16(i04, Factors(1 << kConstBits, 1 << kConstBits));
+        const __m128i difference = _mm_madd_epi16(i04, Factors(1 << kConstBits, -(1 << kConstBits)));
+        const __m128i tmp2 = _mm_madd_epi16(i26, Factors(kEven[0][0], kEven[0][1]));
+        const __m128i tmp3 = _mm_madd_epi16(i26, Factors(kEven[1][0], kEven[1][1]));
         const __m128i even[4] = { _mm_add_epi32(sum, tmp3), _mm_add_epi32(difference, tmp2), _mm_sub_epi32(difference, tmp2),
                                   _mm_sub_epi32(sum, tmp3) };
         for (int k = 0; k < 4; k++) {
             const int (&factors)[4] = kOdd[3 - k];
-            const __m128i odd = _mm_add_epi32(_mm_madd_epi16(i75, pair(factors[0], factors[1])),
-                                              _mm_madd_epi16(i31, pair(factors[2], factors[3])));
+            const __m128i odd = _mm_add_epi32(_mm_madd_epi16(i75, Factors(factors[0], factors[1])),
+                                              _mm_madd_epi16(i31, Factors(factors[2], factors[3])));
             const __m128i rounded = _mm_add_epi32(even[k], half);
             out[side][k] = _mm_srai_epi32(_mm_add_epi32(rounded, odd), shift);
             out[side][7 - k] = _mm_srai_epi32(_mm_sub_epi32(rounded, odd), shift);
         }
     }
     for (int k = 0; k < 8; k++) rows[k] = _mm_packs_epi32(out[0][k], out[1][k]);
-}
-
-inline void Transpose(__m128i (&rows)[8]) {
-    __m128i a[8], b[8];
-    for (int k = 0; k < 4; k++) {
-        a[2 * k] = _mm_unpacklo_epi16(rows[k], rows[k + 4]);
-        a[2 * k + 1] = _mm_unpackhi_epi16(rows[k], rows[k + 4]);
-    }
-    for (int k = 0; k < 4; k++) {
-        b[2 * k] = _mm_unpacklo_epi16(a[k], a[k + 4]);
-        b[2 * k + 1] = _mm_unpackhi_epi16(a[k], a[k + 4]);
-    }
-    for (int k = 0; k < 4; k++) {
-        rows[2 * k] = _mm_unpacklo_epi16(b[k], b[k + 4]);
-        rows[2 * k + 1] = _mm_unpackhi_epi16(b[k], b[k + 4]);
-    }
 }
 #endif
 
@@ -111,9 +90,7 @@ void IdctBlockReference(const int16_t* coefficients, uint8_t* out, size_t stride
     int32_t pass[8];
     for (size_t column = 0; column < 8; column++) {
         Pass(coefficients + column, 8, kConstBits - kPass1Bits, pass);
-        for (size_t row = 0; row < 8; row++) {
-            workspace[row * 8 + column] = static_cast<int16_t>(pass[row] < -32768 ? -32768 : pass[row] > 32767 ? 32767 : pass[row]);
-        }
+        for (size_t row = 0; row < 8; row++) workspace[row * 8 + column] = Saturate16(pass[row]);
     }
     for (size_t row = 0; row < 8; row++) {
         Pass(workspace + row * 8, 1, kConstBits + kPass1Bits + 3, pass);
@@ -196,8 +173,7 @@ void YccRow(const uint8_t* const* planes, uint32_t* pixels, size_t n) {
     const __m128i zero = _mm_setzero_si128();
     const __m128i middle = _mm_set1_epi16(128);
     const __m128i one = _mm_set1_epi16(16384);   // with a factor of 2, the half added before the shift
-    const auto pair = [](int a, int b) { return _mm_set1_epi32(static_cast<int>(static_cast<uint32_t>(b) << 16 | (static_cast<uint32_t>(a) & 0xFFFF))); };
-    const __m128i forR = pair(26345, 2), forG = pair(-22554, 18734), forB = pair(-14942, 2);
+    const __m128i forR = Factors(26345, 2), forG = Factors(-22554, 18734), forB = Factors(-14942, 2);
     const __m128i half = _mm_set1_epi32(32768);
     for (; i + 8 <= n; i += 8) {
         const auto load = [&](int plane) { return _mm_unpacklo_epi8(_mm_loadl_epi64(reinterpret_cast<const __m128i*>(planes[plane] + i)), zero); };
