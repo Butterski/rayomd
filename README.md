@@ -74,7 +74,7 @@ A short note in about **0.7 ms**, start to exit, as a PDF, EPUB, DOCX, ODT or HT
 <td width="33%" valign="top">
 
 ### Small
-A **1.3 MB** Linux download and a 1.5 MB Windows download. No browser engine, TeX stack or
+A **1.5 MB** Linux download and a 1.6 MB Windows download. No browser engine, TeX stack or
 runtime to install.
 
 </td>
@@ -667,7 +667,7 @@ $$
   in all but EPUB and HTML.
 - `--image-dpi` reduces the JPEG photos of a document to the pixels their places need, 150 an inch or `--image-dpi=N`
   (96 to 600), for mail and for the screen. Nothing moves on the page. Ten photos of 12 megapixels took a
-  PDF from 43.5 to 2.3 MB; reducing them took 0.57 s on one core, at JPEG quality 85:
+  PDF from 25 to 1.3 MB; reducing them took about 0.3 s on one core, at JPEG quality 85:
 
   ```sh
   rayomd --export visit.md visit.pdf --image-dpi          # also DOCX, PPTX, ODT, EPUB, HTML

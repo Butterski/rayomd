@@ -41,11 +41,30 @@ said; a fresh export is a new `rayomd --export` process, start to exit.
   (4.0: digit-pair numbers, one-lookup widths, formulas without a string per
   word, the static runtime).
 
-## Five features together (2026-12-24)
+## Five features together (2026-12-26)
 
-Tagged formulas and PDF/UA-2, photos turned and reduced, pages of PDF files, numbered references and emoji in colour, against 6.2.1:
-`rayomd` grew by 248 KB, and a warm PDF of a document that uses none of them takes +0.38 % instructions on `tester.md` without images,
-+0.25 % on `polish.md`, at most +0.13 % on all others.
+Tagged formulas and PDF/UA-2, photos turned and reduced, pages of PDF files, numbered references and emoji in colour, against 6.2.1
+(g++ 13.3, Docker, Ryzen 5 PRO 4650GE that others used too).
+
+**A document that uses none of them** keeps its bytes: 464 exports of the documentation in seven formats and five sets of options. A
+warm build of nine documents takes -0.26 to +0.16 % instructions as a PDF, -0.22 to +0.14 % as a DOCX, -0.47 to +0.24 % as HTML. A fresh export
+of a note takes +0.2 % processor time as a PDF, -1.2 % as a DOCX, +0.9 % as HTML, +2.0 % as an EPUB, -2.2 % as a PNG; a Polish note as a PDF
++2.9 %, 0.045 ms.
+
+**What each takes**: user and system time of fresh processes on one core, the lower quartile of 21.
+
+| | 6.2.1 | Now, without it | With it |
+|---|---:|---:|---:|
+| Ten photos of 12 megapixels in a PDF, 25 MB; `--image-dpi`, 1.3 MB | 10.3 ms | 10.4 ms | 246 ms |
+| The same in a DOCX, one of them turned without loss | 12.2 ms | | 51 ms |
+| One page of a PDF file of 67 pages; all of them | | | 2.0 ms; 4.4 ms |
+| 200 sections, each with a named figure, table and equation and references to them, as a PDF | 2.3 ms | 2.3 ms | 5.1 ms |
+| The same as a DOCX | 2.9 ms | 2.9 ms | 5.5 ms |
+| 1,500 formulas as a PDF; `--pdfua`, in 6.2.1 as TeX | 5.5 ms; 4.2 ms | 5.5 ms | 12.3 ms |
+| 60 emoji in a PDF, `--emoji` with Noto Color Emoji | 1.0 ms | 1.0 ms | 5.9 ms |
+| The same as PNG pages | 2.9 ms | 2.8 ms | 10.2 ms |
+
+**Size**: `rayomd` has 2,887,272 bytes, 307,304 more. `RAYOMD_EMOJI=OFF` leaves out 78 KB; an edition of one format takes 1.1 to 2.5 MB.
 
 ## Captions and references (2026-12-24)
 
