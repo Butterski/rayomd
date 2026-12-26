@@ -28,8 +28,10 @@ public:
 
     // Starts on the zlib stream data[0, size), which must inflate to exactly `outputSize` bytes,
     // handed out at most `largestTake` at a time; once per reader. False for a header zlib would
-    // refuse or when the window cannot be allocated.
-    bool Start(const uint8_t* data, size_t size, size_t outputSize, size_t largestTake);
+    // refuse or when the window cannot be allocated. `tables`: the code tables it may read, for data of
+    // others: a block of 14 bytes may be nothing but 2,000 entries of them (InflateAll's kTables). One more
+    // is malformed.
+    bool Start(const uint8_t* data, size_t size, size_t outputSize, size_t largestTake, uint32_t tables = UINT32_MAX);
 
     // The next `bytes` bytes of output (at most `largestTake`), valid until the next call; null
     // when the stream is malformed or ends short of them.

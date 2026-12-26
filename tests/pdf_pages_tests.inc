@@ -1060,6 +1060,15 @@ bool CheckInflate() {
     for (const size_t limit : { size_t(0), size_t(1), size_t(4095), size_t(4096), size_t(100000), text.size() - 1 }) {
         if (Inflated(whole, out, limit) != Result::TooLarge || out != text.substr(0, limit)) return Fail("inflating up to a limit");
     }
+    // A reader reads the code tables it may, and not one more.
+    const auto reads = [&](uint32_t tables) {
+        RayoMd::Inflate::ZlibReader reader;
+        return reader.Start(reinterpret_cast<const uint8_t*>(whole.data()), whole.size(), text.size(), text.size(), tables) &&
+            reader.Take(text.size()) != nullptr && reader.Finish();
+    };
+    uint32_t tables = 0;
+    while (tables < 100 && !reads(tables)) tables++;
+    if (tables < 2 || tables == 100 || !reads(tables + 1)) return Fail("the code tables of a reader");
     size_t last = 0;
     for (size_t cut = 0; cut + 5 < whole.size(); cut += 1 + cut / 7) {
         const Result result = Inflated(whole.substr(0, cut), out, SIZE_MAX);

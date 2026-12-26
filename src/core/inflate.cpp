@@ -18,6 +18,8 @@ namespace RayoMd::Inflate {
 namespace {
 
 constexpr size_t kWindow = 32768;
+// What Take inflates at once, beside what it was asked for: about a tenth of a millisecond.
+constexpr size_t kTakeStep = size_t(32) << 10;
 // Past the target the fast loop may write two literals and a match of 258 bytes, whose copy goes
 // up to 31 bytes further.
 constexpr size_t kSlack = 2 + 258 + 32 + 8;
@@ -561,8 +563,9 @@ struct ZlibReader::State {
 ZlibReader::ZlibReader() : state_(new State) {}
 ZlibReader::~ZlibReader() = default;
 
-bool ZlibReader::Start(const uint8_t* data, size_t size, size_t outputSize, size_t largestTake) {
+bool ZlibReader::Start(const uint8_t* data, size_t size, size_t outputSize, size_t largestTake, uint32_t tables) {
     State& state = *state_;
+    state.tablesLeft = tables;
     if (size < 2 || (data[0] & 15) != 8 || (data[0] >> 4) > 7 || ((data[0] << 8) | data[1]) % 31 != 0 ||
         (data[1] & 0x20)) {
         return false;
@@ -580,7 +583,9 @@ const uint8_t* ZlibReader::Take(size_t bytes) {
     if (state.out - state.read < bytes) {
         if (state.read + bytes > state.capacity - kSlack) state.Slide();
         const uint64_t left = state.outputSize - state.base;
-        const size_t target = (size_t)std::min<uint64_t>(state.capacity - kSlack, left);
+        // A step at a time, so that whoever takes the rows has a say between them.
+        const size_t most = std::min(state.capacity - kSlack, std::max(state.read + bytes, state.out + kTakeStep));
+        const size_t target = (size_t)std::min<uint64_t>(most, left);
         if (state.read + bytes > target || !state.Fill(target) || state.out - state.read < bytes) return nullptr;
     }
     const uint8_t* const taken = state.window.get() + state.read;
