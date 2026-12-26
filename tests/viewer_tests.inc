@@ -115,10 +115,11 @@ std::string Unescaped(std::string_view text) {
 
 // The paragraphs of a part, a line each, as "text"; with `source`, each with its range in braces, an empty
 // one as the line it is on, a thing as "<source=shown>", a mark before a formula, picture or note as "<<source>>", text without
-// a source as "?text?". Every copied text is checked.
+// a source as "?text?". Every copied text is checked, and that no two paragraphs with text have one place: it would be a twin's.
 bool Paragraphs(const std::string& xml, const std::vector<DocxBlock>* source, const std::string& markdown, std::string& out) {
     size_t block = 0;
     out.clear();
+    std::set<std::pair<size_t, size_t>> places;
     const auto attribute = [](std::string_view tag, const char* name, size_t& value) {
         const std::string key = std::string(" ") + name + "=\"";
         const size_t at = tag.find(key);
@@ -144,6 +145,7 @@ bool Paragraphs(const std::string& xml, const std::vector<DocxBlock>* source, co
         const std::string from = thing ? markdown.substr(base + s, e - s) : std::string();
         if (tag == "<w:p>" || tag.compare(0, 5, "<w:p ") == 0) {
             if (thing) {
+                if (s != e && !places.emplace(base + s, base + e).second) return Fail("two paragraphs with the place of \"" + from + "\"");
                 const auto place = markdown.begin() + static_cast<std::ptrdiff_t>(base + s);
                 out += "{" + (s != e ? from : "line " + std::to_string(1 + std::count(markdown.begin(), place, '\n'))) + "} ";
             }
@@ -276,6 +278,14 @@ bool CheckSource() {
           "{T} ?Table\xC2\xA0""1: ?T\n{a} a\n{b} b\n{T} ?Table\xC2\xA0""2: ?T\n{c} c\n{d} d\n"
           "{@tbl:nope @Fig:x} @tbl:nope <@Fig:x=Fig.\xC2\xA0""1>\n{![](gone.png){#fig:z}} ?gone.png?\n"
           "{line 18} ?Figure\xC2\xA0""2: ?\n",
+          "", false },
+        // Twins, each with its own place.
+        { "```{#lst:l .c caption=\"Same\"}\nx\n```\n\n```{#lst:m .c caption=\"Same\"}\nx\n```\n\n![Same](gone.png){#fig:a}\n\n![Same](gone.png){#fig:b}\n\n"
+          "@fig:a\n\n@fig:a\n\n: Same {#tbl:t}\n\n| a |\n|---|\n\n: Same {#tbl:u}\n\n| a |\n|---|\n",
+          "{Same} ?Listing\xC2\xA0""1: ?Same\n{x} x\n{Same} ?Listing\xC2\xA0""2: ?Same\n{x} x\n{![Same](gone.png){#fig:a}} ?Same?\n"
+          "{Same} ?Figure\xC2\xA0""1: ?Same\n{![Same](gone.png){#fig:b}} ?Same?\n{Same} ?Figure\xC2\xA0""2: ?Same\n"
+          "{@fig:a} <@fig:a=fig.\xC2\xA0""1>\n{@fig:a} <@fig:a=fig.\xC2\xA0""1>\n"
+          "{Same} ?Table\xC2\xA0""1: ?Same\n{a} a\n{Same} ?Table\xC2\xA0""2: ?Same\n{a} a\n",
           "", false },
         // An empty listing below its caption, an empty line of code in a quote, a picture that is a link.
         { "Listing: W {#lst:x}\n\n```c\n\n```\n\n> ```\n> \n> ```\n\n[![A](gone.png)](u)\n",
