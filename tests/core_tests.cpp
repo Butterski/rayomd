@@ -48,6 +48,7 @@
 #include "../src/core/right_text.h"
 #include "../src/core/color_font.h"
 #include "../src/core/color_tile.h"
+#include "../src/core/tile_kernels.h"
 #include "../src/core/emoji.h"
 #include "../src/core/emoji_fonts.h"
 #include "../src/core/shaping.h"

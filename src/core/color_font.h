@@ -9,7 +9,6 @@
 
 #include "../raster/geometry.h"
 #include "../raster/path.h"
-#include "../raster/surface.h"
 #include "face_files.h"
 
 #include <cstddef>
@@ -71,10 +70,10 @@ public:
         float left = 0, bottom = 0, right = 0, top = 0;     // around it, in the font's units
         uint32_t work = 0;              // what measuring it took, and drawing it takes again: about its points and pixels
         std::string_view png;           // of a strike, which fills that box; empty for a painted glyph
-        // What emoji_fonts.cpp makes of it once a PDF shows it, and for that the pixels of the strike, which it lets go: of a
-        // font's first kMaxPictures. Under a lock of its own.
+        // What emoji_fonts.cpp makes of it once a PDF shows it, and for that how opaque the pixels of the strike are
+        // (DecodePngOpacity), which it lets go: of a font's first kMaxMasks. Under a lock of its own.
         mutable std::shared_ptr<const EmojiObjects> objects;
-        mutable std::shared_ptr<const RayoMd::Raster::Image> picture;
+        mutable std::string mask;
     };
 
     // The font at `path` (UTF-8); null for one that cannot be read, has no colours or may not be embedded (fsType).
@@ -109,7 +108,7 @@ private:
     int unitsPerEm_ = 0;
     uint16_t glyphCount_ = 0;
     uint16_t advances_ = 0;
-    static constexpr size_t kMaxPictures = 64;
+    static constexpr size_t kMaxMasks = 256;
     mutable std::mutex mutex_;
     mutable std::unordered_map<uint16_t, Glyph> looked_;
 };

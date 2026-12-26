@@ -189,6 +189,7 @@ struct Canvas::Impl {
     Rasterizer raster;
     std::vector<uint8_t> cov;
     std::vector<uint32_t> src;
+    std::vector<uint16_t> steps;
     std::vector<uint8_t> full;
     uint32_t lut[256] = {};
     Path outline;
@@ -226,6 +227,7 @@ struct Canvas::Impl {
         if (cov.size() < n) {
             cov.resize(n);
             src.resize(n);
+            steps.resize(n);
             full.resize(n, 255);
         }
     }
@@ -464,25 +466,20 @@ struct Canvas::Impl::GradientSink final : SpanSink {
         const double uy = inv.b * px + inv.d * py + inv.f - g.p0.y;
         const double t0 = (ux * gx + uy * gy) / g2;
         const double dt = (inv.a * gx + inv.b * gy) / g2;
-        for (int i = 0; i < w; ++i) {
-            double t = t0 + dt * i;
-            if (!(t >= 0)) {
-                if (!g.extendStart) {
-                    coverage[i] = 0;
-                    colors[i] = 0;
-                    continue;
-                }
-                t = 0;
-            } else if (t > 1) {
-                if (!g.extendEnd) {
-                    coverage[i] = 0;
-                    colors[i] = 0;
-                    continue;
-                }
-                t = 1;
-            }
-            colors[i] = c.lut[static_cast<int>(t * 255 + 0.5)];
-        }
+        uint16_t* const steps = c.steps.data();
+        c.k.gradientRow(t0, dt, 255.0, static_cast<size_t>(w), steps);
+        for (int i = 0; i < w; ++i) colors[i] = c.lut[steps[i]];
+        // Beyond a point where the gradient ends, which is at the row's ends, nothing is painted.
+        const auto unpainted = [&](int i) {
+            const double t = t0 + dt * i;
+            if (!(t >= 0) ? g.extendStart : t > 1 ? g.extendEnd : true) return false;
+            coverage[i] = 0;
+            colors[i] = 0;
+            return true;
+        };
+        int end = w;
+        while (end > 0 && unpainted(end - 1)) end--;
+        for (int i = 0; i < end && unpainted(i); ++i) {}
         c.SpanRow(y, x0, w, colors, coverage, g.alpha == 255);
     }
 };

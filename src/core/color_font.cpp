@@ -120,6 +120,7 @@ private:
 struct ColorFont::Walk {
     PaintSink& sink;
     int64_t work = kMaxWork;            // left
+    Path path{};                        // PushOutline's, whose room serves the next one
     bool Charge(int64_t taken) { return (work -= taken) >= 0; }
 };
 
@@ -343,12 +344,11 @@ bool ColorFont::PaintAt(size_t at, const Matrix& m, int depth, Walk& walk) const
 
 // Clips to an outline of the font; false for none, and past the glyph's work.
 bool ColorFont::PushOutline(unsigned glyph, const Matrix& m, Walk& walk) const {
-    Path path;
-    if (!RayoMd::Raster::GlyphOutline(file_->face, static_cast<uint16_t>(glyph), path) ||
-        !walk.Charge(static_cast<int64_t>(path.Points().size()) + kClipWork)) {
+    if (!RayoMd::Raster::GlyphOutline(file_->face, static_cast<uint16_t>(glyph), walk.path) ||
+        !walk.Charge(static_cast<int64_t>(walk.path.Points().size()) + kClipWork)) {
         return false;
     }
-    walk.sink.PushClip(path, m);
+    walk.sink.PushClip(walk.path, m);
     return true;
 }
 
@@ -404,10 +404,10 @@ bool ColorFont::FindStrike(uint16_t glyph, Glyph& found) const {
         found.right = static_cast<float>(left + width) * unit;
         found.top = static_cast<float>(top) * unit;
         found.bottom = static_cast<float>(top - height) * unit;
-        const auto picture = std::make_shared<RayoMd::Raster::Image>();
-        uint64_t budget = uint64_t(1) << 24;
-        if (!DecodePng(found.png, *picture, budget)) return false;
-        if (looked_.size() <= kMaxPictures) found.picture = picture;
+        std::string mask;
+        uint64_t budget = uint64_t(kMaxStrikeSide) * kMaxStrikeSide;
+        if (!DecodePngOpacity(found.png, mask, budget)) return false;
+        if (looked_.size() <= kMaxMasks) found.mask = std::move(mask);
         const float reach = static_cast<float>(kMaxReach) * static_cast<float>(unitsPerEm_);
         return width != 0 && height != 0 && found.right < reach && found.top < reach && found.left > -reach && found.bottom > -reach;
     }

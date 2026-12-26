@@ -101,18 +101,32 @@ What the parser and the renderers ask for the marks' sake is at most 0.08 % of t
 
 | Font | PDF | PNG | First build | Later ones |
 |---|---:|---:|---:|---:|
-| none (`?`) | 2.5 ms | 3.2 ms | | |
-| layers (Twemoji) | 3.9 ms | 5.2 ms | 7.1 M instructions | 0.48 M |
-| paint graphs (Noto) | 6.5 ms | 6.1 ms | 20.1 M | 0.50 M |
-| pictures (Noto) | 7.1 ms | 10.5 ms | 27.7 M | 0.57 M |
+| none (`?`) | 1.9 ms | 3.3 ms | | |
+| layers (Twemoji) | 3.5 ms | 6.4 ms | 6.2 M instructions | 0.53 M |
+| paint graphs (Noto) | 6.9 ms | 7.5 ms | 18.6 M | 0.68 M |
+| pictures (Noto) | 4.7 ms | 8.8 ms | 9.9 M | 0.65 M |
+
+What brought these down, with 60 different emoji (instructions of a fresh process):
+
+| Font | PDF | PNG, 144 dpi |
+|---|---:|---:|
+| layers | 22.1 to 19.6 M | 46.8 to 41.8 M |
+| paint graphs | 65.4 to 56.7 M | 64.8 to 56.0 M |
+| pictures | 95.4 to 32.0 M | 188.4 to 86.2 M |
+
+- A strike is a PNG in a palette's colours. A PDF takes its rows as they are, so only how opaque they are is read, an index a pixel
+  (`DecodePngOpacity`), and no pixels are made; where they are, the palette is premultiplied once and not each pixel.
+- A page with an emoji was drawn in a palette's colours up to the first one, then again in pixels. The recorded page tells before.
+- Points of outlines as whole numbers: 12 % fewer bytes. poppler's cairo backend shows 0.2 % of a page's bytes otherwise, by 2 of 255 in the mean.
+- Layers of a tile are cleared and blended where they were painted, their colours put on by SSE2 and AVX2 (AVX2 is 1.2 to 2.5 % of a page).
 
 The pass that writes the marks skips plain bytes by a table: table-heavy.md takes 30.2 M instructions with its four emoji in colour, 42.4 M when
 each byte was asked for all that may begin there.
 
 A glyph becomes PDF objects once a process. A strike's palette and rows go into the PDF as they lie in the font; only its mask is
-compressed, and it is decoded once (twice took 46.7 M).
+compressed.
 
-**Size**: `rayomd` has 2,833,960 bytes, 2,768,424 with `RAYOMD_EMOJI=OFF` (64 KB less).
+**Size**: `rayomd` has 2,846,248 bytes, 2,772,520 with `RAYOMD_EMOJI=OFF` (72 KB less).
 
 ## Photos turned and reduced (2026-12-26)
 

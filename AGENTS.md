@@ -1092,7 +1092,8 @@ Important image/link details:
 
 - `src/core/color_font.h` and `src/core/color_font.cpp`
   A font with colours, mapped and untrusted: `cmap` format 12, the layers and paint graphs of `COLR`, the pictures of `CBDT`. `Look`
-  measures a glyph before it is drawn and keeps what it found for the process; `Paint` walks its graph for a `PaintSink`. Built at `-Os`;
+  measures a glyph before it is drawn and keeps what it found for the process, of a strike how opaque it is (`DecodePngOpacity`: the
+  indexes of its palette are read, no pixels made); `Paint` walks its graph for a `PaintSink`. Built at `-Os`;
   fuzz target `colorfont`, whose seeds `tests/fuzz/seeds.py` makes.
 
 - `src/core/emoji_fonts.h` and `src/core/emoji_fonts.cpp`
@@ -1100,8 +1101,15 @@ Important image/link details:
   by place and get numbers in each build. A strike's palette and rows are taken as they lie in the font. Built at `-Os`.
 
 - `src/core/color_tile.h` and `src/core/color_tile.cpp`
-  The same glyphs as pixels for PNG pages (`EmojiTiles`, one a thread, `PageHost`'s): a strike halved and scaled as any image, a paint
-  graph in float layers with exact coverage. Built at `-Os`, in PNG builds only.
+  The same glyphs as pixels for PNG pages (`EmojiTiles`, one a thread, `PageHost`'s), kept by size and quarter of a pixel: a strike halved
+  and scaled as any image, a paint graph in float layers with exact coverage. The layers and masks are in a `TileRoom` that every tile
+  leaves clear, by the boxes that were painted. Built at `-Os`, in PNG builds only.
+
+- `src/core/tile_kernels.h` and `src/core/tile_kernels.cpp`
+  The rows of such a tile: colours over pixels, the steps of round gradients (two doubles a time: four floats in the focal form
+  pick another step at 0.03 % of Noto's pixels), floats to bytes. C++ references, and SSE2 and AVX2 forms (`ActiveTileKernels`) that
+  give the same bytes, held to each other by core check 170. Linear gradients share `gradientRow` of `src/raster/kernels.h` with the
+  canvas. Built at `-O2`.
 
 - `src/core/unicode_props.h` and `src/core/unicode_props.cpp`
   Which characters are emoji (`EmojiKindOf`), and what right-to-left text needs to know of characters: `Bidi_Class`, `Joining_Type` (one lookup in three small tables, no
@@ -1791,7 +1799,7 @@ exactly the binary without the protocol, every PDF the same. Such a build answer
 `--serve --json` with exit 2 and `--doctor` prints `serve_json=disabled`, which
 `tests/verify_cli.py` reads; CI builds and verifies it. Releases keep the default, ON.
 `-DRAYOMD_EMOJI=OFF` leaves out emoji in colour (`emoji.cpp`, `color_font.cpp`, `emoji_fonts.cpp`, `color_tile.cpp`, and behind
-`#if RAYOMD_EMOJI` what calls them): 65,536 bytes less on Linux, every document without `--emoji` the same. Such a build answers
+`#if RAYOMD_EMOJI` what calls them): 73,728 bytes less on Linux, every document without `--emoji` the same. Such a build answers
 `--emoji` with exit 2 and `--doctor` prints `emoji=disabled`, which `tests/verify_cli.py` reads; CI builds and verifies it. In the
 engine library `PdfOptions::emoji` stays and does nothing. The core tests need the default, ON, as releases have it.
 `-DRAYOMD_FORMATS=pdf` or any list of `pdf;epub;docx;pptx;odt;html;png` (the default, all of them) compiles

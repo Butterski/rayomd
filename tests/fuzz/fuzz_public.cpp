@@ -507,7 +507,8 @@ int ColorFont(const uint8_t* data, size_t size) {
         RayoMd::Raster::Image tile;
         tile.width = tile.height = 40;
         const double scale = 20.0 / font.UnitsPerEm();
-        if (DrawColorTile(font, glyph, scale, look.left * scale, -look.top * scale, tile) != look.png.empty()) Fail("a tile where a picture is, or none");
+        static TileRoom room;       // of the inputs before too
+        if (DrawColorTile(font, glyph, scale, look.left * scale, -look.top * scale, room, tile) != look.png.empty()) Fail("a tile where a picture is, or none");
         at = end + 1;
     }
     if (!emoji.Whole()) Fail("a mark that is no box");

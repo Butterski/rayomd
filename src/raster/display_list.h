@@ -48,6 +48,8 @@ public:
     bool Whole() const { return whole_; }
     // Whether nothing here has a colour (Image::grey tells of images).
     bool Grey() const { return grey_; }
+    // Whether it has a picture, which has too many colours for a palette.
+    bool HasPictures() const { return !pictures_.empty(); }
     // Lets it be drawn otherwise.
     void Fail() { whole_ = false; }
     // Whether anything may be drawn on rows [y0, y1).

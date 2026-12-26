@@ -472,12 +472,13 @@ private:
             R::DisplayList& list;
             ~Emptied() { list.Clear(); }   // lets its images go
         } emptied{ list };
-        const Shown shown = ShownOn(page);
+        Shown shown = ShownOn(page);
         bool kept = !shown.forms;
         if (kept) {
             canvas.Record(list, columns, rows);
             if (!draw()) return BuildError::Cancelled;
             kept = list.Whole();
+            shown.pictures = shown.pictures || list.HasPictures();      // an emoji's
         }
         // In a palette's colours where they are few enough, else in pixels.
         if (!shown.pictures) {

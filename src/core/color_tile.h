@@ -12,10 +12,30 @@
 #include <cstdint>
 #include <memory>
 #include <unordered_map>
+#include <vector>
 
 namespace TinyPdf::Internal {
 
 #if RAYOMD_EMOJI
+// Room for the layers and masks of a tile, kept from one to the next. Between two of them every layer is clear.
+struct TileRoom {
+    // How much of each pixel of `box` a path covers, row by row.
+    struct Mask {
+        RayoMd::Raster::RectI box;
+        std::vector<float> cover;
+
+        const float* Row(int y) const { return cover.data() + static_cast<ptrdiff_t>(y - box.y0) * box.Width(); }
+    };
+    struct Layer {
+        std::vector<float> pixels;
+        RayoMd::Raster::RectI painted;
+    };
+    std::vector<Layer> layers;
+    std::vector<Mask> masks;
+    std::vector<float> area, whole;     // a mask's sums, and a row that covers all
+    std::vector<uint16_t> steps;        // a gradient's row
+};
+
 // Draws the emoji of a build on one thread. Keeps the pictures it made for the next page.
 class EmojiTiles {
 public:
@@ -31,17 +51,20 @@ private:
     using Picture = std::shared_ptr<const RayoMd::Raster::Image>;
     Picture Kept(uint64_t key) const;
     void Keep(uint64_t key, const Picture& picture);
-    void DrawStrike(ContentPainter& painter, uint16_t glyph, const RayoMd::Raster::Matrix& place);
-    void DrawPainted(ContentPainter& painter, uint16_t glyph, const RayoMd::Raster::Matrix& place);
+    void Draw(ContentPainter& painter, uint16_t glyph, const RayoMd::Raster::Matrix& place);
+    // A glyph's strike to be shown `width` pixels wide; null for one that cannot be read.
+    Picture Strike(uint16_t glyph, double width);
 
     const EmojiSet* const emoji_;
     std::unordered_map<uint64_t, Picture> pictures_;
     size_t pixels_ = 0;                 // of all of them
+    TileRoom room_;
+    std::unique_ptr<RayoMd::Raster::Canvas> canvas_;    // draws strikes into their tiles
 };
 
 // A painted glyph, `scale` pixels for a unit of its font, in a picture whose top left is (left, top) from its origin, down
 // positive. False for one that is not drawable.
-bool DrawColorTile(const ColorFont& font, uint16_t glyph, double scale, double left, double top, RayoMd::Raster::Image& tile);
+bool DrawColorTile(const ColorFont& font, uint16_t glyph, double scale, double left, double top, TileRoom& room, RayoMd::Raster::Image& tile);
 #else
 struct EmojiTiles {
     explicit EmojiTiles(const EmojiSet*) {}

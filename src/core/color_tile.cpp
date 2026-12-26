@@ -3,7 +3,9 @@
 #include "color_tile.h"
 
 #include "../common/exact_math.h"
+#include "../raster/kernels.h"
 #include "png_codec.h"
+#include "tile_kernels.h"
 
 #include <algorithm>
 #include <cstring>
@@ -22,24 +24,22 @@ namespace {
 
 // Pictures larger than this are drawn at this size and enlarged.
 constexpr double kMaxTileSide = 768.0;
-// What a thread keeps from page to page.
+// What a thread keeps from page to page: of pictures, and of each part of a tile's room.
 constexpr size_t kMaxKeptPixels = size_t(4) << 20;
+constexpr size_t kMaxKeptFloats = size_t(4) << 16;
 
 int Pixel(double value, int limit) { return value > 0 ? static_cast<int>(std::min<double>(value, limit)) : 0; }
 
-// How much of each pixel of `box` a path covers, row by row.
-struct Mask {
-    RectI box;
-    std::vector<float> cover;
-
-    const float* Row(int y) const { return cover.data() + static_cast<size_t>(y - box.y0) * static_cast<size_t>(box.Width()); }
-};
+using Mask = TileRoom::Mask;
 
 // Adds up the signed area to the right of each line in the pixels it goes through; the sums along a row are then the
 // winding number, a fraction of it where an edge is.
 class Coverage final : public LineSink {
 public:
-    explicit Coverage(const RectI& box) : box_(box), stride_(static_cast<size_t>(box.Width()) + 2), area_(stride_ * static_cast<size_t>(box.Height())) {}
+    // `area` is room for its sums.
+    Coverage(const RectI& box, std::vector<float>& area) : box_(box), stride_(static_cast<size_t>(box.Width()) + 2), area_(area) {
+        area_.assign(stride_ * static_cast<size_t>(box.Height()), 0.0f);
+    }
 
     void Line(PointF from, PointF to) override {
         const float width = static_cast<float>(box_.Width());
@@ -98,13 +98,17 @@ private:
 
     const RectI box_;
     const size_t stride_;
-    std::vector<float> area_;
+    std::vector<float>& area_;
 };
 
-// Paints a glyph into layers of premultiplied colours, four floats a pixel.
+// Paints a glyph into layers of premultiplied colours, four floats a pixel. A layer is clear but for the box that was painted.
 class LayerSink final : public PaintSink {
 public:
-    LayerSink(int width, int height, const Matrix& device) : width_(width), height_(height), device_(device) { AddLayer(); }
+    LayerSink(int width, int height, const Matrix& device, TileRoom& room) : width_(width), height_(height), device_(device), room_(room) {
+        room_.whole.assign(static_cast<size_t>(width), 1.0f);
+        room_.steps.resize(static_cast<size_t>(width));
+        AddLayer();
+    }
 
     void PushClip(const Path& path, const Matrix& m) override {
         const Matrix to = m.Multiply(device_);
@@ -117,11 +121,12 @@ public:
             bottom = std::max(bottom, at.y);
         }
         RectI box{ Pixel(left, width_), Pixel(top, height_), Pixel(right + 1.0, width_), Pixel(bottom + 1.0, height_) };
-        const Mask* const outer = Clip();
-        if (outer != nullptr) box = box.Intersect(outer->box);
+        if (const Mask* const outer = Clip()) box = box.Intersect(outer->box);
         if (box.Empty()) box = {};
-        Mask mask;
-        Coverage coverage(box);
+        if (room_.masks.size() == clips_) room_.masks.emplace_back();
+        const Mask* const outer = Clip();
+        Mask& mask = room_.masks[clips_++];
+        Coverage coverage(box, room_.area);
         if (!box.Empty()) RayoMd::Raster::Flatten(path, to, 0.1f, coverage);
         coverage.Finish(mask);
         for (int y = box.y0; outer != nullptr && y < box.y1; y++) {
@@ -129,79 +134,103 @@ public:
             float* const row = mask.cover.data() + (mask.Row(y) - mask.cover.data());
             for (int x = 0; x < box.Width(); x++) row[x] *= around[x];
         }
-        clips_.push_back(std::move(mask));
     }
-    void PopClip() override { clips_.pop_back(); }
+    void PopClip() override { clips_--; }
 
     void Fill(const Brush& brush, const Matrix& m) override {
+        const RectI all{ 0, 0, width_, height_ };
         if (brush.kind == Brush::Kind::Solid) {
             float color[4];
             Premultiply(brush.color, color);
-            Paint([&](int, int) { return color; });
+            Paint(all, [&](int, int, const float* cover, float* to, size_t count) { kernels_.solid(color, cover, to, count); });
             return;
         }
         Matrix back;
         if (!m.Multiply(device_).Invert(back)) return;
-        float table[kSteps + 1][4];
+        GradientTable table;
         MakeTable(brush, table);
-        const double dx = brush.x1 - brush.x0, dy = brush.y1 - brush.y0, dr = brush.r1 - brush.r0;
-        const double length = dx * dx + dy * dy, a = length - dr * dr;
-        const auto colorAt = [&](double t) -> const float* { return table[t > 0 ? static_cast<int>(std::min(t, 1.0) * kSteps + 0.5) : 0]; };
-        if (brush.kind == Brush::Kind::Linear) {
-            Paint([&](int x, int y) {
-                double atX = 0, atY = 0;
-                back.Apply(x + 0.5, y + 0.5, atX, atY);
-                return colorAt(length > 0 ? ((atX - brush.x0) * dx + (atY - brush.y0) * dy) / length : 1.0);
+        const double dx = brush.x1 - brush.x0, dy = brush.y1 - brush.y0;
+        uint16_t* const steps = room_.steps.data();
+        if (brush.kind == Brush::Kind::Radial) {
+            const GradientCircles circles{ back, brush.x0, brush.y0, brush.r0, dx, dy, brush.r1 - brush.r0 };
+            Paint(all, [&](int x, int y, const float* cover, float* to, size_t count) {
+                kernels_.circles(circles, x, y, count, steps);
+                kernels_.steps(table, steps, cover, to, count);
             });
             return;
         }
-        // The larger t whose circle, from the first (0) to the second (1) and beyond, goes through the point.
-        Paint([&](int x, int y) -> const float* {
+        // The place along the line from the first point (0) to the second (1), all of it 1 where they are one.
+        const double length = dx * dx + dy * dy, along = length > 0 ? (back.a * dx + back.b * dy) / length : 0.0;
+        const RayoMd::Raster::Kernels& kernels = RayoMd::Raster::ActiveKernels();
+        Paint(all, [&](int x, int y, const float* cover, float* to, size_t count) {
             double atX = 0, atY = 0;
             back.Apply(x + 0.5, y + 0.5, atX, atY);
-            atX -= brush.x0;
-            atY -= brush.y0;
-            const double b = atX * dx + atY * dy + brush.r0 * dr, c = atX * atX + atY * atY - brush.r0 * brush.r0;
-            double t = 0;
-            if (a > -1e-9 && a < 1e-9) {
-                if (b == 0) return nullptr;
-                t = c / (2 * b);
-            } else {
-                const double inside = b * b - a * c;
-                if (!(inside >= 0)) return nullptr;
-                const double root = ExactMath::Sqrt(inside);
-                t = std::max((b + root) / a, (b - root) / a);
-                if (brush.r0 + t * dr < 0) t = std::min((b + root) / a, (b - root) / a);
-            }
-            return brush.r0 + t * dr < 0 ? nullptr : colorAt(t);
+            kernels.gradientRow(length > 0 ? ((atX - brush.x0) * dx + (atY - brush.y0) * dy) / length : 1.0, along, kGradientSteps, count, steps);
+            kernels_.steps(table, steps, cover, to, count);
         });
     }
 
     void BeginBlend() override {
         outer_.push_back(first_);
-        first_ = clips_.size();
+        first_ = clips_;
         AddLayer();
     }
     void BlendSource() override { AddLayer(); }
     void EndBlend(PaintBlend blend) override {
-        const std::vector<float> above = std::move(layers_.back());
-        layers_.pop_back();
-        std::vector<float> both = std::move(layers_.back());
-        layers_.pop_back();
+        TileRoom::Layer& above = room_.layers[layers_ - 1];
+        TileRoom::Layer& both = room_.layers[layers_ - 2];
+        const RectI box = blend == PaintBlend::In ? both.painted : both.painted.Union(above.painted);
+        for (int y = box.y0; y < box.y1; y++) {
+            const float* const from = At(above, box.x0, y);
+            float* const to = At(both, box.x0, y);
+            const size_t count = static_cast<size_t>(box.Width());
+            if (blend == PaintBlend::Over) {
+                kernels_.layer(from, room_.whole.data(), to, count);
+                continue;
+            }
+            for (size_t at = 0; at < count * 4; at += 4) (blend == PaintBlend::In ? PutIn : SoftLight)(from + at, to + at);
+        }
+        both.painted = box;
+        layers_ -= 2;
         first_ = outer_.back();
         outer_.pop_back();
-        for (size_t at = 0; at < both.size(); at += 4) Blend(blend, &above[at], &both[at]);
-        Paint([&](int x, int y) -> const float* { return &both[(static_cast<size_t>(y) * static_cast<size_t>(width_) + static_cast<size_t>(x)) * 4]; });
+        Paint(box, [&](int x, int y, const float* cover, float* to, size_t count) { kernels_.layer(At(both, x, y), cover, to, count); });
+        Clear(above);
+        Clear(both);
     }
 
-    const std::vector<float>& Pixels() const { return layers_.front(); }
+    // Takes what was painted as pixels, and leaves the room as it was.
+    void Finish(uint32_t* pixels) {
+        TileRoom::Layer& layer = room_.layers.front();
+        kernels_.pack(layer.pixels.data(), pixels, static_cast<size_t>(width_) * static_cast<size_t>(height_));
+        Clear(layer);
+        const auto trim = [](std::vector<float>& kept) {
+            if (kept.capacity() > kMaxKeptFloats) kept = {};
+        };
+        for (TileRoom::Layer& kept : room_.layers) trim(kept.pixels);
+        for (Mask& kept : room_.masks) trim(kept.cover);
+        trim(room_.area);
+    }
 
 private:
-    static constexpr int kSteps = 256;  // of a gradient
-
-    void AddLayer() { layers_.emplace_back(static_cast<size_t>(width_) * static_cast<size_t>(height_) * 4); }
+    void AddLayer() {
+        if (room_.layers.size() == layers_) room_.layers.emplace_back();
+        std::vector<float>& pixels = room_.layers[layers_++].pixels;
+        const size_t size = static_cast<size_t>(width_) * static_cast<size_t>(height_) * 4;
+        if (pixels.size() >= size) return;
+        pixels.clear();
+        pixels.resize(size);
+    }
+    float* At(TileRoom::Layer& layer, int x, int y) const {
+        return layer.pixels.data() + (static_cast<size_t>(y) * static_cast<size_t>(width_) + static_cast<size_t>(x)) * 4;
+    }
+    void Clear(TileRoom::Layer& layer) const {
+        const RectI& box = layer.painted;
+        for (int y = box.y0; y < box.y1; y++) std::fill_n(At(layer, box.x0, y), static_cast<size_t>(box.Width()) * 4, 0.0f);
+        layer.painted = {};
+    }
     // The clip of the side of the blend being painted, those around it in it; null for none.
-    const Mask* Clip() const { return clips_.size() > first_ ? &clips_.back() : nullptr; }
+    const Mask* Clip() const { return clips_ > first_ ? &room_.masks[clips_ - 1] : nullptr; }
 
     static void Premultiply(const PaintColor& color, float (&out)[4]) {
         out[0] = color.red * color.alpha;
@@ -210,10 +239,10 @@ private:
         out[3] = color.alpha;
     }
 
-    static void MakeTable(const Brush& brush, float (&table)[kSteps + 1][4]) {
+    static void MakeTable(const Brush& brush, GradientTable& table) {
         size_t next = 0;
-        for (int step = 0; step <= kSteps; step++) {
-            const float t = static_cast<float>(step) / kSteps;
+        for (int step = 0; step <= kGradientSteps; step++) {
+            const float t = static_cast<float>(step) / kGradientSteps;
             while (next < brush.stops.size() && brush.stops[next].offset <= t) next++;
             const PaintStop& after = brush.stops[std::min(next, brush.stops.size() - 1)];
             const PaintStop& before = brush.stops[next == 0 ? 0 : next - 1];
@@ -221,24 +250,25 @@ private:
             float from[4], to[4];
             Premultiply(before.color, from);
             Premultiply(after.color, to);
-            for (int index = 0; index < 4; index++) table[step][index] = from[index] + (to[index] - from[index]) * part;
+            for (int index = 0; index < 4; index++) table.colors[step][index] = from[index] + (to[index] - from[index]) * part;
         }
+        std::fill_n(table.colors[kNoStep], 4, 0.0f);
     }
 
-    // `above` on `both`, which becomes the blend of the two.
-    static void Blend(PaintBlend blend, const float* above, float* both) {
+    // `above` where `both` is, in its place.
+    static void PutIn(const float* above, float* both) {
+        const float below = both[3];
+        for (int part = 0; part < 4; part++) both[part] = above[part] * below;
+    }
+    // `above` over `both`, their colours mixed where both are: W3C Compositing and Blending, 'soft-light'.
+    static void SoftLight(const float* above, float* both) {
         const float cover = above[3], below = both[3];
-        if (blend == PaintBlend::In) {
-            for (int part = 0; part < 4; part++) both[part] = above[part] * below;
-            return;
-        }
         for (int part = 0; part < 3; part++) {
-            const float plain = above[part] * (1 - below) + both[part] * (1 - cover);
-            if (blend == PaintBlend::Over || cover == 0 || below == 0) {
+            if (cover == 0 || below == 0) {
                 both[part] = above[part] + both[part] * (1 - cover);
                 continue;
             }
-            // W3C Compositing and Blending, 'soft-light'.
+            const float plain = above[part] * (1 - below) + both[part] * (1 - cover);
             const float source = above[part] / cover, backdrop = both[part] / below;
             const float lit = backdrop <= 0.25f ? ((16 * backdrop - 12) * backdrop + 4) * backdrop : static_cast<float>(ExactMath::Sqrt(backdrop));
             const float mixed = source <= 0.5f ? backdrop - (1 - 2 * source) * backdrop * (1 - backdrop) : backdrop + (2 * source - 1) * (lit - backdrop);
@@ -247,48 +277,42 @@ private:
         both[3] = cover + below * (1 - cover);
     }
 
-    // Puts `color`(x, y), null for none, over the layer where the clip lets it.
-    template <typename Color>
-    void Paint(Color color) {
+    // Paints the rows of `box` that the clip shows: row(x, y, cover, to, count) those pixels from (x, y) on.
+    template <typename Row>
+    void Paint(RectI box, const Row& row) {
         const Mask* const clip = Clip();
-        const RectI box = clip != nullptr ? clip->box : RectI{ 0, 0, width_, height_ };
+        if (clip != nullptr) box = box.Intersect(clip->box);
+        if (box.Empty()) return;
+        TileRoom::Layer& layer = room_.layers[layers_ - 1];
         for (int y = box.y0; y < box.y1; y++) {
-            const float* const cover = clip != nullptr ? clip->Row(y) : nullptr;
-            float* to = &layers_.back()[(static_cast<size_t>(y) * static_cast<size_t>(width_) + static_cast<size_t>(box.x0)) * 4];
-            for (int x = box.x0; x < box.x1; x++, to += 4) {
-                const float covered = cover != nullptr ? cover[x - box.x0] : 1.0f;
-                if (covered <= 0) continue;
-                const float* const from = color(x, y);
-                if (from == nullptr) continue;
-                const float left = 1 - from[3] * covered;
-                for (int part = 0; part < 4; part++) to[part] = from[part] * covered + to[part] * left;
-            }
+            const float* const cover = clip != nullptr ? clip->Row(y) + (box.x0 - clip->box.x0) : room_.whole.data();
+            int from = 0, to = box.Width();
+            while (from < to && cover[from] <= 0) from++;
+            while (from < to && cover[to - 1] <= 0) to--;
+            if (from < to) row(box.x0 + from, y, cover + from, At(layer, box.x0 + from, y), static_cast<size_t>(to - from));
         }
+        layer.painted = layer.painted.Union(box);
     }
 
+    const TileKernels& kernels_ = ActiveTileKernels();
     const int width_, height_;
     const Matrix device_;
-    std::vector<std::vector<float>> layers_;
-    std::vector<Mask> clips_;
+    TileRoom& room_;
+    size_t layers_ = 0, clips_ = 0;     // of the room's, those in use
     size_t first_ = 0;                  // of the clips, those of the side being painted
     std::vector<size_t> outer_;
 };
 
 } // namespace
 
-bool DrawColorTile(const ColorFont& font, uint16_t glyph, double scale, double left, double top, Image& tile) {
+bool DrawColorTile(const ColorFont& font, uint16_t glyph, double scale, double left, double top, TileRoom& room, Image& tile) {
     const ColorFont::Glyph& look = font.Look(glyph);
     if (!look.drawable || !look.png.empty() || tile.width <= 0 || tile.height <= 0) return false;
-    LayerSink sink(tile.width, tile.height, Matrix{ scale, 0, 0, -scale, -left, -top });
+    LayerSink sink(tile.width, tile.height, Matrix{ scale, 0, 0, -scale, -left, -top }, room);
     font.Paint(glyph, sink);
-    const std::vector<float>& pixels = sink.Pixels();
     tile.opaque = false;
-    tile.pixels.resize(pixels.size() / 4);
-    const auto byte = [](float value) { return static_cast<uint8_t>(std::clamp(value, 0.0f, 1.0f) * 255.0f + 0.5f); };
-    for (size_t at = 0; at < tile.pixels.size(); at++) {
-        const float* const from = &pixels[at * 4];
-        tile.pixels[at] = RayoMd::Raster::PackArgb(byte(from[3]), byte(from[0]), byte(from[1]), byte(from[2]));
-    }
+    tile.pixels.resize(static_cast<size_t>(tile.width) * static_cast<size_t>(tile.height));
+    sink.Finish(tile.pixels.data());
     return true;
 }
 
@@ -312,8 +336,7 @@ void EmojiTiles::Show(ContentPainter& painter, std::string_view codes) {
         const Matrix place = Matrix::Scale(state.fontSize / units, state.fontSize / units).Multiply(painter.textMatrix).Multiply(state.ctm);
         // Text on a page is upright.
         if (!(place.a > 1e-6 && place.a < 1e3) || place.b != 0 || place.c != 0) return;
-        if (emoji_->Font().Look(glyph).png.empty()) DrawPainted(painter, glyph, place);
-        else DrawStrike(painter, glyph, place);
+        Draw(painter, glyph, place);
         painter.textMatrix = Matrix::Translate(emoji_->Font().Advance(glyph) * state.fontSize / units, 0).Multiply(painter.textMatrix);
     }
 }
@@ -332,26 +355,22 @@ void EmojiTiles::Keep(uint64_t key, const Picture& picture) {
     pictures_.emplace(key, picture);
 }
 
-void EmojiTiles::DrawStrike(ContentPainter& painter, uint16_t glyph, const Matrix& place) {
-    const ColorFont::Glyph& look = emoji_->Font().Look(glyph);
-    const double width = (look.right - look.left) * place.a, height = (look.top - look.bottom) * place.a;
+EmojiTiles::Picture EmojiTiles::Strike(uint16_t glyph, double width) {
+    const std::string_view png = emoji_->Font().Look(glyph).png;
     // Halved as often as it stays at least as large as it is shown.
-    const int columns = static_cast<unsigned char>(look.png[18]) << 8 | static_cast<unsigned char>(look.png[19]);
+    const int columns = static_cast<unsigned char>(png[18]) << 8 | static_cast<unsigned char>(png[19]);
     int level = 0;
     while (level < 3 && columns >> (level + 1) >= width) level++;
     const uint64_t key = static_cast<uint64_t>(glyph) << 2 | static_cast<uint64_t>(level);
-    Picture picture = Kept(key);
-    if (picture == nullptr) {
-        const auto read = std::make_shared<Image>();
-        uint64_t budget = uint64_t(1) << 24;
-        if (!DecodePng(look.png, *read, budget, level)) return;
-        picture = read;
-        Keep(key, picture);
-    }
-    painter.Canvas().DrawImage(picture, { width, 0, 0, height, place.e + look.left * place.a, place.f - look.top * place.a }, painter.State().fillAlpha, true);
+    if (const Picture kept = Kept(key)) return kept;
+    const auto read = std::make_shared<Image>();
+    uint64_t budget = UINT64_MAX;       // Look has seen how large it is
+    if (!DecodePng(png, *read, budget, level)) return nullptr;
+    Keep(key, read);
+    return read;
 }
 
-void EmojiTiles::DrawPainted(ContentPainter& painter, uint16_t glyph, const Matrix& place) {
+void EmojiTiles::Draw(ContentPainter& painter, uint16_t glyph, const Matrix& place) {
     const ColorFont::Glyph& look = emoji_->Font().Look(glyph);
     // The glyph stands on quarters of a pixel, its tile on whole ones around it.
     const double x = ExactMath::Floor(place.e * 4 + 0.5) / 4, y = ExactMath::Floor(place.f * 4 + 0.5) / 4;
@@ -368,7 +387,19 @@ void EmojiTiles::DrawPainted(ContentPainter& painter, uint16_t glyph, const Matr
         const auto drawn = std::make_shared<Image>();
         drawn->width = static_cast<int>(ExactMath::Ceil(width * shrink));
         drawn->height = static_cast<int>(ExactMath::Ceil(height * shrink));
-        if (!DrawColorTile(emoji_->Font(), glyph, place.a * shrink, (left - x) * shrink, (top - y) * shrink, *drawn)) return;
+        const double scale = place.a * shrink;
+        if (look.png.empty()) {
+            if (!DrawColorTile(emoji_->Font(), glyph, scale, (left - x) * shrink, (top - y) * shrink, room_, *drawn)) return;
+        } else {
+            const Picture strike = Strike(glyph, (look.right - look.left) * scale);
+            if (strike == nullptr) return;
+            drawn->opaque = false;
+            drawn->pixels.assign(static_cast<size_t>(drawn->width) * static_cast<size_t>(drawn->height), 0u);
+            if (canvas_ == nullptr) canvas_ = std::make_unique<RayoMd::Raster::Canvas>();
+            canvas_->SetTarget(drawn->AsSurface());
+            canvas_->DrawImage(*strike, { (look.right - look.left) * scale, 0, 0, (look.top - look.bottom) * scale,
+                                            (x - left) * shrink + look.left * scale, (y - top) * shrink - look.top * scale }, 255, true);
+        }
         picture = drawn;
         Keep(key, picture);
     }

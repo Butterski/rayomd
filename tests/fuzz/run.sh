@@ -58,7 +58,7 @@ for target in $targets; do
         jpeg) max_len=65536 dict="" ;;
         photo) max_len=65536 dict="" ;;
         shaping) max_len=8192 dict="" ;;
-        colorfont) max_len=8192 dict="" ;;
+        colorfont) max_len=16384 dict="" ;;
         image) max_len=65536 dict="" ;;
         svg) max_len=65536 dict=svg.dict ;;
         mermaid) max_len=16384 dict=mermaid.dict ;;

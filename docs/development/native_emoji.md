@@ -8,7 +8,7 @@ Without the option (`--emoji=text` says the same) every document has the bytes o
 instructions within 0.1 %: a build asks once whether colour is wanted, looks for no emoji and opens no font. Most emoji then print as `?`, ✅ ⚠️ ❌ as `[OK]` `[!]` `[X]`, and the
 warning about characters without a glyph names the option.
 
-`-DRAYOMD_EMOJI=OFF` (CMake) builds RayoMD without it, 64 KB smaller: `--emoji` is then an error (exit 2), `--doctor` prints
+`-DRAYOMD_EMOJI=OFF` (CMake) builds RayoMD without it, 72 KB smaller: `--emoji` is then an error (exit 2), `--doctor` prints
 `emoji=disabled`, and `EmojiStyle::Color` does nothing in the engine library.
 
 ## What is an emoji
@@ -49,7 +49,11 @@ A font whose `fsType` forbids embedding is not used. The first palette is taken,
 4. A PDF has each glyph once (`src/core/emoji_fonts.cpp`): a stream of operators for a painted one, for a strike its picture, whose palette
    and rows are the font's own bytes, and a mask. Its code's ToUnicode entry is the whole emoji, so it is found and copied; under
    `--pdfua` it is text of the paragraph, heading or cell it stands in.
-5. A PNG page draws the same glyph with `src/core/color_tile.cpp`, once a size and quarter of a pixel.
+   The points of an outline are written as whole numbers, as a font has them, where an em has 500 units or more: only the control
+   points of curves turned cubic move by that, half a unit at most. Those of a shape that is scaled or turned have one decimal: as
+   whole numbers they closed gaps a pixel wide, as between the windows of Noto's houses.
+5. A PNG page draws the same glyph with `src/core/color_tile.cpp`, once a size and quarter of a pixel. A page with an emoji is encoded
+   in pixels, not in a palette's colours, as one with a photo is.
 6. Whatever uses a text once more, as a bookmark, a title, an anchor or a theme's `{title}`, takes it through `TypedText`, which puts back
    what was typed; Slidev's `<Toc/>` shows the mark again. Core check 170 compares all of that with the document's emoji as text.
 
@@ -78,7 +82,8 @@ Details that viewers need:
   text keeps its emoji as text. An emoji has at most 128 bytes (Unicode's longest sequence has 35), a build at most 100,000 of them.
 - A document that has the byte 4 of the marks, or `&#4;`, in any file of a book, has its emoji as text.
 - Core check 170 (`tests/emoji_tests.inc`) parses 30,000 random documents of prices, formulas, comments, tags, links, callouts, pictures and emoji in
-  five syntaxes, and with embedded notes and slides of other files, with and without marks, which have to say the same; it makes a font of each kind, and damages each byte of them; the fuzz target is `colorfont`.
+  five syntaxes, and with embedded notes and slides of other files, with and without marks, which have to say the same; it makes a font of each kind, and damages each byte of them.
+  It holds the vector rows to their C++ references and a strike's opacity to its pixels. The fuzz target is `colorfont`.
   The emoji properties of `unicode_props.inc` are generated (`scripts/generate_unicode_props.py`).
 
 ## Limits

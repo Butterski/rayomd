@@ -66,11 +66,32 @@ void AppendPngChunk(std::string& png, const char* type, std::string_view data);
 // Appends `value`, the highest byte first.
 void AppendBe32(std::string& out, uint32_t value);
 
+// A PNG file taken apart. It points into the file, but for rows in more than one chunk.
+struct PngParts {
+    uint32_t width = 0, height = 0;
+    uint8_t depth = 0, color = 0;       // bits a sample, and the colour type
+    bool interlaced = false;
+    std::string_view palette;           // three bytes a colour
+    std::string_view transparency;
+    std::string_view rows;              // a zlib stream
+    std::string joined;                 // that of several chunks
+
+    PngParts() = default;
+    PngParts(const PngParts&) = delete;
+    PngParts& operator=(const PngParts&) = delete;
+};
+// False for what is no PNG, or is cut short; whether its pixels can be read is DecodePng's to say.
+bool ReadPngParts(std::string_view png, PngParts& parts);
+
 // A PNG's pixels: 8- and 16-bit channels, grey, grey and alpha, RGB, RGBA and palettes of 1 to 8
 // bits, without interlacing; false for anything else, for a side over kMaxPictureSide and for more
 // than `budget` pixels, which it takes from `budget`. With `shift` the picture is reduced as it is read,
 // each pixel the mean of a square of 2^shift pixels a side, so only the reduced one takes memory. `page`:
 // as viewers show it in a PDF, a side to kMaxPageImageSide and an index past the palette its last colour.
 bool DecodePng(std::string_view bytes, RayoMd::Raster::Image& image, uint64_t& budget, int shift = 0, bool page = false);
+
+// How opaque each pixel of a PNG is, a byte each; false where DecodePng is, and `budget` as there. Of a palette's picture its
+// indexes are read, and no pixel is made.
+bool DecodePngOpacity(std::string_view png, std::string& opacity, uint64_t& budget);
 
 } // namespace TinyPdf::Internal

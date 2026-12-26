@@ -2,6 +2,7 @@
 
 #include "emoji_fonts.h"
 
+#include "../common/string_growth.h"
 #include "../common/text_utils.h"
 #include "../common/thread_object.h"
 #include "flate.h"
@@ -70,31 +71,46 @@ void AppendNumbers(std::string& out, std::initializer_list<double> values, int p
     for (const double value : values) AppendNumber(out, value, places);
 }
 
+constexpr const char* kHexDigits = "0123456789ABCDEF";
+
 void AppendHex(std::string& out, uint32_t value, int digits) {
-    while (digits-- > 0) out += "0123456789ABCDEF"[value >> (digits * 4) & 15];
+    while (digits-- > 0) out += kHexDigits[value >> (digits * 4) & 15];
 }
 
-// " ... >> stream ... endstream" behind the entries of a stream's dictionary.
-std::string StreamRest(std::string_view data, bool compress = true) {
-    std::string out;
-    if (!compress) {
-        out = " /Length ";
-        AppendNumber(out, static_cast<double>(data.size()));
-        Append(out, { ">>\nstream\n", data, "\nendstream" });
-        return out;
+void AppendHex(std::string& out, std::string_view bytes) {
+    const size_t before = out.size();
+    ResizeForOverwrite(out, before + bytes.size() * 2);
+    char* to = &out[before];
+    for (const char byte : bytes) {
+        *to++ = kHexDigits[static_cast<unsigned char>(byte) >> 4];
+        *to++ = kHexDigits[byte & 15];
     }
+}
+
+// Appends what ends an object that is a stream, behind the other entries of its dictionary.
+void AppendStream(std::string& out, std::string_view data) {
+    out.reserve(out.size() + data.size() + 48);
+    out += " /Length ";
+    AppendNumber(out, static_cast<double>(data.size()));
+    Append(out, { ">>\nstream\n", data, "\nendstream" });
+}
+
+// The same with the data compressed.
+void AppendPacked(std::string& out, std::string_view data) {
     RAYOMD_THREAD_OBJECT(RayoMd::Flate::Scratch, scratch);
-    std::string packed(RayoMd::Flate::ZlibBound(data.size()), '\0');
-    packed.resize(RayoMd::Flate::ZlibCompress(data, reinterpret_cast<uint8_t*>(&packed[0]), scratch));
-    out = " /Filter /FlateDecode";
-    return out + StreamRest(packed, false);
+    std::string packed;
+    ResizeForOverwrite(packed, RayoMd::Flate::ZlibBound(data.size()));
+    const size_t size = RayoMd::Flate::ZlibCompress(data, reinterpret_cast<uint8_t*>(&packed[0]), scratch);
+    out += " /Filter /FlateDecode";
+    AppendStream(out, { packed.data(), size });
 }
 
 // Writes a glyph's paint as operators in the font's units. Paths are written where they are seen, so every group has the
 // box of the glyph: some viewers lose what is in a group with a much larger one.
 class OperatorSink final : public PaintSink {
 public:
-    OperatorSink(uint16_t glyph, const ColorFont::Glyph& look, EmojiObjects& objects) : objects_(objects), suffix_(std::to_string(glyph) + '_') {
+    OperatorSink(uint16_t glyph, int unitsPerEm, const ColorFont::Glyph& look, EmojiObjects& objects)
+        : objects_(objects), suffix_(std::to_string(glyph) + '_'), places_(unitsPerEm >= 500 ? 0 : 1) {
         AppendNumbers(box_, { look.left - 1.0, look.bottom - 1.0, look.right + 1.0, look.top + 1.0 }, 0);
         AppendNumbers(all_, { look.left - 1.0, look.bottom - 1.0, look.right - look.left + 2.0, look.top - look.bottom + 2.0 }, 0);
         all_ += "re ";
@@ -166,10 +182,11 @@ public:
     std::string& Content() { return contents_.front(); }
 
 private:
-    static std::string PathOf(const Path& path, const Matrix& m) {
+    std::string PathOf(const Path& path, const Matrix& m) const {
         std::string out;
         const PathView<PointF> points = path.Points();
-        const auto put = [&out](double x, double y) { AppendNumbers(out, { x, y }, 1); };
+        const bool scaled = m.a != 1 || m.b != 0 || m.c != 0 || m.d != 1;
+        const auto put = [&out, places = scaled ? 1 : places_](double x, double y) { AppendNumbers(out, { x, y }, places); };
         PointF pen;
         size_t next = 0;
         for (const Verb verb : path.Verbs()) {
@@ -227,7 +244,7 @@ private:
         Part form;
         Append(form.text, { "<< /Type /XObject /Subtype /Form /BBox [", box_, "] /Group << /S /Transparency /CS ", space, " >> /Resources " });
         form.object = Part::kResources;
-        form.rest = StreamRest(content);
+        AppendPacked(form.rest, content);
         objects_.objects.push_back(std::move(form));
         return static_cast<int>(objects_.objects.size()) - 1;
     }
@@ -279,6 +296,7 @@ private:
 
     EmojiObjects& objects_;
     const std::string suffix_;
+    const int places_;                      // of points that are not scaled: a font's are whole numbers, those of its curves turned cubic are not
     std::string box_, all_;                 // around the glyph, as a box and as a path
     std::vector<std::string> contents_;     // of the glyph, and of each blend's sides
     std::vector<std::string> clips_;        // their paths
@@ -286,102 +304,91 @@ private:
     std::vector<size_t> outer_;
 };
 
-uint32_t Be32(std::string_view text, size_t at) {
-    uint32_t value = 0;
-    for (size_t index = 0; index < 4; index++) value = value << 8 | static_cast<unsigned char>(text[at + index]);
-    return value;
-}
-
-// The entries of an image's dictionary, and the data, of a PNG in palette colours: a PDF reads its rows as they lie in the file.
-bool TakePalette(std::string_view png, std::string& entries, std::string& data) {
-    const unsigned depth = static_cast<unsigned char>(png[24]);
-    if (png[25] != 3 || png[28] != 0 || depth > 8) return false;
-    std::string_view palette;
-    for (size_t at = 33; png.size() - at >= 12;) {
-        const uint32_t size = Be32(png, at);
-        if (size > png.size() - at - 12) return false;
-        const std::string_view kind = png.substr(at + 4, 4), chunk = png.substr(at + 8, size);
-        if (kind == "PLTE") palette = chunk;
-        else if (kind == "IDAT") data += chunk;
-        at += size_t(size) + 12;
-    }
-    if (palette.empty() || palette.size() > 768 || palette.size() % 3 != 0) return false;
+// The entries of an image's dictionary for a PNG in palette colours, whose rows a PDF reads as they lie in the file; false
+// for any other.
+bool TakePalette(const PngParts& png, std::string& entries) {
+    if (png.color != 3 || png.palette.size() > 768 || png.palette.size() % 3 != 0) return false;
     entries += " /ColorSpace [/Indexed /DeviceRGB ";
-    AppendNumber(entries, static_cast<double>(palette.size() / 3 - 1));
+    AppendNumber(entries, static_cast<double>(png.palette.size() / 3 - 1));
     entries += '<';
-    for (const char byte : palette) AppendHex(entries, static_cast<unsigned char>(byte), 2);
+    AppendHex(entries, png.palette);
     entries += ">] /BitsPerComponent ";
-    AppendNumber(entries, depth);
+    AppendNumber(entries, png.depth);
     entries += "/DecodeParms << /Predictor 15 /BitsPerComponent ";
-    AppendNumber(entries, depth);
+    AppendNumber(entries, png.depth);
     entries += "/Columns ";
-    AppendNumber(entries, Be32(png, 16));
+    AppendNumber(entries, png.width);
     entries += ">>";
     return true;
 }
 
-// A strike, its pixels `decoded` or still to be, as an image and its mask; false for a PNG that cannot be read.
-bool AddPicture(uint16_t glyph, const ColorFont::Glyph& look, const RayoMd::Raster::Image* decoded, EmojiObjects& objects) {
-    RayoMd::Raster::Image own;
-    uint64_t budget = uint64_t(1) << 24;
-    if (decoded == nullptr && !DecodePng(look.png, own, budget)) return false;
-    const RayoMd::Raster::Image& image = decoded != nullptr ? *decoded : own;
+// A strike as an image and its mask, which `opacity` is where it was kept. Look has read it once, so all of it can be.
+void AddPicture(uint16_t glyph, const ColorFont::Glyph& look, std::string opacity, EmojiObjects& objects) {
+    PngParts png;
+    ReadPngParts(look.png, png);
+    const uint64_t pixels = static_cast<uint64_t>(png.width) * png.height;
+    if (uint64_t budget = pixels; opacity.empty()) DecodePngOpacity(look.png, opacity, budget);
     std::string size = "<< /Type /XObject /Subtype /Image /Width ";
-    AppendNumber(size, image.width);
+    AppendNumber(size, png.width);
     size += "/Height ";
-    AppendNumber(size, image.height);
-    std::string alpha(image.pixels.size(), '\0');
-    for (size_t at = 0; at < alpha.size(); at++) alpha[at] = static_cast<char>(image.pixels[at] >> 24);
+    AppendNumber(size, png.height);
     Part mask;
-    mask.text = size + "/ColorSpace /DeviceGray /BitsPerComponent 8" + StreamRest(alpha);
+    mask.text = size + "/ColorSpace /DeviceGray /BitsPerComponent 8";
+    AppendPacked(mask.text, opacity);
     objects.objects.push_back(std::move(mask));
 
     Part picture;
-    picture.text = size;
-    std::string data;
-    const bool taken = TakePalette(look.png, picture.text, data);
-    if (!taken) {
-        picture.text = size + "/ColorSpace /DeviceRGB /BitsPerComponent 8";
-        data.clear();
-        data.reserve(image.pixels.size() * 3);
+    picture.text = std::move(size);
+    picture.object = 0;
+    if (TakePalette(png, picture.text)) {
+        picture.rest = " /Filter /FlateDecode";
+        AppendStream(picture.rest, png.rows);
+    } else {
+        picture.text += "/ColorSpace /DeviceRGB /BitsPerComponent 8";
+        RayoMd::Raster::Image image;
+        uint64_t budget = pixels;
+        DecodePng(look.png, image, budget);
+        std::string colors;
+        colors.reserve(image.pixels.size() * 3);
         for (const uint32_t pixel : image.pixels) {
             const uint32_t opaque = std::max(pixel >> 24, 1u);
-            for (const int shift : { 16, 8, 0 }) data += static_cast<char>(std::min(255u, ((pixel >> shift & 255) * 255 + opaque / 2) / opaque));
+            for (const int shift : { 16, 8, 0 }) colors += static_cast<char>(std::min(255u, ((pixel >> shift & 255) * 255 + opaque / 2) / opaque));
         }
+        AppendPacked(picture.rest, colors);
     }
     picture.text += " /SMask ";
-    picture.object = 0;
-    picture.rest = taken ? " /Filter /FlateDecode" + StreamRest(data, false) : StreamRest(data);
     objects.objects.push_back(std::move(picture));
     objects.names[kXObject].push_back({ {}, 1, {} });
     objects.content += "q ";
     AppendNumbers(objects.content, { look.right - look.left, 0, 0, look.top - look.bottom, look.left, look.bottom });
     Append(objects.content, { "cm /", std::to_string(glyph), "_0 Do Q" });
-    return true;
 }
 
 std::shared_ptr<const EmojiObjects> ObjectsOf(const ColorFont& font, uint16_t glyph) {
     const ColorFont::Glyph& look = font.Look(glyph);
     static std::mutex mutex;
     static size_t kept = 0;
-    std::shared_ptr<const RayoMd::Raster::Image> picture;
+    std::string mask;
     {
         const std::lock_guard<std::mutex> lock(mutex);
         if (look.objects != nullptr) return look.objects;
-        picture = std::move(look.picture);
+        mask = std::move(look.mask);
     }
     const auto objects = std::make_shared<EmojiObjects>();
-    AppendNumber(objects->content, font.Advance(glyph));
-    objects->content += "0 d0\n";
+    std::string& content = objects->content;
+    AppendNumber(content, font.Advance(glyph));
+    content += "0 d0\n";
     if (look.png.empty()) {
-        OperatorSink sink(glyph, look, *objects);
+        OperatorSink sink(glyph, font.UnitsPerEm(), look, *objects);
         font.Paint(glyph, sink);
-        objects->content += sink.Content();
+        content += sink.Content();
     } else {
-        AddPicture(glyph, look, picture.get(), *objects);
+        AddPicture(glyph, look, std::move(mask), *objects);
     }
-    objects->content = "<<" + StreamRest(objects->content);
-    size_t size = objects->content.size();
+    std::string stream = "<<";
+    AppendPacked(stream, content);
+    content = std::move(stream);
+    size_t size = content.size();
     for (const Part& part : objects->objects) size += part.text.size() + part.rest.size();
     constexpr size_t kMaxKept = size_t(8) << 20;
     const std::lock_guard<std::mutex> lock(mutex);
@@ -436,7 +443,8 @@ EmojiFonts MakeEmojiFonts(const EmojiSet& emoji, int first) {
     const int blank = next();
     std::string empty;
     AppendNumber(empty, usual);
-    made.objects.push_back("<<" + StreamRest(empty + "0 d0", false));
+    empty += "0 d0";
+    AppendStream(made.objects.emplace_back("<<"), empty);
     for (size_t begin = 0; begin < shown.size(); begin += EmojiSet::kCodes) {
         const size_t count = std::min<size_t>(EmojiSet::kCodes, shown.size() - begin);
         std::string widths, names, glyphs, map;
@@ -480,8 +488,8 @@ EmojiFonts MakeEmojiFonts(const EmojiSet& emoji, int first) {
         AppendNumber(body, usual);
         Append(body, { "] /Encoding << /Type /Encoding /Differences [0 ", names, "/m] >> /CharProcs << ", glyphs, "/m ", std::to_string(blank),
             " 0 R >> /Resources ", std::to_string(first), " 0 R /ToUnicode ", std::to_string(next()), " 0 R >>" });
-        made.objects.push_back("<<" + StreamRest("/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CMapName /RayoMDEmoji def\n"
-            "/CMapType 2 def\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n" + map + "endbfchar\nendcmap\nend\nend"));
+        AppendPacked(made.objects.emplace_back("<<"), "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CMapName /RayoMDEmoji def\n"
+            "/CMapType 2 def\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n" + map + "endbfchar\nendcmap\nend\nend");
         made.fonts.push_back(next());
         made.objects.push_back(std::move(body));
     }

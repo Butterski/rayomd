@@ -23,7 +23,7 @@ option(RAYOMD_USE_CURL "Use libcurl for HTTP/HTTPS image URLs on non-Windows" OF
 # `--serve --json` with an error (exit 2); everything else and every PDF stay the same.
 option(RAYOMD_SERVE_JSON "Build --serve --json (protocol 1 for front ends)" ON)
 # Emoji in the colours of the system's emoji font (--emoji, docs/development/native_emoji.md): the reader of such fonts, the marks
-# and the glyphs of PDF and PNG pages, 64 KB of the Linux binary. OFF answers `--emoji` with an error (exit 2); every document
+# and the glyphs of PDF and PNG pages, 72 KB of the Linux binary. OFF answers `--emoji` with an error (exit 2); every document
 # without the option stays the same.
 option(RAYOMD_EMOJI "Build --emoji (emoji in colour in PDF and PNG)" ON)
 option(RAYOMD_ENABLE_LTO "Enable interprocedural optimization for measured release experiments" OFF)
@@ -365,7 +365,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/dialect_rewrite.cpp src/core/print_colors.cpp src/core/png_filter.cpp src/common/crc32.cpp
         src/core/xml_check.cpp src/raster/kernels.cpp src/core/form_raster.cpp src/core/png_codec.cpp src/raster/raster.cpp
         src/raster/canvas.cpp src/raster/display_list.cpp src/raster/palette.cpp src/common/base64.cpp src/core/content_painter.cpp src/core/page_text.cpp
-        src/core/page_raster.cpp src/core/page_png.cpp src/core/indexed_png.cpp src/raster/glyph_masks.cpp src/raster/jpeg.cpp src/raster/jpeg_bits.cpp src/raster/jpeg_kernels.cpp
+        src/core/page_raster.cpp src/core/tile_kernels.cpp src/core/page_png.cpp src/core/indexed_png.cpp src/raster/glyph_masks.cpp src/raster/jpeg.cpp src/raster/jpeg_bits.cpp src/raster/jpeg_kernels.cpp
         src/raster/jpeg_encode.cpp src/raster/plane_scale.cpp src/core/table_columns.cpp src/core/table_words.cpp src/core/text_way.cpp src/core/pdf_operators.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-O2>")
     # The command lines' terminate handler rethrows the exception it reports.
@@ -589,6 +589,7 @@ set(RAYOMD_HTML_SOURCES src/core/html_export.cpp src/common/base64.cpp)
 set(RAYOMD_PNG_SOURCES
     src/core/page_raster.cpp
     src/core/color_tile.cpp
+    src/core/tile_kernels.cpp
     src/core/page_png.cpp
     src/core/page_text.cpp
     src/raster/jpeg.cpp
@@ -650,7 +651,8 @@ endif()
 list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_PHOTO_SOURCES})
 if(NOT RAYOMD_EMOJI)
     list(REMOVE_ITEM RAYOMD_ENGINE_SOURCES
-        src/core/color_font.cpp src/core/emoji.cpp src/core/emoji_fonts.cpp src/core/color_tile.cpp)
+        src/core/color_font.cpp src/core/emoji.cpp src/core/emoji_fonts.cpp src/core/color_tile.cpp
+        src/core/tile_kernels.cpp)
 endif()
 list(REMOVE_DUPLICATES RAYOMD_ENGINE_SOURCES)
 # BuildSession (incremental builds for an editor's preview): only the engine library and the core
