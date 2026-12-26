@@ -20,6 +20,7 @@
 #include "../common/file_io.h"
 #include "../common/path.h"
 #include "../common/text_utils.h"
+#include "../common/thread_object.h"
 
 #include <algorithm>
 #include <atomic>
@@ -272,7 +273,8 @@ public:
         size_t bytes = 0;      // of the element with its drawing
         uint32_t glyphs = 0;   // an HTML page's: in formulaGlyphs
     };
-    std::unordered_map<std::string, Formula> formulas;
+    using Formulas = std::unordered_map<std::string, Formula>;
+    Formulas formulas;
     std::vector<MathGlyphUse> formulaGlyphs;
     size_t formulaBytes = 0;
     std::vector<uint8_t> codeClasses;
@@ -1417,6 +1419,7 @@ public:
         key += display ? 'd' : 't';
         key += bold ? 'b' : 'r';
         auto found = formulas.find(key);
+        RAYOMD_SOURCE(if (found == formulas.end() && !DrawsFormulas()) found = TakeLastFormula(key);)
         if (found == formulas.end()) {
             Formula entry;
             if (formulaBytes < kMaxFormulaBytes) {
@@ -1467,6 +1470,25 @@ public:
         return true;
 #endif
     }
+
+#ifdef RAYOMD_VIEWER
+    // The formulas of the thread's last build for a viewer. It builds at every key, which changes one of them at most:
+    // to lay the others out, and to draw them for their size, was five sixths of the build of a chapter of formulas.
+    static Formulas& LastFormulas() {
+        RAYOMD_THREAD_OBJECT(Formulas, last);
+        return last;
+    }
+    Formulas::iterator TakeLastFormula(const std::string& key) {
+        auto last = LastFormulas().extract(key);
+        // One that showed its source may have come after the 64 MiB.
+        return last.empty() || last.mapped().element.empty() ? formulas.end() : formulas.insert(std::move(last)).position;
+    }
+    ~Impl() {
+        if (DrawsFormulas()) return;
+        if (b.cancelled) LastFormulas().merge(formulas);
+        else LastFormulas().swap(formulas);
+    }
+#endif
 
     // `svg` ("<svg ...", EmitSvgElement, EmitSvgUses) of `formula` with its label, and its size and place
     // on the line in em of the text. Whether it is wider than a phone's page.
