@@ -5187,12 +5187,8 @@ RAYOMD_COLD static const std::vector<HeadingMark>& TitledHeadings(const std::vec
     return out;
 }
 
-// The emoji of the build on this thread (BuildWithEmoji), or null.
-#if RAYOMD_EMOJI
-static thread_local Internal::EmojiSet* t_emoji = nullptr;
-#else
-static constexpr Internal::EmojiSet* t_emoji = nullptr;
-#endif
+// The emoji of the build on this thread (BuildWithEmoji), or null: there are no other pictures of this kind.
+static Internal::EmojiSet* CurrentEmoji() { return static_cast<Internal::EmojiSet*>(Internal::CurrentPictures()); }
 
 // Whether heading text has formulas.
 static bool HasFormulas(std::string_view text) {
@@ -5201,7 +5197,7 @@ static bool HasFormulas(std::string_view text) {
 // Whether a bookmark or a title says heading text in other words (PlainHeading): one with formulas, which a deck (`deck`)
 // shows as their TeX, or, in a build that has emoji, maybe with marks for them.
 static inline bool NeedsPlainHeading(std::string_view text, bool deck) {
-    return (!deck && HasFormulas(text)) || t_emoji != nullptr;
+    return (!deck && HasFormulas(text)) || CurrentEmoji() != nullptr;
 }
 // Its formulas as plain text, "x^2" as "x\u00B2", and its emoji as typed. In UTF-8, whatever the text is in.
 RAYOMD_COLD static std::string PlainHeading(std::string_view text, bool winAnsi, bool deck) {
@@ -5656,7 +5652,7 @@ public:
             return true;
         }
         if (!indexed) Index();
-        const bool emoji = t_emoji != nullptr;
+        const bool emoji = CurrentEmoji() != nullptr;
         if (emoji) DropSymbols(fragment, false);
         auto found = anchors.find(fragment);
         if (found == anchors.end()) found = anchors.find(HeadingSlug(fragment));
@@ -5708,7 +5704,7 @@ private:
         for (size_t index = 0; index < headings.size(); index++) {
             std::string_view text = headings[index].text;
             if (winAnsi && !IsAllAscii(text)) text = utf8 = RayoMd::Text::WinAnsiToUtf8(text);
-            const bool emoji = t_emoji != nullptr;
+            const bool emoji = CurrentEmoji() != nullptr;
             if (emoji) text = utf8 = Internal::TypedText(text);
             std::string anchor = HeadingSlug(text);
             if (emoji) DropSymbols(anchor, false);
@@ -5725,7 +5721,7 @@ private:
         for (size_t index = 0; ids != nullptr && index < ids->size(); index++) {
             std::string id((*ids)[index].text);
             if (winAnsi && !IsAllAscii(id)) id = RayoMd::Text::WinAnsiToUtf8(id);
-            if (t_emoji != nullptr) DropSymbols(id, false);
+            if (CurrentEmoji() != nullptr) DropSymbols(id, false);
             anchors.emplace(std::move(id), Anchor{ headings.size() + index, 0 });
         }
     }
@@ -8518,7 +8514,7 @@ private:
             return;
         }
         added.math = index;
-        if (t_emoji != nullptr) added.url = span.url;       // that of a link around an emoji
+        if (CurrentEmoji() != nullptr) added.url = span.url;       // that of a link around an emoji
     }
 
     // A footnote reference as one box in the pool; one to a note the document lost, as written.
@@ -8582,7 +8578,7 @@ private:
                 PushMathSpan(spans, span, size, width, false);
                 continue;
             }
-            if (span.lineBreak && t_emoji != nullptr) {
+            if (span.lineBreak && CurrentEmoji() != nullptr) {
                 MathAppend(spans).math = kLineBreak;
                 continue;
             }
@@ -8760,7 +8756,7 @@ private:
                     needsSpace = false;
                 }
                 group = !(lineWidth + groupWidth + (needsSpace ? wordSpace : 0.0) > width) ? kFits
-                    : groupWidth > width && t_emoji != nullptr && HasIdeographs(words, joins, index) ? kFills : kOverflows;
+                    : groupWidth > width && CurrentEmoji() != nullptr && HasIdeographs(words, joins, index) ? kFills : kOverflows;
             } else if (group != kFits && !line.empty() && lineWidth + widths[index] > width && !(group == kFills && word.math < 0)) {
                 // Words that touch but are wider than a line together break where they touch.
                 flush();
@@ -8771,7 +8767,7 @@ private:
                     lineWidth += spaceWidth;
                 }
                 MathAppend(line).math = word.math;
-                if (t_emoji != nullptr) LinkBox(line, word.span->url);
+                if (CurrentEmoji() != nullptr) LinkBox(line, word.span->url);
                 lineWidth += widths[index];
                 continue;
             }
@@ -8939,7 +8935,7 @@ private:
         if (span.url.empty() && tags != nullptr) tags->EndLinkRun();
         else TagLinkRun(span.url);
 #if RAYOMD_EMOJI
-        if (tags != nullptr) tags->Content(Utf8ToWide(t_emoji->Glyphs()[(size_t)math.PictureOf(span.math)].text));
+        if (tags != nullptr) tags->Content(Utf8ToWide(CurrentEmoji()->Glyphs()[(size_t)math.PictureOf(span.math)].text));
 #endif
         AddLink(x, baseline, width, size, span.url);
         return math.Emit(span.math, content, PlaceOf(x, width), baseline, {});
@@ -10686,7 +10682,7 @@ private:
         const int tagged = TagBegin(Internal::StructType::P);
         double pitch = lineHeight;
         if (rtl != nullptr) rtl->textRight = RunsFromRight(block.text, rtl->textRight);     // on the panel's side in any case
-        if (t_emoji != nullptr && block.text.find(Internal::kEmojiMark) != std::string::npos) {
+        if (CurrentEmoji() != nullptr && block.text.find(Internal::kEmojiMark) != std::string::npos) {
             RenderMarkedTitle(block.text);
             TagEnd(tagged);
             return;
@@ -12994,7 +12990,7 @@ private:
             return;
         }
         added.math = index;
-        if (t_emoji != nullptr) added.url = span.url;       // that of a link around an emoji
+        if (CurrentEmoji() != nullptr) added.url = span.url;       // that of a link around an emoji
     }
 
     // A footnote reference as one box in the pool; one to a note the document lost, as written.
@@ -13040,7 +13036,7 @@ private:
                 PushAsciiMathSpan(spans, span, size, width, false);
                 continue;
             }
-            if (span.lineBreak && t_emoji != nullptr) {
+            if (span.lineBreak && CurrentEmoji() != nullptr) {
                 MathAppend(spans).math = kLineBreak;
                 continue;
             }
@@ -13074,7 +13070,7 @@ private:
             if (span.math != kNoFormula) {
                 AsciiWord& box = MathAppend(words);
                 box.math = span.math;
-                if (t_emoji != nullptr) box.url = span.url;
+                if (CurrentEmoji() != nullptr) box.url = span.url;
                 continue;
             }
             const size_t length = span.text.size();
@@ -13203,7 +13199,7 @@ private:
                     lineWidth += spaceWidth;
                 }
                 MathAppend(line).math = word.math;
-                if (t_emoji != nullptr) LinkBox(line, word.url);
+                if (CurrentEmoji() != nullptr) LinkBox(line, word.url);
                 lineWidth += widths[index];
                 continue;
             }
@@ -13295,7 +13291,7 @@ private:
         std::string_view textColor, bool bold) {
         for (const AsciiSpan& span : line) {
             if (span.math >= 0) {
-                if (t_emoji != nullptr) AddLink(x, baseline, math.Width(span.math), size, span.url);
+                if (CurrentEmoji() != nullptr) AddLink(x, baseline, math.Width(span.math), size, span.url);
                 x += math.Script(span.math) != 0 ? PaintScript(span.math, x, baseline, textColor)
                     : math.Note(span.math) != 0 ? PaintNote(span.math, x, baseline)
                     : math.Emit(span.math, content, x, baseline, textColor);
@@ -14238,7 +14234,7 @@ private:
 
     // An alert's title, bold in the colour of its bar: its kind, or an Obsidian callout's own title, wrapped.
     RAYOMD_COLD void RenderAlertTitle(const Block& block) {
-        if (t_emoji != nullptr && block.text.find(Internal::kEmojiMark) != std::string::npos) {
+        if (CurrentEmoji() != nullptr && block.text.find(Internal::kEmojiMark) != std::string::npos) {
             math.Clear();
             for (const auto& line : WrapMathText(Internal::WithMarksIn(block.text, Internal::kMathTextOpen, Internal::kMathTextClose), textW, bodySize, true)) {
                 Ensure(lineHeight);
@@ -15460,18 +15456,18 @@ RAYOMD_COLD static void NoteEmojiText(RendererType& renderer, const std::string&
     for (size_t page = 0; painted && page < starts.size(); page++) {
         // Not the gap after a page, which has what an earlier build left there.
         const size_t end = page + 1 < starts.size() ? starts[page + 1] - PageGapBefore(page + 1) : content.size();
-        t_emoji->NoteText(std::string_view(content).substr(starts[page], end - starts[page]), wide);
+        CurrentEmoji()->NoteText(std::string_view(content).substr(starts[page], end - starts[page]), wide);
     }
     for (const std::vector<LinkRect>& links : renderer.PageLinks()) {
-        for (const LinkRect& link : links) t_emoji->NoteText(link.url.View(), false);
+        for (const LinkRect& link : links) CurrentEmoji()->NoteText(link.url.View(), false);
     }
 }
 
 // The Type 3 fonts of the emoji the pages show, /E1 and on, among `resources`.
 RAYOMD_COLD static void AddEmojiFonts(PdfObjects& pdf, std::string& resources) {
-    if (t_emoji->Shown().empty()) return;
+    if (CurrentEmoji()->Shown().empty()) return;
     const int first = pdf.Reserve();
-    Internal::EmojiFonts made = Internal::MakeEmojiFonts(*t_emoji, first);
+    Internal::EmojiFonts made = Internal::MakeEmojiFonts(*CurrentEmoji(), first);
     for (size_t index = 1; index < made.objects.size(); index++) pdf.Reserve();
     for (size_t index = 0; index < made.objects.size(); index++) pdf.Set(first + (int)index, std::move(made.objects[index]));
     for (size_t index = 0; index < made.fonts.size(); index++) {
@@ -15484,7 +15480,7 @@ RAYOMD_COLD static void AddEmojiFonts(PdfObjects& pdf, std::string& resources) {
 }
 
 // Whether every emoji of the build so far has its box: if not, it is built again before any page is given away.
-static bool EmojiWhole() { return t_emoji == nullptr || t_emoji->Whole(); }
+static bool EmojiWhole() { return CurrentEmoji() == nullptr || CurrentEmoji()->Whole(); }
 #else
 template <typename RendererType>
 static void NoteEmojiText(RendererType&, const std::string&) {}
@@ -15596,7 +15592,7 @@ RAYOMD_COLD static bool FinishWithoutPdf(RendererType& renderer, const LaidOut& 
         }
     }
     scene.serif = b.extras.deck != nullptr && b.extras.deck->theme == Internal::DeckTheme::SlidevSeriph && b.fonts == nullptr;
-    scene.emoji = t_emoji;
+    scene.emoji = CurrentEmoji();
     scene.fallback = [] { return SceneFont(GetCachedFont()); };
     const BuildResult drawn = b.extras.pages->Take(scene);
     b.stats.failedImages += drawn.failedImages;
@@ -15699,7 +15695,7 @@ static bool BuildStandardPdfBytes(const std::string& text, const std::string& so
         else RenderWithFootnotes(renderer, blocks, footnotes, notesAtFoot);
     }
     if (BuildCancelled()) return CancelBuild();
-    if (t_emoji != nullptr) NoteEmojiText(renderer, pdfBytes);
+    if (CurrentEmoji() != nullptr) NoteEmojiText(renderer, pdfBytes);
     if (extras != nullptr && (extras->geometry != nullptr || extras->pages != nullptr)) {
         return FinishWithoutPdf(renderer, LaidOut{ options, *extras, source, book, !footnotes.notes.empty() || (bookParse && bookParse->files.notes),
             contents, palette, imageRegistry, StandardThemeText(), winAnsi, nullptr, pdfBytes, stats, nullptr, nullptr }, nullptr, nullptr);
@@ -15759,7 +15755,7 @@ static bool BuildStandardPdfBytes(const std::string& text, const std::string& so
     // no allocation, without formulas or images).
     std::string pageMathFonts, pageImages;
     AppendMathFontResources(pageMathFonts, mathFontIds);
-    if (t_emoji != nullptr) AddEmojiFonts(pdf, pageMathFonts);
+    if (CurrentEmoji() != nullptr) AddEmojiFonts(pdf, pageMathFonts);
     if (timesFaces != 0) AddTimesFonts(pdf, timesFaces, pageMathFonts);
     AppendXObjectResources(pageImages, imageObjectIds);
     // --page-numbers' objects, written for all pages at once into the thread's buffer, which the
@@ -16886,7 +16882,7 @@ static bool LayOutUnicodePdf(const std::string& markdown, const TtfFont& documen
     }
     if (BuildCancelled()) return CancelBuild();
     if (NeedsRight(renderer, extras)) return needsRight = true;
-    if (t_emoji != nullptr) NoteEmojiText(renderer, pdfBytes);
+    if (CurrentEmoji() != nullptr) NoteEmojiText(renderer, pdfBytes);
     // Laid out to find a fallback font to draw the document in: it was found.
     if (renderer.Guess() != nullptr) {
         check->guess = renderer.Guess();
@@ -17016,7 +17012,7 @@ static bool LayOutUnicodePdf(const std::string& markdown, const TtfFont& documen
     // preview of 700 copies of tester.md has 4,200 pages; empty strings without formulas or images).
     std::string pageMathFonts, pageImages;
     AppendMathFontResources(pageMathFonts, mathFontIds);
-    if (t_emoji != nullptr) AddEmojiFonts(pdf, pageMathFonts);
+    if (CurrentEmoji() != nullptr) AddEmojiFonts(pdf, pageMathFonts);
     AppendXObjectResources(pageImages, imageObjectIds);
     const Internal::PageNumberObjects* const numberObjects = options.pageNumbers && bands.empty()
         ? &Internal::WritePageNumbers(renderer.PageStarts().size(), renderer.Margin(), renderer.PageWidth(), "FN", bottoms,
@@ -17287,7 +17283,7 @@ static const std::string& SourceGiven(const std::string& source) {
 
 #if RAYOMD_EMOJI
 // Whether a build is to show its emoji in colour (PdfOptions::emoji), and is not one that BuildWithEmoji has begun.
-static bool InColor(const PdfOptions& options) { return options.emoji == EmojiStyle::Color && t_emoji == nullptr; }
+static bool InColor(const PdfOptions& options) { return options.emoji == EmojiStyle::Color && CurrentEmoji() == nullptr; }
 #else
 static constexpr bool InColor(const PdfOptions&) { return false; }
 #endif
@@ -17322,14 +17318,8 @@ RAYOMD_COLD static int BuildWithEmoji(const std::string& markdown, const BookSou
     struct Scope {
         Internal::EmojiSet emoji;
         const Internal::PicturesScope pictures{ emoji };
-        Scope(const Internal::ColorFont& of, const std::string* source) : emoji(of) {
-            t_emoji = &emoji;
-            t_sourceGiven = source;
-        }
-        ~Scope() {
-            t_emoji = nullptr;
-            t_sourceGiven = nullptr;
-        }
+        Scope(const Internal::ColorFont& of, const std::string* source) : emoji(of) { t_sourceGiven = source; }
+        ~Scope() { t_sourceGiven = nullptr; }
     } scope(*font, &markdown);
     Internal::EmojiSet& emoji = scope.emoji;
     constexpr int kMaxBuilds = 6;

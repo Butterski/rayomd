@@ -2067,7 +2067,7 @@ RAYOMD_COLD std::string ShowMarks(std::string_view text) {
 
 RAYOMD_COLD bool EndsEmojiMark(std::string_view text, size_t at) {
     size_t mark = at;
-    while (mark > 0 && text[mark - 1] >= '\x0E' && text[mark - 1] <= '\x17') mark--;
+    while (mark > 0 && IsMarkDigit(text[mark - 1])) mark--;
     return mark < at && mark > 1 && text[mark - 1] == kEmojiMark && text[mark - 2] == '$';
 }
 

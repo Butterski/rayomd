@@ -36,6 +36,13 @@ constexpr bool HoldsText(InlineMath math) {
 
 // An emoji of a document whose emoji are shown in colour (emoji.h) is a formula: kEmojiMark and its number.
 constexpr char kEmojiMark = '\x04';
+// The number in decimal, in ten characters from this one on: none is part of a name, a number or a heading's anchor.
+constexpr char kMarkZero = '\x0E';
+constexpr bool IsMarkDigit(char c) { return c >= kMarkZero && c < kMarkZero + 10; }
+inline size_t MarkDigitsEnd(std::string_view text, size_t at) {
+    while (at < text.size() && IsMarkDigit(text[at])) at++;
+    return at;
+}
 // Its dollar signs until the parser reads the text. What runs before it, Obsidian's dialect, the decks and the embedded notes, looks for
 // formulas too, to leave them alone, and would pair them with others; so it meets none. ParseMarkdown puts them in (ShowMarks).
 constexpr char kMarkSign = '\x05';

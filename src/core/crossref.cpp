@@ -860,8 +860,7 @@ private:
         for (size_t at = 0; at < text.size(); at++) {
             const char c = text[at];
             if (c == kEmojiMark) {
-                size_t end = at + 1;
-                while (end < text.size() && text[end] >= '\x0E' && text[end] <= '\x17') end++;
+                const size_t end = MarkDigitsEnd(text, at + 1);
                 out += '$';
                 out += text.substr(at, end - at);
                 out += '$';

@@ -266,7 +266,7 @@ Emoji in colour (contract: `docs/development/native_emoji.md`; `--emoji`, `PdfOp
 without the option one test a build (`InColor`), and the bytes and instructions of a build that knows nothing of them; keep it so. With it
 `BuildWithEmoji` builds a document that has some (`HasEmoji`) with each written as a mark that is a formula to the parser (`kEmojiMark`,
 in dollar signs) and a box to the renderers (`MathFormula::Picture`, `InlinePictures`), filled with a glyph of a Type 3 font
-(`AddEmojiFonts`) or a tile of a PNG page. `t_emoji` stands for the set of the build. A mark must never be read on a page: each is
+(`AddEmojiFonts`) or a tile of a PNG page. `CurrentEmoji` is the set of the build. A mark must never be read on a page: each is
 accounted for (`EmojiSet::Settle`), text painted and addresses are searched (`NoteEmojiText`), and the document is built again without
 those that found no box. A new place that shows source text needs nothing. One that hands text over before the build has ended (a page,
 a callback) must ask `EmojiWhole` first. A table with emoji alone has `hasMath` false and its cells' Markdown; `HasBoxes` sends it to

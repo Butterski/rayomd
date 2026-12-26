@@ -25,10 +25,7 @@ constexpr uint32_t kTextSelector = 0xFE0E, kPictureSelector = 0xFE0F, kKeycap = 
 constexpr size_t kMaxMarks = 100000;
 constexpr size_t kMaxEmojiBytes = 128;      // of one emoji: more than three times the longest of Unicode's
 constexpr uint64_t kMaxFontWork = 16000000; // of the emoji of a build (ColorFont::Glyph::work): all of Noto's take 10 million
-// N in decimal, in ten characters from this one on: none is part of a name, a number or a heading's anchor.
-constexpr char kDigitZero = 0x0E;
 
-constexpr bool IsDigit(char c) { return c >= kDigitZero && c < kDigitZero + 10; }
 constexpr bool IsFlagLetter(uint32_t c) { return c >= 0x1F1E6 && c <= 0x1F1FF; }
 constexpr bool IsSkinTone(uint32_t c) { return c >= 0x1F3FB && c <= 0x1F3FF; }
 constexpr bool IsTag(uint32_t c) { return c >= 0xE0020 && c <= 0xE007F; }
@@ -211,8 +208,8 @@ size_t EmojiSet::NumberOf(std::string_view mark) const {
     if (mark.size() < 2 || mark.size() > 7 || mark[0] != kEmojiMark) return SIZE_MAX;
     size_t number = 0;
     for (const char digit : mark.substr(1)) {
-        if (!IsDigit(digit)) return SIZE_MAX;
-        number = number * 10 + static_cast<size_t>(digit - kDigitZero);
+        if (!IsMarkDigit(digit)) return SIZE_MAX;
+        number = number * 10 + static_cast<size_t>(digit - kMarkZero);
     }
     return number < marks_.size() ? number : SIZE_MAX;
 }
@@ -404,113 +401,127 @@ struct EmojiSet::Marker {
 
     // Goes past what begins at `at` and is no text, or over one character that begins nothing; false where an emoji may be.
     bool SkipSyntax() {
-        const char next = at + 1 < text.size() ? text[at + 1] : '\0';
+        const char next = static_cast<char>(ByteAt(text, at + 1));
+        bool passed = false;
         switch (text[at]) {
-        case '\\':
-            // Before an emoji it is one that shows, but would escape a mark: that emoji stays text.
-            at += 1 + (static_cast<signed char>(next) > 0);
-            if (static_cast<signed char>(next) < 0) at = EmojiEnd(text, at);
-            return true;
-        case '`': {
-            const size_t run = std::min(text.find_first_not_of('`', at), text.size()), size = run - at;
-            const Search search = static_cast<Search>(kTicks + std::min<size_t>(size, kSearches - kTicks) - 1);
-            const size_t limit = ParagraphEnd();
-            size_t close = at < failed[search] ? limit : run;
-            while (close < limit) {
-                close = Find(text.substr(at, size), close, limit);
-                const size_t behind = close < limit ? std::min(text.find_first_not_of('`', close), text.size()) : limit;
-                if (close < limit && behind - close == size) break;
-                close = behind;
-            }
-            if (close >= limit) failed[search] = limit;
-            at = close < limit ? close + size : run;
-            return true;
-        }
-        case '<':
-            if ((next | 0x20) < 'a' && next != '/' && next != '!' && next != '?') break;
-            if (text.compare(at, 4, "<!--") == 0) {
-                if (SkipTo(kCommentEnd, "-->", at + 4, text.size())) return true;
-                break;
-            }
-            for (const std::string_view name : { "<pre", "<code", "<script", "<style" }) {
-                if (text.compare(at, name.size(), name) != 0) continue;
-                const std::string close = "</" + std::string(name.substr(1)) + ">";
-                if (SkipTo(kElementEnd, close, at, text.size())) return true;
-            }
-            if (SkipTo(kTagEnd, ">", at, ParagraphEnd())) return true;
-            break;
-        case '!':
-            if (next != '[') break;
-            if (ByteAt(text, at + 2) == '[' && ObsidianDialect()) {
-                // "![[note]]" that stays a link has its text there; "![[picture.png]]" the picture's name.
-                const std::string_view inner = text.substr(at + 3, Find("]]", at + 3, LineEnd()) - std::min(at + 3, LineEnd()));
-                if (IsNoteTarget(inner.substr(0, inner.find_first_of("#|")))) {
-                    at += 3;
-                    return true;
-                }
-            }
-            at++;
-            if (at < figures) return true;
-            // A picture's text, which stands in for it, up to the bracket: its address is behind that. That of a figure with a name
-            // is its caption (crossref.h).
-            if (const size_t before = at; SkipTo(kFigure, kFigureSign, at, ParagraphEnd())) {
-                figures = at;
-                at = before;
-            } else if (SkipTo(kBracket, "]", at, ParagraphEnd())) {
-                at--;
-            }
-            return true;
-        case ']':
-            if (next == '(') {
-                const size_t open = at + 1, limit = ParagraphEnd();
-                if (!SkipTo(kParenthesis, ")", open, limit)) break;
-                // As many more as are opened within.
-                for (size_t inner = Find("(", open + 1, at); inner < at && at < limit; inner = Find("(", inner + 1, at)) {
-                    if (!SkipTo(kParenthesis, ")", at, limit)) break;
-                }
-                return true;
-            }
-            if (next == '[' && SkipTo(kBracket, "]", at + 1, ParagraphEnd())) return true;
-            break;
-        case '[':
-            if (next == '^' && SkipTo(kBracket, "]", at, ParagraphEnd())) return true;
-            if (next == '[' && ObsidianDialect()) break;        // "[[note]]", whose text is its address too
-            if (labels && at >= linked) {
-                const size_t before = at;
-                if (!SkipTo(kBracket, "]", at, ParagraphEnd())) break;
-                // "[text](address)" and "[text][name]" have their text here.
-                const char behind = ByteAt(text, at) == '[' ? static_cast<char>(ByteAt(text, at + 1) == ']' ? 0 : '(') : static_cast<char>(ByteAt(text, at));
-                if (behind != '(') return true;
-                linked = at;        // each bracket before finds the same one
-                at = before;
-            }
-            break;
-        case '#':
-            // A tag that is left out goes with its emoji.
-            if (HiddenTags() && next != ' ' && (at == 0 || std::string_view(" \t\n").find(text[at - 1]) != std::string_view::npos)) {
-                at = std::min(text.find_first_of(" \t\r\n", at), text.size());
-                return true;
-            }
-            return false;           // or a keycap
-        case '&': {
-            std::string typed;
-            const size_t end = next == '#' ? EmojiReferenceEnd(text, at, typed) : at;
-            if (end == at) break;
-            Put(typed, end);
-            return true;
-        }
-        case '{':
-            if (next == '#' && SkipTo(kBraceEnd, "}", at, LineEnd())) return true;
-            break;
-        case ':':
-            if (text.compare(at, 3, "://") == 0) {
-                at = std::min(text.find_first_of(" \t\r\n<>\"", at), text.size());
-                return true;
-            }
-            break;
+        case '\\': passed = SkipEscape(next); break;
+        case '`': passed = SkipCode(); break;
+        case '<': passed = SkipTag(next); break;
+        case '!': passed = next == '[' && SkipPicture(); break;
+        case ']': passed = SkipAddress(next); break;
+        case '[': passed = SkipBracket(next); break;
+        case '#': return HiddenTags() && SkipHiddenTag(next);       // else it may be a keycap
+        case '&': passed = next == '#' && MarkReference(); break;
+        case '{': passed = next == '#' && SkipTo(kBraceEnd, "}", at, LineEnd()); break;
+        case ':': passed = SkipWebAddress(); break;
         default: return false;
         }
+        if (!passed) at++;
+        return true;
+    }
+
+    // A backslash and what it escapes. Before an emoji it is one that shows, but would escape a mark: that emoji stays text.
+    bool SkipEscape(char next) {
+        at += 1 + (static_cast<signed char>(next) > 0);
+        if (static_cast<signed char>(next) < 0) at = EmojiEnd(text, at);
+        return true;
+    }
+
+    // A code span, or ticks that open none.
+    bool SkipCode() {
+        const size_t run = std::min(text.find_first_not_of('`', at), text.size()), size = run - at;
+        const Search search = static_cast<Search>(kTicks + std::min<size_t>(size, kSearches - kTicks) - 1);
+        const size_t limit = ParagraphEnd();
+        size_t close = at < failed[search] ? limit : run;
+        while (close < limit) {
+            close = Find(text.substr(at, size), close, limit);
+            const size_t behind = close < limit ? std::min(text.find_first_not_of('`', close), text.size()) : limit;
+            if (close < limit && behind - close == size) break;
+            close = behind;
+        }
+        if (close >= limit) failed[search] = limit;
+        at = close < limit ? close + size : run;
+        return true;
+    }
+
+    // A tag, a comment, or an element whose text is none.
+    bool SkipTag(char next) {
+        if ((next | 0x20) < 'a' && next != '/' && next != '!' && next != '?') return false;
+        if (text.compare(at, 4, "<!--") == 0) return SkipTo(kCommentEnd, "-->", at + 4, text.size());
+        for (const std::string_view name : { "<pre", "<code", "<script", "<style" }) {
+            if (text.compare(at, name.size(), name) != 0) continue;
+            const std::string close = "</" + std::string(name.substr(1)) + ">";
+            if (SkipTo(kElementEnd, close, at, text.size())) return true;
+        }
+        return SkipTo(kTagEnd, ">", at, ParagraphEnd());
+    }
+
+    // "![": up to the bracket behind a picture's text, which stands in for it, as its address follows that; past "![[" of an
+    // embedded note that stays a link and has its text there. The text of a figure with a name is its caption (crossref.h).
+    bool SkipPicture() {
+        if (ByteAt(text, at + 2) == '[' && ObsidianDialect()) {
+            const std::string_view inner = text.substr(at + 3, Find("]]", at + 3, LineEnd()) - std::min(at + 3, LineEnd()));
+            if (IsNoteTarget(inner.substr(0, inner.find_first_of("#|")))) {
+                at += 3;
+                return true;
+            }
+        }
         at++;
+        if (at < figures) return true;
+        if (const size_t before = at; SkipTo(kFigure, kFigureSign, at, ParagraphEnd())) {
+            figures = at;
+            at = before;
+        } else if (SkipTo(kBracket, "]", at, ParagraphEnd())) {
+            at--;
+        }
+        return true;
+    }
+
+    // Behind a link's text: "](address)", with as many more closed as are opened within, or "][name]".
+    bool SkipAddress(char next) {
+        if (next == '[') return SkipTo(kBracket, "]", at + 1, ParagraphEnd());
+        const size_t open = at + 1, limit = ParagraphEnd();
+        if (next != '(' || !SkipTo(kParenthesis, ")", open, limit)) return false;
+        for (size_t inner = Find("(", open + 1, at); inner < at && at < limit; inner = Find("(", inner + 1, at)) {
+            if (!SkipTo(kParenthesis, ")", at, limit)) break;
+        }
+        return true;
+    }
+
+    // What a bracket opens that is no text: the name of a note, or a link's that is defined with an emoji.
+    bool SkipBracket(char next) {
+        if (next == '^' && SkipTo(kBracket, "]", at, ParagraphEnd())) return true;
+        if (next == '[' && ObsidianDialect()) return false;         // "[[note]]", whose text is its address too
+        if (!labels || at < linked) return false;
+        const size_t before = at;
+        if (!SkipTo(kBracket, "]", at, ParagraphEnd())) return false;
+        // "[text](address)" and "[text][name]" have their text here.
+        const unsigned char behind = ByteAt(text, at);
+        if (behind != '(' && (behind != '[' || ByteAt(text, at + 1) == ']')) return true;
+        linked = at;        // each bracket before finds the same one
+        at = before;
+        return false;
+    }
+
+    // A tag that is left out goes with its emoji.
+    bool SkipHiddenTag(char next) {
+        if (next == ' ' || (at != 0 && std::string_view(" \t\n").find(text[at - 1]) == std::string_view::npos)) return false;
+        at = std::min(text.find_first_of(" \t\r\n", at), text.size());
+        return true;
+    }
+
+    bool SkipWebAddress() {
+        if (text.compare(at, 3, "://") != 0) return false;
+        at = std::min(text.find_first_of(" \t\r\n<>\"", at), text.size());
+        return true;
+    }
+
+    // An emoji that begins as a character reference.
+    bool MarkReference() {
+        std::string typed;
+        const size_t end = EmojiReferenceEnd(text, at, typed);
+        if (end == at) return false;
+        Put(typed, end);
         return true;
     }
 
@@ -586,7 +597,7 @@ bool EmojiSet::Put(std::string_view emoji, std::string& out) {
         char digits[8];
         char* first = digits + sizeof(digits);
         size_t number = marks_.size();
-        do *--first = static_cast<char>(kDigitZero + number % 10); while ((number /= 10) != 0);
+        do *--first = static_cast<char>(kMarkZero + number % 10); while ((number /= 10) != 0);
         out += kMarkSign;
         out += kEmojiMark;
         out.append(first, static_cast<size_t>(digits + sizeof(digits) - first));
@@ -619,7 +630,7 @@ void EmojiSet::NoteText(std::string_view painted, bool wide) {
         std::string mark(1, kEmojiMark);
         const size_t end = std::min(painted.size(), at + 400);
         for (size_t next = at + 1; next < end && !((painted[next] == '$' || painted[next] == kEmojiMark) && is(next)); next++) {
-            if (IsDigit(painted[next]) && is(next)) mark += painted[next];
+            if (IsMarkDigit(painted[next]) && is(next)) mark += painted[next];
         }
         const size_t number = NumberOf(mark);
         if (number == SIZE_MAX) lost_ = true;

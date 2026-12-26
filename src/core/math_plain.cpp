@@ -435,8 +435,7 @@ std::string TypedText(std::string_view text) {
         const bool held = mark > at && mark < text.size() && text[mark - 1] == kMathTextOpen;
         typed += text.substr(at, mark - at - (held ? 1 : 0));
         if (mark == text.size()) return typed;
-        at = mark + 1;
-        while (at < text.size() && text[at] >= '\x0E' && text[at] <= '\x17') at++;
+        at = MarkDigitsEnd(text, mark + 1);
         typed += pictures->TextOf(text.substr(mark, at - mark));
         if (held && at < text.size() && text[at] == kMathTextClose) at++;
     }
@@ -456,7 +455,7 @@ std::string WithMarksIn(std::string_view text, char open, char close) {
         }
         end = at + 1;
         if (text[at] == kEmojiMark) {
-            while (end < text.size() && text[end] >= '\x0E' && text[end] <= '\x17') end++;
+            end = MarkDigitsEnd(text, end);
             out += open;
             out += text.substr(at, end - at);
             out += close;
