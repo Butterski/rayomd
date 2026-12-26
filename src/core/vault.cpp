@@ -467,6 +467,11 @@ void SetNoteSettleTime(uint64_t ticks) {
     g_settle.store(ticks, std::memory_order_relaxed);
 }
 
+bool IsSettled(const RayoMd::File::Stamp& stamp) {
+    const uint64_t settle = g_settle.load(std::memory_order_relaxed), now = Now();
+    return stamp.modified + settle < now && stamp.changed + settle < now;
+}
+
 VaultCounters CountedVaultWork() {
     return { g_reads.load(std::memory_order_relaxed), g_walks.load(std::memory_order_relaxed) };
 }

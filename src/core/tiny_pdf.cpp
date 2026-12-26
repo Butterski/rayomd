@@ -4143,9 +4143,10 @@ public:
         if (!sharedImage) {
             std::vector<uint8_t> bytes;
             budget.refused = false;
+            settled = Internal::IsSettled(stamp);
             if (IsKnownFailure(FailureKey(key), stamp) || (!TakeConvertedSvg(key, stamp, sharedImage) &&
-                (!ReadLocalImageFile(PathToUtf8(normalized), bytes) || bytes.size() > kMaxImageBytes ||
-                !Decode(key, stamp, bytes, sharedImage)))) {
+                (ShowReadPdf(key, stamp, sharedImage) ? !sharedImage : !ReadLocalImageFile(PathToUtf8(normalized), bytes) ||
+                bytes.size() > kMaxImageBytes || !Decode(key, stamp, bytes, sharedImage)))) {
                 if (!BuildCancelled() && !budget.refused) StoreFailure(FailureKey(key), stamp);
                 failures.Add();
                 return false;
@@ -4249,11 +4250,13 @@ private:
         if (!sharedImage) sharedImage = LoadDecodedImageFromCache(CacheKey(key, keyStorage), stamp);
         if (sharedImage && !budget.Take(sharedImage->decodedPixels)) return false;
         if (!sharedImage && IsKnownFailure(FailureKey(key), stamp)) return FailSource(std::move(sourceKey));
-        if (pdfFiles.HasAny() && ShowPdfPage(key, nullptr, sharedImage) && !sharedImage) return FailSource(std::move(sourceKey));
-        if (!sharedImage && !TakeConvertedSvg(key, stamp, sharedImage) &&
-            !(bytesOf != ImageBytes::Drawable && LeaveUnread(key, stamp, isUrl, localPathUtf8, sharedImage))) {
+        if (!sharedImage && !TakeConvertedSvg(key, stamp, sharedImage) && ShowReadPdf(key, stamp, sharedImage) && !sharedImage) {
+            return FailSource(std::move(sourceKey));
+        }
+        if (!sharedImage && !(bytesOf != ImageBytes::Drawable && LeaveUnread(key, stamp, isUrl, localPathUtf8, sharedImage))) {
             std::vector<uint8_t> bytes;
             budget.refused = false;
+            settled = Internal::IsSettled(stamp);
             bool loaded = false;
             if (!photoBytes.empty()) {
                 KeepPhoto(key, stamp, photoBytes, bytes, sharedImage);
@@ -4417,7 +4420,7 @@ private:
         PdfImage image;
         const std::string_view view(reinterpret_cast<const char*>(bytes.data()), bytes.size());
         if (pdfPage == 0 && Internal::LooksLikeSvg(view)) return ConvertSvgFile(key, stamp, view, shared);
-        if (pdfPage != 0 || Internal::LooksLikePdf(view)) return ShowPdfPage(key, &bytes, shared) && shared;
+        if (pdfPage != 0 || Internal::LooksLikePdf(view)) return ShowPdfPage(key, stamp, &bytes, shared) && shared;
         if (bytesOf != ImageBytes::Decoded ? !KeepBytes(view, image)
                                            : !DecodeImageBytes(bytes, image, options.imageCacheDirectory, options.fastImages, &budget)) {
             return false;
@@ -4429,17 +4432,23 @@ private:
 
     // Page `pdfPage`, else the first, of the PDF file that `key` names, as an image of the size it has, copied into the document
     // when that is written (AddPdfPages); null when it cannot be shown. A file is read and opened once a build, however many of
-    // its pages the document shows, and not kept between builds. False when it is not open and `bytes`, which the open file
-    // takes, are not given or no PDF.
-    RAYOMD_COLD bool ShowPdfPage(const std::string& key, std::vector<uint8_t>* bytes, SharedPdfImage& shared) {
+    // its pages the document shows; its bytes are kept for later builds (kept_pdfs.h). False when it is neither open nor kept and
+    // `bytes`, which the open file takes, are not given or no PDF.
+    RAYOMD_COLD bool ShowPdfPage(const std::string& key, const RayoMd::File::Stamp& stamp, std::vector<uint8_t>* bytes, SharedPdfImage& shared) {
         // Before what AppendPdfPage put after it.
         const std::string file = key.substr(0, pdfPage != 0 ? key.rfind('#') : key.size());
         if (!pdfFiles.Has(file)) {
-            if (bytes == nullptr || bytesOf != ImageBytes::Decoded ||
-                !Internal::LooksLikePdf(std::string_view(reinterpret_cast<const char*>(bytes->data()), bytes->size()))) {
-                return false;
+            if (bytesOf != ImageBytes::Decoded) return false;
+            Internal::PdfBytes data;
+            if (bytes == nullptr) {
+                data = Internal::KeptPdf(file, stamp);
+                if (data == nullptr) return false;
+            } else {
+                if (!Internal::LooksLikePdf(std::string_view(reinterpret_cast<const char*>(bytes->data()), bytes->size()))) return false;
+                data = std::make_shared<const std::vector<uint8_t>>(std::move(*bytes));
+                if (settled) Internal::KeepPdf(file, stamp, data);
             }
-            pdfFiles.Open(file, std::move(*bytes));
+            pdfFiles.Open(file, std::move(data));
         }
         const std::shared_ptr<const Internal::PdfPageForm> form = pdfFiles.Show(file, pdfPage != 0 ? static_cast<int>(pdfPage) - 1 : 0);
         if (form == nullptr) {
@@ -4453,6 +4462,11 @@ private:
         image->svg = form;
         shared = image;
         return true;
+    }
+
+    // ShowPdfPage for a file whose bytes are here: of this build or, kept, of one before.
+    bool ShowReadPdf(const std::string& key, const RayoMd::File::Stamp& stamp, SharedPdfImage& shared) {
+        return (pdfFiles.HasAny() || Internal::HasKeptPdfs()) && ShowPdfPage(key, stamp, nullptr, shared);
     }
 
     // The process cache's key of an image: --fast-images' streams under keys of their own, made in
@@ -4559,6 +4573,7 @@ private:
     Internal::PdfFiles pdfFiles{ options.pdfua ? Internal::PdfPageRule::ArchiveTagged
         : options.pdfa ? Internal::PdfPageRule::Archive : Internal::PdfPageRule::Any, BuildCancelled };
     uint32_t rowPages = 0;  // asked for by images that name several (CanShow)
+    bool settled = false;   // the file read last may be kept (Internal::IsSettled)
     std::vector<SharedPdfImage> images;
     std::unordered_map<std::string, int> indexByKey;
     std::string chapterFolder;   // a book's file's folder and a NUL, before its sources' keys (SetChapter)

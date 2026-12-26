@@ -256,15 +256,15 @@ using Numbers = std::unordered_map<uint64_t, int>;
 // ---------------------------------------------------------------- the file
 
 struct PdfFile::Impl {
-    Impl(std::vector<uint8_t>&& data, PdfPageRule asked, std::shared_ptr<Account> shared, Budget::Cancelled cancelled)
+    Impl(PdfBytes data, PdfPageRule asked, std::shared_ptr<Account> shared, Budget::Cancelled cancelled)
         : bytes(std::move(data)), rule(asked), account(std::move(shared)),
-          budget(std::min(kLeastWork + kWorkForAByte * bytes.size(), kMostWork),
-              std::min(kLeastMemory + kMemoryForAByte * bytes.size(), kMostMemory), *account, cancelled) {
-        account->work += kWorkForAByte * bytes.size();
-        account->copies += 2 * bytes.size();
+          budget(std::min(kLeastWork + kWorkForAByte * bytes->size(), kMostWork),
+              std::min(kLeastMemory + kMemoryForAByte * bytes->size(), kMostMemory), *account, cancelled) {
+        account->work += kWorkForAByte * bytes->size();
+        account->copies += 2 * bytes->size();
     }
 
-    const std::vector<uint8_t> bytes;    // `document` reads them where they lie
+    const PdfBytes bytes;    // `document` reads them where they lie
     const PdfPageRule rule;
     const std::shared_ptr<Account> account;    // of the build
     Budget budget;
@@ -907,10 +907,10 @@ void PdfPageCopier::OwnContent(int id, std::string&& entries, const PdfValue& st
 PdfFile::PdfFile(std::unique_ptr<Impl> state) : impl(std::move(state)) {}
 PdfFile::~PdfFile() = default;
 
-std::shared_ptr<PdfFile> PdfFile::Open(std::vector<uint8_t>&& bytes, PdfPageRule rule, std::shared_ptr<Account> account,
+std::shared_ptr<PdfFile> PdfFile::Open(PdfBytes bytes, PdfPageRule rule, std::shared_ptr<Account> account,
     bool (*cancelled)()) {
     std::unique_ptr<Impl> state(new Impl(std::move(bytes), rule, std::move(account), cancelled));
-    const std::string_view text(reinterpret_cast<const char*>(state->bytes.data()), state->bytes.size());
+    const std::string_view text(reinterpret_cast<const char*>(state->bytes->data()), state->bytes->size());
     if (!Document::Open(text, state->budget, state->document)) return nullptr;
     if (rule != PdfPageRule::Any && !state->DeclaresArchive()) return nullptr;
     state->ReadLayers();
@@ -963,7 +963,7 @@ int PdfPageCopies::Add(const PdfPageForm& form) {
 PdfFiles::PdfFiles(PdfPageRule asked, bool (*asks)()) : rule(asked), cancelled(asks) {}
 PdfFiles::~PdfFiles() = default;
 
-void PdfFiles::Open(const std::string& name, std::vector<uint8_t>&& bytes) {
+void PdfFiles::Open(const std::string& name, PdfBytes bytes) {
     if (account == nullptr) account = PdfFile::NewAccount();
     files.emplace(name, PdfFile::Open(std::move(bytes), rule, account, cancelled));
 }

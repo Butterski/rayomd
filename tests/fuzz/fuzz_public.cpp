@@ -868,7 +868,7 @@ void CheckNoWayOut(const RayoPdf::Document& copy, const RayoPdf::PdfValue& value
 int PdfPage(const uint8_t* data, size_t size) {
     using namespace TinyPdf::Internal;
     if (size < 1) return 0;
-    const std::shared_ptr<PdfFile> file = PdfFile::Open(std::vector<uint8_t>(data + 1, data + size),
+    const std::shared_ptr<PdfFile> file = PdfFile::Open(std::make_shared<const std::vector<uint8_t>>(data + 1, data + size),
         static_cast<PdfPageRule>((data[0] & 0x7F) % 3), PdfFile::NewAccount());
     if (file == nullptr) return 0;
     CopiedPages copied;
@@ -917,7 +917,7 @@ int PdfPage(const uint8_t* data, size_t size) {
             CheckNoWayOut(*copy, copy->Object(number), resources[number] != 0, chosen[number] != 0, 0);
         }
     }
-    const std::shared_ptr<PdfFile> again = PdfFile::Open(std::vector<uint8_t>(written.begin(), written.end()), PdfPageRule::Any, PdfFile::NewAccount());
+    const std::shared_ptr<PdfFile> again = PdfFile::Open(std::make_shared<const std::vector<uint8_t>>(written.begin(), written.end()), PdfPageRule::Any, PdfFile::NewAccount());
     double width = 0.0, height = 0.0;
     if (again == nullptr || again->PageCount() != static_cast<int>(forms.size()) || !again->Look(0, width, height)) {
         Fail("the copy of a page does not open");

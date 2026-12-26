@@ -8,6 +8,7 @@
 // copied: actions, scripts, links, structure, metadata, attachments, data in other files. The files are read by
 // pdf_read/, their operators by pdf_operators.h. Built at -Os.
 
+#include "kept_pdfs.h"
 #include "pdf_operators.h"
 #include "svg.h"
 
@@ -16,7 +17,6 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <vector>
 
 namespace TinyPdf::Internal {
 
@@ -37,7 +37,7 @@ public:
     // Null for bytes that are no PDF, damaged beyond repair or encrypted, for a file `rule` refuses whole, and for one that
     // takes more work or memory than its size can ask for, or than `account` has left, which the files of a build share.
     // `cancelled`, if any, is asked now and then whether to give up.
-    static std::shared_ptr<PdfFile> Open(std::vector<uint8_t>&& bytes, PdfPageRule rule, std::shared_ptr<RayoPdf::Account> account,
+    static std::shared_ptr<PdfFile> Open(PdfBytes bytes, PdfPageRule rule, std::shared_ptr<RayoPdf::Account> account,
         bool (*cancelled)() = nullptr);
     static std::shared_ptr<RayoPdf::Account> NewAccount();
     ~PdfFile();
@@ -89,7 +89,7 @@ public:
     bool HasAny() const { return !files.empty(); }
     bool Has(const std::string& name) const { return files.count(name) != 0; }
     // Opens `bytes` under `name`. One that cannot be used is remembered too.
-    void Open(const std::string& name, std::vector<uint8_t>&& bytes);
+    void Open(const std::string& name, PdfBytes bytes);
     // Page `page`, from 0, of the file; null when it cannot be shown.
     std::shared_ptr<const PdfPageForm> Show(const std::string& name, int page);
 

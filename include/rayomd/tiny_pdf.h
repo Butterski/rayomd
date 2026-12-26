@@ -286,8 +286,9 @@ struct PdfOptions {
     // Receives the faults of the names of figures, tables and others ("{#fig:x}") and of the references to
     // them ("@fig:x"), in a document or book that names one.
     ReferenceFaults* referenceFaults = nullptr;
-    // Receives the source of the first of BuildResult::failedImages, as the document has it, at most 4,096 bytes; empty for
-    // none, or a theme's logo alone.
+    // Receives the source of the first of BuildResult::failedImages that the document names, as the document has it, at most
+    // 4,096 bytes. Empty for none, and where only others failed: a theme's logo, a picture in an SVG, one of a PNG's pages that is
+    // found damaged when it is drawn.
     std::string* failedImage = nullptr;
     // PDF, PNG: with Color, emoji in the colours of the system's emoji font, or of the one the environment variable
     // RAYOMD_EMOJI_FONT names; without one, and in an engine built with RAYOMD_EMOJI=OFF, as Text. The other formats

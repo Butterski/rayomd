@@ -632,7 +632,8 @@ Important image/link details:
   as they are; its streams are kept apart in both image caches.
 - Failed images should degrade to useful fallback text instead of failing the
   whole conversion. Each is counted through `ImageFailures` (`image_source.h`) with its source, of which `PdfOptions::failedImage` gets
-  the first; a layout that is thrown away takes its own back (`Forget`). A source that failed (the policy refused it, the file is missing, it cannot be
+  the first; a layout that is thrown away takes its own back (`Forget`). One that only the drawing of a PNG's pages finds damaged
+  (`PageImages`) is counted there, without its source. A source that failed (the policy refused it, the file is missing, it cannot be
   read or decoded) fails at once for the rest of its build (`ImageRegistry::FailSource`: index -1
   under its `source:` key), as one that resolved takes its index: a missing file shown 700 times
   cost 700 `realpath` walks a build. Not one the decode budget refused or a cancel ended.
@@ -847,7 +848,7 @@ Important image/link details:
   `kPaintingKeys`, all the keys painting needs, and `Belongs`, whether a value is what its place holds (`Role`), also where
   the page chose the names. An object is known by its number and its role (`NumberOf`). Never copy by another way, and
   add a key only with its entry in `CheckKept` of the tests. In `tiny_pdf.cpp`: `ImageRegistry::ResolvePdfPage` (`#page=`),
-  `ShowPdfPage` (a file is read once a build, `pdfFiles`; nothing is kept between builds), the page on
+  `ShowPdfPage` (a file is opened once a build, `pdfFiles`, its bytes kept for later ones, `kept_pdfs.h`), the page on
   `PdfImage::svg` (`PdfPageForm`), `AddPdfPages` before `AddSvgForms`, whose large streams are pieces of the output, not
   copied (`PdfObjects::MoveApart`). Built at `-Os`.
 - `src/core/pdf_operators.h` and `src/core/pdf_operators.cpp`
@@ -856,6 +857,12 @@ Important image/link details:
   AVX2, chosen once, or SSE2, a bit for each) and everything else is one state machine for all forms, `OperatorPass`. A
   new stop goes into `kBalanceStops` or `kArchiveStops`, the SSE2 form's comparisons, and the parts `CheckScanForms` of the
   tests makes its texts of, which holds both to the loop over bytes. Built at `-O2`.
+- `src/core/kept_pdfs.h` and `src/core/kept_pdfs.cpp`
+  The bytes of those files for later builds of the process, by path and stamp (64 MiB at most, the longest unused out
+  first): a shown scan of 25 MB takes 2.2 ms a build of a preview, 22 when it was read each time. Only of a file that was not
+  written to for the vault's settle time before it was read (`IsSettled`): RayoMD itself writes a PDF over the old one, and a
+  build that read it meanwhile would leave a page of both to all builds after it. Keep no more than the
+  bytes: what a file may show depends on the build's rule and account. Built at `-Os`.
 - `src/core/pdf_page_row.h` and `src/core/pdf_page_row.cpp`
   `#pages=` read, and turned into a row of images (`ShowPagesAsRow`) where the block could not be shown as it is
   (`ShowPdfPages` in `tiny_pdf.cpp`), so no other image pays for it. Built at `-Os`.

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-// Needs <algorithm>, <cmath>, <cstdlib>, <ctime>, <filesystem>, <fstream>, <iostream>, <string>, <vector>, rayomd/tiny_pdf.h,
+// Needs <algorithm>, <chrono>, <cmath>, <cstdlib>, <ctime>, <filesystem>, <fstream>, <iostream>, <string>, <thread>, <vector>, rayomd/tiny_pdf.h,
 // src/common/file_io.h, src/common/file_pieces.h, src/core/flate.h, src/core/inflate.h, src/core/pdf_operators.h,
-// src/core/pdf_page.h and src/core/rayomd_pdf_source.h; uses ValidPdf and CountOccurrences.
+// src/core/pdf_page.h, src/core/rayomd_pdf_source.h and src/core/vault.h; uses ValidPdf and CountOccurrences.
 // Pages of PDF files as images (pdf_page.cpp, docs/development/pdf_pages.md): what is copied and where it stands, what is
 // left out, what is refused, and "#pages=". The files are written here. Included inside the anonymous namespace of
 // tests/core_tests.cpp.
@@ -258,7 +258,7 @@ bool CheckPageTree() {
     source.objects[1] = "<</Type/Pages/Kids" + nodes + "4 0 R]>>";
     const std::string bytes = source.Write();
     const auto account = PdfFile::NewAccount();
-    const auto file = PdfFile::Open(std::vector<uint8_t>(bytes.begin(), bytes.end()), PdfPageRule::Any, account);
+    const auto file = PdfFile::Open(std::make_shared<const std::vector<uint8_t>>(bytes.begin(), bytes.end()), PdfPageRule::Any, account);
     double width = 0.0, height = 0.0;
     if (file == nullptr || !file->Look(0, width, height)) return Fail("the first page of a large tree");
     for (const int page : { 7, 1234, 1229, 0 }) {
@@ -917,7 +917,7 @@ bool CheckAccount(Folder& folder) {
     // Files that use up their work: the account ends before they do, and an honest one brings what it needs.
     using TinyPdf::Internal::PdfFile;
     const auto openFile = [](const std::string& bytesOf, const std::shared_ptr<RayoPdf::Account>& on) {
-        return PdfFile::Open(std::vector<uint8_t>(bytesOf.begin(), bytesOf.end()), TinyPdf::Internal::PdfPageRule::Any, on);
+        return PdfFile::Open(std::make_shared<const std::vector<uint8_t>>(bytesOf.begin(), bytesOf.end()), TinyPdf::Internal::PdfPageRule::Any, on);
     };
     const auto account = PdfFile::NewAccount();
     Source spender = OnePage("", "");
@@ -1039,6 +1039,79 @@ bool CheckElsewhere(Folder& folder) {
     return (predicted.ok && predicted.Shows(rows) && CountOccurrences(predicted.pdf, "/DP ") == 1) || Fail("the parameters of a page's filter");
 }
 
+// A later build takes the bytes of a file from the process while the file is the same, once it was not written to for the settle
+// time, and makes the same PDF; at most 64 MiB of them are kept, the longest unused out first, and small ones of URLs alone.
+bool CheckKeptFiles(Folder& folder) {
+    using TinyPdf::Internal::KeepPdf;
+    using TinyPdf::Internal::KeptPdf;
+    using TinyPdf::Internal::PdfBytes;
+#ifdef _WIN32
+    constexpr uint64_t kShort = 500000, kDefault = 20000000;   // 50 ms, 2 s in 100 ns
+#else
+    constexpr uint64_t kShort = 50000000, kDefault = 2000000000;   // 50 ms, 2 s in ns
+#endif
+    struct SettleTime {
+        explicit SettleTime(uint64_t ticks) { TinyPdf::Internal::SetNoteSettleTime(ticks); }
+        ~SettleTime() { TinyPdf::Internal::SetNoteSettleTime(kDefault); }
+    } settleTime(kShort);
+    const auto settle = [] { std::this_thread::sleep_for(std::chrono::milliseconds(120)); };
+    const auto paged = [](const std::string& text, size_t bytes) {
+        Source source = OnePage("/XObject<</A 5 0 R>>", "(" + text + ") Tj");
+        std::string noise;
+        for (uint32_t i = 0, state = 5; i < bytes; i++) noise += static_cast<char>((state = state * 1103515245u + 12345u) >> 16);
+        source.AddStream("/Subtype/Image/Width 1/Height 1/ColorSpace/DeviceGray/BitsPerComponent 8", noise);
+        return source.Write();
+    };
+    const std::string large = folder.Put(paged("before", 100000)), small = folder.Put(paged("small", 1000));
+    const std::string markdown = "![p](" + large + ")\n\n![q](" + large + "#page=1)\n\n![r](" + small + ")\n";
+    PdfOptions logo = folder.Options();
+    logo.theme.logoPath = (folder.path / large).u8string();
+    logo.theme.headerLeft = "{logo}";
+    settle();
+    const Built first = Build(markdown, folder.Options()), second = Build(markdown, folder.Options());
+    if (!first.ok || first.failed != 0 || !first.Shows("(before)") || second.pdf != first.pdf) return Fail("a file shown by two builds");
+#ifndef _WIN32    // where a path has more than one spelling
+    const auto key = [&](const std::string& name) { return "file:" + fs::canonical(folder.path / name).u8string(); };
+    const auto stamp = [&](const std::string& name) { return RayoMd::File::StampOf((folder.path / name).native()); };
+    if (KeptPdf(key(large), stamp(large)) == nullptr || KeptPdf(key(small), stamp(small)) != nullptr) return Fail("which file is kept for the next build");
+    // The next builds show what is kept: here what the file does not have.
+    const std::string planted = paged("kept", 100000);
+    KeepPdf(key(large), stamp(large), std::make_shared<const std::vector<uint8_t>>(planted.begin(), planted.end()));
+    PdfOptions reduced = folder.Options();
+    reduced.imageDpi = 96;
+    for (const PdfOptions& options : { folder.Options(), reduced, logo }) {
+        const Built kept = Build(options.theme.logoPath.empty() ? markdown : "Text.\n", options);
+        if (!kept.ok || kept.failed != 0 || !kept.Shows("(kept)") || kept.Shows("(before)")) return Fail("a file that is kept is read again");
+    }
+#endif
+    RayoMd::File::WriteAll((folder.path / large).native(), paged("behind", 100000));    // as long as before
+    const Built changed = Build(markdown, folder.Options());
+    if (!changed.ok || !changed.Shows("(behind)") || changed.Shows("(before)")) return Fail("a file that changed between two builds");
+#ifndef _WIN32
+    if (KeptPdf(key(large), stamp(large)) != nullptr) return Fail("a file that may still be written to is kept");
+#endif
+    if (!Build("Text.\n", logo).Shows("(behind)")) return Fail("a logo that changed between two builds");
+    fs::remove(folder.path / large);
+    const Built gone = Build(markdown, folder.Options());
+    if (!gone.ok || gone.failed != 2 || gone.Shows("(behind)")) return Fail("a file removed between two builds");
+    const RayoMd::File::Stamp none;
+    const PdfBytes half = std::make_shared<const std::vector<uint8_t>>(size_t(30) << 20);
+    KeepPdf("a", none, half);
+    KeepPdf("b", none, half);
+    const bool both = KeptPdf("b", none) != nullptr && KeptPdf("a", none) != nullptr;
+    KeepPdf("c", none, half);
+    if (!both || KeptPdf("b", none) != nullptr || KeptPdf("a", none) == nullptr || KeptPdf("c", none) == nullptr) return Fail("which file goes when there are too many");
+    RayoMd::File::Stamp other;
+    other.size = 1;
+    if (KeptPdf("a", other) != nullptr) return Fail("a file with another stamp");
+    // A URL's are kept however small, 1,024 at most.
+    const PdfBytes figure = std::make_shared<const std::vector<uint8_t>>(size_t(100));
+    for (int url = 0; url < 1100; url++) KeepPdf("url:" + std::to_string(url), none, figure);
+    size_t left = 0;
+    for (int url = 0; url < 1100; url++) left += KeptPdf("url:" + std::to_string(url), none) != nullptr;
+    return left == 1024 || Fail("small files of URLs: " + std::to_string(left));
+}
+
 // A result names the first image of the document that could not be shown, as the document has it: not one that a second look at
 // its source shows, and not a theme's logo.
 bool CheckFailedImage(Folder& folder) {
@@ -1140,7 +1213,7 @@ bool Check() {
     Folder folder;
     return CheckInflate() && CheckPlaces(folder) && CheckShared(folder) && CheckPageTree() && CheckRanges(folder) && CheckKept(folder) && CheckLeftOut(folder) &&
         CheckAppearances(folder) && CheckRefused(folder) && CheckBalanced(folder) && CheckScanForms() && CheckArchive(folder) && CheckHostile(folder) && CheckAccount(folder) &&
-        CheckElsewhere(folder) && CheckFailedImage(folder);
+        CheckElsewhere(folder) && CheckFailedImage(folder) && CheckKeptFiles(folder);
 }
 
 } // namespace pdf_pages_tests

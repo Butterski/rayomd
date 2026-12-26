@@ -84,7 +84,9 @@ A file that says it is PDF/A and is not, in a way that only a validator sees, ma
   values and 32 bytes for each of its own, so that a small one leaves enough to the others. What does not fit shows its alt
   text, in the order of the document, the same on every run. Of 68,199 real files the values take 60 KiB at the
   median and 34 MiB at most, and none needs more work or copies than its own bytes bring. The bytes of the files
-  themselves are kept while the document is built, as those of its photos. Documents built at the same time (`--batch`,
+  themselves are kept while the document is built, as those of its photos, and up to 64 MiB of files of 64 KiB or more, and
+  of any size from a URL, for later builds of the process, while the files stay the same; not of a file written to in the two
+  seconds before it was read. Documents built at the same time (`--batch`,
   `--serve`) have an account each.
 
 ## The reader
