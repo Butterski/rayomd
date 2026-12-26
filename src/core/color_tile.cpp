@@ -22,11 +22,6 @@ namespace ExactMath = RayoMd::ExactMath;
 
 namespace {
 
-// Pictures larger than this are drawn at this size and enlarged.
-constexpr double kMaxTileSide = 768.0;
-// What a thread keeps from page to page.
-constexpr size_t kMaxKeptPixels = size_t(4) << 20;
-
 int Pixel(double value, int limit) { return value > 0 ? static_cast<int>(std::min<double>(value, limit)) : 0; }
 
 using Mask = TileRoom::Mask;
@@ -315,6 +310,27 @@ bool DrawColorTile(const ColorFont& font, uint16_t glyph, double scale, double l
     return true;
 }
 
+int StrikeLevel(const ColorFont& font, uint16_t glyph, double width) {
+    PngParts parts;
+    ReadPngParts(font.Look(glyph).png, parts);
+    int level = 0;
+    while (level < 3 && parts.width >> (level + 1) >= width) level++;
+    return level;
+}
+
+bool ReadStrike(const ColorFont& font, uint16_t glyph, int level, Image& strike) {
+    uint64_t budget = UINT64_MAX;       // Look has seen how large it is
+    return DecodePng(font.Look(glyph).png, strike, budget, level, false, font.Indexes(glyph, false).get());
+}
+
+// ---- On pages ---------------------------------------------------------------------------------------------------------------
+
+#if RAYOMD_FORMAT_PNG
+// Pictures larger than this are drawn at this size and enlarged.
+static constexpr double kMaxTileSide = 768.0;
+// What a thread keeps from page to page.
+static constexpr size_t kMaxKeptPixels = size_t(4) << 20;
+
 int EmojiTiles::FontNumber(std::string_view name) const {
     if (emoji_ == nullptr || name.size() < 2 || name.size() > 5 || name[0] != 'E') return 0;
     int number = 0;
@@ -355,17 +371,11 @@ void EmojiTiles::Keep(uint64_t key, const Picture& picture) {
 }
 
 EmojiTiles::Picture EmojiTiles::Strike(uint16_t glyph, double width) {
-    const std::string_view png = emoji_->Font().Look(glyph).png;
-    PngParts parts;
-    ReadPngParts(png, parts);
-    // Halved as often as it stays at least as large as it is shown.
-    int level = 0;
-    while (level < 3 && parts.width >> (level + 1) >= width) level++;
+    const int level = StrikeLevel(emoji_->Font(), glyph, width);
     const uint64_t key = static_cast<uint64_t>(glyph) << 2 | static_cast<uint64_t>(level);
     if (const Picture kept = Kept(key)) return kept;
     const auto read = std::make_shared<Image>();
-    uint64_t budget = UINT64_MAX;       // Look has seen how large it is
-    if (!DecodePng(png, *read, budget, level, false, emoji_->Font().Indexes(glyph, false).get())) return nullptr;
+    if (!ReadStrike(emoji_->Font(), glyph, level, *read)) return nullptr;
     Keep(key, read);
     return read;
 }
@@ -405,5 +415,6 @@ void EmojiTiles::Draw(ContentPainter& painter, uint16_t glyph, const Matrix& pla
     }
     painter.Canvas().DrawImage(picture, { picture->width / shrink, 0, 0, picture->height / shrink, left, top }, painter.State().fillAlpha, shrink < 1.0);
 }
+#endif
 
 } // namespace TinyPdf::Internal

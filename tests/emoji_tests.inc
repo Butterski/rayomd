@@ -357,6 +357,18 @@ bool CheckGlyphs(const ColorFont& layers, const ColorFont& graphs) {
     return !layers.Look(kSquare).drawable || Fail("a glyph without colours");
 }
 
+// A shaper charges a glyph once: what is made of glyphs it has met is a picture, however long a program lives.
+bool CheckShaped(const ColorFont& font) {
+    TinyPdf::Internal::EmojiShaper shaper(font);
+    std::vector<uint16_t> glyphs;
+    const uint32_t work = font.Look(kRocket).work;
+    if (work < 50) return Fail("the work of a glyph, " + std::to_string(work));    // so that this takes no second
+    for (uint64_t charged = 0; charged < 20000000; charged += work) {
+        if (!shaper.Shape(u8"\U0001F680", glyphs) || glyphs != std::vector<uint16_t>{ kRocket }) return Fail("a glyph met again and again");
+    }
+    return !shaper.Shape("\xE2\x9C\x93", glyphs) && glyphs.empty() ? true : Fail("a character the font lacks");
+}
+
 // ---- Rows -------------------------------------------------------------------------------------------------------------------
 
 // The vector rows against the C++ ones they are to equal, byte for byte, at lengths up to 40.
@@ -1291,7 +1303,8 @@ bool Check() {
     const Loaded layers(folder.path, "layers.ttf", LayerFont()), graphs(folder.path, "graphs.ttf", GraphFont(Graphs())),
         pictures(folder.path, "pictures.ttf", PictureFont()), palette(folder.path, "palette.ttf", PictureFont(true));
     if (layers.font == nullptr || graphs.font == nullptr || pictures.font == nullptr || palette.font == nullptr) return Fail("a font does not open");
-    if (!CheckGlyphs(*layers.font, *graphs.font) || !CheckRows() || !CheckIndexes() || !CheckReduced() || !CheckOutlines(folder.path) || !CheckRoom(*layers.font) || !CheckRoom(*graphs.font)) return false;
+    if (!CheckGlyphs(*layers.font, *graphs.font) || !CheckRows() || !CheckIndexes() || !CheckReduced() || !CheckOutlines(folder.path) || !CheckRoom(*layers.font) || !CheckRoom(*graphs.font) ||
+        !CheckShaped(*graphs.font)) return false;
     bool passed = true;
     for (const Loaded* font : { &layers, &graphs, &pictures, &palette }) {
         TinyPdf::Internal::SetEmojiFont(font->font.get());

@@ -1093,8 +1093,8 @@ Important image/link details:
 
 - `src/core/emoji.h` and `src/core/emoji.cpp`
   Emoji of a document: where one ends (`EmojiEnd`, the sequences of UTS #51 over `EmojiKindOf`), whether a text has any (`HasEmoji`),
-  the glyphs of one (`EmojiShaper`: `Shaper` with the font's
-  `ccmp`), the font (`EmojiFont`, once a process), and `EmojiSet`, the marks of a build: the pass that writes them (`Marker`: linear, every
+  the glyphs of one and whether they are pictures (`EmojiShaper`: `Shaper` with the font's `ccmp`; each glyph's work charged once
+  a shaper), the font (`EmojiFont`, once a process), and `EmojiSet`, the marks of a build: the pass that writes them (`Marker`: linear, every
   failed search remembered), what became of each, the operators that show one. Built at `-Os`. Core check 170 (`tests/emoji_tests.inc`);
   the core tests and `verify_cli.py` take no system font for emoji but their own.
 
@@ -1111,7 +1111,8 @@ Important image/link details:
 - `src/core/color_tile.h` and `src/core/color_tile.cpp`
   The same glyphs as pixels for PNG pages (`EmojiTiles`, one a thread, `PageHost`'s), kept by size and quarter of a pixel: a strike halved
   and scaled as any image, a paint graph in float layers with exact coverage. The layers and masks are in a `TileRoom` that every tile
-  leaves clear, by the boxes that were painted. Built at `-Os`, in PNG builds only.
+  leaves clear, by the boxes that were painted. Built at `-Os`, in PNG builds, and always in the engine library: rayomd-gui draws
+  the emoji of its own text with `DrawColorTile`, `StrikeLevel` and `ReadStrike`.
 
 - `src/core/tile_kernels.h` and `src/core/tile_kernels.cpp`
   The rows of such a tile: colours over pixels, the steps of round gradients (two doubles a time: four floats in the focal form

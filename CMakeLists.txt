@@ -685,8 +685,13 @@ endif()
 
 # The exporter as a static library for other programs (rayomd-gui adds this directory with
 # add_subdirectory). Not built by default; rayomd's own executables compile the sources directly.
-add_library(rayomd_engine STATIC EXCLUDE_FROM_ALL ${RAYOMD_ENGINE_SOURCES} ${RAYOMD_SESSION_SOURCES}
-    ${RAYOMD_VIEWER_SOURCES})
+# It has DrawColorTile without PNG output too, for a program that shows emoji in text of its own.
+set(RAYOMD_LIBRARY_SOURCES ${RAYOMD_ENGINE_SOURCES} ${RAYOMD_SESSION_SOURCES} ${RAYOMD_VIEWER_SOURCES})
+if(RAYOMD_EMOJI AND "src/core/color_font.cpp" IN_LIST RAYOMD_LIBRARY_SOURCES)
+    list(APPEND RAYOMD_LIBRARY_SOURCES src/core/color_tile.cpp src/core/tile_kernels.cpp ${RAYOMD_RASTER_SOURCES})
+    list(REMOVE_DUPLICATES RAYOMD_LIBRARY_SOURCES)
+endif()
+add_library(rayomd_engine STATIC EXCLUDE_FROM_ALL ${RAYOMD_LIBRARY_SOURCES})
 add_library(rayomd::engine ALIAS rayomd_engine)
 target_include_directories(rayomd_engine PUBLIC include src)
 if(RAYOMD_FORMAT_PDF)

@@ -3,10 +3,15 @@
 #pragma once
 
 // Emoji on PNG pages: the glyphs a PDF has in Type 3 fonts (emoji_fonts.h), drawn as pictures the size they are shown in and
-// placed among the page's text. Built at -Os.
+// placed among the page's text. The engine library has DrawColorTile without PNG output too, for a program that shows text
+// of its own (rayomd-gui). Built at -Os.
 
+#include "../raster/surface.h"
+#include "color_font.h"
+#if RAYOMD_FORMAT_PNG
 #include "content_painter.h"
 #include "emoji.h"
+#endif
 
 #include <cstddef>
 #include <cstdint>
@@ -38,6 +43,17 @@ struct TileRoom {
     std::vector<uint16_t> steps;        // a gradient's row
 };
 
+// A painted glyph, `scale` pixels for a unit of its font, in a picture whose top left is (left, top) from its origin, down
+// positive. False for one that is not drawable.
+bool DrawColorTile(const ColorFont& font, uint16_t glyph, double scale, double left, double top, TileRoom& room, RayoMd::Raster::Image& tile);
+// How often to halve a glyph's strike to be shown `width` pixels wide: while it stays at least as large.
+int StrikeLevel(const ColorFont& font, uint16_t glyph, double width);
+// The strike, halved so often; false for one that cannot be read.
+bool ReadStrike(const ColorFont& font, uint16_t glyph, int level, RayoMd::Raster::Image& strike);
+#endif
+
+#if RAYOMD_FORMAT_PNG
+#if RAYOMD_EMOJI
 // Draws the emoji of a build on one thread. Keeps the pictures it made for the next page.
 class EmojiTiles {
 public:
@@ -63,10 +79,6 @@ private:
     TileRoom room_;
     std::unique_ptr<RayoMd::Raster::Canvas> canvas_;    // draws strikes into their tiles
 };
-
-// A painted glyph, `scale` pixels for a unit of its font, in a picture whose top left is (left, top) from its origin, down
-// positive. False for one that is not drawable.
-bool DrawColorTile(const ColorFont& font, uint16_t glyph, double scale, double left, double top, TileRoom& room, RayoMd::Raster::Image& tile);
 #else
 struct EmojiTiles {
     explicit EmojiTiles(const EmojiSet*) {}
@@ -74,6 +86,7 @@ struct EmojiTiles {
     static constexpr int kFirstFont = 1000;
     static void Show(ContentPainter&, std::string_view) {}
 };
+#endif
 #endif
 
 } // namespace TinyPdf::Internal

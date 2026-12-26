@@ -23,8 +23,7 @@ namespace {
 constexpr uint32_t kTextSelector = 0xFE0E, kPictureSelector = 0xFE0F, kKeycap = 0x20E3, kJoiner = 0x200D;
 // Marks a build may have; the emoji after them are text.
 constexpr size_t kMaxMarks = 100000;
-constexpr size_t kMaxEmojiBytes = 128;      // of one emoji: more than three times the longest of Unicode's
-constexpr uint64_t kMaxFontWork = 16000000; // of the emoji of a build (ColorFont::Glyph::work): all of Noto's take 10 million
+constexpr uint64_t kMaxFontWork = 16000000; // of a shaper's glyphs (ColorFont::Glyph::work): all of Noto's take 10 million
 
 constexpr bool IsFlagLetter(uint32_t c) { return c >= 0x1F1E6 && c <= 0x1F1FF; }
 constexpr bool IsSkinTone(uint32_t c) { return c >= 0x1F3FB && c <= 0x1F3FF; }
@@ -156,9 +155,18 @@ static ShapeFont ShapeFontOf(const ColorFont& font) {
     return shape;
 }
 
-EmojiShaper::EmojiShaper(const ColorFont& font) : font_(font), shaper_(ShapeFontOf(font)) {}
+EmojiShaper::EmojiShaper(const ColorFont& font) : font_(font), shaper_(ShapeFontOf(font)), met_(font.GlyphCount()) {}
 
-void EmojiShaper::Shape(std::string_view emoji, std::vector<uint16_t>& glyphs) {
+// Each glyph is charged once: the font keeps what it found.
+bool EmojiShaper::Drawable(uint16_t glyph) {
+    if (glyph == 0 || glyph >= met_.size() || (!met_[glyph] && work_ > kMaxFontWork)) return false;
+    const ColorFont::Glyph& look = font_.Look(glyph);
+    if (!met_[glyph]) work_ += look.work;
+    met_[glyph] = true;
+    return look.drawable;
+}
+
+bool EmojiShaper::Shape(std::string_view emoji, std::vector<uint16_t>& glyphs) {
     std::vector<uint32_t> characters;
     for (size_t at = 0; at < emoji.size();) {
         const uint32_t c = Next(emoji, at);
@@ -174,8 +182,14 @@ void EmojiShaper::Shape(std::string_view emoji, std::vector<uint16_t>& glyphs) {
     if (right) std::reverse(shaped.begin(), shaped.end());
     glyphs.clear();
     for (const ShapedGlyph& glyph : shaped) {
-        if (glyph.advance != 0) glyphs.push_back(glyph.glyph);
+        if (glyph.advance == 0) continue;
+        if (!Drawable(glyph.glyph)) {
+            glyphs.clear();
+            return false;
+        }
+        glyphs.push_back(glyph.glyph);
     }
+    return !glyphs.empty();
 }
 
 const ColorFont* EmojiFont() {
@@ -573,13 +587,7 @@ const std::vector<uint32_t>& EmojiSet::ShapesOf(std::string_view emoji) {
     std::vector<uint32_t>& shapes = entry->second;
     if (!added) return shapes;
     std::vector<uint16_t> glyphs;
-    shaper_.Shape(emoji, glyphs);
-    for (const uint16_t glyph : glyphs) {
-        if (glyph == 0 || work_ > kMaxFontWork) return shapes;
-        const ColorFont::Glyph& look = font_.Look(glyph);
-        work_ += look.work;
-        if (!look.drawable) return shapes;
-    }
+    if (!shaper_.Shape(emoji, glyphs)) return shapes;
     for (size_t index = 0; index < glyphs.size(); index++) {
         shapes.push_back(static_cast<uint32_t>(shapes_.size()));
         shapes_.push_back({ index == 0 ? std::string(emoji) : std::string(), glyphs[index], -1 });

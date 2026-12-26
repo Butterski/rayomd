@@ -29,23 +29,29 @@
 
 namespace TinyPdf::Internal {
 
+constexpr size_t kMaxEmojiBytes = 128;      // of one emoji: more than three times the longest of Unicode's
 // The end of the emoji that begins at text[at], or `at`: a sequence of UTS #51 (one with a skin tone, joined ones, a flag, a
-// keycap) that is shown as a picture, by itself or as U+FE0F asks. U+FE0E asks for text.
+// keycap) that is shown as a picture, by itself or as U+FE0F asks. U+FE0E asks for text. It reads kMaxEmojiBytes at most.
 size_t EmojiEnd(std::string_view text, size_t at);
 // Whether `text` has any, as it is or as a character reference ("&#128640;").
 bool HasEmoji(std::string_view text);
 // Whether `text` has a mark's character (kEmojiMark) of its own, as it is or as the reference "&#4;".
 bool TypesMark(std::string_view text);
-// Finds the glyphs of emoji by the sequences of a font (its GSUB table).
+// Finds the glyphs of emoji by the sequences of a font (its GSUB table), and which emoji are pictures.
 class EmojiShaper {
 public:
     explicit EmojiShaper(const ColorFont& font);
-    // Those of one emoji: one where the font has the sequence, else those of its parts; 0 for what the font lacks.
-    void Shape(std::string_view emoji, std::vector<uint16_t>& glyphs);
+    // Those of one emoji: one where the font has the sequence, else those of its parts. False, and none, for one that stays
+    // text: the font lacks a part of it or has it as nothing that can be drawn, or the glyphs met so far took too much.
+    bool Shape(std::string_view emoji, std::vector<uint16_t>& glyphs);
 
 private:
+    bool Drawable(uint16_t glyph);
+
     const ColorFont& font_;
     Shaper shaper_;
+    std::vector<bool> met_;             // by glyph: whether `work_` has it
+    uint64_t work_ = 0;                 // that measuring the glyphs has taken
 };
 
 // The font for emoji: what the environment variable RAYOMD_EMOJI_FONT names, else the first of the system's that has
@@ -113,7 +119,6 @@ private:
     std::vector<Placed> marks_;         // by their numbers
     std::vector<bool> text_;            // by the source's emoji: those that stay text
     uint32_t met_ = 0;                  // of those, in this build
-    uint64_t work_ = 0;                 // that the font's glyphs have taken
     bool lost_ = false;
 };
 
