@@ -257,7 +257,8 @@ void SourceText::SetRange(size_t begin, size_t end) {
 // ---- lines ----------------------------------------------------------------------------------------
 
 // Where the content of `line` may start: at its start, and after each marker of the containers it may
-// be in (white space, '>', a list marker, a task box, a footnote's or a callout's label).
+// be in (white space, '>', a list marker, a task box, a footnote's or a callout's label) and each comment
+// before it.
 void SourceText::Starts(std::string_view line, std::vector<uint32_t>& starts) const {
     starts.clear();
     starts.push_back(0);
@@ -281,6 +282,8 @@ void SourceText::Starts(std::string_view line, std::vector<uint32_t>& starts) co
             size_t digits = at;
             while (digits < line.size() && IsDigit(line[digits])) digits++;
             if (digits < line.size() && (line[digits] == '.' || line[digits] == ')') && blank(digits + 1)) after = digits + 1;
+        } else if (line.compare(at, 4, "<!--") == 0) {
+            if (const size_t close = line.find("-->", at + 4); close != kNone) after = close + 3;
         } else if (c == '[' && at + 2 < line.size()) {
             const char next = line[at + 1];
             const size_t close = line.find(']', at);
@@ -306,8 +309,11 @@ size_t SourceText::MatchLine(std::string_view text, size_t at, size_t line, size
     std::vector<InlinePiece>& pieces) const {
     const std::string_view content = TrimEnd(Line(line));
     if (start >= content.size() || at >= text.size()) return kNone;
+    // Blanks that are left of the ones before a paragraph with a line end in it.
+    size_t blanks = 0;
+    while (blanks < start && at + blanks < text.size() && text[at + blanks] == ' ' && content[start - blanks - 1] == ' ') blanks++;
     const size_t kept = pieces.size();
-    size_t i = start;
+    size_t i = content[start] == ' ' ? start : start - blanks;
     for (;;) {
         const size_t same = CommonStart(content.substr(i), text.substr(at));
         if (same != 0) pieces.push_back(Copied(at, lines_[line] + i, same));
@@ -329,6 +335,8 @@ bool SourceText::MatchText(std::string_view text, size_t line, std::vector<Inlin
     std::vector<uint32_t> starts;
     Starts(Line(line), starts_);
     starts.swap(starts_);
+    // Markers without text; a box is some.
+    if (const std::string_view content = TrimEnd(Line(line)); content.empty() || (starts.size() > 1 && starts.back() == Line(line).size() && content.back() != ']')) return false;
     for (const uint32_t start : starts) {
         pieces.clear();
         size_t at = MatchLine(text, 0, line, start, pieces);
@@ -423,6 +431,18 @@ bool SourceText::FindListing(std::string_view text, const Typed& typed) {
     return false;
 }
 
+// Whether `text` stands in a line that is not passed yet and lies above `typed`: a paragraph with the
+// words of a picture below it.
+bool SourceText::StandsBefore(std::string_view text, const Typed& typed) {
+    if (part_ != nullptr && part_->text == typed.text) return false;   // the next part
+    size_t last = 0;
+    for (size_t line = cursor_; line < std::min<size_t>(typed.line, end_) && budget_ > 0; line++, budget_--) {
+        if (typed.kind == Typed::Listing ? Line(line).find("caption=") != kNone : MatchText(typed.text, line, pieces_, last)) return false;
+        if (MatchText(text, line, pieces_, last)) return true;
+    }
+    return false;
+}
+
 void SourceText::Text(std::string_view text) {
     block_.Clear();
     runs_.Clear();
@@ -430,7 +450,8 @@ void SourceText::Text(std::string_view text) {
     const std::vector<Typed>* const typed = text.empty() ? nullptr : TypedAs(text);
     for (size_t k = 0; typed != nullptr && k < typed->size(); k++) {
         const Typed& one = (*typed)[k];
-        if (one.kind != Typed::Text && (one.kind == Typed::Listing ? FindListing(text, one) : FindPart(text, one))) return;
+        if (one.kind == Typed::Text || StandsBefore(text, one)) continue;
+        if (one.kind == Typed::Listing ? FindListing(text, one) : FindPart(text, one)) return;
     }
     for (size_t line = cursor_; line < end_ && budget_ > 0; line++, budget_--) {
         if (text.empty()) {
@@ -578,7 +599,7 @@ void SourceText::Heading(const Block& block) {
         const std::string_view content = TrimEnd(Line(line));
         if (content.empty()) continue;
         const bool underlined = line + 1 < end_ && !TrimEnd(Line(line + 1)).empty() &&
-            Line(line + 1).find_first_not_of("=- \t>") == kNone;
+            Line(line + 1).find_first_not_of("=- \t>") == kNone && Line(line + 1).find_first_of("=-") != kNone;
         Starts(content, starts_);
         const std::vector<uint32_t> starts = starts_;
         for (const uint32_t start : starts) {
@@ -748,7 +769,7 @@ void SourceText::Code(std::string_view text) {
         Starts(content, starts_);
         const bool fence = IsFence(content.substr(std::min<size_t>(starts_.back(), content.size())));
         size_t here = line + (fence ? 1 : 0);
-        if (!fence && (text.empty() || blank(line))) continue;   // a caption stands before it
+        if (!fence && (text.find_first_not_of('\n') == kNone || blank(line))) continue;   // a caption stands before it
         pieces_.clear();
         size_t before = here < end_ ? lines_[here] : lines_[end_] - 1;   // where the line before ends
         bool found = true;
@@ -820,7 +841,7 @@ size_t SourceText::FindLine(BlockType type) const {
         for (const uint32_t start : starts) {
             const std::string_view text = content.substr(std::min<size_t>(start, content.size()));
             bool here = false;
-            if (type == BlockType::MathBlock) here = StartsWith(text, "$$") || StartsWith(text, "\\[") || IsFence(text);
+            if (type == BlockType::MathBlock) here = StartsWith(text, "$$") || StartsWith(text, "\\[") || (IsFence(text) && text.find("math") != kNone);
             else if (type == BlockType::Code) here = IsFence(text);
             else if (type == BlockType::Image) here = StartsWith(text, "![") || StartsWith(text, "[![") || StartsWith(text, "<");
             else here = text.size() >= 3 && text.find_first_not_of("-*_ \t") == kNone;
@@ -855,6 +876,10 @@ void SourceText::Whole(BlockType type, std::string_view written) {
             last = line + 1;
             while (last + 1 < end_ && Line(last).find(close) == kNone) last++;
             if (last >= end_) last = line;
+        } else {
+            // One with text behind it is a sentence's, whose place was not found: another's would be wrong.
+            const size_t behind = text.find_first_not_of(" \t", text.find(close, 2) + close.size());
+            if (behind != kNone && LabelAt(text, behind).end != text.size()) return;
         }
     }
     cursor_ = last + 1;

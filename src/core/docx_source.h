@@ -128,6 +128,7 @@ private:
     static const Typed* CaptionOf(const std::vector<Typed>* typed);
     template <typename Matches>
     bool MatchTyped(std::string_view text, const Matches& matches);
+    bool StandsBefore(std::string_view text, const Typed& typed);
     bool FindPart(std::string_view text, const Typed& typed);
     bool FindListing(std::string_view text, const Typed& typed);
     void SetTyped(std::string_view text, const Typed& typed);

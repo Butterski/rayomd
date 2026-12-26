@@ -292,6 +292,12 @@ bool CheckSource() {
           "{a ![](gone.png) b ![](gone.png)c} a <<![](gone.png)>>?gone.png? b <<![](gone.png)>>?gone.png?c\n"
           "{![](gone.png)} <<![](gone.png)>>?gone.png?\n{![A](gone.png)} <<![A](gone.png)>>?A?\n"
           "{H ![](gone.png) i ![](gone.png)} H i\n{x ![](gone.png)} x <<![](gone.png)>>?gone.png?\n", "", false },
+        // Text behind a comment, and markers without text.
+        { "- <!--c--> a\n\n>\n> b\n", "{a} a\n{b} b\n", "", false },
+        // A block of blank lines, and a paragraph with the words of a picture below it.
+        { "a\n\n```\n\n\n```\n\nSame\n\n![Same](gone.png){#fig:a}\n",
+          "{a} a\n{line 4} \n{line 5} \n{Same} Same\n{![Same](gone.png){#fig:a}} <<![Same](gone.png){#fig:a}>>?Same?\n"
+          "{Same} ?Figure\xC2\xA0""1: ?Same\n", "", false },
         // Twins, each with its own place.
         { "```{#lst:l .c caption=\"Same x\"}\ny\n```\n\n```{.c caption=\"Same\"}\nx\n```\n\n```{#lst:n .c caption=\"Same\"}\nz\n```\n",
           "{Same x} ?Listing\xC2\xA0""1: ?Same x\n{y} y\n\n{x} x\n{Same} ?Listing\xC2\xA0""2: ?Same\n{z} z\n", "", false },
