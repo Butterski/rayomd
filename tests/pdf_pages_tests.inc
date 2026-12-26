@@ -553,6 +553,8 @@ bool CheckBalanced(Folder& folder) {
         { "q % Q", "q % Q\n Q" },
         { "BI /W 1 ID x Q EI Q 0 g", "BI /W 1 ID x Q EI   0 g" },
         { "0 g BI /W 1 ID x Q", "0 g BI /W 1 ID x Q\nEI" },
+        { "q BI /W 1 ID xEI Q 1 0 0 rg", "q BI /W 1 ID xEI Q 1 0 0 rg" },    // the EI right behind the data
+        { "q BI /W 1 ID xEI Q Q Q BI /W 1 ID yEI Q 0 g", "q BI /W 1 ID xEI Q     BI /W 1 ID yEI   0 g" },
         { "q BI /W Q", "q \n Q" },
     };
     for (const auto& item : cases) {
@@ -810,6 +812,12 @@ std::vector<Hostile> HostileFiles() {
         files.push_back({ "a large page many times", source.Write() });
     }
     {
+        Source source = OnePage("", "");
+        const std::string images = Deflated(Repeated(1000000, "BI ID xEI\n"));
+        source.objects[3] = "<</Filter/FlateDecode/Length " + std::to_string(images.size()) + ">>\nstream\n" + images + "\nendstream";
+        files.push_back({ "a million images with no EI alone", source.Write() });
+    }
+    {
         Source source = OnePage("/Properties<<" + Numbered(100000, "/LN 7 0 R ") + ">>", "", "/Annots[" + Repeated(200000, "5 0 R ") + "]",
             "/OCProperties<</D<</OFF[8 0 R]>>>>");
         source.Add(large);
@@ -1023,7 +1031,12 @@ bool CheckElsewhere(Folder& folder) {
     Source plain = OnePage("", "");
     plain.objects[3] = "<</DecodeParms<</Predictor 12/Columns 4>>/Length 440>>\nstream\n" + Repeated(40, "(painted) p") + "\nendstream";
     const Built kept = Build("![p](" + folder.Put(plain.Write()) + ")\n", options);
-    return (kept.ok && kept.Shows("(painted) p(painted)")) || Fail("a stream with parameters and no filter");
+    if (!kept.ok || !kept.Shows("(painted) p(painted)")) return Fail("a stream with parameters and no filter");
+    // Those of one that is there go with it, also under their short name.
+    const std::string rows = Deflated(Repeated(20, std::string(1, '\0') + "0 g\n"));
+    plain.objects[3] = "<</Filter/FlateDecode/DP<</Predictor 12/Columns 4>>/Length " + std::to_string(rows.size()) + ">>\nstream\n" + rows + "\nendstream";
+    const Built predicted = Build("![p](" + folder.Put(plain.Write()) + ")\n", options);
+    return (predicted.ok && predicted.Shows(rows) && CountOccurrences(predicted.pdf, "/DP ") == 1) || Fail("the parameters of a page's filter");
 }
 
 // RayoMd::Inflate::InflateAll: all of the data, and of cut data all that comes before the cut.
@@ -1042,6 +1055,8 @@ bool CheckInflate() {
     if (Inflated(whole, out, SIZE_MAX) != Result::Ok || out != text) return Fail("inflating");
     if (Inflated(whole.substr(2), out, SIZE_MAX) != Result::Ok || out != text) return Fail("inflating without a header");
     if (Inflated(whole.substr(0, whole.size() - 4), out, text.size()) != Result::Ok || out != text) return Fail("inflating without a checksum");
+    const std::string zeros(8 << 20, '\0');    // a thousandth of it packed: the buffer grows
+    if (Inflated(Deflated(zeros), out, SIZE_MAX) != Result::Ok || out != zeros) return Fail("inflating a thousandfold");
     for (const size_t limit : { size_t(0), size_t(1), size_t(4095), size_t(4096), size_t(100000), text.size() - 1 }) {
         if (Inflated(whole, out, limit) != Result::TooLarge || out != text.substr(0, limit)) return Fail("inflating up to a limit");
     }

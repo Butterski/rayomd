@@ -100,6 +100,18 @@ bool AllDigits(std::string_view token) {
 
 } // namespace
 
+void DecodeName(std::string_view run, std::string& decoded) {
+    const auto digit = [run](size_t at) { return HexDigit(static_cast<unsigned char>(run[at])); };
+    for (size_t i = 0; i < run.size(); i++) {
+        if (run[i] == '#' && i + 2 < run.size() && digit(i + 1) >= 0 && digit(i + 2) >= 0) {
+            decoded.push_back(static_cast<char>(digit(i + 1) * 16 + digit(i + 2)));
+            i += 2;
+        } else {
+            decoded.push_back(run[i]);
+        }
+    }
+}
+
 void SkipSpace(Cursor& c) {
     while (c.pos < c.data.size()) {
         const unsigned char ch = static_cast<unsigned char>(c.data[c.pos]);
@@ -200,24 +212,6 @@ size_t LiteralRunEnd(const char* data, size_t at, size_t size) {
     return at;
 }
 
-// A name with #xx escapes, `run` its bytes after '/': decoded into the arena.
-bool DecodeName(Builder& b, std::string_view run, std::string_view& out) {
-    std::string& decoded = b.scratch;
-    decoded.clear();
-    for (size_t i = 0; i < run.size(); i++) {
-        const unsigned char ch = static_cast<unsigned char>(run[i]);
-        if (ch == '#' && i + 2 < run.size() && HexDigit(static_cast<unsigned char>(run[i + 1])) >= 0 &&
-            HexDigit(static_cast<unsigned char>(run[i + 2])) >= 0) {
-            decoded.push_back(static_cast<char>(HexDigit(static_cast<unsigned char>(run[i + 1])) * 16 +
-                                                HexDigit(static_cast<unsigned char>(run[i + 2]))));
-            i += 2;
-        } else {
-            decoded.push_back(static_cast<char>(ch));
-        }
-    }
-    return Store(b, decoded, out);
-}
-
 // A literal string past its first run (bytes c.pos to `runEnd`, then a byte that needs a look):
 // escapes, nested parentheses and line ends decoded into b.scratch, then into the arena. Every
 // step writes its run and at most one byte more, so the buffer grows ahead of each.
@@ -295,7 +289,10 @@ bool ReadName(Cursor& c, Builder& b, std::string_view& out) {
     c.pos++;  // '/'
     // A #xx escape is three regular bytes: the name ends where they do.
     const std::string_view run = ReadToken(c);
-    return run.find('#') == std::string_view::npos ? Keep(b, run, out) : DecodeName(b, run, out);
+    if (run.find('#') == std::string_view::npos) return Keep(b, run, out);
+    b.scratch.clear();
+    DecodeName(run, b.scratch);
+    return Store(b, b.scratch, out);
 }
 
 bool ReadLiteralString(Cursor& c, Builder& b, std::string_view& out) {

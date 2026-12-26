@@ -65,6 +65,8 @@ std::string_view ReadToken(Cursor& c);
 // `token` as an Int or a Real: [+-]digits[.digits] or [+-].digits. An integer beyond int64 is a
 // Real. False for anything else.
 bool ParseNumber(std::string_view token, PdfValue& out);
+// Appends a name to `decoded`, `run` its bytes after '/', its #xx escapes decoded.
+void DecodeName(std::string_view run, std::string& decoded);
 
 // Where ParseValue puts what it reads: strings, items and entries go to `arena`; arrays and
 // dictionaries are read on the stacks (kept from value to value, so they stop allocating) and

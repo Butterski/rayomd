@@ -650,7 +650,7 @@ Result InflateAll(std::string_view in, std::string& out, size_t limit, uint64_t&
     // A block may be nothing but its code tables, 2,000 entries made of 14 bytes.
     constexpr uint64_t kTables = 8192;
     const uint32_t allowed = static_cast<uint32_t>(std::min<uint64_t>(work / kTables, UINT32_MAX));
-    limit = static_cast<size_t>(std::min<uint64_t>(limit, work));
+    limit = static_cast<size_t>(std::min<uint64_t>({ limit, work, SIZE_MAX / 4 }));    // what is added to it cannot wrap
     uint32_t left = allowed;
     const bool whole = InflateSteps(in, out, limit, SIZE_MAX, left);
     work = out.size() + (allowed - left) * kTables;

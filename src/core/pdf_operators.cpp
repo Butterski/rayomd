@@ -135,16 +135,8 @@ bool IsWhite(char ch) { return RayoPdf::Syntax::IsWhite(static_cast<unsigned cha
 
 // A name without its '/', its #xx escapes decoded in `storage`.
 std::string_view DecodedName(std::string_view name, std::string& storage) {
-    const auto digit = [&](size_t at) { return RayoPdf::Syntax::kHexValues.of[static_cast<unsigned char>(name[at])]; };
     if (name.find('#') == std::string_view::npos) return name;
-    for (size_t i = 0; i < name.size(); i++) {
-        if (name[i] == '#' && i + 2 < name.size() && digit(i + 1) >= 0 && digit(i + 2) >= 0) {
-            storage += static_cast<char>(digit(i + 1) << 4 | digit(i + 2));
-            i += 2;
-        } else {
-            storage += name[i];
-        }
-    }
+    RayoPdf::Syntax::DecodeName(name, storage);
     return storage;
 }
 
@@ -207,6 +199,7 @@ private:
     size_t open[kPairs] = {};
     std::string brackets;    // what closes the arrays and dictionaries that are open, the innermost last
     size_t image = kNone;    // where a BI stands whose ID has not come
+    bool noneAlone = false;  // no EI from here on stands alone
     ScannedOperators result;
 };
 
@@ -270,7 +263,7 @@ void OperatorPass::OpenBracket() {
     if (content[at] == '[') {
         brackets += ']';
         at++;
-    } else if (content.compare(at, 2, "<<") == 0) {
+    } else if (content[at + 1] == '<') {
         brackets += '>';
         at += 2;
     } else {
@@ -282,10 +275,9 @@ void OperatorPass::OpenBracket() {
 
 void OperatorPass::CloseBracket() {
     const char closed = content[at];
-    const size_t size = closed == ']' || content.compare(at, 2, ">>") != 0 ? 1 : 2;
-    const bool whole = closed == ']' || size == 2;
-    if (whole && !brackets.empty() && brackets.back() == closed) brackets.pop_back();
-    at += size;
+    const bool dictionary = closed == '>' && content[at + 1] == '>';
+    if ((closed == ']' || dictionary) && !brackets.empty() && brackets.back() == closed) brackets.pop_back();
+    at += dictionary ? 2 : 1;
 }
 
 // Only what the rule asks about: a name begins as one of those it refuses, or is written with escapes.
@@ -339,16 +331,23 @@ void OperatorPass::PassWord() {
     }
 }
 
-// The data of an inline image, up to an EI that stands alone or ends the content.
+// The data of an inline image, up to an EI that stands alone or ends the content, else to the first right behind some data.
 void OperatorPass::PassImage() {
     image = kNone;
     brackets.clear();
+    size_t behind = kNone;
     size_t end = content.find("EI", at + 1);
     for (; end != kNone && end + 2 < content.size(); end = content.find("EI", end + 1)) {
         const char next = content[end + 2];
-        if (IsWhite(content[end - 1]) && IsWhite(next)) break;
+        if (IsRegular(next)) continue;
+        if (noneAlone || (IsWhite(content[end - 1]) && IsWhite(next))) break;
         // A viewer that knows how long the data is may see it end here, and operators in the rest.
-        if (rule != PdfPageRule::Any && !IsRegular(next)) result.refused = true;
+        if (rule != PdfPageRule::Any) result.refused = true;
+        behind = std::min(behind, end);
+    }
+    if (end == kNone) {
+        noneAlone = true;    // not searched for again: a content may have a million images
+        end = behind;
     }
     if (end == kNone) {
         content += "\nEI";

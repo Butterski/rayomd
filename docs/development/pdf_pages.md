@@ -36,7 +36,9 @@ and a page shown at two sizes is copied once.
 No operator of a page acts on what stands around it in the document. Every stream of operators, of the page and of the forms,
 field pictures, glyphs and patterns it names, is read once: a `q`, `BT`, `BX` or marked content that is left open is closed at
 its end, and a `Q`, `ET`, `EX` or `EMC` that closes nothing is blanked, which viewers pass over on a page. Only such a stream
-is written anew (`src/core/pdf_operators.cpp`).
+is written anew (`src/core/pdf_operators.cpp`). One doubt stays: where the data of an inline image has an `EI` right behind it
+and another, alone, follows later, what lies between is taken for data and left as it is, though a viewer that works out
+the length of the image runs it.
 
 What the content names is followed through seven kinds of resources: fonts, XObjects, graphics states, colour spaces,
 patterns, shadings and properties. Form fields, stamps and other annotations keep what they look like: their normal

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <charconv>
 #include <initializer_list>
+#include <iterator>
 #include <utility>
 
 namespace TinyPdf::Internal {
@@ -211,7 +212,7 @@ public:
     }
 
 private:
-    static constexpr size_t kSlots = 512;    // for some 190 keys
+    static constexpr size_t kSlots = 512;    // for 163 keys
     static constexpr size_t Slot(std::string_view key) {
         uint32_t hash = 0;
         for (const char ch : key) hash = hash * 31 + static_cast<unsigned char>(ch);
@@ -225,7 +226,9 @@ constexpr PaintingKeys kPaintingKeyIndex;
 bool IsPaintingKey(std::string_view key) { return kPaintingKeyIndex.Has(key); }
 
 // The keys that tell how the data of a stream is encoded.
-constexpr std::string_view kFilterKeys = "Filter DecodeParms DP";
+constexpr std::string_view kFilterKeys[] = { "Filter", "DecodeParms", "DP" };
+
+bool IsFilterKey(std::string_view key) { return std::find(std::begin(kFilterKeys), std::end(kFilterKeys), key) != std::end(kFilterKeys); }
 
 // Objects that are no part of a page's painting, whatever key led to them.
 bool IsOfDocument(std::string_view type) {
@@ -596,7 +599,7 @@ void PdfPageCopier::CopyContent(int id, int page, std::string&& entries) {
             OwnContent(id, std::move(entries), only);
             return;
         }
-        for (const std::string_view key : { "Filter", "DecodeParms" }) {
+        for (const std::string_view key : kFilterKeys) {
             const PdfValue* const value = document.Entry(only, key);
             if (value == nullptr) continue;
             entries += ' ';
@@ -733,7 +736,7 @@ void PdfPageCopier::AppendEntries(std::string& out, const PdfValue& dictionary, 
     if (Examines() && !HasChosenKeys(role)) ExamineLayer(document.Entry(dictionary, "OC"));
     for (const PdfDictEntry& entry : dictionary.Entries()) {
         if (file.budget.Spent()) return;
-        if (!unfiltered || !IsOneOf(entry.key, kFilterKeys)) AppendEntry(out, entry, depth, role);
+        if (!unfiltered || !IsFilterKey(entry.key)) AppendEntry(out, entry, depth, role);
     }
 }
 
@@ -850,8 +853,8 @@ void PdfPageCopier::CopyStream(int id, const PdfValue& stream, Role role) {
 // Whether the entries of a stream tell how its data is encoded: also /DecodeParms alone, which would be read as those of a
 // filter that is added.
 bool PdfPageCopier::IsEncoded(const PdfValue& stream) const {
-    return document.Entry(stream, "Filter") != nullptr || document.Entry(stream, "DecodeParms") != nullptr ||
-        document.Entry(stream, "DP") != nullptr;
+    return std::any_of(std::begin(kFilterKeys), std::end(kFilterKeys),
+        [&](std::string_view key) { return document.Entry(stream, key) != nullptr; });
 }
 
 // ---------------------------------------------------------------- the look
