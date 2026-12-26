@@ -846,15 +846,16 @@ bool CheckHostile(Folder& folder) {
     constexpr size_t kMebibytes = 8192;
 #else
     constexpr double kSeconds = 4.0;    // an export takes less than one; this is for a slow machine
-    constexpr size_t kMebibytes = 600;
+    constexpr size_t kMebibytes = 250;  // at most 127
 #endif
     for (const Hostile& file : HostileFiles()) {
         const std::string name = folder.Put(file.bytes);
         PeakSinceLast();
+        const size_t before = PeakSinceLast();    // the list of files among it
         const std::clock_t start = std::clock();
         const Built built = Build("![p](" + name + "#pages=1-)\n\n![q](" + name + ")\n", folder.Options());
         const double seconds = static_cast<double>(std::clock() - start) / CLOCKS_PER_SEC;
-        const size_t memory = PeakSinceLast();
+        const size_t peak = PeakSinceLast(), memory = peak - std::min(peak, before);
         if (!built.ok || seconds > kSeconds || memory > kMebibytes) {
             return Fail(std::string("a hostile file, ") + file.what + ": " + std::to_string(seconds) + " s, " + std::to_string(memory) + " MiB");
         }

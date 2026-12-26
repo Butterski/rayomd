@@ -280,6 +280,8 @@ bool CheckSource() {
           "{line 18} ?Figure\xC2\xA0""2: ?\n",
           "", false },
         // Twins, each with its own place.
+        { "```{#lst:l .c caption=\"Same x\"}\ny\n```\n\n```{.c caption=\"Same\"}\nx\n```\n\n```{#lst:n .c caption=\"Same\"}\nz\n```\n",
+          "{Same x} ?Listing\xC2\xA0""1: ?Same x\n{y} y\n\n{x} x\n{Same} ?Listing\xC2\xA0""2: ?Same\n{z} z\n", "", false },
         { "```{#lst:l .c caption=\"Same\"}\nx\n```\n\n```{#lst:m .c caption=\"Same\"}\nx\n```\n\n![Same](gone.png){#fig:a}\n\n![Same](gone.png){#fig:b}\n\n"
           "@fig:a\n\n@fig:a\n\n: Same {#tbl:t}\n\n| a |\n|---|\n\n: Same {#tbl:u}\n\n| a |\n|---|\n",
           "{Same} ?Listing\xC2\xA0""1: ?Same\n{x} x\n{Same} ?Listing\xC2\xA0""2: ?Same\n{x} x\n{![Same](gone.png){#fig:a}} ?Same?\n"

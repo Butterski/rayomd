@@ -4309,8 +4309,14 @@ private:
     // The file of a picture in a document for PhotoFitter.
     class PhotoFile final : public Internal::ResolvedPhotoFile {
     public:
-        PhotoFile(ImageRegistry& owner, const std::string& src, Internal::ResolvedImage& file, void* openedFile, const RayoMd::File::Stamp& fileStamp)
-            : ResolvedPhotoFile(owner.options, owner.urlBudget, file, src), registry(owner), opened(openedFile), stamp(fileStamp) {}
+        // `openedFile`: on Windows the policy's WinLocalImageFile, if it opened one.
+        PhotoFile(ImageRegistry& owner, const std::string& src, Internal::ResolvedImage& file, [[maybe_unused]] void* openedFile,
+            const RayoMd::File::Stamp& fileStamp)
+            : ResolvedPhotoFile(owner.options, owner.urlBudget, file, src), registry(owner), stamp(fileStamp) {
+#ifdef _WIN32
+            opened = openedFile;
+#endif
+        }
 #ifdef _WIN32
         bool Read(std::string& bytes) override {
             if (opened == nullptr) return ResolvedPhotoFile::Read(bytes);
@@ -4330,7 +4336,9 @@ private:
 
     private:
         ImageRegistry& registry;
-        [[maybe_unused]] void* const opened;   // Windows: the policy's WinLocalImageFile
+#ifdef _WIN32
+        void* opened = nullptr;
+#endif
         const RayoMd::File::Stamp& stamp;
     };
     // The file `text` that is not reduced: a JPEG as `shared`, which takes its bytes; any other in `bytes`, for Decode.
