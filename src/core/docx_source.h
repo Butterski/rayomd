@@ -115,7 +115,6 @@ private:
         std::vector<InlinePiece>& pieces);
     size_t FindLine(BlockType type) const;
     void SetBlock(std::string_view text, std::vector<InlinePiece>& pieces);
-    void SetEmpty(size_t line);
     void ToOriginal(std::vector<InlinePiece>& pieces) const;
     size_t Original(size_t offset, bool end) const;
     void MapLine(size_t line, std::vector<InlinePiece>& pieces) const;

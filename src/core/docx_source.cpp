@@ -334,20 +334,19 @@ void SourceText::Text(std::string_view text) {
     block_.Clear();
     runs_.Clear();
     ranged_ = false;
-    size_t blankQuote = kNone;
     for (size_t line = cursor_; line < end_ && budget_ > 0; line++, budget_--) {
         if (text.empty()) {
-            // An item without text: the end of the markers of a line that has nothing else. One with a quote's '>' alone is
-            // a blank line before it, but where no item follows.
+            // An item without text: the end of the markers of a line that has nothing else, below the blank lines of a quote
+            // and an alert's label.
             const std::string_view content = Line(line);
             const size_t marker = content.find_first_not_of("> \t\r");
-            if (marker == kNone) {
-                if (blankQuote == kNone && content.find('>') != kNone) blankQuote = line;
-                continue;
-            }
+            if (marker == kNone) continue;
             Starts(content, starts_);
-            if (starts_.back() < content.size() || starts_.size() < 2) break;
-            SetEmpty(line);
+            if (starts_.back() < content.size() || starts_.size() < 2) return;
+            if (content.compare(marker, 2, "[!") == 0) continue;
+            cursor_ = line + 1;
+            const size_t at = Original(lines_[line] + content.size(), true);
+            SetRange(at, at);
             return;
         }
         size_t last = 0;
@@ -357,14 +356,6 @@ void SourceText::Text(std::string_view text) {
             return;
         }
     }
-    if (blankQuote != kNone) SetEmpty(blankQuote);
-}
-
-// The text being looked for is empty: at the end of `line`.
-void SourceText::SetEmpty(size_t line) {
-    cursor_ = line + 1;
-    const size_t at = Original(lines_[line] + Line(line).size(), true);
-    SetRange(at, at);
 }
 
 // ---- headings and cells ---------------------------------------------------------------------------

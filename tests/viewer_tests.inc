@@ -244,6 +244,8 @@ bool CheckSource() {
         { "x $$y$$ z\n", "{x $$y$$ z} x \n<<$$y$$>>\nz\n", "", false },
         { "> [!tip]- T *i*\n> x ^id\n", "{T *i*} T i\n{x ^id} x\n", "", true },
         { "> a\n>\n> - \n>\n> - b\n", "{a} a\n{line 3} \n{b} b\n", "", false },
+        { "> [!NOTE]\n> - \n", "?Note?\n{line 2} \n", "", false },
+        { "> \n> - ```\n>   x\n>   ```\n", "\n{x} x\n", "", false },
     };
     std::string body, notes;
     for (const auto& item : cases) {
