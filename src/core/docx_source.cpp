@@ -80,6 +80,14 @@ bool IsFence(std::string_view text) {
     return StartsWith(text, "```") || StartsWith(text, "~~~");
 }
 
+// Whether that fence is a formula's: "math" stands behind it alone, in any letter case.
+bool IsMathFence(std::string_view text) {
+    const std::string_view word = "math";
+    const size_t at = std::min(text.find_first_not_of("`~ \t"), text.size());
+    text = IsFence(text) ? TrimEnd(text.substr(at)) : std::string_view();
+    return std::equal(text.begin(), text.end(), word.begin(), word.end(), [](char a, char b) { return static_cast<char>(a | 0x20) == b; });
+}
+
 // Where a resolved reference link's "(<destination>)", which the parser put after "[text]" in place
 // of "[label]", ends at text[at], and where `line` goes on after the label it stands for; false when
 // none is there.
@@ -841,7 +849,7 @@ size_t SourceText::FindLine(BlockType type) const {
         for (const uint32_t start : starts) {
             const std::string_view text = content.substr(std::min<size_t>(start, content.size()));
             bool here = false;
-            if (type == BlockType::MathBlock) here = StartsWith(text, "$$") || StartsWith(text, "\\[") || (IsFence(text) && text.find("math") != kNone);
+            if (type == BlockType::MathBlock) here = StartsWith(text, "$$") || StartsWith(text, "\\[") || IsMathFence(text);
             else if (type == BlockType::Code) here = IsFence(text);
             else if (type == BlockType::Image) here = StartsWith(text, "![") || StartsWith(text, "[![") || StartsWith(text, "<");
             else here = text.size() >= 3 && text.find_first_not_of("-*_ \t") == kNone;
@@ -940,7 +948,13 @@ void SourceText::MapLine(size_t line, std::vector<InlinePiece>& pieces) const {
                 const size_t kept = pieces.size();
                 while (k < shownEnd && s < close) {
                     if (to[k] == source[s]) {
-                        pieces.push_back(Copied(at + k, s, 1));
+                        // One piece: a run of its text ends with it, and no letter may lie in two.
+                        if (pieces.size() > kept && pieces.back().copied) {
+                            pieces.back().length++;
+                            pieces.back().size++;
+                        } else {
+                            pieces.push_back(Copied(at + k, s, 1));
+                        }
                         k++;
                         s++;
                     } else if (to[k] == '\\' && k + 1 < shownEnd && to[k + 1] == source[s]) {
