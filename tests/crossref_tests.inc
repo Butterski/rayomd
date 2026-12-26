@@ -55,7 +55,10 @@ bool CheckReferences() {
         { "\xE2\x80\x9C@fig:a\xE2\x80\x9D @fig:b\xE3\x80\x82 @fig:a<br>@fig:b&amp; _@fig:a_",
             "\xE2\x80\x9C[fig.~1](#fig:a)\xE2\x80\x9D [fig.~2](#fig:b)\xE3\x80\x82 [fig.~1](#fig:a)<br>[fig.~2](#fig:b)&amp; _[fig.~1](#fig:a)_" },
         { "Look![@fig:a] wow!@fig:b \\!@fig:a", "Look\\![fig.~1](#fig:a) wow\\![fig.~2](#fig:b) \\![fig.~1](#fig:a)" },
-        { "*@fig:a* **[@fig:b]** [[@fig:a]] @fig: x", "*[fig.~1](#fig:a)* **[fig.~2](#fig:b)** [[fig.~1](#fig:a)] @fig: x" },
+        { "*@fig:a* **[@fig:b]** @fig: x", "*[fig.~1](#fig:a)* **[fig.~2](#fig:b)** @fig: x" },
+        // A '[' that is open before a link would be the link's: it is written as text.
+        { "[[@fig:a]] ![M @fig:a [and] [x](u) [\\@fig:b @fig:b", "&#91;[fig.~1](#fig:a)] !&#91;M [fig.~1](#fig:a) [and] [x](u) &#91;@fig:b [fig.~2](#fig:b)" },
+        { "[a [b @fig:a; c] @fig:b [x] [c @fig:nope `[` @fig:a [d", "&#91;a &#91;b [fig.~1](#fig:a); c] [fig.~2](#fig:b) [x] &#91;c @fig:nope `[` [fig.~1](#fig:a) [d" },
     };
     for (const auto& [typed, shown] : kCases) {
         if (!Same(Shown(typed), shown)) return false;

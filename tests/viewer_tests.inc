@@ -590,6 +590,7 @@ bool CheckReferences() {
     static const char* const kCases[][2] = {
         { "none here", "none here" },
         { "see @fig:b, *@fig:c* and [@fig:b; @fig:a] at a@fig:a", "see <@fig:b=[Abb.~2](#fig:b)>, *@fig:c* and <[@fig:b; @fig:a]=Abb.~[1](#fig:a), [2](#fig:b)> at a@fig:a" },
+        { "[M @fig:b", "<[=&#91;>M <@fig:b=[Abb.~2](#fig:b)>" },
         { "!@eq:e `@fig:a` \\@fig:a", "<!=\\!><@eq:e=[eq.~&#42;](#eq:e)> `@fig:a` <\\@=@>fig:a" },
     };
     for (const auto& item : kCases) {

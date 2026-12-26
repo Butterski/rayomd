@@ -619,6 +619,7 @@ private:
         FindMarks();
         if (marks_.empty()) return;
         if (!plain) AskWhatShows();
+        Settle();
         std::string written = Written();
         RAYOMD_TYPED(if (trace_ != nullptr) Note(written);)
         text = std::move(written);
@@ -802,39 +803,26 @@ private:
         }
     }
 
-    std::string Written() {
-        std::string out;
-        out.reserve(in_.size() + marks_.size() * 24);
-        size_t done = 0;
-        RAYOMD_TYPED(pieces_.clear();)
-        for (const Mark& mark : marks_) {
-            if (mark.shown == Shown::Not) continue;
-            RAYOMD_TYPED(Copied(out.size(), done, mark.begin - done);)
-            out += in_.substr(done, mark.begin - done);
-            done = mark.end;
-            RAYOMD_TYPED(const size_t at = out.size();)
-            const std::string_view typed = in_.substr(mark.begin, mark.end - mark.begin);
-            const Reference* const first = references_.data() + mark.first;
-            const Reference* const last = references_.data() + mark.last;
-            if (mark.form == Form::Escaped) {
-                out += typed.substr(1);
-                RAYOMD_TYPED(Thing(at, 1, mark.begin, 2); Copied(at + 1, mark.begin + 2, typed.size() - 2);)
-            } else if (AreKnown(first, last)) {
-                Append(first, last, mark.shown == Shown::Link, out);
-                RAYOMD_TYPED(NoteReference(at, out, mark);)
-            } else {
-                // One unknown among them: all stays as typed, for a citation processor or the reader.
-                RAYOMD_TYPED(Copied(at, mark.begin, typed.size());)
-                out += typed;
-            }
+    // What is written, and before which '['.
+    void Settle() {
+        openers_.clear();
+        size_t bracket = 0, linked = 0;   // brackets_ before the mark, and before the last link
+        for (Mark& mark : marks_) {
+            if (mark.shown == Shown::Not || mark.form == Form::Escaped) continue;
+            // One unknown among them: all stays as typed, for a citation processor or the reader.
+            if (!AreKnown(mark)) mark.shown = Shown::Not;
+            if (mark.shown != Shown::Link) continue;
+            while (bracket < brackets_.size() && brackets_[bracket].begin < mark.begin) bracket++;
+            // The inline parser gives a link's ']' to the first '[' behind the ']' before it: those open here are text.
+            size_t opener = bracket;
+            while (opener > linked && (brackets_[opener - 1].end == 0 || brackets_[opener - 1].end > mark.begin)) opener--;
+            for (; opener < bracket; opener++) openers_.push_back(brackets_[opener].begin);
+            linked = bracket;
         }
-        RAYOMD_TYPED(Copied(out.size(), done, in_.size() - done);)
-        out += in_.substr(done);
-        return out;
     }
-    bool AreKnown(const Reference* first, const Reference* last) const {
+    bool AreKnown(const Mark& mark) const {
         bool known = true;
-        for (const Reference* item = first; item < last; item++) {
+        for (const Reference* item = references_.data() + mark.first; item < references_.data() + mark.last; item++) {
             if (item->target != nullptr) continue;
             known = false;
             if (names_.faults == nullptr) continue;
@@ -843,6 +831,44 @@ private:
             Names::Tell(names_.faults->unknown, name);
         }
         return known;
+    }
+
+    std::string Written() {
+        std::string out;
+        out.reserve(in_.size() + marks_.size() * 24);
+        size_t done = 0, opener = 0;
+        RAYOMD_TYPED(pieces_.clear();)
+        const auto copy = [&](size_t end) {
+            RAYOMD_TYPED(Copied(out.size(), done, end - done);)
+            out += in_.substr(done, end - done);
+            done = end;
+        };
+        const auto copyText = [&](size_t end) {
+            for (; opener < openers_.size() && openers_[opener] < end; opener++) {
+                copy(openers_[opener]);
+                RAYOMD_TYPED(Thing(out.size(), 5, done, 1);)
+                out += "&#91;";
+                done++;
+            }
+            copy(end);
+        };
+        for (const Mark& mark : marks_) {
+            if (mark.shown == Shown::Not) continue;
+            copyText(mark.begin);
+            RAYOMD_TYPED(const size_t at = out.size();)
+            if (mark.form == Form::Escaped) {
+                RAYOMD_TYPED(Thing(at, 1, done, 2);)
+                out += '@';
+                done += 2;
+                copy(mark.end);
+                continue;
+            }
+            Append(references_.data() + mark.first, references_.data() + mark.last, mark.shown == Shown::Link, out);
+            RAYOMD_TYPED(NoteReference(at, out, mark);)
+            done = mark.end;
+        }
+        copy(in_.size());
+        return out;
     }
 
     // The references of a group. Neighbours of one kind and way are one list.
@@ -1025,6 +1051,7 @@ private:
     std::vector<size_t> open_;   // the brackets_ around the place reached
     std::vector<Reference> references_;
     std::vector<Mark> marks_;
+    std::vector<size_t> openers_;   // every '[' that is written as a character reference
     std::string marked_, name_;
 };
 
