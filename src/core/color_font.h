@@ -67,6 +67,7 @@ public:
     // A glyph as it can be drawn.
     struct Glyph {
         bool drawable = false;          // it has a picture, and one within the limits
+        bool inked = false;             // some of it has the colour of the text around it
         float left = 0, bottom = 0, right = 0, top = 0;     // around it, in the font's units
         uint32_t work = 0;              // what measuring it took, and drawing it takes again: about its points and pixels
         std::string_view png;           // of a strike, which fills that box; empty for a painted glyph
@@ -89,8 +90,8 @@ public:
     // The indexes of a strike that Look has seen (ReadPngIndexes), of the font's first kMaxIndexes; null for others, for a strike
     // of another kind, and once the font was told to let them go (`last`), as a PDF needs a strike once and a page each time.
     std::shared_ptr<const std::string> Indexes(uint16_t glyph, bool last) const;
-    // Paints a drawable glyph that has no strike.
-    void Paint(uint16_t glyph, PaintSink& sink) const;
+    // Paints a drawable glyph that has no strike, in text of the colour `ink`.
+    void Paint(uint16_t glyph, PaintSink& sink, const PaintColor& ink = { 0, 0, 0, 1 }) const;
 
 private:
     struct Walk;
@@ -100,8 +101,8 @@ private:
     bool PushOutline(unsigned glyph, const RayoMd::Raster::Matrix& m, Walk& walk) const;
     bool PaintAt(size_t at, const RayoMd::Raster::Matrix& m, int depth, Walk& walk) const;
     size_t BasePaint(uint16_t glyph) const;
-    PaintColor ColorOf(unsigned entry, double alpha) const;
-    bool ReadStops(size_t line, bool varies, Brush& brush) const;
+    PaintColor ColorOf(unsigned entry, double alpha, Walk& walk) const;
+    bool ReadStops(size_t line, bool varies, Brush& brush, Walk& walk) const;
     bool FindStrike(uint16_t glyph, Glyph& found) const;
 
     std::unique_ptr<FaceFile> file_;

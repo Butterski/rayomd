@@ -323,11 +323,11 @@ bool Near(uint32_t pixel, int alpha, int red, int green, int blue) {
 }
 
 // The pixel of a glyph drawn 100 pixels an em, at a place in thousandths of it, y up.
-uint32_t PixelOf(const ColorFont& font, int glyph, int x, int y) {
+uint32_t PixelOf(const ColorFont& font, int glyph, int x, int y, const TinyPdf::Internal::PaintColor& ink = { 0, 0, 0, 1 }) {
     png_tests::Image tile;
     tile.width = tile.height = 100;
     TinyPdf::Internal::TileRoom room;
-    if (!TinyPdf::Internal::DrawColorTile(font, static_cast<uint16_t>(glyph), 0.1, 0, -100, room, tile)) return 1;
+    if (!TinyPdf::Internal::DrawColorTile(font, static_cast<uint16_t>(glyph), 0.1, 0, -100, room, tile, ink)) return 1;
     return tile.pixels[static_cast<size_t>((999 - y) / 10 * 100 + x / 10)];
 }
 
@@ -355,6 +355,19 @@ bool CheckGlyphs(const ColorFont& layers, const ColorFont& graphs) {
         }
     }
     return !layers.Look(kSquare).drawable || Fail("a glyph without colours");
+}
+
+// Paint of the text's colour, an entry no palette has: black on pages, and what a program asks for.
+bool CheckInk(const std::filesystem::path& folder) {
+    const Loaded loaded(folder, "ink.ttf", GraphFont({ { kCheck, InGlyph(kSquare, Solid(0xFFFF, 0.5)) },
+        { kLaptop, InGlyph(kSquare, Linear(Stops({ { 0, Solid(0xFFFF) }, { 1, Solid(2) } }), { 100, 0, 900, 0, 100, 800 })) }, { kRocket, InGlyph(kSquare, Solid(1)) } }));
+    if (loaded.font == nullptr) return Fail("a font with the text's colour");
+    const ColorFont& font = *loaded.font;
+    if (!font.Look(kCheck).inked || !font.Look(kLaptop).inked || font.Look(kRocket).inked) return Fail("which glyphs have the text's colour");
+    if (!Near(PixelOf(font, kCheck, 505, 400), 128, 0, 0, 0)) return Fail("the text's colour is not black on a page");
+    const TinyPdf::Internal::PaintColor red{ 1, 0, 0, 1 };
+    return (Near(PixelOf(font, kCheck, 505, 400, red), 128, 128, 0, 0) && Near(PixelOf(font, kLaptop, 105, 400, red), 255, 254, 0, 1) &&
+               Near(PixelOf(font, kRocket, 505, 400, red), 255, 0, 255, 0)) || Fail("a glyph in the text's colour");
 }
 
 // A shaper charges a glyph once: what is made of glyphs it has met is a picture, however long a program lives.
@@ -1303,7 +1316,7 @@ bool Check() {
     const Loaded layers(folder.path, "layers.ttf", LayerFont()), graphs(folder.path, "graphs.ttf", GraphFont(Graphs())),
         pictures(folder.path, "pictures.ttf", PictureFont()), palette(folder.path, "palette.ttf", PictureFont(true));
     if (layers.font == nullptr || graphs.font == nullptr || pictures.font == nullptr || palette.font == nullptr) return Fail("a font does not open");
-    if (!CheckGlyphs(*layers.font, *graphs.font) || !CheckRows() || !CheckIndexes() || !CheckReduced() || !CheckOutlines(folder.path) || !CheckRoom(*layers.font) || !CheckRoom(*graphs.font) ||
+    if (!CheckGlyphs(*layers.font, *graphs.font) || !CheckInk(folder.path) || !CheckRows() || !CheckIndexes() || !CheckReduced() || !CheckOutlines(folder.path) || !CheckRoom(*layers.font) || !CheckRoom(*graphs.font) ||
         !CheckShaped(*graphs.font)) return false;
     bool passed = true;
     for (const Loaded* font : { &layers, &graphs, &pictures, &palette }) {

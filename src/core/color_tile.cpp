@@ -299,11 +299,11 @@ private:
 
 } // namespace
 
-bool DrawColorTile(const ColorFont& font, uint16_t glyph, double scale, double left, double top, TileRoom& room, Image& tile) {
+bool DrawColorTile(const ColorFont& font, uint16_t glyph, double scale, double left, double top, TileRoom& room, Image& tile, const PaintColor& ink) {
     const ColorFont::Glyph& look = font.Look(glyph);
     if (!look.drawable || !look.png.empty() || tile.width <= 0 || tile.height <= 0) return false;
     LayerSink sink(tile.width, tile.height, Matrix{ scale, 0, 0, -scale, -left, -top }, room);
-    font.Paint(glyph, sink);
+    font.Paint(glyph, sink, ink);
     tile.opaque = false;
     tile.pixels.resize(static_cast<size_t>(tile.width) * static_cast<size_t>(tile.height));
     sink.Finish(tile.pixels.data());

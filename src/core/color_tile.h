@@ -44,8 +44,9 @@ struct TileRoom {
 };
 
 // A painted glyph, `scale` pixels for a unit of its font, in a picture whose top left is (left, top) from its origin, down
-// positive. False for one that is not drawable.
-bool DrawColorTile(const ColorFont& font, uint16_t glyph, double scale, double left, double top, TileRoom& room, RayoMd::Raster::Image& tile);
+// positive, in text of the colour `ink`. False for one that is not drawable.
+bool DrawColorTile(const ColorFont& font, uint16_t glyph, double scale, double left, double top, TileRoom& room, RayoMd::Raster::Image& tile,
+    const PaintColor& ink = { 0, 0, 0, 1 });
 // How often to halve a glyph's strike to be shown `width` pixels wide: while it stays at least as large.
 int StrikeLevel(const ColorFont& font, uint16_t glyph, double width);
 // The strike, halved so often; false for one that cannot be read.

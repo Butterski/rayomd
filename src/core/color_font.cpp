@@ -119,6 +119,8 @@ private:
 
 struct ColorFont::Walk {
     PaintSink& sink;
+    PaintColor ink{ 0, 0, 0, 1 };       // the text's colour
+    bool inked = false;                 // it was asked for
     int64_t work = kMaxWork;            // left
     Path path{};                        // PushOutline's, whose room serves the next one
     bool Charge(int64_t taken) { return (work -= taken) >= 0; }
@@ -215,6 +217,7 @@ const ColorFont::Glyph& ColorFont::Look(uint16_t glyph) const {
     Walk walk{ meter };
     if (PaintGlyph(glyph, walk) && meter.Fits()) {
         found.drawable = true;
+        found.inked = walk.inked;
         meter.TakeBox(found);
     }
     found.work = strike + static_cast<uint32_t>(kMaxWork - std::max<int64_t>(walk.work, 0));
@@ -231,21 +234,25 @@ std::shared_ptr<const std::string> ColorFont::Indexes(uint16_t glyph, bool last)
 
 // ---- COLR ---------------------------------------------------------------------------------------------------------------
 
-PaintColor ColorFont::ColorOf(unsigned entry, double alpha) const {
-    if (entry == 0xFFFF) return { 0, 0, 0, static_cast<float>(alpha) };      // the text's colour, which is black
+PaintColor ColorFont::ColorOf(unsigned entry, double alpha, Walk& walk) const {
+    const float share = static_cast<float>(std::clamp(alpha, 0.0, 1.0));
+    if (entry == 0xFFFF) {                                                   // the text's colour
+        walk.inked = true;
+        return { walk.ink.red, walk.ink.green, walk.ink.blue, share * walk.ink.alpha };
+    }
     const size_t at = U32(cpal_, 8) + (size_t(U16(cpal_, 12)) + entry) * 4;  // of the first palette: blue, green, red, alpha
     const auto part = [&](size_t index) { return static_cast<float>(U8(cpal_, at + index)) / 255.0f; };
-    return { part(2), part(1), part(0), static_cast<float>(std::clamp(alpha, 0.0, 1.0)) * part(3) };
+    return { part(2), part(1), part(0), share * part(3) };
 }
 
-bool ColorFont::ReadStops(size_t line, bool varies, Brush& brush) const {
+bool ColorFont::ReadStops(size_t line, bool varies, Brush& brush, Walk& walk) const {
     const unsigned extend = U8(colr_, line), count = U16(colr_, line + 1);
     if (extend != 0 || count == 0 || count > kMaxStops) return false;        // colours that repeat are not drawn
     brush.stops.reserve(count);
     // In the order of their offsets, which nearly all are in; those of one offset as they come.
     for (unsigned index = 0; index < count; index++) {
         const size_t at = line + 3 + size_t(index) * (varies ? 10 : 6);
-        brush.stops.push_back({ static_cast<float>(Fraction(colr_, at)), ColorOf(U16(colr_, at + 2), Fraction(colr_, at + 4)) });
+        brush.stops.push_back({ static_cast<float>(Fraction(colr_, at)), ColorOf(U16(colr_, at + 2), Fraction(colr_, at + 4), walk) });
         for (size_t place = index; place > 0 && brush.stops[place].offset < brush.stops[place - 1].offset; place--) std::swap(brush.stops[place], brush.stops[place - 1]);
     }
     return true;
@@ -283,14 +290,14 @@ bool ColorFont::PaintAt(size_t at, const Matrix& m, int depth, Walk& walk) const
     }
     case 2: case 3: {               // Solid
         Brush brush;
-        brush.color = ColorOf(U16(colr_, at + 1), fraction(3));
+        brush.color = ColorOf(U16(colr_, at + 1), fraction(3), walk);
         walk.sink.Fill(brush, m);
         return true;
     }
     case 4: case 5: {               // LinearGradient
         Brush brush;
         brush.kind = Brush::Kind::Linear;
-        if (!ReadStops(at + U24(colr_, at + 1), format == 5, brush) || !walk.Charge(static_cast<int64_t>(brush.stops.size()) * kStopWork)) return false;
+        if (!ReadStops(at + U24(colr_, at + 1), format == 5, brush, walk) || !walk.Charge(static_cast<int64_t>(brush.stops.size()) * kStopWork)) return false;
         brush.x0 = word(4);
         brush.y0 = word(6);
         // Its colours change across the line from the first point to the third: the second one's place on the normal of that.
@@ -305,7 +312,7 @@ bool ColorFont::PaintAt(size_t at, const Matrix& m, int depth, Walk& walk) const
     case 6: case 7: {               // RadialGradient
         Brush brush;
         brush.kind = Brush::Kind::Radial;
-        if (!ReadStops(at + U24(colr_, at + 1), format == 7, brush) || !walk.Charge(static_cast<int64_t>(brush.stops.size()) * kStopWork)) return false;
+        if (!ReadStops(at + U24(colr_, at + 1), format == 7, brush, walk) || !walk.Charge(static_cast<int64_t>(brush.stops.size()) * kStopWork)) return false;
         brush.x0 = word(4);
         brush.y0 = word(6);
         brush.r0 = U16(colr_, at + 8);
@@ -360,8 +367,8 @@ bool ColorFont::PushOutline(unsigned glyph, const Matrix& m, Walk& walk) const {
     return true;
 }
 
-void ColorFont::Paint(uint16_t glyph, PaintSink& sink) const {
-    Walk walk{ sink };
+void ColorFont::Paint(uint16_t glyph, PaintSink& sink, const PaintColor& ink) const {
+    Walk walk{ sink, ink };
     PaintGlyph(glyph, walk);
 }
 
@@ -375,7 +382,7 @@ bool ColorFont::PaintGlyph(uint16_t glyph, Walk& walk) const {
         const size_t layer = U32(colr_, 8) + (size_t(U16(colr_, base + 2)) + index) * 4;
         if (!walk.Charge(kPaintWork) || !PushOutline(U16(colr_, layer), Matrix(), walk)) return false;
         Brush brush;
-        brush.color = ColorOf(U16(colr_, layer + 2), 1);
+        brush.color = ColorOf(U16(colr_, layer + 2), 1, walk);
         walk.sink.Fill(brush, Matrix());
         walk.sink.PopClip();
     }

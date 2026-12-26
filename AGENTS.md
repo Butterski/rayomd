@@ -1112,7 +1112,8 @@ Important image/link details:
   The same glyphs as pixels for PNG pages (`EmojiTiles`, one a thread, `PageHost`'s), kept by size and quarter of a pixel: a strike halved
   and scaled as any image, a paint graph in float layers with exact coverage. The layers and masks are in a `TileRoom` that every tile
   leaves clear, by the boxes that were painted. Built at `-Os`, in PNG builds, and always in the engine library: rayomd-gui draws
-  the emoji of its own text with `DrawColorTile`, `StrikeLevel` and `ReadStrike`.
+  the emoji of its own text with `DrawColorTile` (which takes the text's colour for a glyph that asks for it, `Glyph::inked`; pages
+  have black), `StrikeLevel` and `ReadStrike`.
 
 - `src/core/tile_kernels.h` and `src/core/tile_kernels.cpp`
   The rows of such a tile: colours over pixels, the steps of round gradients (two doubles a time: four floats in the focal form
