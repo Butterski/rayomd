@@ -1168,6 +1168,98 @@ bool CheckFailedImage(Folder& folder) {
     return true;
 }
 
+// Every filter asks on the way whether to go on, once in about 64 KB of what it reads or gives, and ends there; blocks of nothing but
+// code tables too.
+bool CheckAsked() {
+    using namespace RayoPdf::Filters;
+    struct Answers {
+        int yes;
+        int asked = 0;
+    };
+    const auto goesOn = [](void* who) {
+        Answers& answers = *static_cast<Answers*>(who);
+        return ++answers.asked <= answers.yes;
+    };
+    std::string text;
+    for (uint32_t i = 0; i < (1u << 20); i++) text += static_cast<char>('a' + (i * i >> 7) % 13);
+    std::string hex, runs, lzw, base85, rows;
+    uint32_t bits = 0;
+    unsigned have = 0;
+    const auto code = [&](unsigned value) {    // of 9 bits: the table is cleared before they are too few
+        bits = bits << 9 | value;
+        for (have += 9; have >= 8; have -= 8) lzw += static_cast<char>(bits >> (have - 8));
+    };
+    for (size_t i = 0; i < text.size(); i++) {
+        hex += "0123456789abcdef"[text[i] >> 4];
+        hex += "0123456789abcdef"[text[i] & 15];
+        if (i % 128 == 0) runs += static_cast<char>(127);
+        runs += text[i];
+        if (i % 200 == 0) code(256);
+        code(static_cast<unsigned char>(text[i]));
+        if (i % 4 == 0) {
+            uint32_t word = 0;
+            for (size_t k = 0; k < 4; k++) word = word << 8 | static_cast<unsigned char>(text[i + k]);
+            for (uint32_t unit = 85 * 85 * 85 * 85; unit != 0; unit /= 85) base85 += static_cast<char>('!' + word / unit % 85);
+        }
+        if (i % 64 == 0) rows += '\0';
+        rows += text[i];
+    }
+    code(257);
+    lzw += static_cast<char>(bits << (8 - have));
+    // 20,000 blocks of 91 bits that give nothing: 257 lengths for literals, of which 0 and 256 have a code of one bit, and one for distances.
+    std::string blocks = "\x78\x9C";
+    uint64_t low = 0;
+    unsigned held = 0;
+    const auto put = [&](uint32_t value, unsigned count) {
+        low |= static_cast<uint64_t>(value) << held;
+        for (held += count; held >= 8; held -= 8, low >>= 8) blocks += static_cast<char>(low);
+    };
+    for (int block = 0; block < 20000; block++) {
+        put(2 << 1, 3);
+        put(14 << 10, 14);
+        for (int length = 0; length < 18; length++) put(length == 2 || length == 17 ? 1 : 0, 3);    // of the codes for "zeros" and "one"
+        put(0, 1);
+        put(1 | 127 << 1, 8);
+        put(1 | 106 << 1, 8);
+        put(4, 3);
+    }
+    put(3, 10);
+    put(0, 7);
+    Params png;
+    png.predictor = 12;
+    png.columns = 64;
+    const struct {
+        const char* name;
+        Kind kind;
+        const std::string data;
+        Params params;
+    } cases[] = {
+        { "hexadecimal", Kind::AsciiHex, hex, {} }, { "base 85", Kind::Ascii85, base85, {} }, { "runs", Kind::RunLength, runs, {} },
+        { "LZW", Kind::Lzw, lzw, {} }, { "Flate", Kind::Flate, Deflated(text), {} }, { "Flate, predicted", Kind::Flate, Deflated(rows), png },
+    };
+    for (const auto& one : cases) {
+        for (const int yes : { 1000000, 3 }) {
+            Answers answers{ yes };
+            std::string out;
+            uint64_t work = uint64_t(1) << 40;
+            const RayoPdf::StreamStatus status = Decode(one.kind, one.params, one.data, out, text.size() * 2, work, { goesOn, &answers });
+            const bool whole = status == RayoPdf::StreamStatus::Ok && out == text;
+            const bool part = status == RayoPdf::StreamStatus::Salvaged && out.size() < text.size() && text.compare(0, out.size(), out) == 0;
+            if (yes > 3 ? !whole || answers.asked < 14 : !part || answers.asked > 6) return Fail(std::string("a filter that asks: ") + one.name);
+        }
+    }
+    for (const int yes : { 1000000, 3 }) {
+        Answers answers{ yes };
+        std::string out;
+        uint64_t work = uint64_t(1) << 40;
+        const RayoPdf::StreamStatus status = Decode(Kind::Flate, {}, blocks, out, text.size(), work, { goesOn, &answers });
+        if (yes > 3 ? status != RayoPdf::StreamStatus::Ok || answers.asked < 300 : status != RayoPdf::StreamStatus::Corrupt || answers.asked > 6) {
+            return Fail("blocks of nothing but code tables");
+        }
+    }
+    return true;
+}
+
 // RayoMd::Inflate::InflateAll: all of the data, and of cut data all that comes before the cut.
 bool CheckInflate() {
     using RayoMd::Inflate::Result;
@@ -1198,6 +1290,12 @@ bool CheckInflate() {
     uint32_t tables = 0;
     while (tables < 100 && !reads(tables)) tables++;
     if (tables < 2 || tables == 100 || !reads(tables + 1)) return Fail("the code tables of a reader");
+    // What is left of data that ends before the caller's rows do.
+    RayoMd::Inflate::ZlibReader early;
+    if (!early.Start(reinterpret_cast<const uint8_t*>(whole.data()), whole.size(), text.size() + 1000, text.size()) || early.Left() != 0 ||
+        early.Take(text.size() - 100) == nullptr || early.Take(1000) != nullptr || early.Left() != 100) {
+        return Fail("what is left of the output where the data ends");
+    }
     size_t last = 0;
     for (size_t cut = 0; cut + 5 < whole.size(); cut += 1 + cut / 7) {
         const Result result = Inflated(whole.substr(0, cut), out, SIZE_MAX);
@@ -1211,7 +1309,7 @@ bool CheckInflate() {
 
 bool Check() {
     Folder folder;
-    return CheckInflate() && CheckPlaces(folder) && CheckShared(folder) && CheckPageTree() && CheckRanges(folder) && CheckKept(folder) && CheckLeftOut(folder) &&
+    return CheckInflate() && CheckAsked() && CheckPlaces(folder) && CheckShared(folder) && CheckPageTree() && CheckRanges(folder) && CheckKept(folder) && CheckLeftOut(folder) &&
         CheckAppearances(folder) && CheckRefused(folder) && CheckBalanced(folder) && CheckScanForms() && CheckArchive(folder) && CheckHostile(folder) && CheckAccount(folder) &&
         CheckElsewhere(folder) && CheckFailedImage(folder) && CheckKeptFiles(folder);
 }

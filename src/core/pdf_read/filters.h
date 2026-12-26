@@ -6,6 +6,8 @@
 // reads past its input, and salvages: data decoded before a corrupt or truncated point is kept.
 #pragma once
 
+#include "../inflate.h"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -53,7 +55,9 @@ struct Params {
 
 // Decodes `in` with one filter, not Crypt or Unknown, into `out` (replaced), at most `limit` bytes. `work` is what decoding
 // may cost, and becomes what it did (budget.h), whatever is left of the output; reading `in` once is not counted.
-StreamStatus Decode(Kind kind, const Params& params, std::string_view in, std::string& out, size_t limit, uint64_t& work);
+// `asked` may end it on the way.
+StreamStatus Decode(Kind kind, const Params& params, std::string_view in, std::string& out, size_t limit, uint64_t& work,
+                    const RayoMd::Inflate::Asked& asked = {});
 
 // One filter of a stream's /Filter with its /DecodeParms.
 struct Stage {

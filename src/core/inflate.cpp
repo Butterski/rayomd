@@ -20,6 +20,7 @@ namespace {
 constexpr size_t kWindow = 32768;
 // What Take inflates at once, beside what it was asked for: about a tenth of a millisecond.
 constexpr size_t kTakeStep = size_t(32) << 10;
+constexpr uint32_t kAskedTables = 64;
 // Past the target the fast loop may write two literals and a match of 258 bytes, whose copy goes
 // up to 31 bytes further.
 constexpr size_t kSlack = 2 + 258 + 32 + 8;
@@ -269,6 +270,7 @@ struct ZlibReader::State {
     bool final = false;
     size_t storedLeft = 0;
     uint32_t tablesLeft = UINT32_MAX;   // that may be read yet (InflateAll)
+    Asked asked;                        // whether to go on, once in kAskedTables of them
     const uint32_t* litlen = nullptr;
     const uint32_t* distance = nullptr;
     uint32_t dynamicLitlen[kLitLenTableSize];
@@ -320,7 +322,8 @@ struct ZlibReader::State {
     }
 
     bool ReadDynamicTables() {
-        if (tablesLeft-- == 0) return false;
+        // Blocks of nothing but tables give no output by which somebody would be asked.
+        if (tablesLeft-- == 0 || (tablesLeft % kAskedTables == 0 && !asked())) return false;
         Refill();
         const unsigned litlenCount = 257 + Bits(5);
         const unsigned distanceCount = 1 + Bits(5);
@@ -593,6 +596,10 @@ const uint8_t* ZlibReader::Take(size_t bytes) {
     return taken;
 }
 
+size_t ZlibReader::Left() const {
+    return state_->mode == State::Mode::Done ? state_->out - state_->read : 0;
+}
+
 void ZlibReader::Unread(size_t bytes) { state_->read -= bytes; }
 
 bool ZlibReader::Finish() {
@@ -614,7 +621,8 @@ namespace {
 // InflateAll in steps of kStep bytes, and of one byte once there are `exact`: a step that fails gives none of its
 // bytes. False when one failed, `out` holding what those before it gave. `tables`: the code tables it may read.
 // The window holds the whole output, so that nothing but its growth and `out` copies a byte.
-bool InflateSteps(std::string_view in, std::string& out, size_t limit, size_t exact, uint32_t& tables) {
+bool InflateSteps(std::string_view in, std::string& out, size_t limit, size_t exact, uint32_t& tables,
+    const Asked& asked) {
     const std::unique_ptr<ZlibReader::State> state(new ZlibReader::State);
     const uint8_t* const data = reinterpret_cast<const uint8_t*>(in.data());
     const bool header = in.size() >= 2 && (data[0] & 15) == 8 && (data[0] >> 4) <= 7 && ((data[0] << 8) | data[1]) % 31 == 0;
@@ -622,6 +630,7 @@ bool InflateSteps(std::string_view in, std::string& out, size_t limit, size_t ex
     state->end = data + in.size();
     state->outputSize = UINT64_MAX;
     state->tablesLeft = tables;
+    state->asked = asked;
     state->sums = false;
     out.clear();
     constexpr size_t kStep = 4096;
@@ -630,7 +639,13 @@ bool InflateSteps(std::string_view in, std::string& out, size_t limit, size_t ex
     if (state->window == nullptr) return false;
     bool whole = true;
     size_t given = 0;    // by the steps that did not fail
+    size_t next = kAskedBytes;
     while (state->mode != ZlibReader::State::Mode::Done && given <= limit) {
+        if (given >= next) {
+            whole = asked();
+            if (!whole) break;
+            next = given + kAskedBytes;
+        }
         if (state->out + kStep > state->capacity - kSlack) {
             const size_t larger = std::min(limit + kStep + kSlack, 2 * state->capacity);
             uint8_t* const window = static_cast<uint8_t*>(std::realloc(state->window.get(), larger));
@@ -644,24 +659,27 @@ bool InflateSteps(std::string_view in, std::string& out, size_t limit, size_t ex
         if (!whole) break;
         given = state->out;
     }
-    out.assign(reinterpret_cast<const char*>(state->window.get()), given);
+    out.reserve(given);
+    for (size_t at = 0; at < given && (at == 0 || asked()); at += kAskedBytes) {
+        out.append(reinterpret_cast<const char*>(state->window.get()) + at, std::min(kAskedBytes, given - at));
+    }
     tables = state->tablesLeft;
     return whole;
 }
 
 } // namespace
 
-Result InflateAll(std::string_view in, std::string& out, size_t limit, uint64_t& work) {
+Result InflateAll(std::string_view in, std::string& out, size_t limit, uint64_t& work, const Asked& asked) {
     // A block may be nothing but its code tables, 2,000 entries made of 14 bytes.
     constexpr uint64_t kTables = 8192;
     const uint32_t allowed = static_cast<uint32_t>(std::min<uint64_t>(work / kTables, UINT32_MAX));
     limit = static_cast<size_t>(std::min<uint64_t>({ limit, work, SIZE_MAX / 4 }));    // what is added to it cannot wrap
     uint32_t left = allowed;
-    const bool whole = InflateSteps(in, out, limit, SIZE_MAX, left);
+    const bool whole = InflateSteps(in, out, limit, SIZE_MAX, left, asked);
     work = out.size() + (allowed - left) * kTables;
-    if (!whole) {    // again, to the byte where the data breaks
+    if (!whole && asked()) {    // again, to the byte where the data breaks
         left = allowed;
-        InflateSteps(in, out, limit, out.size(), left);
+        InflateSteps(in, out, limit, out.size(), left, asked);
         work *= 2;
     }
     const bool large = out.size() > limit;

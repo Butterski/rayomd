@@ -55,6 +55,7 @@
 #include "../src/core/pdf_operators.h"
 #include "../src/core/pdf_page.h"
 #include "../src/core/pdf_read/budget.h"
+#include "../src/core/pdf_read/filters.h"
 #include "../src/core/unicode_props.h"
 #include "../src/core/xml_check.h"
 #include "../src/core/zip_writer.h"

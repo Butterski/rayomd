@@ -37,6 +37,9 @@ public:
     // when the stream is malformed or ends short of them.
     const uint8_t* Take(size_t bytes);
 
+    // What is left of the output, valid as Take's, where the data has come to its end; 0 before that and where it breaks.
+    size_t Left() const;
+
     // Hands the last `bytes` bytes of the latest Take out again with the next one.
     void Unread(size_t bytes);
 
@@ -50,6 +53,15 @@ private:
     std::unique_ptr<State> state_;
 };
 
+// Who is asked on the way through data of any length, about every 64 KB, whether it goes on. Where not, it ends as at damage.
+struct Asked {
+    bool (*goesOn)(void* who) = nullptr;    // null: it always does
+    void* who = nullptr;
+
+    bool operator()() const { return goesOn == nullptr || goesOn(who); }
+};
+inline constexpr size_t kAskedBytes = size_t(64) << 10;
+
 enum class Result : uint8_t {
     Ok,        // the final block ended
     Salvaged,  // corrupt or truncated data after some output, which is kept
@@ -61,6 +73,6 @@ enum class Result : uint8_t {
 // `limit` bytes. Data without a zlib header is read as raw DEFLATE, and the Adler-32 is not checked, as PDF
 // viewers do. `work` is what it may cost, a unit a byte of output and 8,192 for the tables of a block, and becomes what it did
 // cost, whatever is left of the output.
-Result InflateAll(std::string_view in, std::string& out, size_t limit, uint64_t& work);
+Result InflateAll(std::string_view in, std::string& out, size_t limit, uint64_t& work, const Asked& asked = {});
 
 } // namespace RayoMd::Inflate

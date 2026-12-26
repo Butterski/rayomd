@@ -876,6 +876,7 @@ Important image/link details:
   paths of the parser and no TIFF predictor, and `RayoMd::Inflate::InflateAll` for its own inflater. `budget.h` is RayoMD's own: every loop over a
   file's bytes, entries or objects charges it (`Budget::Spend`), every value that is kept too (`Hold`), to the file and to
   the `Account` all files of a build share, so that a hostile document ends within seconds; a new loop must do so as well,
+  one of a filter must ask `Asked` each 64 KB (`Budget::GoesOn`; the desktop app's own flag, which decodes whole images with them),
   and a buffer that is kept while a file is open must be charged or given back (`Builder::Trim`). Keep the namespace and
   the order of the functions, so that the two can be compared. To bring it up to date, read
   `git -C ../rayopdf log -p 90736c6.. -- src/pdf/value.h 'src/pdf/syntax.*' 'src/pdf/filters.*' 'src/pdf/document.*'`,

@@ -41,8 +41,10 @@ public:
         sinceAsked_ += units;
         if (sinceAsked_ < kBetweenQuestions) return true;
         sinceAsked_ = 0;
-        return cancelled_ == nullptr || !cancelled_() || Stop();
+        return GoesOn();
     }
+    // Whether to go on, asked within work that is charged once it is done.
+    bool GoesOn() { return cancelled_ == nullptr || !cancelled_() || Stop(); }
     // Charges memory that is kept as long as the file is open.
     bool Hold(size_t bytes) {
         if (bytes == SIZE_MAX || (!lifted_ && (bytes > account_.memory || bytes > memory_ - held_))) return Stop();

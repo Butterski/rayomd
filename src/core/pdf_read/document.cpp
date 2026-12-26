@@ -579,7 +579,8 @@ struct Document::Impl {
             }
             if (!budget.Spend(kDecodedStream + kParsedByte * data.size())) return StreamStatus::TooLarge;
             uint64_t work = budget.WorkLeft();
-            const StreamStatus step = Filters::Decode(kind, stages[i].params, data, next, limit, work);
+            const StreamStatus step = Filters::Decode(kind, stages[i].params, data, next, limit, work,
+                { [](void* asked) { return static_cast<Budget*>(asked)->GoesOn(); }, &budget });
             if (!budget.Spend(work)) return StreamStatus::TooLarge;
             out.swap(next);
             data = out;

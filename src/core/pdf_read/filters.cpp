@@ -17,6 +17,9 @@
 namespace RayoPdf::Filters {
 namespace {
 
+using RayoMd::Inflate::Asked;
+using RayoMd::Inflate::kAskedBytes;
+
 using Syntax::IsWhite;
 
 // A Flate stream inflating more than this many times its size is a bomb; past it the output is
@@ -26,7 +29,7 @@ constexpr size_t kFlateAllowance = size_t(64) << 10;
 // The work of a byte that LZW gives, as the budget counts it.
 constexpr uint64_t kLzwByte = 4;
 // Predictor rows longer than this are no image a PDF holds.
-constexpr size_t kMaxRowBytes = size_t(1) << 28;
+constexpr size_t kMaxRowBytes = size_t(1) << 20;
 
 size_t SaturatingAdd(size_t a, size_t b) { return a > SIZE_MAX - b ? SIZE_MAX : a + b; }
 size_t SaturatingMul(size_t a, size_t b) { return b != 0 && a > SIZE_MAX / b ? SIZE_MAX : a * b; }
@@ -34,7 +37,7 @@ size_t SaturatingMul(size_t a, size_t b) { return b != 0 && a > SIZE_MAX / b ? S
 // The status of a decoder that stopped at bad data: what came before is kept when there is any.
 StreamStatus Stopped(const std::string& out) { return out.empty() ? StreamStatus::Corrupt : StreamStatus::Salvaged; }
 
-StreamStatus Ascii85(std::string_view in, std::string& out, size_t limit) {
+StreamStatus Ascii85(std::string_view in, std::string& out, size_t limit, const Asked& asked) {
     out.clear();
     size_t i = 0;
     // A leading "<~" (the PostScript form) is no data.
@@ -45,6 +48,7 @@ StreamStatus Ascii85(std::string_view in, std::string& out, size_t limit) {
     bool bad = false;
     bool more = false;  // output past the limit
     for (; i < in.size(); i++) {
+        if (i % kAskedBytes == kAskedBytes - 1 && !asked()) return Stopped(out);
         const unsigned char c = static_cast<unsigned char>(in[i]);
         if (IsWhite(c)) continue;
         if (c == '~') break;  // "~>", or a lone '~' at the end
@@ -99,11 +103,12 @@ StreamStatus Ascii85(std::string_view in, std::string& out, size_t limit) {
     return bad ? Stopped(out) : StreamStatus::Ok;
 }
 
-StreamStatus AsciiHex(std::string_view in, std::string& out, size_t limit) {
+StreamStatus AsciiHex(std::string_view in, std::string& out, size_t limit, const Asked& asked) {
     out.clear();
     out.reserve(std::min(limit, in.size() / 2 + 1));
     int high = -1;
     for (size_t i = 0; i < in.size(); i++) {
+        if (i % kAskedBytes == kAskedBytes - 1 && !asked()) return Stopped(out);
         const unsigned char c = static_cast<unsigned char>(in[i]);
         if (c == '>') break;
         if (IsWhite(c)) continue;
@@ -127,9 +132,15 @@ StreamStatus AsciiHex(std::string_view in, std::string& out, size_t limit) {
 
 // RunLength (ISO 32000-1 section 7.4.5): a byte below 128 and that many bytes and one more as they are, or a byte above it
 // and one that stands 257 less it times; 128 ends the data, as does the stream.
-StreamStatus RunLength(std::string_view in, std::string& out, size_t limit) {
+StreamStatus RunLength(std::string_view in, std::string& out, size_t limit, const Asked& asked) {
     out.clear();
+    out.reserve(std::min(limit, SaturatingMul(in.size(), 4)));    // each time it grows it is copied, and nobody asked
+    size_t next = kAskedBytes;
     for (size_t at = 0; at < in.size();) {
+        if (out.size() >= next) {
+            if (!asked()) return Stopped(out);
+            next = out.size() + kAskedBytes;
+        }
         const unsigned length = static_cast<unsigned char>(in[at++]);
         if (length == 128) break;
         const size_t left = in.size() - at;
@@ -148,7 +159,7 @@ StreamStatus RunLength(std::string_view in, std::string& out, size_t limit) {
 
 // LZW with 9 to 12-bit codes (ISO 32000-1 section 7.4.4.2): 256 clears the table, 257 ends the
 // data, as does the stream; with EarlyChange 1 the code width grows one code early.
-StreamStatus Lzw(std::string_view in, std::string& out, size_t limit, int earlyChange) {
+StreamStatus Lzw(std::string_view in, std::string& out, size_t limit, int earlyChange, const Asked& asked) {
     constexpr unsigned kCodes = 4096;
     constexpr unsigned kFirstCode = 258;
     struct Code {
@@ -160,6 +171,7 @@ StreamStatus Lzw(std::string_view in, std::string& out, size_t limit, int earlyC
     Code table[kCodes];    // set below `next`
     for (unsigned c = 0; c < 256; c++) table[c] = {0, 1, static_cast<uint8_t>(c), static_cast<uint8_t>(c)};
     out.clear();
+    out.reserve(std::min(limit, SaturatingMul(in.size(), 4)));
     const unsigned early = earlyChange == 0 ? 0 : 1;
     unsigned next = kFirstCode;
     unsigned width = 9;
@@ -167,7 +179,13 @@ StreamStatus Lzw(std::string_view in, std::string& out, size_t limit, int earlyC
     uint32_t bits = 0;
     unsigned have = 0;
     size_t at = 0;
+    size_t nextAsked = kAskedBytes;    // of the output; codes that give none (256) are of its size
+    size_t cleared = 0;
     while (true) {
+        if (out.size() + cleared >= nextAsked) {
+            if (!asked()) return Stopped(out);
+            nextAsked = out.size() + cleared + kAskedBytes;
+        }
         while (have < width && at < in.size()) {
             bits = bits << 8 | static_cast<unsigned char>(in[at++]);
             have += 8;
@@ -180,6 +198,7 @@ StreamStatus Lzw(std::string_view in, std::string& out, size_t limit, int earlyC
             next = kFirstCode;
             width = 9;
             previous = kCodes;
+            cleared++;
             continue;
         }
         // The string of `code`; for the code being defined, the previous string plus its first byte.
@@ -247,15 +266,23 @@ bool UnfilterBytes(uint8_t filter, const uint8_t* raw, const uint8_t* up, size_t
 }
 
 // PNG predictors 10-15: every row has its own filter type byte. In place.
-StreamStatus UnpredictPng(std::string& data, size_t rowBytes, size_t bpp) {
+StreamStatus UnpredictPng(std::string& data, size_t rowBytes, size_t bpp, const Asked& asked) {
     uint8_t* const base = reinterpret_cast<uint8_t*>(&data[0]);
     const size_t size = data.size();
     std::vector<uint8_t> zeros(std::min(rowBytes, size), 0);  // a row is as long as its data at most
     const uint8_t* up = zeros.data();
     size_t in = 0;
     size_t out = 0;
+    size_t next = kAskedBytes;
     StreamStatus status = StreamStatus::Ok;
     while (in < size) {
+        if (in >= next) {
+            if (!asked()) {
+                status = StreamStatus::Salvaged;
+                break;
+            }
+            next = in + kAskedBytes;
+        }
         const uint8_t filter = base[in];
         size_t n = rowBytes;
         if (size - in - 1 < rowBytes) {
@@ -311,12 +338,13 @@ Kind KindOf(std::string_view name) {
     return Kind::Unknown;  // the image filters among them, whose data is copied as it is
 }
 
-StreamStatus Decode(Kind kind, const Params& params, std::string_view in, std::string& out, size_t limit, uint64_t& work) {
+StreamStatus Decode(Kind kind, const Params& params, std::string_view in, std::string& out, size_t limit, uint64_t& work,
+                    const Asked& asked) {
     if (kind != Kind::Flate && kind != Kind::Lzw) {
         // These cost what they read, which the caller knows, and what they give.
-        const StreamStatus status = kind == Kind::Ascii85 ? Ascii85(in, out, limit)
-                                    : kind == Kind::AsciiHex ? AsciiHex(in, out, limit)
-                                                             : RunLength(in, out, limit);
+        const StreamStatus status = kind == Kind::Ascii85 ? Ascii85(in, out, limit, asked)
+                                    : kind == Kind::AsciiHex ? AsciiHex(in, out, limit, asked)
+                                                             : RunLength(in, out, limit, asked);
         work = out.size();
         return status;
     }
@@ -336,18 +364,18 @@ StreamStatus Decode(Kind kind, const Params& params, std::string_view in, std::s
     StreamStatus status = StreamStatus::Ok;
     if (kind == Kind::Flate) {
         const size_t bomb = SaturatingAdd(SaturatingMul(in.size(), kMaxFlateRatio), kFlateAllowance);
-        switch (RayoMd::Inflate::InflateAll(in, out, std::min(decodeLimit, bomb), work)) {
+        switch (RayoMd::Inflate::InflateAll(in, out, std::min(decodeLimit, bomb), work, asked)) {
             case RayoMd::Inflate::Result::Ok: break;
             case RayoMd::Inflate::Result::Salvaged: status = StreamStatus::Salvaged; break;
             case RayoMd::Inflate::Result::TooLarge: status = StreamStatus::TooLarge; break;
             case RayoMd::Inflate::Result::Corrupt: return StreamStatus::Corrupt;
         }
     } else {
-        status = Lzw(in, out, decodeLimit, params.earlyChange);
+        status = Lzw(in, out, decodeLimit, params.earlyChange, asked);
         work = kLzwByte * out.size();
         if (status == StreamStatus::Corrupt) return status;
     }
-    if (png) status = Worse(status, UnpredictPng(out, rowBytes, bpp));
+    if (png) status = Worse(status, UnpredictPng(out, rowBytes, bpp, asked));
     if (out.size() > limit) {
         out.resize(limit);
         status = StreamStatus::TooLarge;
