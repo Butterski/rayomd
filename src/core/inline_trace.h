@@ -31,6 +31,11 @@ struct InlinePiece {
     bool copied = false;
 };
 
+// The text of a picture without words, for its place: one of no bytes would have none.
+constexpr char kNoWords = '\x0E';
+// Leaves these marks out of a text that shows no pictures.
+void DropWordless(InlineRuns& shown, std::vector<InlinePiece>& pieces);
+
 // ParseInlineRuns(input, out) for text whose status symbols and images are kept (KeepSymbolsScope,
 // KeepPicturesScope), footnote references read by `notes` (FootnoteLabels) when there are any. `pieces` cover out.text in its
 // order without a gap; input between them is markup.

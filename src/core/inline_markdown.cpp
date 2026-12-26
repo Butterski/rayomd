@@ -927,6 +927,7 @@ RAYOMD_COLD void WritePicture(RunWriter& writer, InlineRuns& out, std::string_vi
     std::string_view width, std::string_view height) {
     AppendDecoded(out.text, alt);
     if (source.empty() || !Html::SafeUrl(source, true) || source.find(kPictureSeparator) != std::string_view::npos) return;
+    RAYOMD_TRACE(if (alt.empty()) out.text += kNoWords;)
     std::string target;
     for (const std::string_view part : { source, width, height }) {
         target += kPictureSeparator;

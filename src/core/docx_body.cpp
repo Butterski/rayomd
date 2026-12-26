@@ -1656,6 +1656,7 @@ public:
         Contain(p);
         RAYOMD_SOURCE(if (b.source != nullptr) b.source->Whole(BlockType::Image, block.text);)
         StartParagraph(p);
+        RAYOMD_SOURCE(if (wholeSource) SourceMark(wholeBegin, wholeEnd);)
         if (image.row.empty() && image.link.empty()) {
             std::string fallback = block.text.empty() ? image.src : block.text;
             if (fallback.empty()) fallback = "image";
@@ -1772,7 +1773,9 @@ public:
         ImageSource image;
         image.src = target.source;
         Html::SetImageSize(image, target.width, target.height);
-        const std::string name(alt);
+        bool words = !alt.empty();
+        RAYOMD_SOURCE(words = words && alt[0] != kNoWords;)
+        const std::string name(words ? alt : std::string_view());
         const uint32_t picture = ShowImage(image);
         if (Stopped()) return;
         if (picture != kNone && afterDisplay) ContinueSentence();
@@ -1780,7 +1783,8 @@ public:
         if (picture == kNone) {
             RunProps props = base;
             if (linked) props.style = "Hyperlink";
-            WriteTextRun(alt.empty() ? ImageFallbackText(image, name) : alt, props);   // the parse's text, which a viewer finds
+            RAYOMD_SOURCE(if (!words) SourceMark(alt);)
+            WriteTextRun(words ? alt : ImageFallbackText(image, name), props);   // the parse's text, which a viewer finds
         } else {
             RAYOMD_SOURCE(SourceMark(alt);)
             WriteDrawing(picture, image, name, PictureRoom());

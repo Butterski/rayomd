@@ -150,7 +150,9 @@ bool CheckCancel() {
             std::string markdown = item.markdown;
             const size_t at = markdown.find("{}");
             if (at != std::string::npos) {
-                fs::copy_file(root / "big.png", root / ("big" + std::to_string(copy) + ".png"), fs::copy_options::overwrite_existing);
+                const fs::path picture = root / ("big" + std::to_string(copy) + ".png");
+                fs::remove(picture);    // under Wine a copy does not overwrite
+                fs::copy_file(root / "big.png", picture);
                 markdown.replace(at, 2, std::to_string(copy));
             }
             return item.epub ? TinyPdf::BuildEpub(markdown, buildOptions, out) : TinyPdf::BuildPdf(markdown, buildOptions, out);

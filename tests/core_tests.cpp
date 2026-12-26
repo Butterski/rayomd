@@ -3708,7 +3708,8 @@ bool CheckChangedImageFiles() {
         ok = build("changing", 0, created) && created == mascotPdf;
     }
     if (ok) {
-        fs::copy_file(screenshot, changing, fs::copy_options::overwrite_existing);
+        fs::remove(changing);    // under Wine a copy does not overwrite
+        fs::copy_file(screenshot, changing);
         ok = build("changing", 0, replaced) && replaced == screenshotPdf;
     }
     if (ok) {

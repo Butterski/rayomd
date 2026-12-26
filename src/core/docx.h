@@ -42,7 +42,8 @@ struct DocxSource {
 //   <w:t s="B">           its text is copied from B on, byte for byte
 //   <w:t s="B" e="E">     (w:tab, w:br alike) one thing written as [B, E): an escape, a character
 //                         reference, the line end between two lines of a paragraph
-//   <w:src s="B" e="E"/>  the formula, picture or note reference that follows is written as [B, E)
+//   <w:src s="B" e="E"/>  the formula, picture or note reference that follows is written as [B, E), or the text in place of
+//                         a missing picture that is a block or has no words
 // A reference, "@fig:x" or a group "[@fig:a; @fig:b]", is one thing, however many w:t it has: all name it. A caption's
 // content is its words, wherever they are written; the "Figure 1: " before them is text without a place.
 // Text without them has no place in the Markdown of its own (generated, from an embedded note, or

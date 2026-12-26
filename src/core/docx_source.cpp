@@ -471,6 +471,7 @@ bool SourceText::MatchVisible(std::string_view raw, std::vector<InlinePiece>& ra
     bool special, std::vector<InlinePiece>& pieces) {
     TraceInlineRuns(raw, scratch_, trace_, &notes_.numbers);
     pieces.clear();
+    if (scratch_.text.find(kNoWords) != std::string::npos) DropWordless(scratch_, trace_);
     if (!special) {
         size_t lead = 0;
         while (lead < scratch_.text.size() && (IsBlank(scratch_.text[lead]) || scratch_.text[lead] == '\n')) lead++;

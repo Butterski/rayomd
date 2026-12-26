@@ -126,6 +126,27 @@ void TraceInlineRuns(std::string_view input, InlineRuns& out, std::vector<Inline
     pieces.swap(LastPieces());
 }
 
+void DropWordless(InlineRuns& shown, std::vector<InlinePiece>& pieces) {
+    std::string text;
+    text.reserve(shown.text.size());
+    std::vector<size_t> gone;    // their places, in order
+    size_t kept = 0;
+    for (InlinePiece piece : pieces) {
+        if (!piece.copied && piece.length == 1 && shown.text[piece.at] == kNoWords) {
+            gone.push_back(piece.at);
+            continue;
+        }
+        text.append(shown.text, piece.at, piece.length);
+        piece.at -= static_cast<uint32_t>(gone.size());
+        pieces[kept++] = piece;
+    }
+    pieces.resize(kept);
+    for (InlineRun& run : shown.runs) {
+        for (size_t* const offset : { &run.begin, &run.end }) *offset -= std::lower_bound(gone.begin(), gone.end(), *offset) - gone.begin();
+    }
+    shown.text.swap(text);
+}
+
 void ComposePieces(const std::vector<InlinePiece>& inner, size_t shift, const std::vector<InlinePiece>& outer,
     std::vector<InlinePiece>& out) {
     const auto add = [&out](size_t at, size_t length, size_t from, size_t size, bool copied) {

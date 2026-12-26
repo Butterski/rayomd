@@ -30,9 +30,17 @@ bool Traced(const std::string& input, std::string& shown) {
         TinyPdf::Internal::ParseInlineRuns(input, plain);
     }
     TinyPdf::Internal::TraceInlineRuns(input, traced, pieces);
-    if (traced.text != plain.text || traced.urls != plain.urls || traced.runs.size() != plain.runs.size()) {
-        return Fail("the traced parse differs: " + input);
+    TinyPdf::Internal::InlineRuns words = traced;
+    std::vector<InlinePiece> places = pieces;
+    TinyPdf::Internal::DropWordless(words, places);
+    bool same = words.text == plain.text && words.urls == plain.urls && words.runs.size() == plain.runs.size();
+    for (size_t k = 0; same && k < plain.runs.size(); k++) same = words.Text(words.runs[k]) == plain.Text(plain.runs[k]);
+    size_t covered = 0;
+    for (const InlinePiece& place : places) {
+        same &= place.at == covered;
+        covered += place.length;
     }
+    if (!same || covered != words.text.size()) return Fail("the traced parse differs: " + input);
     shown.clear();
     size_t at = 0, from = 0;
     for (const InlinePiece& piece : pieces) {
@@ -251,7 +259,7 @@ bool CheckSource() {
         // Names, captions and references (reference_trace.h).
         { "![A *b* @tbl:t](gone.png){#fig:x}\n\nsee @fig:x, **@fig:x**\nand \\@fig:x[^1] wow!@fig:x\n\n"
           ": C {#tbl:t}\n\n| @fig:x |\n|---|\n| [@fig:x; @tbl:t] |\n\n[^1]: In @tbl:t.\n",
-          "{![A *b* @tbl:t](gone.png){#fig:x}} ?A b tbl.\xC2\xA0""1?\n"
+          "{![A *b* @tbl:t](gone.png){#fig:x}} <<![A *b* @tbl:t](gone.png){#fig:x}>>?A b tbl.\xC2\xA0""1?\n"
           "{A *b* @tbl:t} ?Figure\xC2\xA0""1: ?A b <@tbl:t=tbl.\xC2\xA0""1>\n{see @fig:x, **@fig:x**\n"
           "and \\@fig:x[^1] wow!@fig:x} see <@fig:x=fig.\xC2\xA0""1>, <@fig:x=fig.\xC2\xA0""1><\n"
           "= >and <\\@=@>fig:x<<[^1]>> wow<!=!><@fig:x=fig.\xC2\xA0""1>\n{C} ?Table\xC2\xA0""1: ?C\n{@fig:x} <@fig:x=fig.\xC2\xA0""1>\n"
@@ -259,7 +267,7 @@ bool CheckSource() {
           "\n\n{In @tbl:t.} ? ?In <@tbl:t=tbl.\xC2\xA0""1>.\n", false },
         { "# One {#sec:a}\n\n## See @sec:a *it* {#sec:b} ##\n\n- [ ] ![C](gone.png){#fig:y}\n\n> q\n> [@fig:y;\n"
           "> @sec:a]\n",
-          "{One} One\n{See @sec:a *it*} See <@sec:a=sec.\xC2\xA0""1> it\n?\xE2\x98\x90 ?\n{![C](gone.png){#fig:y}} ?C?\n"
+          "{One} One\n{See @sec:a *it*} See <@sec:a=sec.\xC2\xA0""1> it\n?\xE2\x98\x90 ?\n{![C](gone.png){#fig:y}} <<![C](gone.png){#fig:y}>>?C?\n"
           "{C} ?Figure\xC2\xA0""1: ?C\n{q\n> [@fig:y;\n> @sec:a]} q<\n> = ><[@fig:y;\n> @sec:a]=fig.\xC2\xA0""1><[@fig:y;\n"
           "> @sec:a]=, ><[@fig:y;\n> @sec:a]=sec.\xC2\xA0""1>\n",
           "", false },
@@ -274,24 +282,29 @@ bool CheckSource() {
           "", false },
         { "> ![One\n> two](gone.png){#fig:x}\n>\n> : T {#tbl:x}\n>\n> | a |\n> |---|\n> | b |\n>\n> | c |\n> |---|\n"
           "> | d |\n>\n> : T {#tbl:x}\n>\n> @tbl:nope @Fig:x\n\n![](gone.png){#fig:z}\n",
-          "{![One\n> two](gone.png){#fig:x}} ?One two?\n{One\n> two} ?Figure\xC2\xA0""1: ?One<\n> = >two\n"
+          "{![One\n> two](gone.png){#fig:x}} <<![One\n> two](gone.png){#fig:x}>>?One two?\n{One\n> two} ?Figure\xC2\xA0""1: ?One<\n> = >two\n"
           "{T} ?Table\xC2\xA0""1: ?T\n{a} a\n{b} b\n{T} ?Table\xC2\xA0""2: ?T\n{c} c\n{d} d\n"
-          "{@tbl:nope @Fig:x} @tbl:nope <@Fig:x=Fig.\xC2\xA0""1>\n{![](gone.png){#fig:z}} ?gone.png?\n"
+          "{@tbl:nope @Fig:x} @tbl:nope <@Fig:x=Fig.\xC2\xA0""1>\n{![](gone.png){#fig:z}} <<![](gone.png){#fig:z}>>?gone.png?\n"
           "{line 18} ?Figure\xC2\xA0""2: ?\n",
           "", false },
+        // Pictures without words, there or not, and one that is a block and missing.
+        { "a ![](gone.png) b ![](gone.png)c\n\n![](gone.png)\n\n![A](gone.png)\n\n## H ![](gone.png) i ![](gone.png)\n\n| x ![](gone.png) |\n|---|\n",
+          "{a ![](gone.png) b ![](gone.png)c} a <<![](gone.png)>>?gone.png? b <<![](gone.png)>>?gone.png?c\n"
+          "{![](gone.png)} <<![](gone.png)>>?gone.png?\n{![A](gone.png)} <<![A](gone.png)>>?A?\n"
+          "{H ![](gone.png) i ![](gone.png)} H i\n{x ![](gone.png)} x <<![](gone.png)>>?gone.png?\n", "", false },
         // Twins, each with its own place.
         { "```{#lst:l .c caption=\"Same x\"}\ny\n```\n\n```{.c caption=\"Same\"}\nx\n```\n\n```{#lst:n .c caption=\"Same\"}\nz\n```\n",
           "{Same x} ?Listing\xC2\xA0""1: ?Same x\n{y} y\n\n{x} x\n{Same} ?Listing\xC2\xA0""2: ?Same\n{z} z\n", "", false },
         { "```{#lst:l .c caption=\"Same\"}\nx\n```\n\n```{#lst:m .c caption=\"Same\"}\nx\n```\n\n![Same](gone.png){#fig:a}\n\n![Same](gone.png){#fig:b}\n\n"
           "@fig:a\n\n@fig:a\n\n: Same {#tbl:t}\n\n| a |\n|---|\n\n: Same {#tbl:u}\n\n| a |\n|---|\n",
-          "{Same} ?Listing\xC2\xA0""1: ?Same\n{x} x\n{Same} ?Listing\xC2\xA0""2: ?Same\n{x} x\n{![Same](gone.png){#fig:a}} ?Same?\n"
-          "{Same} ?Figure\xC2\xA0""1: ?Same\n{![Same](gone.png){#fig:b}} ?Same?\n{Same} ?Figure\xC2\xA0""2: ?Same\n"
+          "{Same} ?Listing\xC2\xA0""1: ?Same\n{x} x\n{Same} ?Listing\xC2\xA0""2: ?Same\n{x} x\n{![Same](gone.png){#fig:a}} <<![Same](gone.png){#fig:a}>>?Same?\n"
+          "{Same} ?Figure\xC2\xA0""1: ?Same\n{![Same](gone.png){#fig:b}} <<![Same](gone.png){#fig:b}>>?Same?\n{Same} ?Figure\xC2\xA0""2: ?Same\n"
           "{@fig:a} <@fig:a=fig.\xC2\xA0""1>\n{@fig:a} <@fig:a=fig.\xC2\xA0""1>\n"
           "{Same} ?Table\xC2\xA0""1: ?Same\n{a} a\n{Same} ?Table\xC2\xA0""2: ?Same\n{a} a\n",
           "", false },
         // An empty listing below its caption, an empty line of code in a quote, a picture that is a link.
         { "Listing: W {#lst:x}\n\n```c\n\n```\n\n> ```\n> \n> ```\n\n[![A](gone.png)](u)\n",
-          "{W} ?Listing\xC2\xA0""1: ?W\n{line 4} \n{line 8} \n{[![A](gone.png)](u)} ?A?\n", "", false },
+          "{W} ?Listing\xC2\xA0""1: ?W\n{line 4} \n{line 8} \n{[![A](gone.png)](u)} <<[![A](gone.png)](u)>>?A?\n", "", false },
     };
     std::string body, notes;
     for (const auto& item : cases) {
