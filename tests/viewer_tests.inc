@@ -113,8 +113,8 @@ std::string Unescaped(std::string_view text) {
     return out;
 }
 
-// The paragraphs of a part, a line each, as "text"; with `source`, each with its range in braces, a
-// thing as "<source=shown>", a mark before a formula, picture or note as "<<source>>", text without
+// The paragraphs of a part, a line each, as "text"; with `source`, each with its range in braces, an empty
+// one as the line it is on, a thing as "<source=shown>", a mark before a formula, picture or note as "<<source>>", text without
 // a source as "?text?". Every copied text is checked.
 bool Paragraphs(const std::string& xml, const std::vector<DocxBlock>* source, const std::string& markdown, std::string& out) {
     size_t block = 0;
@@ -143,7 +143,10 @@ bool Paragraphs(const std::string& xml, const std::vector<DocxBlock>* source, co
         if (placed && (source == nullptr || base + std::max(s, e) > limit || (thing && s > e))) return Fail("a range in its block");
         const std::string from = thing ? markdown.substr(base + s, e - s) : std::string();
         if (tag == "<w:p>" || tag.compare(0, 5, "<w:p ") == 0) {
-            if (thing) out += "{" + from + "} ";
+            if (thing) {
+                const auto place = markdown.begin() + static_cast<std::ptrdiff_t>(base + s);
+                out += "{" + (s != e ? from : "line " + std::to_string(1 + std::count(markdown.begin(), place, '\n'))) + "} ";
+            }
         } else if (tag == "</w:p>") {
             out += "\n";
         } else if (tag == "<w:t>" || tag.compare(0, 5, "<w:t ") == 0) {
@@ -218,14 +221,14 @@ bool CheckSource() {
         { "One *two*\nthree  \nfour\n", "{One *two*\nthree  \nfour} One two<\n= >three<  \n=/>four\n", "", false },
         { "# A *b* ##\n\nC\n===\n", "{A *b*} A b\n{C} C\n", "", false },
         { "> a\n> b\n>\n> - c\n>   d\n", "{a\n> b} a<\n> = >b\n{c\n>   d} c<\n>   = >d\n", "", false },
-        { "- a\n  - b\n    1. c\n\n    more\n- [x] d\n- \n", "{a} a\n{b} b\n{c} c\n{more} more\n{d} ?\xE2\x98\x91 ?d\n{} \n", "", false },
+        { "- a\n  - b\n    1. c\n\n    more\n- [x] d\n- \n", "{a} a\n{b} b\n{c} c\n{more} more\n{d} ?\xE2\x98\x91 ?d\n{line 7} \n", "", false },
         { "> [!NOTE]\n> text\n", "?Note?\n{text} text\n", "", false },
-        { "| a | b\\|c |\n|---|---|\n| | *d* |\n| e |\n", "{a} a\n{b\\|c} b<\\|=|>c\n{} \n{*d*} d\n{e} e\n\n", "", false },
+        { "| a | b\\|c |\n|---|---|\n| | *d* |\n| e |\n", "{a} a\n{b\\|c} b<\\|=|>c\n{line 3} \n{*d*} d\n{e} e\n\n", "", false },
         { "| a |\n|--|--|\n", "{| a |\n|--|--|} | a |<\n= >|--|--|\n", "", false },
-        { "```c\nint  a;\n\n  b\n```\n", "{int  a;} int  a;\n{} \n{  b}   b\n", "", false },
+        { "```c\nint  a;\n\n  b\n```\n", "{int  a;} int  a;\n{line 3} \n{  b}   b\n", "", false },
         { "1. x\n   ```\n   y\n   ```\n", "{x} x\n{y} y\n", "", false },
-        { "```\na\n\n>\n> b\n```\n", "{a} a\n{} \n{>} >\n{> b} > b\n", "", false },
-        { "> ```\n> >\n>\n> c\n> ```\n", "{>} >\n{} \n{c} c\n", "", false },
+        { "```\na\n\n>\n> b\n```\n", "{a} a\n{line 3} \n{>} >\n{> b} > b\n", "", false },
+        { "> ```\n> >\n>\n> c\n> ```\n", "{>} >\n{line 3} \n{c} c\n", "", false },
         { "- >*\n- > -\n", "\n{*} *\n\n{-} -\n", "", false },
         { "    code\n", "{code} code\n", "", false },
         { "$$\nx\n$$\n\na $y$\n", "{$$\nx\n$$} <<$$\nx\n$$>>\n{a $y$} a <<$y$>>\n", "", false },
@@ -240,6 +243,7 @@ bool CheckSource() {
         { "a\tb  c `d  e`\n", "{a\tb  c `d  e`} a<\t= >b c d  e\n", "", false },
         { "x $$y$$ z\n", "{x $$y$$ z} x \n<<$$y$$>>\nz\n", "", false },
         { "> [!tip]- T *i*\n> x ^id\n", "{T *i*} T i\n{x ^id} x\n", "", true },
+        { "> a\n>\n> - \n>\n> - b\n", "{a} a\n{line 3} \n{b} b\n", "", false },
     };
     std::string body, notes;
     for (const auto& item : cases) {
