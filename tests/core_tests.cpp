@@ -1065,7 +1065,8 @@ bool CheckDirectImageLinks() {
 
 // How much slower the code runs under a sanitizer: the time bounds of the checks tell linear from
 // quadratic work (a quadratic input takes hours), so they grow with it. AddressSanitizer with
-// UBSan made bounded work 2 to 3.5 times slower on a busy machine.
+// UBSan and ThreadSanitizer run bounded work 10 to 40 times as slow as a release build, which needs
+// at most a fifth of its bounds.
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
 #define RAYOMD_TEST_SANITIZER 1
 #elif defined(__has_feature)
@@ -1074,7 +1075,7 @@ bool CheckDirectImageLinks() {
 #endif
 #endif
 #ifdef RAYOMD_TEST_SANITIZER
-constexpr double kSanitizerSlowdown = 6.0;
+constexpr double kSanitizerSlowdown = 20.0;
 #else
 constexpr double kSanitizerSlowdown = 1.0;
 #endif
