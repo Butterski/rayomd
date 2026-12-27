@@ -2053,6 +2053,10 @@ GitHub CI entry points:
   (`WordPartEnd`; long lines of code at blanks first, `CodeRowEnd`).
 - Standard-font text is measured with the exact AFM advances of the font that shows
   it (`kStandardWordAdvances`); keep wrapping, painting, and link rectangles on them.
+- Everything is compiled with `-ffp-contract=off`: without it GCC fuses multiply-adds where the target has them
+  (`-march=native`, the `amd64v3` GCC of GitHub's Ubuntu runners, ARM), and a file then depends on the build, vector
+  code no longer on its C++ reference (`emoji: a row in avx2` failed on the runner alone). To see what another
+  target does, build with `-DCMAKE_CXX_FLAGS=-march=x86-64-v3`.
 - A performance change must not change PDF bytes unless that is its stated
   purpose. Line breaks and coordinates come from floating-point sums, so keep
   the order of those additions when restructuring wrapping or measuring code,

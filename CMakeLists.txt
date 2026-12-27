@@ -71,6 +71,14 @@ function(rayomd_part_definitions target scope)
     target_compile_definitions(${target} ${scope} RAYOMD_EMOJI=$<BOOL:${RAYOMD_EMOJI}>)
 endfunction()
 
+# No multiply-add fused into one operation with one rounding, as GCC makes them by itself where the CPU it builds for has
+# them (-march=native, Ubuntu's amd64v3 GCC, ARM): a document gives the same bytes from every build (17 of 243 exports of the
+# documentation did not), and the vector code those of the C++ it is held to. Plain x86-64 has no such operation: its code is
+# the same with and without the flag.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_compile_options(-ffp-contract=off)
+endif()
+
 function(rayomd_release_flags target)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         if(WIN32)
