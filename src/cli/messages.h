@@ -117,7 +117,7 @@ inline std::string FailedImagesWarning(const std::string& inputLabel, uint32_t c
     bool unsafeLocalImages) {
     std::string message = WarningAbout(inputLabel) + std::to_string(count) + " image(s) could not be shown and stand as their alt text:"
         " a file that is missing, unreadable or in no format RayoMD reads (a page of a PDF file is shown in a PDF only,"
-        " with --pdfa or --pdfua where the file is PDF/A-1, -2 or -3)";
+        " with --pdfa where the file is PDF/A-1, -2 or -3, with --pdfua where it is that at level A or U or PDF/UA too)";
     if (!unsafeLocalImages) message += ", one outside the Markdown's folder (--allow-unsafe-local-images)";
 #if defined(_WIN32) || defined(RAYOMD_USE_CURL)
     message += urlImages ? ", a URL that could not be fetched" : ", a URL (--allow-url-images)";
