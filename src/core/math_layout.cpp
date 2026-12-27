@@ -1651,7 +1651,7 @@ private:
     // A distance, a space before it unless it follows the command or has its sign.
     static char* Distance(char* out, int distance, bool first) {
         *out = distance < 0 ? '-' : ' ';
-        out += (distance < 0) | !first;
+        out += (distance < 0) | (first ? 0 : 1);
         const unsigned size = static_cast<unsigned>(distance < 0 ? -distance : distance);
         const unsigned whole = size / 100, fraction = size - whole * 100;
         if (whole < 10) {

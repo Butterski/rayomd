@@ -31,7 +31,8 @@ bool IsWithinRoot(std::string_view file, std::string_view root);
 // Whether a directory between `root` and the file `path` names, which lies in it by name, is a
 // symbolic link, junction or mount point (name surrogates): they may lead off the root, to a
 // share even, and are checked here, never followed. Other reparse points, such as cloud-file
-// placeholders, are plain folders to this test. A missing directory counts as one.
+// placeholders, are plain folders to this test. One that cannot be looked at counts as a link; behind
+// one that is not there is nothing, so it ends the walk.
 bool DirectPathHasLink(const RayoMd::File::Path& root, const RayoMd::File::Path& path);
 #endif
 

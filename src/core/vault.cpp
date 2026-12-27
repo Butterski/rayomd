@@ -126,7 +126,10 @@ bool DirectPathHasLink(const RayoMd::File::Path& root, const RayoMd::File::Path&
         current.assign(path, 0, end);
         at = end;
         const DWORD attributes = GetFileAttributesW(current.c_str());
-        if (attributes == INVALID_FILE_ATTRIBUTES) return true;
+        if (attributes == INVALID_FILE_ATTRIBUTES) {
+            const DWORD error = GetLastError();
+            return error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND;
+        }
         if ((attributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0) continue;
         WIN32_FIND_DATAW entry{};
         HANDLE find = FindFirstFileExW(current.c_str(), FindExInfoBasic, &entry, FindExSearchNameMatch, nullptr, 0);
