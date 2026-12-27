@@ -64,7 +64,7 @@ of a note takes +0.2 % processor time as a PDF, -1.2 % as a DOCX, +0.9 % as HTML
 | 60 emoji in a PDF, `--emoji` with Noto Color Emoji | 1.0 ms | 1.0 ms | 5.9 ms |
 | The same as PNG pages | 2.9 ms | 2.8 ms | 10.2 ms |
 
-**Size**: `rayomd` has 2,887,272 bytes, 307,304 more. `RAYOMD_EMOJI=OFF` leaves out 78 KB; an edition of one format takes 1.1 to 2.5 MB.
+**Size**: `rayomd` has 2,887,272 bytes, 307,304 more. `RAYOMD_EMOJI=OFF` leaves out 76 KB; an edition of one format takes 1.1 to 2.5 MB.
 
 ## Captions and references (2026-12-24)
 
