@@ -8,7 +8,7 @@
 // what comes before it reaches the column, and a line that starts with a tab goes on with the
 // description above it. A command line defines RAYOMD_HELP_TITLE, RAYOMD_HELP_PROGRAM and
 // RAYOMD_HELP_IMAGE_CACHE before it includes this file; RAYOMD_SERVE_JSON keeps --serve --json,
-// RAYOMD_FORMAT_PDF the commands of PDF sources.
+// RAYOMD_FORMAT_PDF the commands of PDF sources, RAYOMD_EMOJI --emoji.
 // The options the help names are also what an unknown argument is matched against (NearestWord).
 
 #include <cstddef>
@@ -89,11 +89,17 @@ constexpr const char kHelpSource[] = RAYOMD_HELP_TITLE " " RAYOMD_VERSION ", Mar
         "\twithout it the output's name decides, else pdf\n"
         "  --embed-fonts\tEPUB, DOCX, ODT, HTML: embed the theme's font\n"
         "\tfiles whole\n"
-        "  --dpi=N\tPNG: pixels an inch, 36-600 (default 144)\n"
+        "  --dpi=N\tPNG: pixels an inch of the page, 36-600\n"
+        "\t(default 144)\n"
+        "  --image-dpi[=N]\tPhotos in the document reduced to N pixels an\n"
+        "\tinch as shown, 96-600 (alone 150, for mail and\n"
+        "\tscreen); not of the PNG pages\n"
         "  --compress\tSmaller files (FlateDecode), slower export\n"
         "  --pdfa\tPDF/A-3b, every font embedded (formulas' too)\n"
         "  --pdfua\tPDF/UA-1, tagged for screen readers; language\n"
         "\tfrom the front matter's lang, else en\n"
+        "  --pdfua=2\tPDF/UA-2 and WTPDF 1.0 (PDF 2.0), with --pdfa\n"
+        "\tPDF/A-4; checkers of today mostly want --pdfua\n"
         "  --embed-source\tCarry the Markdown, recoverable byte for byte\n"
         "\t(anyone with the PDF can read all of it)\n"
         "  --black-text\tFor black-and-white printers: text black,\n"
@@ -101,7 +107,7 @@ constexpr const char kHelpSource[] = RAYOMD_HELP_TITLE " " RAYOMD_VERSION ", Mar
         "  --theme=FILE\tFonts, colours, header, footer and cover\n"
         "\t(Themes, below)\n"
         "\n"
-        "Images:\n"
+        "Images (in a PDF also a.pdf, a.pdf#page=3, a.pdf#pages=2-9):\n"
         "  --allow-url-images\tFetch http and https images\n"
         "  --allow-unsafe-local-images\tLocal images outside the input's folder\n"
         "  --fast-images\tPNGs with transparency re-encoded faster,\n"
@@ -119,6 +125,11 @@ constexpr const char kHelpSource[] = RAYOMD_HELP_TITLE " " RAYOMD_VERSION ", Mar
         "\tfirst reference (default: after the text)\n"
         "  --no-highlight\tCode in one colour\n"
         "  --no-diagrams\t```mermaid blocks as code, not drawn\n"
+#if RAYOMD_EMOJI
+        "  --emoji\tPDF, PNG: emoji in the colours of the system's\n"
+        "\temoji font (default: --emoji=text, as the text\n"
+        "\tfont has them, if at all)\n"
+#endif
         "  --dialect=obsidian\tObsidian's Markdown, below (default github)\n"
         "\n"
         "Pages:\n"
@@ -141,6 +152,9 @@ constexpr const char kHelpSource[] = RAYOMD_HELP_TITLE " " RAYOMD_VERSION ", Mar
         "  --recursive\tSubfolders too, mirrored\n"
         "  --skip-unchanged\tKeep outputs newer than their Markdown\n"
         "  --report=FILE\tOne JSON line a document (- for stdout)\n"
+        "\n"
+        "Captions: ![Text](a.png){#fig:x}, a line \": Text {#tbl:x}\" by a table,\n"
+        "  $$...$$ {#eq:x} and # Heading {#sec:x} are numbered; @fig:x links to one.\n"
         "\n"
         "Obsidian (--dialect=obsidian): callouts, ==highlights==, %%comments%%,\n"
         "  [[wiki links]] and ![[images]]; ^block ids left out; ![[note]] alone on a\n"
@@ -177,9 +191,10 @@ constexpr const char kHelpSource[] = RAYOMD_HELP_TITLE " " RAYOMD_VERSION ", Mar
         "  quit ends it.\n"
         "\n"
 #endif
-        "Image cache: PNGs with transparency are re-encoded once, and the pictures of\n"
-        "  diagrams and SVG images in a DOCX, PPTX or ODT drawn once, and kept, at\n"
-        "  most about 256 MB (the output is the same either way), in\n"
+        "Image cache: PNGs with transparency are re-encoded once, photos turned or\n"
+        "  reduced once, and the pictures of diagrams and SVG images in a DOCX, PPTX\n"
+        "  or ODT drawn once, and kept, at most about 256 MB (the output is the same\n"
+        "  either way), in\n"
         "  " RAYOMD_HELP_IMAGE_CACHE "\n"
         "\n"
         "Environment:\n"
@@ -189,6 +204,10 @@ constexpr const char kHelpSource[] = RAYOMD_HELP_TITLE " " RAYOMD_VERSION ", Mar
         "\tlike Helvetica; else a system font\n"
         "  RAYOMD_FALLBACK_FONT=FILE\tA font for the characters that one lacks,\n"
         "\tsuch as Chinese, Japanese or Korean\n"
+#if RAYOMD_EMOJI
+        "  RAYOMD_EMOJI_FONT=FILE\tThe font for --emoji, else a system's: Noto\n"
+        "\tColor Emoji, Segoe UI Emoji\n"
+#endif
         "\n"
         "Exit status: 0 done; 1 --doctor found a problem; 2 bad arguments; 3 input\n"
         "  not read, or a PDF; 12 output not written; 11, 14-20 the export failed;\n"
@@ -211,6 +230,11 @@ inline std::string HelpText() {
 
 constexpr char LowerAscii(char c) {
     return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
+}
+
+inline std::string LoweredAscii(std::string text) {
+    for (char& c : text) c = LowerAscii(c);
+    return text;
 }
 
 inline bool EqualsIgnoringCase(std::string_view a, std::string_view b) {
@@ -240,11 +264,17 @@ inline bool TakesValue(std::string_view argument) {
     return false;
 }
 
-// The options whose level may be left out, --number-headings and --follow-links: a digit as the
-// next argument is theirs (`--number-headings 2`), not a style's number.
+// The options whose value may be left out: one as the next argument is theirs (`--number-headings 2`,
+// `--pdfua 2`, `--image-dpi 220`, `--emoji text`), not a style's number or a path.
 inline bool TakesLevel(std::string_view argument, std::string_view next) {
-    return (EqualsIgnoringCase(argument, "--number-headings") || EqualsIgnoringCase(argument, "--follow-links")) &&
-        next.size() == 1 && next[0] >= '0' && next[0] <= '9';
+    if (EqualsIgnoringCase(argument, "--emoji")) return EqualsIgnoringCase(next, "color") || EqualsIgnoringCase(next, "text");
+    if (next.empty() || next.size() > 3) return false;
+    for (const char digit : next) {
+        if (digit < '0' || digit > '9') return false;
+    }
+    if (EqualsIgnoringCase(argument, "--image-dpi")) return next.size() > 1;
+    return next.size() == 1 && (EqualsIgnoringCase(argument, "--number-headings") ||
+        EqualsIgnoringCase(argument, "--follow-links") || EqualsIgnoringCase(argument, "--pdfua"));
 }
 
 // The style and margin words, which stand without dashes.

@@ -52,7 +52,7 @@ as you type and lets you write on the Word pages too; it lives in its own reposi
 
 | Format | For | What RayoMD writes | Checked with |
 |---|---|---|---|
-| **PDF**, the default | reading, printing, archiving | pages it lays out itself, with embedded font subsets, bookmarks and links; PDF/A-3b and tagged PDF/UA-1 on request | veraPDF (PDF/A, PDF/UA) |
+| **PDF**, the default | reading, printing, archiving | pages it lays out itself, with embedded font subsets, bookmarks and links; PDF/A and tagged PDF/UA on request | veraPDF (PDF/A, PDF/UA) |
 | **EPUB 3**: `.epub`, `--format=epub` | e-readers | chapters the reader reflows, a navigation document, pop-up footnotes, formulas and diagrams as SVG | EPUBCheck |
 | **DOCX**: `.docx`, `--format=docx` | editing in Word | a document in Word's named styles, with its lists, endnotes, table of contents and equations | the Open XML SDK's validator, LibreOffice |
 | **PPTX**: `.pptx`, `--format=pptx` | presenting, editing in PowerPoint | slides of text boxes, lists, tables, pictures and equations, with speaker notes | the Open XML SDK's validator, LibreOffice |
@@ -74,7 +74,7 @@ A short note in about **0.7 ms**, start to exit, as a PDF, EPUB, DOCX, ODT or HT
 <td width="33%" valign="top">
 
 ### Small
-A **1.3 MB** Linux download and a 1.5 MB Windows download. No browser engine, TeX stack or
+A **1.5 MB** Linux download and a 1.6 MB Windows download. No browser engine, TeX stack or
 runtime to install.
 
 </td>
@@ -91,7 +91,7 @@ in an EPUB, Word's own equations in a DOCX. No LaTeX.
 
 ### Code, diagrams and images
 Code coloured as on GitHub in **29 languages**; **15 Mermaid** diagram types drawn natively; PNG,
-JPEG and SVG as vectors.
+JPEG, SVG as vectors and pages of other PDF files.
 
 </td>
 <td valign="top">
@@ -104,8 +104,8 @@ colours, headers and a cover.
 <td valign="top">
 
 ### Standards
-Tagged **PDF/UA-1** for screen readers and **PDF/A-3b** for archives, validated with
-veraPDF; EPUBs that **EPUBCheck** accepts, DOCXs the **Open XML SDK**'s validator passes.
+Tagged **PDF/UA-1** and **PDF/UA-2** for screen readers, formulas in words and MathML,
+and **PDF/A** for archives, validated with veraPDF; EPUBs that **EPUBCheck** accepts, DOCXs the **Open XML SDK**'s validator passes.
 
 </td>
 </tr>
@@ -371,18 +371,20 @@ says otherwise. What each format makes of them:
 | [Markdown](#markdown), [HTML](#html-in-markdown), [Obsidian notes](#obsidian-notes), [code highlighting](#code-highlighting) | ✓ | ✓ | ✓ | ✓ | ✓ |
 | Headings | bookmarks | the navigation | GitHub's anchors | Word's navigation pane | the Navigator |
 | Footnotes | after the text, or at the foot of the page | pop-up notes | after the text | endnotes, or footnotes | endnotes, or footnotes |
+| [Captions and references](#captions-and-references) | numbers, linked | numbers, linked | numbers, linked | numbers, linked | numbers, linked |
+| [Emoji](#emoji) | in colour with `--emoji`, searchable | the reader's | the browser's | Word's | LibreOffice's |
 | [Persian, Arabic, Hebrew, Urdu](#persian-arabic-hebrew-and-urdu) | from the right, joined and ordered | from the right | from the right | ordered by Word, paragraphs from the left | ordered by LibreOffice, paragraphs from the left |
 | [Diagrams](#diagrams) | vector graphics | SVG images | inline SVG | SVG pictures, with a PNG | SVG pictures, with a PNG |
 | Math | typeset, fonts embedded | inline SVG | inline SVG | Word equations | LibreOffice Math formulas |
-| [Images](#images) | PNG, JPEG, SVG | PNG, JPEG, GIF, WebP, SVG | PNG, JPEG, GIF, WebP, SVG | PNG, JPEG, GIF, SVG | PNG, JPEG, GIF, SVG |
+| [Images](#images) | PNG, JPEG, SVG, pages of PDF files | PNG, JPEG, GIF, WebP, SVG | PNG, JPEG, GIF, WebP, SVG | PNG, JPEG, GIF, SVG | PNG, JPEG, GIF, SVG |
 | [Page layout](#page-layout): size, margins, page numbers | ✓ | the reader's | the browser's | ✓ | ✓ |
 | [Tables of contents](#tables-of-contents) | dot leaders, page numbers | a list of links | a list of links | Word's own table | links, page numbers |
 | [Themes](#themes) | all of it | colours, cover, fonts with `--embed-fonts` | colours, cover, fonts with `--embed-fonts` | fonts, colours, header and footer, cover | fonts, colours, header and footer, cover |
 | [Books](#books), [batches](#batch-conversion), `--serve`, [`--black-text`](#printing) | ✓ | ✓ | ✓, a book also as a folder | ✓ | ✓ |
 | [`--compress`, `--pdfa`, `--pdfua`](#compression-archiving-and-accessibility-pdf), [`--embed-source`](#reversible-pdfs) | ✓ | – | – | – | – |
 
-[PNG images](#png-images) show what the PDF's pages show. [Slides](#slides-pdf-pptx-png) are
-a PDF, a PPTX or PNG images.
+[PNG images](#png-images) show what the PDF's pages show, except for [pages of PDF files](#images): those
+show their alt text. [Slides](#slides-pdf-pptx-png) are a PDF, a PPTX or PNG images.
 
 ### Markdown
 
@@ -435,6 +437,37 @@ on its own pages. An EPUB shows the notes as pop-ups; a DOCX or an ODT makes the
 rayomd --export thesis.md thesis.pdf --footnotes=page
 ```
 
+### Captions and references
+
+Figures, tables, equations, listings and sections can have a name, in
+[pandoc-crossref](https://lierdakil.github.io/pandoc-crossref/)'s syntax. They are numbered, and `@fig:rig` becomes a
+linked "fig. 1", in every format, through the files of a book and on slides:
+
+```markdown
+# Method {#sec:method}
+
+[@fig:rig; @fig:flow; @fig:loss] and @tbl:runs show that @eq:mass holds.
+
+![The *test* rig](rig.png){#fig:rig width=60%}
+
+![The flow](flow.png){#fig:flow}
+
+![The loss](loss.png){#fig:loss}
+
+$$ m = \rho V $$ {#eq:mass}
+
+| run | loss |
+|-----|------|
+| 1   | 0.2  |
+
+: Runs {#tbl:runs}
+```
+
+The sentence reads "figs. 1-3 and tbl. 1 show that eq. 1 holds", and "Figure 1: The *test* rig" stands under the picture,
+never on another page. Front matter sets the words (`figureTitle: Abbildung`, `figPrefix: [Abb., Abb.]`) and `chapters: true` counts 2.1, 2.2.
+RayoMD warns of a name that nothing has and of one given twice. The syntax and its limits are in
+[`native_crossref.md`](docs/development/native_crossref.md).
+
 ### HTML in Markdown
 
 Inline HTML as GitHub shows it: `<b>`, `<i>`, `<s>`, `<code>`, `<kbd>`, `<u>`, `<mark>`, `<sup>`
@@ -461,6 +494,30 @@ Press <kbd>Ctrl</kbd>+<kbd>C</kbd>, then <mark>paste</mark>: H<sub>2</sub>O, E =
 
 <p align="right"><a href="#top">back to top</a></p>
 ```
+
+### Emoji
+
+With `--emoji` a PDF, a PNG image and a slide show emoji in the colours of the system's emoji font, in the size of the text around them:
+
+```markdown
+# Release 🎉
+
+✅ shipped, 🚀 fast, [📖 manual](https://example.com), by 👩‍💻 from 🇵🇱
+
+| Feature | State |
+|---|---|
+| **Export** | ⚠️ beta |
+```
+
+```sh
+rayomd --export release.md release.pdf --emoji
+```
+
+Joined emoji, flags, skin tones and keycaps are one picture each. The text keeps its font, so a Latin document stays small, and an
+emoji can be searched and copied as what was written. RayoMD brings no font: it takes Noto Color Emoji (on Debian and Ubuntu
+the package `fonts-noto-color-emoji`) or on Windows Segoe UI Emoji, or the font `RAYOMD_EMOJI_FONT` names. Without the option, or
+without such a font, ✅ ⚠️ ❌ print as `[OK]` `[!]` `[X]` and most others as `?`. The other formats leave them to the program that shows the
+file. Which fonts work, and what is left out, is in [`native_emoji.md`](docs/development/native_emoji.md).
 
 ### Persian, Arabic, Hebrew and Urdu
 
@@ -590,19 +647,39 @@ $$
 ```markdown
 ![Revenue by quarter](charts/revenue.svg)
 ![Team photo](photos/team.jpg)
+![Annex A](annex.pdf#pages=2-9)
 ```
 
 - PNG and JPEG, sized to the page; a missing or unreadable image shows its alt text. An image
   inside a sentence, a list item or a table cell stands there in HTML, EPUB, DOCX and ODT; a PDF,
   its PNG pages and slides read `image: alt`. A warning on standard error counts the images
   that could not be shown and names the flags that would admit them.
+- In a PDF, a page of another PDF file is an image too: `annex.pdf` (its first page), `annex.pdf#page=3`,
+  `annex.pdf#pages=2-9` or `annex.pdf#pages=2-` (to the last). The page is copied, so its text stays text and its
+  drawings sharp; scripts, links and attachments stay out. Other formats, PNG pages too, show the alt text, and so
+  does a PDF for encrypted files and hidden layers. On slides it is one page an image. `--pdfa` takes only files that
+  declare PDF/A-1, -2 or -3, `--pdfua` those that also declare level A or U, or PDF/UA:
+  [`pdf_pages.md`](docs/development/pdf_pages.md).
 - An EPUB stores PNG, JPEG, GIF, WebP and SVG files as they are, and an HTML page holds them in
   itself; a DOCX, PPTX or ODT stores PNG, JPEG and GIF as they are, and an SVG with a PNG that
-  RayoMD draws of it.
+  RayoMD draws of it. Only a photo that is reduced, or turned for a DOCX or an ODT, is written anew.
+- A photo stands upright, as its EXIF says, in every format. Up to 6.2.1 a phone's portrait photo mostly lay on its side
+  in all but EPUB and HTML.
+- `--image-dpi` reduces the JPEG photos of a document to the pixels their places need, 150 an inch or `--image-dpi=N`
+  (96 to 600), for mail and for the screen. Nothing moves on the page. Ten photos of 12 megapixels took a
+  PDF from 25 to 1.3 MB; reducing them took about 0.3 s on one core, at JPEG quality 85:
+
+  ```sh
+  rayomd --export visit.md visit.pdf --image-dpi          # also DOCX, PPTX, ODT, EPUB, HTML
+  rayomd --export visit.md visit.docx --image-dpi=220
+  ```
+
+  Without the option photos keep all their pixels. PNGs always do. `--dpi` is another thing: the size of PNG pages.
+  The details are in [`native_photos.md`](docs/development/native_photos.md).
 - In a PDF, a PNG with transparency is re-encoded once: from 32,768 pixels on it is kept in the
   user cache directory (`~/.cache/rayomd/images`, on Windows `%LOCALAPPDATA%\RayoMD\cache\images`;
-  at most about 256 MB), so later exports of the same image skip the work. The PDF is the same
-  either way; `--no-image-cache` keeps nothing.
+  at most about 256 MB), so later exports of the same image skip the work. Photos that
+  were turned or reduced are kept there too. The output is the same either way; `--no-image-cache` keeps nothing.
 - `--fast-images` re-encodes such a PNG faster, for image streams a few percent larger (the
   pixels are the same): a 1024x1024 one about 1 ms sooner on one CPU.
 
@@ -974,13 +1051,22 @@ printf '%s\n' '{"id":"1","input":"notes/a.md","output":"out/a.pdf","args":["--to
 - `--pdfua` writes tagged PDF/UA-1 for screen readers: headings, lists, tables with header
   scope, figures with their alt text, formulas, links and footnotes in reading order, decoration
   marked as artifacts; the language is the front matter's `lang`, else `en`.
+- `--pdfua=2` writes PDF/UA-2 and WTPDF 1.0 (accessibility and reuse) in a PDF 2.0 file instead, and
+  with `--pdfa` PDF/A-4. PDF/UA-1 is older and better known: take `--pdfua=2` only where PDF/UA-2 is
+  asked for.
 
-PDF/A and PDF/UA need a TrueType or OpenType font to embed; PDF/UA shows formulas as their TeX
-source. Together the file claims both, and every test document passes veraPDF. See
+A tagged formula is typeset, with its MathML attached and its words as alternate text: `$\sqrt{a+b}$` is
+"the square root of a plus b, end root". Outside English documents (`lang`) the text is a line of
+symbols, `√(a + b)`. No screen reader has been tested with the files yet; what was tested is in
+[`native_tagged_pdf.md`](docs/development/native_tagged_pdf.md).
+
+PDF/A and PDF/UA need a TrueType or OpenType font to embed. A file made with `--pdfa` and `--pdfua`
+claims both, and every test document passes veraPDF. See
 [Archival and Accessible PDFs](https://github.com/Butterski/rayomd/wiki/Archival-and-Accessible-PDFs).
 
 ```sh
 rayomd --export policy.md policy.pdf --pdfa --pdfua --compress
+rayomd --export lecture.md lecture.pdf --pdfua=2
 ```
 
 ### Printing
@@ -988,7 +1074,8 @@ rayomd --export policy.md policy.pdf --pdfa --pdfua --compress
 `--black-text` makes any output for a black-and-white printer: text, links, headings,
 code, quote bars and rules come out black, fills (code blocks, table headers, highlights) in light
 greys of their colours' luminance, and diagrams in a grey palette, each series (pie slice, bar,
-line) a grey of its own. Images keep their colours, and nothing moves: only the colours change.
+line) a grey of its own. Images, and the emoji of `--emoji`, keep their colours, and
+nothing moves: only the colours change.
 
 ```sh
 rayomd --export report.md report.pdf --black-text --page-numbers
@@ -1028,8 +1115,8 @@ docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/w" ghcr.io/butterski/rayomd --e
 
 `--doctor` checks fonts, temporary output and a smoke export, and lists the build's output formats
 (`formats=pdf,epub,docx,pptx,odt,html,png`); `--bench` times repeated exports of one document;
-`--version` prints the version. `--help` also lists the exit codes and the font variables `RAYOMD_FONT` and
-`RAYOMD_FALLBACK_FONT`; every code is in the
+`--version` prints the version. `--help` also lists the exit codes and the font variables `RAYOMD_FONT`,
+`RAYOMD_FALLBACK_FONT` and `RAYOMD_EMOJI_FONT`; every code is in the
 [CLI Reference](https://github.com/Butterski/rayomd/wiki/CLI-Reference).
 
 ```sh
@@ -1046,16 +1133,19 @@ rayomd --bench report.md bench-out 200 modern normal
 > below, use Pandoc, LaTeX or a browser renderer.
 
 It does not promise full CommonMark/Pandoc compatibility, complete LaTeX math (packages,
-macros, automatic numbering), highlighting for every language, citations, filters, templates,
-paragraphs from the right in DOCX, ODT and PPTX (their programs join and order the letters),
-complete SVG (radial gradients and patterns are approximated; markers, filters and masks are not drawn),
+macros, numbers for formulas without a name), highlighting for every language, citations, filters,
+templates, subfigures and lists of figures, paragraphs from the right in DOCX, ODT and PPTX (their programs join
+and order the letters), complete SVG (radial gradients and patterns are approximated; markers, filters and masks are not drawn),
 all of Mermaid (fifteen of its diagram types are drawn, a subset of each; Mermaid's own layout is not
 copied exactly), or HTML/CSS layout (inline styles, classes and style sheets are read only for page
 breaks). Missing or unsupported images and malformed math degrade to readable fallbacks instead of
 failing the export. By format:
 
 - **PDF**: lines are not justified, nor Arabic letters stretched to fill them (kashida). Under `--pdfua` a theme's cover
-  page is tagged as decoration and an inline formula is text showing its TeX source.
+  page is tagged as decoration, and a formula with a command RayoMD does not know has its TeX as alternate text.
+  Pages copied from PDF files lose their links, and encrypted files are not read.
+  Emoji in code, formulas and diagrams are never in colour. Apple's emoji font and OpenType-SVG fonts are not read, and
+  Segoe UI Emoji has not been tested.
 - **EPUB**: fonts and pages are the reading system's; formulas and diagrams are SVG images, not
   MathML.
 - **DOCX**: Word lays the text out, so lines and pages break where Word breaks them, not where the
@@ -1069,7 +1159,10 @@ failing the export. By format:
   or wider. `\hline` and column rules inside of a formula's array are left out.
 - **HTML**: one page embeds an image each time it is shown; a large book is better written as a
   folder.
-- **PNG**: interlaced PNGs and GIF and WebP pictures show their alt text, as in a PDF on Linux.
+- **PNG**: interlaced PNGs and GIF and WebP pictures show their alt text, as in a PDF on Linux. So do pages
+  of PDF files, which only a PDF shows.
+- **Photos**: `--image-dpi` reduces JPEGs, not PNGs, nor CMYK files; one in a list or a table's cell gets the pixels the
+  text's whole width needs.
 
 The complete matrix is in [Native Markdown Support](https://github.com/Butterski/rayomd/wiki/Native-Markdown-Support).
 
@@ -1083,7 +1176,7 @@ The complete matrix is in [Native Markdown Support](https://github.com/Butterski
 | One document or site of many files | [Books](https://github.com/Butterski/rayomd/wiki/Books) |
 | Decks in Marp's and Slidev's Markdown | [Slides](https://github.com/Butterski/rayomd/wiki/Slides) |
 | Fonts, colours, headers, cover pages | [Themes](https://github.com/Butterski/rayomd/wiki/Themes) |
-| PDF/A-3b and PDF/UA-1 | [Archival and Accessible PDFs](https://github.com/Butterski/rayomd/wiki/Archival-and-Accessible-PDFs) |
+| PDF/A and PDF/UA | [Archival and Accessible PDFs](https://github.com/Butterski/rayomd/wiki/Archival-and-Accessible-PDFs) |
 | Supported Markdown subset | [Native Markdown Support](https://github.com/Butterski/rayomd/wiki/Native-Markdown-Support) |
 | Exact source recovery and privacy | [Reversible PDFs](https://github.com/Butterski/rayomd/wiki/Reversible-PDFs) |
 | Embedding the exporter | [C++ API](https://github.com/Butterski/rayomd/wiki/C++-API) |
@@ -1094,14 +1187,17 @@ The complete matrix is in [Native Markdown Support](https://github.com/Butterski
 Engineering contracts stay beside the code:
 [`performance.md`](docs/development/performance.md),
 [`native_math.md`](docs/development/native_math.md),
+[`native_tagged_pdf.md`](docs/development/native_tagged_pdf.md),
 [`native_mermaid.md`](docs/development/native_mermaid.md),
-[`native_slides.md`](docs/development/native_slides.md),
+[`native_slides.md`](docs/development/native_slides.md), [`native_crossref.md`](docs/development/native_crossref.md),
 [`native_epub.md`](docs/development/native_epub.md),
 [`native_docx.md`](docs/development/native_docx.md),
 [`native_pptx.md`](docs/development/native_pptx.md),
 [`native_odt.md`](docs/development/native_odt.md),
 [`native_html.md`](docs/development/native_html.md),
 [`native_png.md`](docs/development/native_png.md),
+[`native_photos.md`](docs/development/native_photos.md),
+[`pdf_pages.md`](docs/development/pdf_pages.md),
 [`reversible_pdf_profile.md`](docs/development/reversible_pdf_profile.md) and
 [`arbitrary_pdf_research_decision.md`](docs/development/arbitrary_pdf_research_decision.md).
 

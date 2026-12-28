@@ -45,6 +45,7 @@ struct SvgForm {
     std::string shadings;      // the entries of its /Shading dictionary, "/Sh1 << ... >> ...", or none
     std::vector<int> images;   // the host's images (SvgHost::AddImage) it draws
     bool text = false;         // it draws text, in /F1 (and /F2)
+    bool pdfPage = false;      // no SVG but a page of a PDF file, a PdfPageForm (pdf_page.h), which has only a size of this
 };
 
 // Whether `bytes` are SVG: after a byte order mark, white space, an XML declaration, comments and

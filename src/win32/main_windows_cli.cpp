@@ -68,6 +68,7 @@ struct WinExportOptions {
     bool fastImages = false;
     bool pdfa = false;
     bool pdfua = false;
+    bool pdfua2 = false;
     bool highlightCode = true;
     bool diagrams = true;
     bool toc = false;
@@ -84,6 +85,8 @@ struct WinExportOptions {
     bool hideTags = false;
     TinyPdf::SlideSyntax slides = TinyPdf::SlideSyntax::Auto;   // --slides[=marp|slidev], --no-slides
     int dpi = 144;               // --dpi=N
+    int imageDpi = 0;            // --image-dpi[=N]
+    TinyPdf::EmojiStyle emoji = TinyPdf::EmojiStyle::Text;      // --emoji[=color|text]
     TinyPdf::PdfTheme theme;
     // Batch modes: subfolders too, mirrored under the output folder; documents whose PDF is
     // newer than their Markdown left as they are; a JSON Lines report ("-" for stdout).
@@ -369,6 +372,7 @@ TinyPdf::PdfOptions PdfOptionsFor(const WinExportOptions& exportOptions, const s
     options.fastImages = exportOptions.fastImages;
     options.pdfa = exportOptions.pdfa;
     options.pdfua = exportOptions.pdfua;
+    options.pdfua2 = exportOptions.pdfua2;
     options.highlightCode = exportOptions.highlightCode;
     options.diagrams = exportOptions.diagrams;
     options.toc = exportOptions.toc;
@@ -385,6 +389,8 @@ TinyPdf::PdfOptions PdfOptionsFor(const WinExportOptions& exportOptions, const s
     options.embedFonts = exportOptions.embedFonts;
     options.slides = exportOptions.slides;
     options.dpi = exportOptions.dpi;
+    options.imageDpi = exportOptions.imageDpi;
+    options.emoji = exportOptions.emoji;
     options.theme = exportOptions.theme;
     return options;
 }
@@ -468,8 +474,11 @@ bool ParseExportOptions(int argc, LPWSTR* argv, int start, WinExportOptions& opt
             options.fastImages = true;
         } else if (lstrcmpiW(arg, L"--pdfa") == 0) {
             options.pdfa = true;
-        } else if (lstrcmpiW(arg, L"--pdfua") == 0) {
+        } else if (lstrcmpiW(arg, L"--pdfua") == 0 || lstrcmpiW(arg, L"--pdfua=1") == 0) {
             options.pdfua = true;
+            options.pdfua2 = false;
+        } else if (lstrcmpiW(arg, L"--pdfua=2") == 0) {
+            options.pdfua = options.pdfua2 = true;
         } else if (lstrcmpiW(arg, L"--no-highlight") == 0) {
             options.highlightCode = false;
         } else if (lstrcmpiW(arg, L"--no-diagrams") == 0) {
@@ -504,9 +513,7 @@ bool ParseExportOptions(int argc, LPWSTR* argv, int start, WinExportOptions& opt
             }
             options.numberHeadings = depth[0] - L'0';
         } else if (_wcsnicmp(arg, L"--format=", 9) == 0) {
-            std::string word = WideToUtf8(arg + 9);
-            for (char& c : word) c = RayoMd::Cli::LowerAscii(c);
-            options.format = RayoMd::Cli::FormatOfWord(word);
+            options.format = RayoMd::Cli::FormatOfWord(RayoMd::Cli::LoweredAscii(WideToUtf8(arg + 9)));
             if (options.format == OutputFormat::Unset) {
                 error = Utf8ToWide(RayoMd::Cli::FormatWordError());
                 return false;
@@ -522,6 +529,16 @@ bool ParseExportOptions(int argc, LPWSTR* argv, int start, WinExportOptions& opt
             return false;
         } else if (lstrcmpiW(arg, L"--no-slides") == 0) {
             options.slides = TinyPdf::SlideSyntax::Off;
+        } else if (RayoMd::Cli::TakeImageDpi(WideToUtf8(arg), options.imageDpi)) {
+            if (options.imageDpi == 0) {
+                error = Utf8ToWide(RayoMd::Cli::kImageDpiError);
+                return false;
+            }
+        } else if (const char* wrong = nullptr; RayoMd::Cli::TakeEmoji(RayoMd::Cli::LoweredAscii(WideToUtf8(arg)), options.emoji, wrong)) {
+            if (wrong != nullptr) {
+                error = Utf8ToWide(wrong);
+                return false;
+            }
         } else if (_wcsnicmp(arg, L"--dpi=", 6) == 0) {
             if (!RayoMd::Cli::ParseDpi(WideToUtf8(arg + 6), options.dpi)) {
                 error = Utf8ToWide(RayoMd::Cli::kDpiError);
@@ -1331,6 +1348,7 @@ int RunDoctor() {
 #else
     WriteStdoutLine("serve_json=disabled");
 #endif
+    WriteStdoutLine(RAYOMD_EMOJI ? "emoji=enabled" : "emoji=disabled");
     WriteStdoutLine(std::string("formats=") + RayoMd::Cli::BuiltFormats());
     WriteStdoutLine("platform_images=winhttp,wic");
 
@@ -1469,7 +1487,8 @@ int RunCommandLine() {
     if (!RayoMd::Cli::IsCommand(WideToUtf8(argv[1]))) {
         int at = 1;
         while (at < argc && !RayoMd::Cli::IsCommand(WideToUtf8(argv[at])) &&
-               (IsOptionWord(argv[at]) || (at > 1 && RayoMd::Cli::TakesValue(WideToUtf8(argv[at - 1]))))) {
+               (IsOptionWord(argv[at]) || (at > 1 && (RayoMd::Cli::TakesValue(WideToUtf8(argv[at - 1])) ||
+                   RayoMd::Cli::TakesLevel(WideToUtf8(argv[at - 1]), WideToUtf8(argv[at])))))) {
             at++;
         }
         if (at < argc && RayoMd::Cli::IsCommand(WideToUtf8(argv[at]))) std::rotate(argv + 1, argv + at, argv + argc);

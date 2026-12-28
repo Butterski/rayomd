@@ -31,7 +31,8 @@ bool IsWithinRoot(std::string_view file, std::string_view root);
 // Whether a directory between `root` and the file `path` names, which lies in it by name, is a
 // symbolic link, junction or mount point (name surrogates): they may lead off the root, to a
 // share even, and are checked here, never followed. Other reparse points, such as cloud-file
-// placeholders, are plain folders to this test. A missing directory counts as one.
+// placeholders, are plain folders to this test. One that cannot be looked at counts as a link; behind
+// one that is not there is nothing, so it ends the walk.
 bool DirectPathHasLink(const RayoMd::File::Path& root, const RayoMd::File::Path& path);
 #endif
 
@@ -52,6 +53,9 @@ struct VaultCounters {
 };
 VaultCounters CountedVaultWork();
 void ForgetNotes();
+// Whether what is read from now on of the file with `stamp` may be kept by it: the settle time has passed since it was written or
+// changed. A write in the same tick of the file system's clock, or one going on, leaves the stamp as it is. True for no stamp, a URL's.
+bool IsSettled(const RayoMd::File::Stamp& stamp);
 
 // ResolvedPath of a folder or file that builds resolve again and again (a vault's root, the
 // document's folder), from the process's cache while `path` and the answer still name the same

@@ -9,20 +9,35 @@
 #include "../pptx_checks.h"
 #include "../html_checks.h"
 #include "../odt_checks.h"
+#include "../tagged_checks.h"
 
 #include "rayomd/tiny_pdf.h"
 #include "core/cff.h"
+#include "core/color_font.h"
+#include "core/color_tile.h"
+#include "core/emoji.h"
+#include "core/emoji_fonts.h"
+#include "core/crossref.h"
+#include "core/label.h"
 #include "core/docx.h"
 #include "core/epub.h"
+#include "core/inline_markdown.h"
 #include "core/xml_check.h"
 #include "core/export_options.h"
+#include "core/image_info.h"
+#include "core/math_parser.h"
+#include "core/mathml.h"
 #include "core/mermaid.h"
 #include "core/png_codec.h"
 #include "core/pptx.h"
 #include "core/odt.h"
+#include "core/photo_fit.h"
 #include "core/rayomd_pdf_source.h"
 #include "core/shaping.h"
+#include "core/spoken_math.h"
 #include "core/svg.h"
+#include "core/pdf_page.h"
+#include "core/pdf_read/document.h"
 #include "raster/jpeg.h"
 
 #include <algorithm>
@@ -50,7 +65,7 @@ std::string ScratchFile(const char* name) {
 // Byte 0: bits 0-1 the style (mod 3), 2-3 the margin (compact, normal, wide, custom 18 pt), 4-6
 // the page size (A4, A3, A5, Letter, Legal, 200 x 14400 pt, 14400 x 144 pt, A4 landscape),
 // 7 a table of contents. Byte 1: bit 0 page numbers, 1 no highlighting, 2 PDF/A, 3 PDF/UA,
-// 4 compress, 5 embed the source, 6 fast images, 7 a table of contents six levels deep.
+// 4 compress, 5 embed the source, 6 fast images, 7 a table of contents six levels deep and with bit 3 PDF/UA-2.
 TinyPdf::PdfOptions OptionsFrom(uint8_t first, uint8_t second) {
     TinyPdf::PdfOptions options;
     options.style = static_cast<TinyPdf::PdfStyle>((first & 3) % 3);
@@ -75,6 +90,7 @@ TinyPdf::PdfOptions OptionsFrom(uint8_t first, uint8_t second) {
     options.highlightCode = (second & 2) == 0;
     options.pdfa = (second & 4) != 0;
     options.pdfua = (second & 8) != 0;
+    options.pdfua2 = options.pdfua && (second & 128) != 0;
     options.compress = (second & 16) != 0;
     options.embedSource = (second & 32) != 0;
     options.fastImages = (second & 64) != 0;
@@ -83,9 +99,15 @@ TinyPdf::PdfOptions OptionsFrom(uint8_t first, uint8_t second) {
     return options;
 }
 
-void CheckPdf(const std::string& pdf) {
+void CheckPdf(const std::string& pdf, const TinyPdf::PdfOptions& options) {
     if (pdf.compare(0, 5, "%PDF-") != 0) Fail("BuildPdf succeeded without a PDF header");
     if (pdf.size() < 7 || pdf.compare(pdf.size() - 7, 7, "\n%%EOF\n") != 0) Fail("BuildPdf succeeded without %%EOF");
+    if (!options.pdfua) return;
+    const std::string problem = TaggedChecks::Problems(pdf);
+    if (!problem.empty()) {
+        std::fprintf(stderr, "rayomd-fuzz: tagged PDF: %s\n", problem.c_str());
+        std::abort();
+    }
 }
 
 // An error a build may give for its options alone: an embedded source that is no UTF-8, a theme
@@ -105,7 +127,7 @@ void Build(const std::string& markdown, const TinyPdf::PdfOptions& options) {
         std::fprintf(stderr, "rayomd-fuzz: BuildPdf error %d\n", static_cast<int>(result.error));
         std::abort();
     }
-    CheckPdf(pdf);
+    CheckPdf(pdf, options);
     if (result.pages == 0) Fail("BuildPdf made a PDF of no pages");
     // The reversible profile: the source comes back byte for byte.
     if (options.embedSource) {
@@ -193,7 +215,7 @@ void CheckOdtEntries(const std::vector<TinyPdf::Internal::PackageEntry>& entries
 // first byte (read, not taken from it, so earlier seeds keep their text): bit 0 black text, bit 1
 // hidden tags, bit 2 a long page (PdfPageSize::autoHeight) of byte 0's width, bit 3 footnotes at
 // the foot of the page, bit 4 note embeds as links, bit 5 backlinks, bit 6 the scratch directory
-// as the vault.
+// as the vault, bit 7 emoji as text, else in colour.
 TinyPdf::PdfOptions DocumentOptions(const uint8_t* data, size_t size) {
     TinyPdf::PdfOptions options = OptionsFrom(data[0], data[1]);
     const uint8_t extra = size > 2 ? data[2] : 0;
@@ -202,6 +224,7 @@ TinyPdf::PdfOptions DocumentOptions(const uint8_t* data, size_t size) {
     options.embedsAsLinks = (extra & 0x10) != 0;
     options.backlinks = (extra & 0x20) != 0;
     if ((extra & 0x40) != 0) options.vaultRoot = ScratchDir();
+    if ((extra & 0x80) == 0) options.emoji = TinyPdf::EmojiStyle::Color;
     const uint8_t last = data[size - 1];
     options.pageBreakBeforeLevel = (last & 7) % 7;
     options.numberHeadings = ((last >> 3) & 7) % 7;
@@ -327,6 +350,75 @@ int Jpeg(const uint8_t* data, size_t size) {
 
 namespace {
 
+void CheckPhoto(const std::string& file, uint32_t width, uint32_t height, const char* what) {
+    uint32_t wide = 0, high = 0;
+    uint8_t orientation = 0;
+    if (!TinyPdf::Internal::ImagePixelSize(file, wide, high, orientation) || orientation != 1 || wide != width || high != height) Fail(what);
+    RayoMd::Raster::Image image;
+    if (!RayoMd::Raster::DecodeJpeg(reinterpret_cast<const uint8_t*>(file.data()), file.size(), image)) Fail(what);
+}
+
+} // namespace
+
+int Photo(const uint8_t* data, size_t size) {
+    if (size < 2) return 0;
+    const uint8_t first = data[size - 2], second = data[size - 1];
+    std::string file(reinterpret_cast<const char*>(data), size);
+    // Behind the picture, a marker that says that its samples are RGB: the reader has settled that before.
+    if ((second & 128) != 0) {
+        const size_t end = file.rfind("\xFF\xD9");
+        file.insert(end == std::string::npos ? file.size() : end, std::string("\xFF\xEE\0\x0E" "Adobe\0\x64\0\0\0\0\0", 16));
+    }
+    const auto* const bytes = reinterpret_cast<const uint8_t*>(file.data());
+    uint32_t width = 0, height = 0;
+    uint8_t orientation = 1;
+    if (!TinyPdf::Internal::ImagePixelSize(file, width, height, orientation)) return 0;
+    if (orientation < 1 || orientation > 8) Fail("an orientation that is none");
+
+    std::string out;
+    RayoMd::Raster::PhotoTarget target;
+    target.orientation = 1 + (first & 7);
+    const bool sides = target.orientation >= 5;
+    if (RayoMd::Raster::TurnPhoto(bytes, file.size(), target, out)) CheckPhoto(out, sides ? height : width, sides ? width : height, "a turned photo");
+    target.width = static_cast<int>(1 + (sides ? height : width) * (first >> 3) / 32);
+    target.height = static_cast<int>(1 + (sides ? width : height) * (second & 31) / 32);
+    if (static_cast<uint64_t>(target.width) * static_cast<uint64_t>(target.height) < (1u << 20) &&
+        RayoMd::Raster::ShrinkPhoto(bytes, file.size(), target, out)) {
+        CheckPhoto(out, static_cast<uint32_t>(target.width), static_cast<uint32_t>(target.height), "a reduced photo");
+        // Its rows in parts, where it has restart markers.
+        struct Alone final : RayoMd::Raster::PhotoCrew {
+            void Run(void (*work)(void*), void* context) override { work(context); }
+        } crew;
+        target.crew = &crew;
+        std::string parts;
+        if (!RayoMd::Raster::ShrinkPhoto(bytes, file.size(), target, parts) || parts != out) Fail("a photo read in parts is another one");
+    }
+
+    // The photo in a document: in a DOCX, which turns the file, and a PDF, reduced on a page of a few points or as it is.
+    const std::string path = ScratchFile("photo.jpg");
+    std::FILE* const written = std::fopen(path.c_str(), "wb");
+    if (written == nullptr || std::fwrite(file.data(), 1, file.size(), written) != file.size() || std::fclose(written) != 0) Fail("a photo is not written");
+    TinyPdf::PdfOptions options;
+    options.sourcePath = ScratchFile("doc.md");
+    options.imageDpi = (second & 32) != 0 ? 96 : 0;
+    const std::string markdown = "<img src=\"photo.jpg\" width=\"" + std::to_string(1 + first) + "\">\n\n![](photo.jpg)\n";
+    std::vector<TinyPdf::Internal::PackageEntry> entries;
+    if (!TinyPdf::Internal::BuildDocxEntries(markdown, options, entries).Ok()) Fail("a DOCX of a photo");
+    RayoMd::Raster::Image image;
+    const bool shown = RayoMd::Raster::DecodeJpeg(bytes, file.size(), image);
+    for (const TinyPdf::Internal::PackageEntry& entry : entries) {
+        const std::string_view name = entry.name;
+        if (name.size() < 4 || name.substr(name.size() - 4) != ".jpg" || entry.data == file) continue;
+        if (!RayoMd::Raster::DecodeJpeg(reinterpret_cast<const uint8_t*>(entry.data.data()), entry.data.size(), image)) Fail("a photo in a DOCX is not read");
+        if (!shown) Fail("a DOCX has a new photo of a file that is not read");
+    }
+    std::string pdf;
+    if ((second & 64) != 0 && !TinyPdf::BuildPdf(markdown, options, pdf).Ok()) Fail("a PDF of a photo");
+    return 0;
+}
+
+namespace {
+
 // A font whose glyphs are the places of its characters in this list, from 1 on; Arabic presentation forms come after them.
 constexpr uint32_t kShapedCharacters[] = {
     0x628, 0x644, 0x645, 0x647, 0x627, 0x631, 0x633, 0x621, 0x640, 0x622, 0x623, 0x6CC, 0x64B, 0x64E, 0x650, 0x651, 0x652, 0x653, 0x654,
@@ -386,6 +478,44 @@ TinyPdf::Internal::ShapeFont ShapeFontOf(const ShapedFont& font, uint8_t flags) 
 }
 
 } // namespace
+
+int ColorFont(const uint8_t* data, size_t size) {
+    using namespace TinyPdf::Internal;
+    const std::string path = ScratchFile("input-color-font");
+    FILE* const file = std::fopen(path.c_str(), "wb");
+    if (!file) Fail("cannot write the font file");
+    const bool written = std::fwrite(data, 1, size, file) == size;
+    if (std::fclose(file) != 0 || !written) Fail("cannot write the font file");
+    const std::unique_ptr<const TinyPdf::Internal::ColorFont> opened = TinyPdf::Internal::ColorFont::Open(path);
+    if (opened == nullptr) return 0;
+    const TinyPdf::Internal::ColorFont& font = *opened;
+
+    EmojiSet emoji(font);
+    std::string marked, content;
+    emoji.Restart();
+    emoji.Mark("\xE2\x9C\x85 \xF0\x9F\x9A\x80 \xF0\x9F\x91\xA9\xE2\x80\x8D\xF0\x9F\x92\xBB \xF0\x9F\x87\xB5\xF0\x9F\x87\xB1 \xF0\x9F\x91\xA9 \xF0\x9F\x92\xBB", marked);
+    marked = TinyPdf::Internal::ShowMarks(marked);
+    for (size_t at = marked.find("$\x04"); at != std::string::npos; at = marked.find("$\x04", at)) {
+        const size_t end = marked.find('$', at + 1);
+        uint32_t picture = 0;
+        double width = 0;
+        if (!emoji.Measure(std::string_view(marked).substr(at + 1, end - at - 1), picture, width) || !(width > 0 && width <= 4)) Fail("an emoji without a width");
+        emoji.Show(content, picture, 10, 0, 0);
+        const uint16_t glyph = emoji.Glyphs()[picture].glyph;
+        const ColorFont::Glyph& look = font.Look(glyph);
+        if (!look.drawable) Fail("an emoji that cannot be drawn");
+        RayoMd::Raster::Image tile;
+        tile.width = tile.height = 40;
+        const double scale = 20.0 / font.UnitsPerEm();
+        static TileRoom room;       // of the inputs before too
+        if (DrawColorTile(font, glyph, scale, look.left * scale, -look.top * scale, room, tile) != look.png.empty()) Fail("a tile where a picture is, or none");
+        at = end + 1;
+    }
+    if (!emoji.Whole()) Fail("a mark that is no box");
+    const EmojiFonts fonts = MakeEmojiFonts(emoji, 7);
+    if (fonts.fonts.size() != (emoji.Shown().empty() ? 0u : 1u)) Fail("the fonts of the emoji");
+    return 0;
+}
 
 int Shaping(const uint8_t* data, size_t size) {
     using namespace TinyPdf::Internal;
@@ -487,7 +617,7 @@ int BuildBook(const uint8_t* data, size_t size) {
     std::string pdf;
     const TinyPdf::BuildResult built = TinyPdf::BuildBookPdf(book, options, pdf);
     if (built.Ok()) {
-        CheckPdf(pdf);
+        CheckPdf(pdf, options);
     } else if (!AllowedError(options, built.error)) {
         std::fprintf(stderr, "rayomd-fuzz: BuildBookPdf error %d\n", static_cast<int>(built.error));
         std::abort();
@@ -520,6 +650,123 @@ int BuildBook(const uint8_t* data, size_t size) {
     return 0;
 }
 
+namespace {
+
+// The texts of the blocks and of their children and cells, each with its type.
+void AppendTexts(const std::vector<TinyPdf::Internal::Block>& blocks, std::string& out) {
+    for (const TinyPdf::Internal::Block& block : blocks) {
+        out += static_cast<char>('A' + static_cast<int>(block.type));
+        out += block.text;
+        out += '\n';
+        out += block.rows.Text();
+        AppendTexts(block.children, out);
+    }
+}
+
+// References that nothing answers, and text without any, are left alone.
+void CheckUntouched(std::string text) {
+    for (char& c : text) {
+        if (c == '{') c = '(';   // no names but the one below
+    }
+    if (text.find("\\@") != std::string::npos || text.find("sec:0") != std::string::npos) return;   // "\@fig:x" loses its backslash
+    text = "# H {#sec:0}\n\n" + text;
+    TinyPdf::Internal::Footnotes notes;
+    std::vector<TinyPdf::Internal::Block> blocks = TinyPdf::Internal::ParseMarkdown(text, &notes);
+    std::string before, after;
+    // The heading loses its label, and an anchor stands before it.
+    if (blocks.empty() || blocks[0].text != "H {#sec:0}") return;
+    blocks[0].text = "H {#sec:0}";
+    AppendTexts(blocks, before);
+    AppendTexts(notes.notes, before);
+    if (!notes.named) Fail("a named heading was not found");
+    TinyPdf::Internal::CrossReference(blocks, notes, text, true, TinyPdf::PdfOptions());
+    AppendTexts(blocks, after);
+    AppendTexts(notes.notes, after);
+    const size_t first = before.find('\n'), second = after.find('\n', after.find('\n') + 1);
+    if (before.substr(first) != after.substr(second)) Fail("text without references to a name changed");
+}
+
+// Whether a block down to the parser's deepest level has a label for CrossReference.
+bool HasLabel(const std::vector<TinyPdf::Internal::Block>& blocks, int depth) {
+    using TinyPdf::Internal::BlockType;
+    for (const TinyPdf::Internal::Block& block : blocks) {
+        const bool item = block.type == BlockType::Bullet || block.type == BlockType::Numbered;
+        if (!item && block.type != BlockType::Table && block.type != BlockType::Quote && block.task != 0) return true;
+        if ((item || block.type == BlockType::Paragraph) && TinyPdf::Internal::LabelEnds(block.text).kind != TinyPdf::Internal::Label::None) return true;
+        if (depth < 7 && HasLabel(block.children, depth + 1)) return true;
+    }
+    return false;
+}
+
+// The parser notes every label that the pass would take, as it takes none without a note.
+void CheckNoted(const std::string& text) {
+    if (text.find("]:") != std::string::npos) return;   // a link's destination may end a quotation in front of a name
+    TinyPdf::Internal::Footnotes notes;
+    if (HasLabel(TinyPdf::Internal::ParseMarkdown(text, &notes), 0) && !notes.named) Fail("a label was not noted");
+}
+
+} // namespace
+
+int Crossref(const uint8_t* data, size_t size) {
+    if (size < 1) return 0;
+    const bool several = (data[0] & 1) != 0;
+    std::string rest(reinterpret_cast<const char*>(data) + 1, size - 1);
+    CheckUntouched(rest);
+    CheckNoted(rest);
+    TinyPdf::PdfOptions options;
+    options.numberHeadings = (data[0] & 4) != 0 ? 3 : 0;
+    options.sourcePath = ScratchDir() + "/doc.md";
+    options.pdfua = (data[0] & 32) != 0;
+    options.pdfua2 = (data[0] & 64) != 0;
+    TinyPdf::ReferenceFaults faults;
+    options.referenceFaults = &faults;
+    const std::string names = std::string((data[0] & 2) != 0 ? "---\nchapters: true\n---\n" : "") +
+        "# S {#sec:s}\n\n![A *b*](rgba.png){#fig:a width=20%}\n\n![C](rgb.png){.c #fig:b}\n\n: T {#tbl:t}\n\n| a | b |\n|---|---|\n| 1 | @fig:a |\n\n"
+        "$$ x^2 $$ {#eq:e}\n\n```{#lst:l .python caption=\"L\"}\nx = 1\n```\n\n";
+    std::string html, pdf;
+    std::vector<TinyPdf::Internal::PackageEntry> entries;
+    if (!several) {
+        const std::string markdown = names + rest;
+        if (!TinyPdf::BuildHtml(markdown, options, html).Ok()) Fail("BuildHtml failed");
+        CheckHtml(HtmlChecks::Problems(html));
+        if ((data[0] & 8) != 0) {
+            const TinyPdf::BuildResult result = TinyPdf::BuildPdf(markdown, options, pdf);
+            if (result.Ok()) CheckPdf(pdf, options);
+            else if (!AllowedError(options, result.error)) Fail("BuildPdf failed");
+        }
+        if ((data[0] & 16) != 0) {
+            if (!TinyPdf::Internal::BuildDocxEntries(markdown, options, entries).Ok()) Fail("BuildDocxEntries failed");
+            CheckDocxEntries(entries);
+        }
+        return 0;
+    }
+    TinyPdf::Book book;
+    book.directory = ScratchDir();
+    rest = names + '\0' + rest;
+    for (size_t index = 0, at = 0; index < 5 && at <= rest.size(); index++) {
+        const size_t end = std::min(rest.find('\0', at), rest.size());
+        TinyPdf::BookChapter chapter;
+        chapter.markdown = rest.substr(at, end - at);
+        chapter.path = book.directory + (index % 2 == 1 ? "/sub/a (b)#" : "/f") + std::to_string(index) + ".md";
+        chapter.depth = static_cast<int>(index % 3);
+        book.chapters.push_back(std::move(chapter));
+        at = end + 1;
+    }
+    std::vector<TinyPdf::OutputFile> site;
+    if (!TinyPdf::BuildBookSite(book, options, site).Ok()) Fail("BuildBookSite failed");
+    CheckHtml(HtmlChecks::SiteProblems(site, false));
+    if ((data[0] & 8) != 0) {
+        const TinyPdf::BuildResult result = TinyPdf::BuildBookPdf(book, options, pdf);
+        if (result.Ok()) CheckPdf(pdf, options);
+        else if (!AllowedError(options, result.error)) Fail("BuildBookPdf failed");
+    }
+    if ((data[0] & 16) != 0) {
+        if (!TinyPdf::Internal::BuildBookDocxEntries(book, options, entries).Ok()) Fail("BuildBookDocxEntries failed");
+        CheckDocxEntries(entries);
+    }
+    return 0;
+}
+
 int PdfSource(const uint8_t* data, size_t size) {
     const std::string_view bytes(reinterpret_cast<const char*>(data), size);
     const RayoMd::PdfSource::Result recovered = RayoMd::PdfSource::Inspect(bytes, true);
@@ -533,6 +780,147 @@ int PdfSource(const uint8_t* data, size_t size) {
     if (RayoMd::PdfSource::StatusMessage(recovered.status) == nullptr) Fail("no status message");
     if (size <= 4096 && RayoMd::PdfSource::Sha256Hex(bytes) != RayoMd::PdfSource::Sha256HexPortable(bytes)) {
         Fail("SHA-256 differs between the SHA-NI and the portable code");
+    }
+    return 0;
+}
+
+namespace {
+
+// The objects PdfPageCopies gives, as a PDF of one page for each copy.
+class CopiedPages final : public TinyPdf::Internal::PdfObjectSink {
+public:
+    int Reserve() override {
+        objects.emplace_back();
+        return static_cast<int>(objects.size());
+    }
+    void Object(int id, std::string&& text) override { Give(id, std::move(text)); }
+    void Stream(int id, std::string&& head, std::string_view data) override { Give(id, head + std::string(data) + "\nendstream"); }
+
+    size_t Count() const { return objects.size(); }
+    std::string Write(const std::vector<int>& forms) {
+        const int pages = Reserve();
+        std::string kids;
+        for (const int form : forms) {
+            const int content = Reserve();
+            Give(content, "<< /Length 5 >>\nstream\n/P Do\nendstream");
+            const int page = Reserve();
+            Give(page, "<< /Type /Page /Parent " + std::to_string(pages) + " 0 R /MediaBox [0 0 9 9] /Contents " + std::to_string(content) +
+                " 0 R /Resources << /XObject << /P " + std::to_string(form) + " 0 R >> >> >>");
+            kids += std::to_string(page) + " 0 R ";
+        }
+        Give(pages, "<< /Type /Pages /Count " + std::to_string(forms.size()) + " /Kids [" + kids + "] >>");
+        const int catalog = Reserve();
+        Give(catalog, "<< /Type /Catalog /Pages " + std::to_string(pages) + " 0 R >>");
+        std::string pdf = "%PDF-1.7\n", table;
+        for (size_t i = 0; i < objects.size(); i++) {
+            if (objects[i].empty()) Fail("a copied page names an object that is not there");
+            char entry[24];
+            std::snprintf(entry, sizeof(entry), "%010zu 00000 n \n", pdf.size());
+            table += entry;
+            pdf += std::to_string(i + 1) + " 0 obj\n" + objects[i] + "\nendobj\n";
+        }
+        const std::string at = std::to_string(pdf.size()), count = std::to_string(objects.size() + 1);
+        return pdf + "xref\n0 " + count + "\n0000000000 65535 f \n" + table + "trailer\n<< /Size " + count + " /Root " +
+            std::to_string(catalog) + " 0 R >>\nstartxref\n" + at + "\n%%EOF\n";
+    }
+
+private:
+    void Give(int id, std::string&& text) {
+        if (id < 1 || static_cast<size_t>(id) > objects.size() || !objects[static_cast<size_t>(id) - 1].empty() || text.empty()) {
+            Fail("an object of a copied page is given twice or never reserved");
+        }
+        objects[static_cast<size_t>(id) - 1] = std::move(text);
+    }
+    std::vector<std::string> objects;
+};
+
+bool OneOf(std::string_view word, std::initializer_list<const char*> words) {
+    return std::any_of(words.begin(), words.end(), [&](const char* other) { return word == other; });
+}
+
+// Aborts when a copied object leads out of a page's painting. `chosen`: its keys are names a page or a font chose, not the
+// format's. Written on its own, not from what pdf_page.cpp has.
+void CheckNoWayOut(const RayoPdf::Document& copy, const RayoPdf::PdfValue& value, bool resources, bool chosen, int depth) {
+    if (depth > 70) return;
+    for (const RayoPdf::PdfValue& item : value.Array()) CheckNoWayOut(copy, item, false, false, depth + 1);
+    for (const RayoPdf::PdfDictEntry& entry : value.Entries()) {
+        if (!chosen) {
+            if (OneOf(entry.key, { "A", "AA", "AF", "AcroForm", "Annots", "Dest", "EF", "EmbeddedFiles", "F", "JS", "JavaScript", "Launch", "Metadata",
+                                   "Names", "Next", "OC", "OpenAction", "Parent", "Pg", "PieceInfo", "StructParent", "StructParents", "UF", "URI", "XFA" })) {
+                Fail("a copied page has a key that leads out of it");
+            }
+            if (entry.key == "Type" && OneOf(entry.value.Name(), { "Action", "Annot", "Catalog", "EmbeddedFile", "Filespec", "Page", "Pages",
+                                                                   "StructElem", "StructTreeRoot" })) {
+                Fail("a copied page has an object of the document");
+            }
+            if (entry.key == "S" && !OneOf(entry.value.Name(), { "Transparency", "Alpha", "Luminosity" })) Fail("a copied page has an action");
+        }
+        const bool category = resources && OneOf(entry.key, { "Font", "XObject", "ExtGState", "ColorSpace", "Pattern", "Shading", "Properties" });
+        const bool names = category || (!chosen && OneOf(entry.key, { "CharProcs", "Colorants" }));
+        // What is named in a dictionary of its own is met there without its key.
+        if (entry.value.IsRef()) continue;
+        CheckNoWayOut(copy, entry.value, !chosen && entry.key == "Resources", names, depth + 1);
+    }
+}
+
+} // namespace
+
+int PdfPage(const uint8_t* data, size_t size) {
+    using namespace TinyPdf::Internal;
+    if (size < 1) return 0;
+    const std::shared_ptr<PdfFile> file = PdfFile::Open(std::make_shared<const std::vector<uint8_t>>(data + 1, data + size),
+        static_cast<PdfPageRule>((data[0] & 0x7F) % 3), PdfFile::NewAccount());
+    if (file == nullptr) return 0;
+    CopiedPages copied;
+    PdfPageCopies copies(copied, (data[0] & 0x80) != 0);
+    std::vector<int> forms;
+    const int count = file->PageCount();
+    if (count < 1) Fail("a PDF file without a page is open");
+    for (const int page : { 0, 1, 2, count - 1, count }) {
+        double width = 0.0, height = 0.0;
+        if (!file->Look(page, width, height)) continue;
+        if (page >= count || !(width > 0.0 && height > 0.0)) Fail("a page that is not there, or without a size");
+        PdfPageForm form;
+        form.file = file;
+        form.page = page;
+        forms.push_back(copies.Add(form));
+        if (forms.back() == 0) Fail("a page that was looked at is not copied");
+    }
+    if (forms.empty()) return 0;
+    const size_t objects = copied.Count();
+    const std::string written = copied.Write(forms);
+    {
+        RayoPdf::Account account{ UINT64_MAX, SIZE_MAX, SIZE_MAX };
+        RayoPdf::Budget budget(UINT64_MAX, SIZE_MAX, account, nullptr);
+        std::unique_ptr<RayoPdf::Document> copy;
+        if (!RayoPdf::Document::Open(written, budget, copy)) Fail("the copy of a page is no PDF");
+        // Dictionaries of chosen names that are objects of their own: found by who names them.
+        std::vector<char> chosen(objects + 1, 0), resources(objects + 1, 0);
+        const auto note = [&](const RayoPdf::PdfValue& dictionary, bool ofResources) {
+            for (const RayoPdf::PdfDictEntry& entry : dictionary.Entries()) {
+                if (!entry.value.IsRef() || entry.value.refNum > objects) continue;
+                if (entry.key == "Resources") resources[entry.value.refNum] = 1;
+                if (entry.key == "CharProcs" || entry.key == "Colorants" ||
+                    (ofResources && OneOf(entry.key, { "Font", "XObject", "ExtGState", "ColorSpace", "Pattern", "Shading", "Properties" }))) {
+                    chosen[entry.value.refNum] = 1;
+                }
+            }
+        };
+        for (int pass = 0; pass < 2; pass++) {
+            for (uint32_t number = 1; number <= objects; number++) {
+                const RayoPdf::PdfValue& object = copy->Object(number);
+                note(object, resources[number] != 0);
+                note(copy->Get(object, "Resources"), true);
+            }
+        }
+        for (uint32_t number = 1; number <= objects; number++) {
+            CheckNoWayOut(*copy, copy->Object(number), resources[number] != 0, chosen[number] != 0, 0);
+        }
+    }
+    const std::shared_ptr<PdfFile> again = PdfFile::Open(std::make_shared<const std::vector<uint8_t>>(written.begin(), written.end()), PdfPageRule::Any, PdfFile::NewAccount());
+    double width = 0.0, height = 0.0;
+    if (again == nullptr || again->PageCount() != static_cast<int>(forms.size()) || !again->Look(0, width, height)) {
+        Fail("the copy of a page does not open");
     }
     return 0;
 }
@@ -640,6 +1028,26 @@ int Mermaid(const uint8_t* data, size_t size) {
     if (!TinyPdf::Internal::XmlWellFormed(svg)) Fail("the SVG of a Mermaid diagram is not well-formed XML");
     TinyPdf::Internal::SvgForm form;
     if (!TinyPdf::Internal::ConvertSvg(svg, host, form) || form.content.empty()) Fail("the SVG of a Mermaid diagram does not convert");
+    return 0;
+}
+
+int Math(const uint8_t* data, size_t size) {
+    const std::string_view tex(reinterpret_cast<const char*>(data), size);
+    TinyPdf::Internal::MathParseResult parsed;
+    for (const bool display : { false, true }) {
+        TinyPdf::Internal::ParseMath(tex, display, true, parsed);
+        std::string words, again, mathml;
+        size_t number = 0;
+        const bool said = TinyPdf::Internal::AppendSpokenMath(words, parsed, number);
+        if (said == words.empty() || (said && parsed.sourceFallback)) Fail("a formula's words and what is told of them");
+        if (number > words.size()) Fail("the place of an equation's number in its words");
+        TinyPdf::Internal::AppendSpokenMath(again, parsed, number);
+        if (again != words) Fail("a formula said in two ways");
+        if (TinyPdf::Internal::AppendPlainMathMl(mathml, parsed, display) != !mathml.empty()) {
+            Fail("a formula's MathML and what is told of it");
+        }
+        if (!mathml.empty() && !TinyPdf::Internal::XmlWellFormed(mathml)) Fail("a formula's MathML is not well-formed XML");
+    }
     return 0;
 }
 

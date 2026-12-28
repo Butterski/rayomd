@@ -26,6 +26,35 @@ namespace TinyPdf::Internal {
 // The largest image file or download read.
 constexpr size_t kMaxImageBytes = 32u * 1024u * 1024u;
 
+// The images a build could not show: how many, and in PdfOptions::failedImage, if it is asked for, the source of the first
+// that the document names.
+class ImageFailures {
+public:
+    explicit ImageFailures(const PdfOptions& options) : first_(options.failedImage) {
+        if (first_ != nullptr) first_->clear();
+    }
+    // `source`: none for an image the document does not name, as a theme's logo.
+    void Add(std::string_view source = {}) {
+        constexpr size_t kMaxSource = 4096;   // a path; a data: URI may have 32 MiB
+        if (first_ != nullptr && first_->empty() && !source.empty()) {
+            *first_ = source.substr(0, kMaxSource);
+            firstAt_ = count_;
+        }
+        count_++;
+    }
+    uint32_t Count() const { return count_; }
+    // Back to the first `count` of them.
+    void Forget(uint32_t count) {
+        if (first_ != nullptr && firstAt_ >= count) first_->clear();
+        count_ = count;
+    }
+
+private:
+    std::string* first_;
+    uint32_t count_ = 0;
+    uint32_t firstAt_ = 0;   // how many there were before the first
+};
+
 inline bool IsHttpUrl(std::string_view src) {
     return src.compare(0, 7, "http://") == 0 || src.compare(0, 8, "https://") == 0;
 }
@@ -155,8 +184,10 @@ bool ReadResolvedImage(ResolvedImage& image, const PdfOptions& options, UrlFetch
 // False for a smaller one, which is read whole as fast, for a URL, and on Windows.
 constexpr size_t kKeptImageBytes = size_t(32) << 10;
 bool ReadImageHead(const ResolvedImage& image, const PdfOptions& options, size_t most, std::string& head, RayoMd::File::KeptFile& file);
+// What the first bytes of an image file tell of it: all the caller needs, that perhaps with more of them, or nothing it asks.
+enum class HeadTells : uint8_t { All, More, Nothing };
 // A local image file whose bytes an output takes when it is written (RayoMd::File::Pieces). tells(head) is asked
-// with its first bytes, then with more, until it says that they tell what the caller needs. Null when they do not,
+// with its first bytes, then perhaps with more, what they tell. Null when they do not tell all,
 // or as ReadImageHead: ReadResolvedImage then reads it all.
 template <typename Fn>
 std::shared_ptr<const RayoMd::File::KeptFile> KeepResolvedImage(const ResolvedImage& image, const PdfOptions& options, const Fn& tells) {
@@ -165,9 +196,15 @@ std::shared_ptr<const RayoMd::File::KeptFile> KeepResolvedImage(const ResolvedIm
     for (const size_t most : { size_t(4) << 10, size_t(64) << 10 }) {
         auto file = std::make_shared<RayoMd::File::KeptFile>();
         if (!ReadImageHead(image, options, most, head, *file)) return nullptr;
-        if (tells(std::string_view(head))) return file;
+        const HeadTells told = tells(std::string_view(head));
+        if (told != HeadTells::More) return told == HeadTells::All ? file : nullptr;
     }
     return nullptr;
 }
+
+struct ImageSource;
+// The size in points at which `source` shows a picture of `w` x `h`: an <img>'s width and height, of which one alone keeps the
+// shape and a share is one of `roomW`; then no larger than the room, or with `covers` no larger than covers it.
+void PlacePicture(const ImageSource& source, double roomW, double roomH, bool covers, double& w, double& h);
 
 } // namespace TinyPdf::Internal

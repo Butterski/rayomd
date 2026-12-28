@@ -71,7 +71,8 @@ reads as without it.
   the baseline in `em` as the EPUB's images. A glyph is a `<use>` of an outline the page defines once
   (`MathFormula::EmitSvgUses`, `AppendMathGlyphDefs`): the 20 formulas of `tester.md` and their 68
   outlines take 37 KB, the EPUB's SVG files of them 59 KB. A site's pages define their own glyphs each.
-- **Images** of one page are `data:` URIs, once for each time they are shown: an `<img>` cannot name
+- **Images** of one page are `data:` URIs (with `--image-dpi` photos are reduced first, [native_photos.md](native_photos.md)),
+  once for each time they are shown: an `<img>` cannot name
   another's data. A book that shows a large image often is better a site, which stores it once. An
   image with both sizes given keeps their ratio when the page is narrower than it. One among text, as in the
   EPUB, is `<img class="t">` on its line.

@@ -41,6 +41,179 @@ said; a fresh export is a new `rayomd --export` process, start to exit.
   (4.0: digit-pair numbers, one-lookup widths, formulas without a string per
   word, the static runtime).
 
+## Five features together (2026-12-26)
+
+Tagged formulas and PDF/UA-2, photos turned and reduced, pages of PDF files, numbered references and emoji in colour, against 6.2.1
+(g++ 13.3, Docker, Ryzen 5 PRO 4650GE that others used too).
+
+**A document that uses none of them** keeps its bytes: 464 exports of the documentation in seven formats and five sets of options. A
+warm build of nine documents takes -0.26 to +0.16 % instructions as a PDF, -0.22 to +0.14 % as a DOCX, -0.47 to +0.24 % as HTML. A fresh export
+of a note takes +0.2 % processor time as a PDF, -1.2 % as a DOCX, +0.9 % as HTML, +2.0 % as an EPUB, -2.2 % as a PNG; a Polish note as a PDF
++2.9 %, 0.045 ms.
+
+**What each takes**: user and system time of fresh processes on one core, the lower quartile of 21.
+
+| | 6.2.1 | Now, without it | With it |
+|---|---:|---:|---:|
+| Ten photos of 12 megapixels in a PDF, 25 MB; `--image-dpi`, 1.3 MB | 10.3 ms | 10.4 ms | 246 ms |
+| The same in a DOCX, one of them turned without loss | 12.2 ms | | 51 ms |
+| One page of a PDF file of 67 pages; all of them | | | 2.0 ms; 4.4 ms |
+| 200 sections, each with a named figure, table and equation and references to them, as a PDF | 2.3 ms | 2.3 ms | 5.1 ms |
+| The same as a DOCX | 2.9 ms | 2.9 ms | 5.5 ms |
+| 1,500 formulas as a PDF; `--pdfua`, in 6.2.1 as TeX | 5.5 ms; 4.2 ms | 5.5 ms | 12.3 ms |
+| 60 emoji in a PDF, `--emoji` with Noto Color Emoji | 1.0 ms | 1.0 ms | 5.9 ms |
+| The same as PNG pages | 2.9 ms | 2.8 ms | 10.2 ms |
+
+**Size**: `rayomd` has 2,887,272 bytes, 307,304 more. `RAYOMD_EMOJI=OFF` leaves out 76 KB; an edition of one format takes 1.1 to 2.5 MB.
+
+## Captions and references (2026-12-24)
+
+What names (`{#fig:x}`, [native_crossref.md](native_crossref.md)) and references cost, in instructions (callgrind). The papers have figures, tables,
+equations, listings and sections with names, and references in half of their paragraphs.
+
+| | Without names | With names, first form | Now |
+|---|---:|---:|---:|
+| Paper of 12 KB as HTML, one process | 1,147,174 | 2,867,165 | 2,217,727 |
+| Paper of 376 KB as HTML, one process | 20,643,569 | 74,486,529 | 53,415,917 |
+| A letter typed into that paper, `BuildSession` | 5,353,006 | 85,775,166 | 45,926,039 |
+
+- **A document without names** paid for a walk over its blocks that asked each for a name: 0.1 to 0.2 % of a warm PDF, 0.3 % of an essay as HTML, and
+  3 % of an edit in a session, whose builds asked twice. The parser notes it instead where it has just written a paragraph, about
+  three instructions each. A `memchr` for `}` over the source costs as much as the walk (2,400 for README.md), and so does a test of
+  each line's last byte, which code sets off besides.
+- **References** were found a byte at a time; `FindAny` jumps from one `[`, `]`, `@` or `\` to the next: −12 to −16 % of the export. Each is looked up
+  once and kept, not once to find its end and again to write it: −5 %. A label is parsed once a paragraph, not once for each kind: −4 %.
+- **A session's edit** of a document with names parsed it twice, the first time to learn that it has them. It remembers that now.
+- The inline parser is asked about every text with an `@`, a tenth of the pass. A test for texts without markup would be
+  a second judge of what is code, so there is none.
+
+## Emoji in colour (2026-12-24)
+
+Emoji in PDFs, PNGs and slides ([native_emoji.md](native_emoji.md)), measured against 6.2.1 with g++ 13.3 in Docker on a Ryzen 5
+PRO 4650GE that others used too: instructions (callgrind), and times as the lower quartile of 31 runs, start to exit.
+
+**Without `--emoji`** a build asks once whether colour is wanted. 300 READMEs with emoji, as PDF, PDF with `--toc`, slides and PNG, are the
+bytes of 6.2.1, and warm PDFs take its instructions but for what the other features of the release cost:
+
+| Document | 6.2.1 | Now | Built with `RAYOMD_EMOJI=OFF` |
+|---|---:|---:|---:|
+| code-heavy.md, an emoji in it | 8,812,112 | 8,814,446 | 8,811,955 |
+| table-heavy.md, four | 26,101,250 | 26,034,442 | 26,023,328 |
+| README.md | 3,083,595 | 3,081,730 | 3,080,786 |
+| essay.md | 2,089,507 | 2,092,180 | 2,092,446 |
+| tester.md without images | 1,174,972 | 1,179,416 | 1,178,467 |
+| polish.md | 130,993 | 131,327 | 131,257 |
+
+What the parser and the renderers ask for the marks' sake is at most 0.08 % of these. Some things cost more than that while it was made:
+
+- The new units built at `-Os` stood first in the link order, and the linker kept their copies of inline functions that all units
+  share (`WriteFixed2`): +0.8 to +6 %. They stand last.
+- A call with eight arguments in `PaintMathCellLine`'s cold branch made every cell of a table save registers: +0.14 % of table-heavy.md.
+  It is in a function of its own.
+- One more condition in `ParseMarkdownImpl` had GCC no longer inline the end of its strings: +0.1 % of README.md. The table knows whether
+  its cells are Markdown (`TableRows::HoldsMarkdown`).
+- `crossref.cpp` has the first copy of `string_view::find_first_of`, and a `find_first_not_of` in it took the search in that copy out of
+  line: +0.6 % of formulas as HTML, which has nothing to do with either.
+- A second assignment of a `MathFormula` in `LayoutMathToFit` took both out of line, and a second flag in `WrapMathWords` a register.
+
+**With `--emoji`**, 17 different ones in a paragraph:
+
+| Font | PDF | PNG | First build | Later ones |
+|---|---:|---:|---:|---:|
+| none (`?`) | 1.1 ms | 1.8 ms | | |
+| layers (Twemoji) | 1.8 ms | 3.7 ms | 5.4 M instructions | 0.53 M |
+| paint graphs (Noto) | 3.6 ms | 4.5 ms | 15.9 M | 0.68 M |
+| pictures (Noto) | 2.6 ms | 4.4 ms | 8.6 M | 0.65 M |
+
+What brought these down, with 60 different emoji (instructions of a fresh process):
+
+| Font | PDF | PNG, 144 dpi |
+|---|---:|---:|
+| layers | 22.1 to 16.9 M | 46.8 to 41.8 M |
+| paint graphs | 65.4 to 47.9 M | 64.8 to 56.0 M |
+| pictures | 95.4 to 28.0 M | 188.4 to 66.7 M |
+
+- A strike is a PNG in a palette's colours, inflated once: its indexes are kept (`ReadPngIndexes`). A PDF takes the rows as they are and makes
+  its mask of the indexes, sixteen a step; a page makes its pixels of them, from colours premultiplied once.
+- The means of a reduced picture are shifts where the square is whole, not four divisions a pixel.
+- The numbers of an outline are written straight into the string: 142 instructions each before, a sixth of a PDF with painted emoji.
+- A page with an emoji was drawn in a palette's colours up to the first one, then again in pixels. The recorded page tells before.
+- Points of outlines as whole numbers: 12 % fewer bytes. poppler's cairo backend shows 0.2 % of a page's bytes otherwise, by 2 of 255 in the mean.
+- Layers of a tile are cleared and blended where they were painted, their colours put on by SSE2 and AVX2 (AVX2 is 1.2 to 2.5 % of a page).
+
+The pass that writes the marks skips plain bytes by a table: table-heavy.md takes 30.2 M instructions with its four emoji in colour, 42.4 M when
+each byte was asked for all that may begin there.
+
+A glyph becomes PDF objects once a process. A strike's palette and rows go into the PDF as they lie in the font; only its mask is
+compressed.
+
+**Size**: `rayomd` has 2,850,408 bytes, 2,772,584 with `RAYOMD_EMOJI=OFF` (76 KB less).
+
+## Photos turned and reduced (2026-12-26)
+
+`--image-dpi` and upright photos ([native_photos.md](native_photos.md)): ten photos of 12 megapixels, 25 MB, two of them from
+phones, to 150 pixels an inch; g++ 13.3, Ryzen 5 PRO 4650GE that others used too. User and system time of whole processes on one
+core, the lower quartile of 5, and core cycles of the work alone, that of 7, all variants in turn over the ten:
+
+| | First form | Now | libjpeg-turbo 2.1.5 |
+|---|---:|---:|---:|
+| Reduced, baseline files | 556 ms, 1,715 M | 373 ms, 1,062 M | 505 ms, 1,389 M |
+| Reduced, progressive | 1,732 ms, 4,744 M | 888 ms, 2,654 M | 1,564 ms, 4,169 M |
+| Turned without loss, as a DOCX | 1,874 ms, 4,988 M | 825 ms, 2,252 M | 2,178 ms, 3,188 M |
+
+libjpeg-turbo's are `djpeg -scale 1/4 | cjpeg -quality 85 -optimize`, which does not meet the size, and `jpegtran -rotate 90 -optimize`;
+its cycles are of the library's calls, without RGB between them (progressive: with it, which is faster) and turned without
+`-optimize`. The bytes are those of the
+first form. What brought it:
+
+- **The bit register in registers.** Its address was taken, so GCC stored it after each coefficient. A function gets it by value, or
+  is inlined. The bytes come without their stuffing (SSE2, 16 at a time), a window that has the next MCU: a refill has no branch.
+- **Two coefficients and the end of a block in one look** of 10 bits: 11 % of the whole over one, in tables as large. 11 bits: 2 %
+  slower, 12 bits 7 %, as the tables leave no room in the first cache.
+- **The scaler sums frequencies**, down the picture first, so that a row of pixels is worked out along it once: 95 to 51 M
+  instructions a photo. Coefficients lie two rows side by side from the decoder on, and four pixels' weights too: no shuffles.
+- **Progressive files**: 64 bits a block say which coefficients are there; the DCs lie apart, one bit each in their second scan;
+  what is not there is never cleared nor read; 36 MB on large pages.
+- **The turn** keeps its symbols, four bytes each, where it read all levels twice, and asks for blocks before it comes to them.
+  `jpeg_encode.cpp` at `-O2`: 8 to 13 % of a turn for 3.5 KB; reducing takes what it took at `-Os`.
+- **The encoder** divides by two multiplications of 16 bits instead of floating point, and moves only levels that are not 0.
+- **One photo on several threads** by its restart markers: a PDF of one of the phones' photos takes 43 instead of 62 ms, of the other 35
+  instead of 56, on a machine with little to spare.
+- **A picture that stays whole** is not read for its size but for its first 4 KB, as without the option.
+
+Kept from the first form: the coefficients go straight to the reduced picture (the decoder of PNG pages to RGB and means of it took three
+times as long).
+
+**Small JPEGs.** The tables are filled a code at a time, what follows a first coefficient made once for all; a scan of fewer than 500
+blocks takes tables of one coefficient a look, which it is read sooner with than two are made. Asking for each of the 1,024 entries by
+itself took 0.86 M instructions a file, which made pages of icons up to nine times as dear to decode. Measure a change of the tables
+here, not on photos alone. Thousands of instructions for decoding one file, with a sum over its pixels:
+
+| | 16 x 16 | 32 x 32 | 64 x 64 | 128 x 128 | 256 x 256 | 32 x 32, progressive | 64 x 64 | 128 x 128 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| First form | 54 | 136 | 436 | 1,586 | 5,962 | 218 | 695 | 2,533 |
+| Now | 51 | 116 | 362 | 1,323 | 4,886 | 190 | 550 | 1,911 |
+
+**All other documents** keep their bytes, and their time where they have no JPEG. One of 200 different icons, M instructions of a whole export, 6.2.1 and now:
+
+| | PDF | PNG | DOCX | ODT | PPTX | EPUB | HTML |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 32 x 32 | 6.17, 6.20 | 166.9, 164.4 | 7.92, 7.96 | 6.29, 6.31 | 13.82, 13.93 | 6.11, 6.12 | 5.23, 5.24 |
+| 64 x 64 | 6.46, 6.49 | 468.2, 456.9 | 8.22, 8.25 | 6.56, 6.58 | 14.30, 14.41 | 6.37, 6.38 | 5.40, 5.41 |
+
+What is left, 50 to 550 instructions a picture, is what each picture is asked since 6.2.1: its orientation, the option, whether its
+name asks for a page of a PDF file. The header is walked once for it, a second time in a PDF only behind an APP1 segment.
+
+**Size**: the five files of `src/raster/` that read and write JPEGs have 69.7 KB of code, 41.3 in the first form: 18 of the 28 KB more
+are `jpeg.cpp`, whose loop over a scan's blocks is compiled for each kind of scan.
+
+Tried, and lost:
+
+- BMI2's shifts for the decoder: 0.6 %, for a second copy of it.
+- Skipping rows of a block that are empty, or a path for blocks of a DC alone: within noise, as the branch is not foreseen.
+- Clearing a block by eight stores instead of GCC's `rep stos`: nothing.
+- Decoding at half the size first, as PNG pages do for small pictures, then the means: 0.1 to 2.5 dB worse and slower.
+
 ## Text from the right (2026-12-23)
 
 Persian, Arabic, Hebrew and Urdu in PDFs, PNGs and slides ([native_rtl.md](native_rtl.md)), measured against 6.2.1: g++ 13.3, Docker,

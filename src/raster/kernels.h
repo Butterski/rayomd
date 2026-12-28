@@ -25,6 +25,8 @@
 //   those dst[i] are `under`; ends before the first group where one is not. Returns the pixels done.
 // rampMask: rampRow of each of h rows of w pixels, a multiple of 16, for as long as whole rows can be done;
 //   returns how many were. Bytes of dst within the rows are read and written back where the step is 0.
+// gradientRow: for i in [0, n): t = start + step * i in double precision, NaN and what is below 0 as 0, above 1 as 1;
+//   out[i] = the whole part of t * last + 0.5. `last` is below 32768.
 #pragma once
 
 #include <cstddef>
@@ -44,6 +46,7 @@ struct Kernels {
     size_t (*rampRow)(uint8_t* dst, const uint8_t* coverage, size_t n, uint8_t under, const uint8_t* ramp);
     size_t (*rampMask)(uint8_t* dst, size_t dstStride, const uint8_t* mask, size_t maskStride, size_t w, size_t h, uint8_t under,
                        const uint8_t* ramp);
+    void (*gradientRow)(double start, double step, double last, size_t n, uint16_t* out);
     const char* isa;  // "scalar", "sse2" or "avx2"
 };
 
@@ -52,5 +55,7 @@ struct Kernels {
 const Kernels& ActiveKernels();
 // The C++ references, which the tests hold the vector kernels to.
 const Kernels& ScalarKernels();
+// Those of a CPU without AVX2, which the tests hold to the references on any; the references where there is no SSE2.
+const Kernels& Sse2Kernels();
 
 } // namespace RayoMd::Raster

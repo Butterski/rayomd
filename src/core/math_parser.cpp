@@ -20,9 +20,6 @@ constexpr size_t kInlineBraces = 512;
 constexpr uint16_t kNoBrace = 0xFFFF;
 constexpr size_t kMaxTextBytes = 0xFFFF;  // TextRun and Fallback offsets are 16 bit
 constexpr uint8_t kTextFonts[4] = {1, 3, 2, 4};   // text bits (1 bold, 2 italic) -> /M1 /M3 /M2 /M4
-constexpr uint8_t kFontRoman = 1;
-constexpr uint8_t kFontBold = 3;
-constexpr uint8_t kFontSymbol = 5;
 constexpr uint8_t kPrimeCode = 0xA2;      // Symbol minute
 constexpr uint8_t kEllipsisCode = 0xBC;   // Times ellipsis
 

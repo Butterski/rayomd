@@ -5,6 +5,8 @@
 #include "dialect.h"
 #include "footnotes.h"
 #include "inline_markdown.h"
+#include "label.h"
+#include "math_layout.h"
 #include "vault.h"
 
 #include <algorithm>
@@ -659,12 +661,14 @@ private:
 };
 
 // Every image of `blocks` not yet given a folder resolves from EmbedSet::folders[base - 1].
-void SetImageBase(const std::vector<Block>& blocks, uint32_t base) {
-    for (const Block& block : blocks) {
+void SetImageBase(std::vector<Block>& blocks, uint32_t base) {
+    for (Block& block : blocks) {
         if (block.image != nullptr) {
             // emplace: an image of a nested note keeps its own folder.
             tEmbeds->imageBases.emplace(block.image.get(), base);
             for (const ImageSource& image : block.image->row) tEmbeds->imageBases.emplace(&image, base);
+        } else if (block.type == BlockType::Paragraph && block.number == 0 && LabelEnds(block.text).kind == Label::Figure) {
+            block.number = static_cast<int>(base);   // a figure that CrossReference makes an image of
         }
         if (!block.children.empty()) SetImageBase(block.children, base);
     }
@@ -702,7 +706,12 @@ void AppendEntry(std::vector<Block>& out, uint32_t index, FootnoteParse* notes) 
     if (!entry.embeds.empty()) blanked = Blank(entry.text, entry);
     const std::string& source = entry.embeds.empty() ? entry.text : blanked;
     std::string rewritten;
-    const std::string& text = RewriteObsidian(source, rewritten) ? rewritten : source;
+    bool changed = RewriteObsidian(source, rewritten);
+    if (CurrentPictures() != nullptr) {
+        rewritten = ShowMarks(changed ? rewritten : source);
+        changed = true;
+    }
+    const std::string& text = changed ? rewritten : source;
     // Its own parse at the top level reads whether it may have footnotes; the document's stays.
     const bool possible = notes != nullptr && notes->possible;
     std::vector<Block> parsed = ParseMarkdownLevel(text, 0, notes);
@@ -753,10 +762,28 @@ uint32_t EmbedImageBase(const ImageSource& image) {
     return found == tEmbeds->imageBases.end() ? 0 : found->second;
 }
 
-bool RewriteDocument(std::string_view markdown, std::string& out) {
+void KeepImageBase(const ImageSource& image, uint32_t base) {
+    if (tEmbeds != nullptr && base != 0) tEmbeds->imageBases.emplace(&image, base);
+}
+
+void ForgetImageBase(const ImageSource& image) {
+    if (tEmbeds != nullptr) tEmbeds->imageBases.erase(&image);
+}
+
+bool RewritesDocument() { return ObsidianDialect() || CurrentPictures() != nullptr; }
+
+static bool RewriteDialect(std::string_view markdown, std::string& out) {
     if (tEmbeds == nullptr) return RewriteObsidian(markdown, out);
     std::string blanked = Blank(markdown, tEmbeds->entries[0]);
     if (!RewriteObsidian(blanked, out)) out = std::move(blanked);
+    return true;
+}
+
+bool RewriteDocument(std::string_view markdown, std::string& out) {
+    if (CurrentPictures() == nullptr) return RewriteDialect(markdown, out);
+    // After the dialect's pass, which looks for formulas too, the emoji's marks (emoji.h) get their dollar signs.
+    std::string converted;
+    out = ShowMarks(ObsidianDialect() && RewriteDialect(markdown, converted) ? converted : markdown);
     return true;
 }
 

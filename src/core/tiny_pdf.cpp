@@ -21,12 +21,16 @@
 #include "build_session.h"
 #include "cff.h"
 #include "image_cache.h"
+#include "photo_fit.h"
 #include "image_encoder.h"
 #include "image_info.h"
 #include "inflate.h"
 #include "contents.h"
+#include "crossref.h"
 #include "dialect.h"
 #include "embeds.h"
+#include "emoji.h"
+#include "emoji_fonts.h"
 #include "diagram_cache.h"
 #include "mermaid.h"
 #include "markdown_parser.h"
@@ -38,6 +42,8 @@
 #include "page_numbers.h"
 #include "page_scene.h"
 #include "file_identifier.h"
+#include "pdf_page.h"
+#include "pdf_page_row.h"
 #include "pdfa.h"
 #include "png_filter.h"
 #include "print_colors.h"
@@ -1532,11 +1538,18 @@ static bool BreakWideWordsIn(const TtfFont& font, std::wstring_view raw, double 
     return true;
 }
 
+// The rare case below, out of its way.
+RAYOMD_COLD static void BreakWideWordsInDoubles(const TtfFont& font, std::wstring_view raw, double maxWidth, double size,
+    std::vector<WrapMeasure::Break>& breaks) {
+    BreakWideWordsIn<true>(font, raw, maxWidth, size, breaks);
+}
+
 // BreakWideWordsIn into the thread's wrap scratch, in units and, when they could not tell, in
-// doubles. Out of line: one copy for every WrapWideWords.
-static RAYOMD_NOINLINE void BreakWideWords(const TtfFont& font, std::wstring_view raw, double maxWidth, double size) {
+// doubles. Out of line: one copy for every WrapWideWords. Whole: which of its three push_backs GCC
+// inlined turned on unrelated code of this file (0.35 % of a document of tables).
+RAYOMD_FLATTEN static RAYOMD_NOINLINE void BreakWideWords(const TtfFont& font, std::wstring_view raw, double maxWidth, double size) {
     std::vector<WrapMeasure::Break>& breaks = WrapScratch().breaks;
-    if (!BreakWideWordsIn<false>(font, raw, maxWidth, size, breaks)) BreakWideWordsIn<true>(font, raw, maxWidth, size, breaks);
+    if (!BreakWideWordsIn<false>(font, raw, maxWidth, size, breaks)) BreakWideWordsInDoubles(font, raw, maxWidth, size, breaks);
 }
 
 // Greedy word wrap of text without inline styles (BreakWideWords): emit(line) receives every line.
@@ -2529,6 +2542,8 @@ public:
     // that memory alive and unchanged until BuildInto has run: image data and the font file
     // are then written exactly once, straight into the final buffer.
 
+    int Count() const { return (int)objects.size(); }
+
     // The whole object body is `body`.
     void SetView(int id, std::string_view body) {
         if (Object* object = At(id)) {
@@ -2561,6 +2576,29 @@ public:
         object.view = data;
         object.stream = true;
         return (int)objects.size();
+    }
+
+    // Fills in a reserved object, for the copies of PDF pages: `head` and the data after it, a stream's or none.
+    RAYOMD_COLD void Fill(int id, std::string&& head, std::string_view data, bool stream) {
+        Object& object = objects[(size_t)id - 1];
+        object.head.swap(head);
+        object.view = data;
+        object.stream = stream;
+    }
+    // Makes the large streams among the objects behind the first `before` pieces of `output`, as AddStreamApart does.
+    // `keeper` keeps the bytes of all.
+    RAYOMD_COLD void MoveApart(size_t before, RayoMd::File::Pieces& output, const std::shared_ptr<const void>& keeper) {
+        for (size_t i = before; i < objects.size(); i++) {
+            std::string_view& data = objects[i].view;
+            if (!objects[i].stream || data.size() < RayoMd::File::Pieces::kLeastApart) continue;
+            apart = &output;
+            RayoMd::File::Pieces::Piece piece;
+            piece.at = i + 1;
+            piece.held = data;
+            piece.keeper = keeper;
+            output.Add(std::move(piece));
+            data = {};
+        }
     }
 
     // A stream object whose payload becomes a piece of `output`, the buffer BuildInto is given the bytes of. Added
@@ -2819,8 +2857,10 @@ private:
         number(count + 1);
         text(" /Root ");
         number((size_t)rootId);
-        text(" 0 R /Info ");
-        number((size_t)infoId);
+        if (infoId != 0) {
+            text(" 0 R /Info ");
+            number((size_t)infoId);
+        }
         text(" 0 R");
         if (fileId) {
             text(" /ID [<");
@@ -2962,7 +3002,8 @@ private:
 
 // With `metadata` false the caller writes the XMP metadata, with the reversible profile's
 // properties: a PDF/A file has one packet for both.
-static void AddReversibleSource(PdfObjects& pdf, std::string& catalog, const std::string& markdown, bool metadata = true) {
+static void AddReversibleSource(PdfObjects& pdf, std::string& catalog, const std::string& markdown, bool metadata = true,
+    bool described = false) {
     std::string sourceDictionary = "/Type /EmbeddedFile /Subtype /text#2Fmarkdown /Params << /Size ";
     AppendSize(sourceDictionary, markdown.size());
     sourceDictionary += " >>";
@@ -2974,7 +3015,7 @@ static void AddReversibleSource(PdfObjects& pdf, std::string& catalog, const std
     AppendInt(fileSpec, sourceId);
     fileSpec += " 0 R /UF ";
     AppendInt(fileSpec, sourceId);
-    fileSpec += " 0 R >> /AFRelationship /Source >>";
+    fileSpec += described ? " 0 R >> /Desc (Markdown source) /AFRelationship /Source >>" : " 0 R >> /AFRelationship /Source >>";
     int fileSpecId = pdf.Add(std::move(fileSpec));
 
     if (metadata) {
@@ -3002,6 +3043,11 @@ struct PdfImage {
     int width = 0;
     int height = 0;
     int bitsPerComponent = 8;
+    // A JPEG that is to be turned (EXIF's orientation, 2 to 8) or was reduced (PhotoFitter) is drawn by a form
+    // (ImageRegistry::AsShown) of this size in pixels; 0 for every other image.
+    int shownWidth = 0;
+    int shownHeight = 0;
+    uint8_t orientation = 1;
     // The pixels decoding this image took from the build's DecodeBudget: 0 for one whose bytes go
     // into the PDF as they are (a JPEG, a PNG without transparency) or an SVG form.
     uint32_t decodedPixels = 0;
@@ -3107,22 +3153,41 @@ static std::string HexBytes(const std::string& bytes) {
     return out;
 }
 
-static bool ParseJpegImage(const std::vector<uint8_t>& bytes, PdfImage& image) {
-    if (bytes.size() < 4 || bytes[0] != 0xff || bytes[1] != 0xd8) return false;
+// The size of an image file (ImagePixelSize); and for `image` the orientation a JPEG's EXIF says, with the size of the upright
+// picture where it is another than the file's.
+static bool ReadPixelSize(std::string_view bytes, uint32_t& width, uint32_t& height, PdfImage& image) {
+    if (!Internal::ImagePixelSize(bytes, width, height, image.orientation)) return false;
+    if (image.orientation == 1) return true;
+    image.shownWidth = (int)(image.orientation >= 5 ? height : width);
+    image.shownHeight = (int)(image.orientation >= 5 ? width : height);
+    return true;
+}
+static void ReadOrientation(std::string_view bytes, PdfImage& image) {
+    uint32_t width = 0;
+    uint32_t height = 0;
+    ReadPixelSize(bytes, width, height, image);
+}
+
+// What the header of a JPEG that goes into a PDF as it is tells of it.
+static bool ReadJpegHeader(std::string_view text, PdfImage& image) {
+    const auto* const bytes = reinterpret_cast<const uint8_t*>(text.data());
+    const size_t size = text.size();
+    if (size < 4 || bytes[0] != 0xff || bytes[1] != 0xd8) return false;
 
     size_t i = 2;
-    while (i + 3 < bytes.size()) {
-        while (i < bytes.size() && bytes[i] != 0xff) i++;
-        while (i < bytes.size() && bytes[i] == 0xff) i++;
-        if (i >= bytes.size()) break;
+    bool told = false;   // an APP1 segment, where EXIF has the orientation
+    while (i + 3 < size) {
+        while (i < size && bytes[i] != 0xff) i++;
+        while (i < size && bytes[i] == 0xff) i++;
+        if (i >= size) break;
 
         uint8_t marker = bytes[i++];
         if (marker == 0xd9 || marker == 0xda) break;
         if (marker == 0x01 || (marker >= 0xd0 && marker <= 0xd7)) continue;
-        if (i + 2 > bytes.size()) return false;
+        if (i + 2 > size) return false;
 
         uint16_t length = (uint16_t)((bytes[i] << 8) | bytes[i + 1]);
-        if (length < 2 || i + length > bytes.size()) return false;
+        if (length < 2 || i + length > size) return false;
 
         bool sof = (marker >= 0xc0 && marker <= 0xcf && marker != 0xc4 && marker != 0xc8 && marker != 0xcc);
         if (sof) {
@@ -3140,14 +3205,22 @@ static bool ParseJpegImage(const std::vector<uint8_t>& bytes, PdfImage& image) {
             image.height = height;
             image.bitsPerComponent = 8;
             image.filter = "/DCTDecode";
-            image.stream.assign((const char*)bytes.data(), bytes.size());
+            if (told) ReadOrientation(text, image);
             return true;
         }
 
+        told = told || marker == 0xe1;
         i += length;
     }
 
     return false;
+}
+
+static bool ParseJpegImage(const std::vector<uint8_t>& bytes, PdfImage& image) {
+    const std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    if (!ReadJpegHeader(text, image)) return false;
+    image.stream.assign(text);
+    return true;
 }
 
 struct PngInfo {
@@ -3820,6 +3893,9 @@ static bool DecodeImageBytes(const std::vector<uint8_t>& bytes, PdfImage& image,
     if (ParseJpegImage(bytes, parsed) || ParsePngImage(bytes, parsed, cacheDirectory, fast, budget) ||
         (!BuildCancelled() && (budget == nullptr || !budget->refused) && BuildDecodedImageWithWic(bytes, parsed, budget))) {
         image = std::move(parsed);
+#ifdef _WIN32
+        if (image.decodedPixels != 0) ReadOrientation({ (const char*)bytes.data(), bytes.size() }, image);   // a JPEG that WIC decoded
+#endif
         return image.width > 0 && image.height > 0 && !image.stream.empty();
     }
     return false;
@@ -3831,9 +3907,9 @@ RAYOMD_COLD static bool IsDrawable(std::string_view bytes) {
 #ifdef _WIN32
     return bytes[0] == '\xFF' || (bytes[0] == '\x89' && bytes.size() > 28 && bytes[28] == 0);   // not interlaced
 #else
-    const std::vector<uint8_t> file(bytes.begin(), bytes.end());
     PdfImage parsed;
-    if (ParseJpegImage(file, parsed)) return true;
+    if (ReadJpegHeader(bytes, parsed)) return true;
+    const std::vector<uint8_t> file(bytes.begin(), bytes.end());
     PngInfo png;
     size_t rowBytes = 0;
     size_t bpp = 0;
@@ -3862,7 +3938,9 @@ enum class ImageBytes : uint8_t { Decoded, Sized, Drawable };
 class ImageRegistry {
 public:
     explicit ImageRegistry(const PdfOptions& opts, ImageBytes imageBytes = ImageBytes::Decoded)
-        : options(opts), localPolicy(opts), embedImages(Internal::EmbedsActive()), bytesOf(imageBytes) {}
+        : options(opts), localPolicy(opts), embedImages(Internal::EmbedsActive()), bytesOf(imageBytes) {
+        if (opts.imageDpi > 0 && imageBytes == ImageBytes::Decoded) photos = std::make_unique<Internal::PhotoFitter>(opts);
+    }
 
     // The book's file whose images follow (BuildBookPdf). A path resolves from its folder, so the
     // same `src` in a file of another folder is another image.
@@ -3900,7 +3978,7 @@ public:
         SharedPdfImage shared = LoadDecodedImageFromCache(key, none);
         if (shared) {
             if (!budget.Take(shared->decodedPixels)) {
-                failed++;
+                failures.Add();
                 return -1;
             }
         } else {
@@ -3910,7 +3988,7 @@ public:
                 : DecodeImageBytes(std::vector<uint8_t>(bytes.begin(), bytes.end()), image, {}, false, &budget);
             if (!budget.refused) g_svgImageDecodes.fetch_add(1, std::memory_order_relaxed);
             if (!decoded) {
-                if (budget.refused) failed++;
+                if (budget.refused) failures.Add();
                 else if (!BuildCancelled()) StoreFailure(key, none);
                 return -1;
             }
@@ -3926,13 +4004,25 @@ public:
     // policy rejects it or it cannot be loaded or decoded; RenderImage then shows its alt text.
     // `image` is the image's source: of the document, or of a note it embeds (EmbedImageBase).
     bool Resolve(const std::string& src, const std::string& alt, int& index, const Internal::ImageSource& image) {
-        const bool resolved = ResolveSource(src, alt, index, embedImages ? Internal::EmbedImageBase(image) : 0);
-        failed += !resolved;
+        const bool resolved = ResolveSource(src, alt, index, embedImages ? Internal::EmbedImageBase(image) : 0, image);
+        if (!resolved) failures.Add(src);
         return resolved;
     }
-    uint32_t FailedImages() const { return failed; }
+    uint32_t FailedImages() const { return failures.Count(); }
+    uint32_t PhotosLeft() const { return photos ? photos->asTheyAre : 0; }
+    // Whether an image can be shown, for a row of PDF pages (Internal::PageRowHost).
+    // `pages`, if any, gets the number of pages of the file it is one of.
+    RAYOMD_COLD bool CanShow(const std::string& src, const Internal::ImageSource& image, uint32_t* pages) {
+        int index = -1;
+        if (BuildCancelled() || ++rowPages > Internal::kMaxPdfPagesInRows || !Resolve(src, image.alt, index, image)) return false;
+        const Internal::SvgForm* const form = images[(size_t)index]->svg.get();
+        if (pages != nullptr && form != nullptr && form->pdfPage) {
+            *pages = static_cast<uint32_t>(static_cast<const Internal::PdfPageForm*>(form)->file->PageCount());
+        }
+        return true;
+    }
     // Images looked at ahead of their place, which are counted there.
-    void ForgetFailures(uint32_t count) { failed = count; }
+    void ForgetFailures(uint32_t count) { failures.Forget(count); }
     // What a layout that is thrown away (the measuring of page footnotes, SetNotesAside) changed:
     // its images, failures and decode budget go back to a snapshot, so the layout that is kept
     // finds them as if the other had not run.
@@ -3941,7 +4031,7 @@ public:
         uint32_t failed = 0;
         DecodeBudget budget;
     };
-    Snapshot Save() const { return { images.size(), failed, budget }; }
+    Snapshot Save() const { return { images.size(), failures.Count(), budget }; }
     RAYOMD_COLD void Restore(const Snapshot& snapshot) {
         if (images.size() != snapshot.images) {
             for (auto it = indexByKey.begin(); it != indexByKey.end();) {
@@ -3949,8 +4039,12 @@ public:
             }
             images.resize(snapshot.images);
         }
-        failed = snapshot.failed;
+        failures.Forget(snapshot.failed);
         budget = snapshot.budget;
+    }
+    // --image-dpi: the photos of `blocks` reduced on the helper threads, while they are laid out.
+    void FitPhotosAhead(const std::vector<Block>& blocks) {
+        if (photos) StartPhotosAhead(blocks);
     }
     // Whether the document had an SVG image (ConvertSvgImage), whose text takes its font.
     bool SvgAttempted() const { return svgAttempted; }
@@ -4009,11 +4103,11 @@ public:
         // Theme assets are local files: a UNC, device or network-drive path is refused before
         // anything opens it, so a theme cannot make the build connect to a share.
         if (!Internal::IsLocalThemeFile(pathUtf8)) {
-            failed++;
+            failures.Add();
             return false;
         }
         if (!TryCanonicalForPolicy(PathFromUtf8(pathUtf8), normalized)) {
-            failed++;
+            failures.Add();
             return false;
         }
         stamp = RayoMd::File::StampOf(normalized);
@@ -4021,13 +4115,13 @@ public:
         // Resolved with one stat while it is the file resolved before (Internal::KeptImagePath, no root).
         RayoMd::File::Path absolute;
         if (!RayoMd::File::Absolute(PathFromUtf8(pathUtf8), absolute)) {
-            failed++;
+            failures.Add();
             return false;
         }
         normalized = Internal::KeptImagePath(absolute, {}, stamp);
         if (normalized.empty()) {
             if (!TryCanonicalForPolicy(absolute, normalized)) {
-                failed++;
+                failures.Add();
                 return false;
             }
             stamp = RayoMd::File::StampOf(normalized);
@@ -4043,20 +4137,22 @@ public:
         std::string keyStorage;
         SharedPdfImage sharedImage = LoadDecodedImageFromCache(CacheKey(key, keyStorage), stamp);
         if (sharedImage && !budget.Take(sharedImage->decodedPixels)) {
-            failed++;
+            failures.Add();
             return false;
         }
         if (!sharedImage) {
             std::vector<uint8_t> bytes;
             budget.refused = false;
+            settled = Internal::IsSettled(stamp);
             if (IsKnownFailure(FailureKey(key), stamp) || (!TakeConvertedSvg(key, stamp, sharedImage) &&
-                (!ReadLocalImageFile(PathToUtf8(normalized), bytes) || bytes.size() > kMaxImageBytes ||
-                !Decode(key, stamp, bytes, sharedImage)))) {
+                (ShowReadPdf(key, stamp, sharedImage) ? !sharedImage : !ReadLocalImageFile(PathToUtf8(normalized), bytes) ||
+                bytes.size() > kMaxImageBytes || !Decode(key, stamp, bytes, sharedImage)))) {
                 if (!BuildCancelled() && !budget.refused) StoreFailure(FailureKey(key), stamp);
-                failed++;
+                failures.Add();
                 return false;
             }
         }
+        if (sharedImage->shownWidth != 0) sharedImage = AsShown(std::move(sharedImage));
         index = (int)images.size();
         indexByKey[key] = index;
         images.push_back(std::move(sharedImage));
@@ -4064,7 +4160,29 @@ public:
     }
 
 private:
-    bool ResolveSource(const std::string& src, const std::string& alt, int& index, uint32_t base) {
+    // "annex.pdf#page=3": its file, resolved as any image's is, while `pdfPage` tells which page of it is asked for.
+    // "#pages=" names no one image (ShowPdfPages). False for a source that names no page; else `shown` tells the rest.
+    RAYOMD_COLD bool ResolvePdfPage(const std::string& src, const std::string& alt, int& index, uint32_t base,
+        const Internal::ImageSource& image, bool& shown) {
+        Internal::PdfPageRange range;
+        if (!Internal::ReadPdfPageRange(src, range)) return false;
+        pdfPage = range.first;
+        shown = !range.several && ResolveSource(src.substr(0, range.pathLength), alt, index, base, image);
+        pdfPage = 0;
+        return true;
+    }
+
+    RAYOMD_COLD void AppendPdfPage(std::string& key) const {
+        key += "#page=";
+        AppendSize(key, pdfPage);
+    }
+
+    bool ResolveSource(const std::string& src, const std::string& alt, int& index, uint32_t base, const Internal::ImageSource& image) {
+        bool shown = false;
+        // One fragment: a name may have a '#' of its own, and a million of them would nest as deep.
+        if (pdfPage == 0 && memchr(src.data(), '#', src.size()) != nullptr && ResolvePdfPage(src, alt, index, base, image, shown)) {
+            return shown;
+        }
         RayoMd::Profiling::ScopedPhase profile(RayoMd::Profiling::Phase::Image);
         // Reuse raw sources only after this registry has accepted them through
         // its immutable policy; cross-build caches stay canonical-keyed. A source that failed
@@ -4073,6 +4191,8 @@ private:
         if (base != 0) EmbeddedSourceKey(sourceKey, base);
         if (!chapterFolder.empty() && !IsHttpUrl(src)) sourceKey += chapterFolder;
         sourceKey += src;
+        if (pdfPage != 0) AppendPdfPage(sourceKey);
+        else if (photos) sourceKey += photos->SizeKey(image);
         auto source = indexByKey.find(sourceKey);
         if (source != indexByKey.end()) {
             index = source->second;
@@ -4103,6 +4223,22 @@ private:
 #endif
         }
 
+        SharedPdfImage sharedImage;
+        std::string photoBytes;   // the file, where it was read to tell whether it is a photo to reduce
+        bool unread = false;      // it could not be
+        if (pdfPage != 0) {
+            AppendPdfPage(key);
+        } else if (photos) {
+            Internal::ResolvedImage file;
+            file.url = isUrl;
+            file.pathUtf8 = localPathUtf8;
+#ifdef _WIN32
+            WinLocalImageFile* const opened = directLocal ? &localFile : nullptr;
+#else
+            void* const opened = nullptr;
+#endif
+            if (!ReducePhoto(src, image, file, opened, stamp, key, photoBytes, unread, sharedImage)) return false;
+        }
         auto local = indexByKey.find(key);
         if (local != indexByKey.end()) {
             index = local->second;
@@ -4111,15 +4247,23 @@ private:
         }
 
         std::string keyStorage;
-        SharedPdfImage sharedImage = LoadDecodedImageFromCache(CacheKey(key, keyStorage), stamp);
+        if (!sharedImage) sharedImage = LoadDecodedImageFromCache(CacheKey(key, keyStorage), stamp);
         if (sharedImage && !budget.Take(sharedImage->decodedPixels)) return false;
         if (!sharedImage && IsKnownFailure(FailureKey(key), stamp)) return FailSource(std::move(sourceKey));
-        if (!sharedImage && !TakeConvertedSvg(key, stamp, sharedImage) &&
-            !(bytesOf != ImageBytes::Drawable && LeaveUnread(key, stamp, isUrl, localPathUtf8, sharedImage))) {
+        if (!sharedImage && !TakeConvertedSvg(key, stamp, sharedImage) && ShowReadPdf(key, stamp, sharedImage) && !sharedImage) {
+            return FailSource(std::move(sourceKey));
+        }
+        if (!sharedImage && !(bytesOf != ImageBytes::Drawable && LeaveUnread(key, stamp, isUrl, localPathUtf8, sharedImage))) {
             std::vector<uint8_t> bytes;
             budget.refused = false;
+            settled = Internal::IsSettled(stamp);
             bool loaded = false;
-            if (isUrl) {
+            if (!photoBytes.empty()) {
+                KeepPhoto(key, stamp, photoBytes, bytes, sharedImage);
+                loaded = true;
+            } else if (unread) {
+                loaded = false;
+            } else if (isUrl) {
                 loaded = FetchUrlBytes(src, options, urlBudget, bytes);
             }
 #ifdef _WIN32
@@ -4131,7 +4275,7 @@ private:
                 loaded = ReadLocalImageFile(localPathUtf8, bytes, !options.allowUnsafeLocalImages) &&
                     bytes.size() <= kMaxImageBytes;
             }
-            if (!loaded || !Decode(key, stamp, bytes, sharedImage)) {
+            if (!loaded || (!sharedImage && !Decode(key, stamp, bytes, sharedImage))) {
                 // A cancelled read or decode tells nothing, nor one the budget refused. The fetch
                 // reads the caller's flag, which a page note's measuring replaces in BuildCancelled.
                 if (BuildCancelled() || (options.cancel != nullptr && options.cancel->load(std::memory_order_relaxed)) ||
@@ -4142,12 +4286,122 @@ private:
             }
         }
 
+        if (sharedImage->shownWidth != 0) sharedImage = AsShown(std::move(sharedImage));
         index = (int)images.size();
         indexByKey[key] = index;
         indexByKey.emplace(std::move(sourceKey), index);
         images.push_back(std::move(sharedImage));
         (void)alt;
         return true;
+    }
+
+    RAYOMD_COLD void StartPhotosAhead(const std::vector<Block>& blocks) {
+        // A build before this one may have left a photo in the process's cache.
+        const auto kept = [](const Internal::ResolvedImage& image, const std::string& key) {
+#ifdef _WIN32
+            if (image.opened) return LoadDecodedImageFromCache(key, image.direct.stamp) != nullptr;
+#endif
+            return LoadDecodedImageFromCache(key, RayoMd::File::StampOf(PathFromUtf8(image.pathUtf8))) != nullptr;
+        };
+        photos->FitAhead(blocks, localPolicy, false, kept);
+    }
+
+    // The file of a picture in a document for PhotoFitter.
+    class PhotoFile final : public Internal::ResolvedPhotoFile {
+    public:
+        // `openedFile`: on Windows the policy's WinLocalImageFile, if it opened one.
+        PhotoFile(ImageRegistry& owner, const std::string& src, Internal::ResolvedImage& file, [[maybe_unused]] void* openedFile,
+            const RayoMd::File::Stamp& fileStamp)
+            : ResolvedPhotoFile(owner.options, owner.urlBudget, file, src), registry(owner), stamp(fileStamp) {
+#ifdef _WIN32
+            opened = openedFile;
+#endif
+        }
+#ifdef _WIN32
+        bool Read(std::string& bytes) override {
+            if (opened == nullptr) return ResolvedPhotoFile::Read(bytes);
+            std::vector<uint8_t> read;
+            if (!ReadLocalImageHandle(*static_cast<WinLocalImageFile*>(opened), read)) return false;
+            bytes.assign(read.begin(), read.end());
+            return true;
+        }
+#endif
+        bool Has(const std::string& key, size_t& keptBytes) override {
+            if (registry.indexByKey.count(key) != 0) return true;
+            kept = LoadDecodedImageFromCache(key, stamp);
+            if (kept != nullptr) keptBytes = kept->stream.size();
+            return kept != nullptr;
+        }
+        SharedPdfImage kept;   // the process's, of the key Has was asked for
+
+    private:
+        ImageRegistry& registry;
+#ifdef _WIN32
+        void* opened = nullptr;
+#endif
+        const RayoMd::File::Stamp& stamp;
+    };
+    // The file `text` that is not reduced: a JPEG as `shared`, which takes its bytes; any other in `bytes`, for Decode.
+    RAYOMD_COLD void KeepPhoto(const std::string& key, const RayoMd::File::Stamp& stamp, std::string& text, std::vector<uint8_t>& bytes,
+        SharedPdfImage& shared) {
+        PdfImage image;
+        if (!ReadJpegHeader(text, image)) {
+            bytes.assign(text.begin(), text.end());
+            return;
+        }
+        image.stream = std::move(text);
+        std::string keyStorage;
+        shared = StoreDecodedImageInCache(CacheKey(key, keyStorage), stamp, std::move(image));
+    }
+
+    // --image-dpi: `reduced` and its key for a photo that is reduced, unless the build has it already; else the key stays,
+    // and `bytes` has the file if it was read. A URL is fetched once, so its photo has one size, the room's. False for a
+    // build that was cancelled meanwhile.
+    RAYOMD_COLD bool ReducePhoto(const std::string& src, const Internal::ImageSource& image, Internal::ResolvedImage& resolved, void* opened,
+        const RayoMd::File::Stamp& stamp, std::string& key, std::string& bytes, bool& unread, SharedPdfImage& reduced) {
+        PhotoFile file(*this, src, resolved, opened, stamp);
+        Internal::FittedPhoto photo;
+        const Internal::PhotoFitter::Outcome outcome = photos->Reduce(key, resolved.url ? nullptr : &image, file, bytes, photo);
+        if (options.cancel != nullptr && options.cancel->load(std::memory_order_relaxed)) return false;
+        unread = outcome == Internal::PhotoFitter::Outcome::Unread;
+        if (outcome == Internal::PhotoFitter::Outcome::Known) {
+            reduced = std::move(file.kept);
+        } else if (outcome == Internal::PhotoFitter::Outcome::Reduced) {
+            PdfImage made;
+            if (!ReadJpegHeader(photo.bytes, made)) return false;
+            made.stream = std::move(photo.bytes);
+            made.shownWidth = (int)photo.width;
+            made.shownHeight = (int)photo.height;
+            reduced = StoreDecodedImageInCache(key, stamp, std::move(made));
+        }
+        return true;
+    }
+    // A photo its camera did not turn, or a reduced one at the size it had, as the image a page shows: a form (svg.h)
+    // that draws the JPEG, an image of its own before it, turned by its matrix. The file's bytes stay as they are, and no
+    // renderer knows.
+    RAYOMD_COLD SharedPdfImage AsShown(SharedPdfImage&& photo) {
+        // The unit square turned as each orientation, 1 to 8, says.
+        static constexpr const char* kTurns[9] = { "", "1 0 0 1 0 0", "-1 0 0 1 1 0", "-1 0 0 -1 1 1", "1 0 0 -1 0 1",
+            "0 -1 -1 0 1 1", "0 -1 1 0 0 1", "0 1 1 0 0 0", "0 1 -1 0 1 0" };
+        PdfImage image;
+        image.width = photo->shownWidth;
+        image.height = photo->shownHeight;
+        auto form = std::make_shared<Internal::SvgForm>();
+        form->width = image.width * 0.75;
+        form->height = image.height * 0.75;
+        form->content = "q ";
+        AppendF(form->content, form->width);
+        form->content += " 0 0 ";
+        AppendF(form->content, form->height);
+        form->content += " 0 0 cm ";
+        form->content += kTurns[photo->orientation];
+        form->content += " cm /Im";
+        AppendSize(form->content, images.size() + 1);
+        form->content += " Do Q";
+        form->images.push_back((int)images.size());
+        image.svg = std::move(form);
+        images.push_back(std::move(photo));
+        return std::make_shared<const PdfImage>(std::move(image));
     }
 
     // A source that failed, which every later image of it in this build fails at once (as one that
@@ -4170,11 +4424,11 @@ private:
     // `bytes` as an image: an SVG converted for this document, as its forms name the document's
     // fonts and images (ConvertSvgFile), else a PNG or JPEG decoded and kept for later documents,
     // and a re-encoded PNG in options.imageCacheDirectory for later processes too.
-    bool Decode(const std::string& key, const RayoMd::File::Stamp& stamp, const std::vector<uint8_t>& bytes,
-        SharedPdfImage& shared) {
+    bool Decode(const std::string& key, const RayoMd::File::Stamp& stamp, std::vector<uint8_t>& bytes, SharedPdfImage& shared) {
         PdfImage image;
         const std::string_view view(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-        if (Internal::LooksLikeSvg(view)) return ConvertSvgFile(key, stamp, view, shared);
+        if (pdfPage == 0 && Internal::LooksLikeSvg(view)) return ConvertSvgFile(key, stamp, view, shared);
+        if (pdfPage != 0 || Internal::LooksLikePdf(view)) return ShowPdfPage(key, stamp, &bytes, shared) && shared;
         if (bytesOf != ImageBytes::Decoded ? !KeepBytes(view, image)
                                            : !DecodeImageBytes(bytes, image, options.imageCacheDirectory, options.fastImages, &budget)) {
             return false;
@@ -4182,6 +4436,45 @@ private:
         std::string keyStorage;
         shared = StoreDecodedImageInCache(CacheKey(key, keyStorage), stamp, std::move(image));
         return true;
+    }
+
+    // Page `pdfPage`, else the first, of the PDF file that `key` names, as an image of the size it has, copied into the document
+    // when that is written (AddPdfPages); null when it cannot be shown. A file is read and opened once a build, however many of
+    // its pages the document shows; its bytes are kept for later builds (kept_pdfs.h). False when it is neither open nor kept and
+    // `bytes`, which the open file takes, are not given or no PDF.
+    RAYOMD_COLD bool ShowPdfPage(const std::string& key, const RayoMd::File::Stamp& stamp, std::vector<uint8_t>* bytes, SharedPdfImage& shared) {
+        // Before what AppendPdfPage put after it.
+        const std::string file = key.substr(0, pdfPage != 0 ? key.rfind('#') : key.size());
+        if (!pdfFiles.Has(file)) {
+            if (bytesOf != ImageBytes::Decoded) return false;
+            Internal::PdfBytes data;
+            if (bytes == nullptr) {
+                data = Internal::KeptPdf(file, stamp);
+                if (data == nullptr) return false;
+            } else {
+                if (!Internal::LooksLikePdf(std::string_view(reinterpret_cast<const char*>(bytes->data()), bytes->size()))) return false;
+                data = std::make_shared<const std::vector<uint8_t>>(std::move(*bytes));
+                if (settled) Internal::KeepPdf(file, stamp, data);
+            }
+            pdfFiles.Open(file, std::move(data));
+        }
+        const std::shared_ptr<const Internal::PdfPageForm> form = pdfFiles.Show(file, pdfPage != 0 ? static_cast<int>(pdfPage) - 1 : 0);
+        if (form == nullptr) {
+            // By this document's rules or what its other files left: another document may show it (StoreFailure).
+            budget.refused = true;
+            return true;
+        }
+        const auto image = std::make_shared<PdfImage>();
+        image->width = std::max(1, static_cast<int>(form->width * 96.0 / 72.0 + 0.5));
+        image->height = std::max(1, static_cast<int>(form->height * 96.0 / 72.0 + 0.5));
+        image->svg = form;
+        shared = image;
+        return true;
+    }
+
+    // ShowPdfPage for a file whose bytes are here: of this build or, kept, of one before.
+    bool ShowReadPdf(const std::string& key, const RayoMd::File::Stamp& stamp, SharedPdfImage& shared) {
+        return (pdfFiles.HasAny() || Internal::HasKeptPdfs()) && ShowPdfPage(key, stamp, nullptr, shared);
     }
 
     // The process cache's key of an image: --fast-images' streams under keys of their own, made in
@@ -4198,23 +4491,24 @@ private:
         return (bytesOf == ImageBytes::Sized ? "sized:" : "drawable:") + key;
     }
     std::string FailureKey(const std::string& key) const { return bytesOf == ImageBytes::Decoded ? key : RawKey(key); }
-    // An image of a layout without a PDF (ImageBytes): its bytes, its size, and its pixels charged to the
-    // build's budget.
+    // An image of a layout without a PDF (ImageBytes): its bytes and its size. For PNG pages, which decode it, its pixels are
+    // charged to the build's budget, of a JPEG those its bytes do not stand for: an album of any length is shown.
     RAYOMD_COLD bool KeepBytes(std::string_view bytes, PdfImage& image) {
         uint32_t width = 0;
         uint32_t height = 0;
-        if (!Internal::ImagePixelSize(bytes, width, height) || (bytesOf == ImageBytes::Drawable && !IsDrawable(bytes)) ||
-            !KeepSize(width, height, image)) {
+        if (!ReadPixelSize(bytes, width, height, image) || (bytesOf == ImageBytes::Drawable && !IsDrawable(bytes)) ||
+            !KeepSize(width, height, bytes.substr(0, 2) == "\xFF\xD8" ? bytes.size() : 0, image)) {
             return false;
         }
         if (bytesOf == ImageBytes::Drawable) image.stream.assign(bytes);
         return true;
     }
-    RAYOMD_COLD bool KeepSize(uint32_t width, uint32_t height, PdfImage& image) {
+    RAYOMD_COLD bool KeepSize(uint32_t width, uint32_t height, uint64_t photoBytes, PdfImage& image) {
         if (width > INT_MAX || height > INT_MAX) return false;
-        const uint64_t pixels = static_cast<uint64_t>(width) * height;
+        const uint64_t all = static_cast<uint64_t>(width) * height, held = photoBytes * Internal::kPhotoPixelsPerByte;
+        const uint64_t pixels = bytesOf == ImageBytes::Sized || all <= held ? 0 : all - held;
         budget.refused = false;
-        if (pixels > UINT32_MAX || !budget.Take(pixels)) return false;
+        if (all > UINT32_MAX || !budget.Take(pixels)) return false;
         image.width = static_cast<int>(width);
         image.height = static_cast<int>(height);
         image.filter = "raw";
@@ -4228,7 +4522,7 @@ private:
     RAYOMD_COLD bool LeaveUnread(const std::string& key, const RayoMd::File::Stamp& stamp, bool isUrl,
         const std::string& pathUtf8, SharedPdfImage& shared) {
         const bool sized = bytesOf == ImageBytes::Sized;
-        if (!sized && (g_output == nullptr || !g_output->files)) return false;
+        if (pdfPage != 0 || (!sized && (g_output == nullptr || !g_output->files))) return false;
         Internal::ResolvedImage source;
         source.url = isUrl;
         source.pathUtf8 = pathUtf8;
@@ -4236,16 +4530,16 @@ private:
         uint32_t height = 0;
         PdfImage image;
         std::shared_ptr<const RayoMd::File::KeptFile> file = Internal::KeepResolvedImage(source, options, [&](std::string_view head) {
-            if (sized) return Internal::ImagePixelSize(head, width, height);
-            return ParseJpegImage(std::vector<uint8_t>(head.begin(), head.end()), image);
+            using Internal::HeadTells;
+            if (Internal::LooksLikePdf(head)) return HeadTells::Nothing;
+            return (sized ? ReadPixelSize(head, width, height, image) : ReadJpegHeader(head, image)) ? HeadTells::All : HeadTells::More;
         });
         if (file == nullptr) return false;
         if (sized) {
-            if (!KeepSize(width, height, image)) return false;
+            if (!KeepSize(width, height, 0, image)) return false;
             shared = StoreDecodedImageInCache(RawKey(key), stamp, std::move(image));
             return true;
         }
-        std::string().swap(image.stream);
         image.file = std::move(file);
         shared = std::make_shared<const PdfImage>(std::move(image));
         return true;
@@ -4278,13 +4572,20 @@ private:
     RAYOMD_COLD void ReplaySvgText(const std::vector<Internal::SvgTextRun>& runs);
 
     const PdfOptions& options;
+    std::unique_ptr<Internal::PhotoFitter> photos;   // --image-dpi: what reduces the photos of a PDF
     LocalImagePolicy localPolicy;
     const bool embedImages;   // the build embeds notes (Internal::EmbedsActive), whose images resolve from their folders
     const ImageBytes bytesOf;
+    uint32_t pdfPage = 0;   // the page of a PDF file asked for, from 1; 0 for none (ResolvePdfPage)
+    // Those whose pages the document shows, by the key of an image.
+    Internal::PdfFiles pdfFiles{ options.pdfua ? Internal::PdfPageRule::ArchiveTagged
+        : options.pdfa ? Internal::PdfPageRule::Archive : Internal::PdfPageRule::Any, BuildCancelled };
+    uint32_t rowPages = 0;  // asked for by images that name several (CanShow)
+    bool settled = false;   // the file read last may be kept (Internal::IsSettled)
     std::vector<SharedPdfImage> images;
     std::unordered_map<std::string, int> indexByKey;
     std::string chapterFolder;   // a book's file's folder and a NUL, before its sources' keys (SetChapter)
-    uint32_t failed = 0;
+    Internal::ImageFailures failures{ options };
     const TtfFont* svgFont = nullptr;   // the document's TrueType font (SetFont), or none
     UsedCidSet* svgCids = nullptr;
     const TtfFont* svgBoldFont = nullptr;   // a theme's bold face (SetFont), /F2 of the forms, or none
@@ -4546,13 +4847,13 @@ void ImageRegistry::ReplaySvgText(const std::vector<Internal::SvgTextRun>& runs)
 bool ImageRegistry::ConvertSvgFile(const std::string& key, const RayoMd::File::Stamp& stamp, std::string_view svg,
     SharedPdfImage& shared) {
     const size_t base = images.size();
-    const uint32_t refused = failed;   // AddDecoded counts an image the budget refused
+    const uint32_t refused = failures.Count();   // AddDecoded counts an image the budget refused
     const std::shared_ptr<Internal::ConvertedSvg> kept = Internal::NewConvertedSvg();
     Internal::CountSvgFileConversion();
     PdfImage image;
     if (!ConvertSvgImage(svg, image, svgFont != nullptr ? &kept->runs : nullptr)) return false;
     shared = std::make_shared<PdfImage>(std::move(image));
-    if (failed != refused || BuildCancelled()) return true;
+    if (failures.Count() != refused || BuildCancelled()) return true;
     const Internal::SvgForm& form = *shared->svg;
     size_t bytes = form.content.size() + form.extGStates.size() + form.shadings.size();
     for (size_t index = base; index < images.size(); index++) {
@@ -4700,6 +5001,29 @@ RAYOMD_COLD static void AppendFraction8(std::string& out, double value) {
     out.append(fraction, 8);
 }
 
+// The form XObjects of the PDF pages the document shows. Their large streams stay where their files have them, as those of
+// images do (AddImageApart).
+RAYOMD_COLD static void AddPdfPages(PdfObjects& pdf, const std::vector<SharedPdfImage>& images, bool compress, std::vector<int>& ids) {
+    struct Objects final : Internal::PdfObjectSink {
+        explicit Objects(PdfObjects& target) : pdf(target) {}
+        int Reserve() override { return pdf.Reserve(); }
+        void Object(int id, std::string&& text) override { pdf.Fill(id, std::move(text), {}, false); }
+        void Stream(int id, std::string&& head, std::string_view data) override { pdf.Fill(id, std::move(head), data, true); }
+        PdfObjects& pdf;
+    } objects(pdf);
+    const size_t before = (size_t)pdf.Count();
+    Internal::PdfPageCopies copies(objects, compress);
+    const auto files = std::make_shared<std::vector<std::shared_ptr<const Internal::PdfFile>>>();
+    for (size_t index = 0; index < images.size(); index++) {
+        const Internal::SvgForm* const form = images[index]->svg.get();
+        if (form == nullptr || !form->pdfPage) continue;
+        const Internal::PdfPageForm& page = *static_cast<const Internal::PdfPageForm*>(form);
+        ids[index] = copies.Add(page);
+        if (files->empty() || files->back() != page.file) files->push_back(page.file);
+    }
+    if (g_output != nullptr) pdf.MoveApart(before, *g_output, files);
+}
+
 // The form XObjects of SVG images (AddImageObjects), each over the unit square as an image is, so
 // that pages draw both alike. A form's text names the document's fonts, /F1 `regularFont` and /F2
 // `boldFont` (0 for none), a deck's also `otherFonts` (" /F6 12 0 R"), and its images those of the document by their ids.
@@ -4707,7 +5031,7 @@ RAYOMD_COLD static void AddSvgForms(PdfObjects& pdf, const std::vector<SharedPdf
     int boldFont, bool compress, const std::string& otherFonts, std::vector<int>& ids) {
     for (size_t index = 0; index < images.size(); index++) {
         const Internal::SvgForm* form = images[index]->svg.get();
-        if (form == nullptr) continue;
+        if (form == nullptr || form->pdfPage) continue;
         std::string dict = "/Type /XObject /Subtype /Form /BBox [0 0 ";
         AppendF(dict, form->width);
         dict += " ";
@@ -4767,7 +5091,7 @@ RAYOMD_COLD static int AddImageApart(PdfObjects& pdf, const SharedPdfImage& imag
     if (!unread && stream.size() < RayoMd::File::Pieces::kLeastApart) return 0;
     RayoMd::File::Pieces::Piece piece;
     if (unread) piece.file = image->file;
-    else piece.held = std::shared_ptr<const std::string>(image, &stream);
+    else piece.held = stream, piece.keeper = image;
     return pdf.AddStreamApart(dict, *g_output, std::move(piece));
 }
 
@@ -4793,7 +5117,10 @@ static std::vector<int> AddImageObjects(PdfObjects& pdf, const std::vector<Share
         }
         ids[index] = add(images[index], image.stream, BuildImageStreamDict(image, smaskId));
     }
-    if (forms) AddSvgForms(pdf, images, regularFont, boldFont, compress, otherFonts, ids);
+    if (forms) {
+        AddPdfPages(pdf, images, compress, ids);
+        AddSvgForms(pdf, images, regularFont, boldFont, compress, otherFonts, ids);
+    }
     return ids;
 }
 
@@ -4883,15 +5210,22 @@ RAYOMD_COLD static const std::vector<HeadingMark>& TitledHeadings(const std::vec
     return out;
 }
 
-// Whether heading text has formulas, which a bookmark and a title show as plain text (PlainHeading): "x^2" as "x\u00B2".
-// A deck's (`deck`, in what writes them) show the TeX.
+// The emoji of the build on this thread (BuildWithEmoji), or null: there are no other pictures of this kind.
+static Internal::EmojiSet* CurrentEmoji() { return static_cast<Internal::EmojiSet*>(Internal::CurrentPictures()); }
+
+// Whether heading text has formulas.
 static bool HasFormulas(std::string_view text) {
     return memchr(text.data(), Internal::kMathTextOpen, text.size()) != nullptr;
 }
-// In UTF-8, whatever the text is in.
-RAYOMD_COLD static std::string PlainHeading(std::string_view text, bool winAnsi) {
-    if (winAnsi && !IsAllAscii(text)) return Internal::PlainText(RayoMd::Text::WinAnsiToUtf8(text));
-    return Internal::PlainText(text);
+// Whether a bookmark or a title says heading text in other words (PlainHeading): one with formulas, which a deck (`deck`)
+// shows as their TeX, or, in a build that has emoji, maybe with marks for them.
+static inline bool NeedsPlainHeading(std::string_view text, bool deck) {
+    return (!deck && HasFormulas(text)) || CurrentEmoji() != nullptr;
+}
+// Its formulas as plain text, "x^2" as "x\u00B2", and its emoji as typed. In UTF-8, whatever the text is in.
+RAYOMD_COLD static std::string PlainHeading(std::string_view text, bool winAnsi, bool deck) {
+    const std::string utf8 = winAnsi && !IsAllAscii(text) ? RayoMd::Text::WinAnsiToUtf8(text) : std::string(text);
+    return deck ? Internal::TypedText(utf8) : Internal::PlainText(utf8);
 }
 
 // Writes `text`, a heading as the parser left it, as a PDF text string: ASCII as a literal,
@@ -4963,12 +5297,36 @@ RAYOMD_COLD static void NoteOutlineEntry(SessionAssembly& assembly, Internal::As
 }
 #endif
 
+// PDF/UA-2: the action that goes to `top` of `page`, and to the structure element `element` there, which
+// it asks every destination in the document to name (ISO 14289-2, 8.8); at most kStructureGoToBytes.
+constexpr size_t kStructureGoToBytes = 96 + 2 * RayoMd::Text::kFixed2MaxChars;
+RAYOMD_COLD static char* WriteStructureGoTo(char* out, int page, double top, int element) {
+    const auto lit = [&out](std::string_view text) {
+        memcpy(out, text.data(), text.size());
+        out += text.size();
+    };
+    const auto destination = [&](std::string_view key, int object) {
+        lit(key);
+        // As size_t, like AddOutline's: one more to_chars of int, and GCC no longer inlines AppendInt's (+0.6 % on small documents).
+        out = std::to_chars(out, out + 20, static_cast<size_t>(object)).ptr;
+        lit(" 0 R /XYZ null ");
+        out = RayoMd::Text::WriteFixed2(out, top);
+        lit(" null]");
+    };
+    lit("<< /S /GoTo");
+    destination(" /D [", page);
+    destination(" /SD [", element);
+    lit(" >>");
+    return out;
+}
+
 // Adds the outline of `headings`, nested by level with every entry open, and its entry to
 // `catalog`. The entries are written one after another into `storage`, which must outlive
 // BuildInto, with one growth instead of a string each.
+// `structure`: PDF/UA-2's tree, whose elements the entries go to.
 // In a session's build (`assembly`), `storage` is its tape's (AssemblyTape::outline).
 RAYOMD_COLD static void AddOutline(PdfObjects& pdf, std::string& catalog, const std::vector<HeadingMark>& headings,
-    const std::vector<int>& pageIds, bool winAnsi, bool deck, std::string& storage
+    const std::vector<int>& pageIds, bool winAnsi, bool deck, const Internal::StructTree* structure, std::string& storage
 #ifdef RAYOMD_BUILD_SESSION
     , SessionAssembly* assembly = nullptr
 #endif
@@ -4976,8 +5334,8 @@ RAYOMD_COLD static void AddOutline(PdfObjects& pdf, std::string& catalog, const 
     if (headings.empty() || pageIds.empty()) return;
     constexpr size_t kNone = std::string::npos;
     constexpr size_t kRootBytes = 128;      // the root's text
-    // An entry's text but its title: five object numbers of up to ten digits, a count and the top.
-    constexpr size_t kEntryBytes = 216;
+    // An entry's text but its title: five object numbers of up to ten digits, a count and the top, or an action.
+    constexpr size_t kEntryBytes = 192 + kStructureGoToBytes;
     struct Entry {
         size_t parent = kNone, first = kNone, last = kNone, previous = kNone, next = kNone;
         size_t descendants = 0;
@@ -5059,13 +5417,13 @@ RAYOMD_COLD static void AddOutline(PdfObjects& pdf, std::string& catalog, const 
         }
 #endif
         std::string plain;
-        const bool formulas = !deck && HasFormulas(heading.text);
-        if (formulas) plain = PlainHeading(heading.text, winAnsi);
-        const std::string_view title = formulas ? std::string_view(plain) : heading.text;
+        const bool reworded = NeedsPlainHeading(heading.text, deck);
+        if (reworded) plain = PlainHeading(heading.text, winAnsi, deck);
+        const std::string_view title = reworded ? std::string_view(plain) : heading.text;
         const size_t room = title.size() * 4 + 6 + kEntryBytes;
         if (scratch.size() < room) scratch.resize(room);
         out = lit(&scratch[0], "<< /Title ");
-        out = WriteTextString(out, title, winAnsi && !formulas);
+        out = WriteTextString(out, title, winAnsi && !reworded);
         out = lit(out, " /Parent ");
         out = number(out, entry.parent == kNone ? (size_t)rootId : id(entry.parent));
         out = lit(out, " 0 R");
@@ -5087,11 +5445,19 @@ RAYOMD_COLD static void AddOutline(PdfObjects& pdf, std::string& catalog, const 
             out = lit(out, " 0 R /Count ");
             out = number(out, entry.descendants);
         }
-        out = lit(out, " /Dest [");
-        out = number(out, (size_t)pageIds[std::min(heading.page, pageIds.size() - 1)]);
-        out = lit(out, " 0 R /XYZ null ");
-        out = RayoMd::Text::WriteFixed2(out, heading.top + 4.0);
-        out = lit(out, " null] >>");
+        const int page = pageIds[std::min(heading.page, pageIds.size() - 1)];
+        if (structure != nullptr) {
+            out = lit(out, " /A ");
+            out = WriteStructureGoTo(out, page, heading.top + 4.0,
+                structure->ObjectOf(structure->ElementOf({ Internal::StructTarget::Heading, 0, index }, heading.page)));
+            out = lit(out, " >>");
+        } else {
+            out = lit(out, " /Dest [");
+            out = number(out, (size_t)page);
+            out = lit(out, " 0 R /XYZ null ");
+            out = RayoMd::Text::WriteFixed2(out, heading.top + 4.0);
+            out = lit(out, " null] >>");
+        }
         storage.append(scratch.data(), (size_t)(out - scratch.data()));
         entry.end = storage.size();
 #ifdef RAYOMD_BUILD_SESSION
@@ -5141,7 +5507,7 @@ RAYOMD_COLD static std::string InfoDictionary(const char* producer, const Docume
     if (!metadata.title.empty()) {
         field(" /Title ", metadata.title, false);
     } else if (!headings.empty()) {
-        if (!deck && HasFormulas(headings.front().text)) field(" /Title ", PlainHeading(headings.front().text, winAnsi), false);
+        if (NeedsPlainHeading(headings.front().text, deck)) field(" /Title ", PlainHeading(headings.front().text, winAnsi, deck), false);
         else field(" /Title ", headings.front().text, winAnsi);
     }
     field(" /Author ", metadata.author, false);
@@ -5167,12 +5533,13 @@ static void AppendLanguage(std::string& catalog, const DocumentMetadata& metadat
 // `metadata` takes the title, else the first heading's text, and every value as both hold it,
 // and the Info dictionary is then made from it without the headings. PDF/UA adds what makes a
 // document tagged: the structure tree `structTreeRoot`, the language readers speak it in
-// (`metadata.lang`) and its title in the viewer's title bar.
+// (`metadata.lang`) and its title in the viewer's title bar. `ua2`: PDF/UA-2, and PDF/A-4 for A-3b,
+// A-4f where a file is `attached`, as the source always is.
 RAYOMD_COLD static void AddArchivalCatalogEntries(PdfObjects& pdf, std::string& catalog, DocumentMetadata& metadata,
     const std::vector<HeadingMark>& headings, const char* producer, std::string_view source, bool pdfa,
-    int structTreeRoot, bool deck) {
+    int structTreeRoot, bool deck, bool ua2 = false, bool attached = false) {
     metadata.title = Internal::PdfaText(!metadata.title.empty() || headings.empty() ? metadata.title
-        : deck ? std::string(headings.front().text) : PlainHeading(headings.front().text, false));
+        : PlainHeading(headings.front().text, false, deck));
     metadata.author = Internal::PdfaText(metadata.author);
     metadata.subject = Internal::PdfaText(metadata.subject);
     metadata.keywords = Internal::PdfaText(metadata.keywords);
@@ -5188,8 +5555,13 @@ RAYOMD_COLD static void AddArchivalCatalogEntries(PdfObjects& pdf, std::string& 
         catalog += " 0 R /ViewerPreferences << /DisplayDocTitle true >>";
     }
     catalog += " /Metadata ";
-    const Internal::PdfaMetadata xmp{ producer, metadata.title, metadata.author, metadata.subject, metadata.keywords,
-        source, RAYOMD_VERSION, pdfa, structTreeRoot != 0, source.data() != nullptr };
+    Internal::PdfaMetadata xmp{ producer, metadata.title, metadata.author, metadata.subject, metadata.keywords,
+        source, RAYOMD_VERSION };
+    xmp.pdfa = pdfa;
+    xmp.pdfua = structTreeRoot != 0;
+    xmp.embedded = source.data() != nullptr;
+    xmp.ua2 = ua2;
+    xmp.attached = attached || xmp.embedded;
     AppendInt(catalog, pdf.AddStream("/Type /Metadata /Subtype /XML", Internal::PdfaXmpMetadata(xmp)));
     catalog += " 0 R";
 }
@@ -5202,6 +5574,7 @@ struct InternalLink {
     const LinkRect* link = nullptr;
     size_t page = 0;
     double top = 0.0;           // of the view
+    Internal::StructTarget target{};   // what is there, for a structure destination
 };
 
 // GitHub's heading anchors (HeadingSlug) and the decoding of a link's fragment (PercentDecoded):
@@ -5269,6 +5642,12 @@ public:
 
     // The heading of each entry of the table of contents, an index into the headings, or npos.
     void SetContents(const std::vector<size_t>* entryHeadings) { contents = entryHeadings; }
+    // In a book: the file these are of, and how many headings and ids lie before its own.
+    void SetFile(size_t index, size_t headingsBefore, size_t idsBefore) {
+        file = static_cast<uint32_t>(index);
+        firstHeading = headingsBefore;
+        firstId = idsBefore;
+    }
 
     // Reserves the annotation of `link`, to "#fragment", in `out`; false when no heading has that
     // anchor. The fragment may be percent-encoded and differ from the anchor in case and
@@ -5291,15 +5670,25 @@ public:
             const size_t entry = (size_t)std::strtoull(fragment.c_str() + 1, nullptr, 10);
             if (entry >= contents->size() || (*contents)[entry] >= headings.size()) return false;
             const HeadingMark& heading = headings[(*contents)[entry]];
-            out.push_back({ pdf.Reserve(), &link, heading.page, heading.top + 4.0 });
+            out.push_back({ pdf.Reserve(), &link, heading.page, heading.top + 4.0,
+                { Internal::StructTarget::Heading, 0, (*contents)[entry] } });
             return true;
         }
         if (!indexed) Index();
+        const bool emoji = CurrentEmoji() != nullptr;
+        if (emoji) DropSymbols(fragment, false);
         auto found = anchors.find(fragment);
         if (found == anchors.end()) found = anchors.find(HeadingSlug(fragment));
+        if (found == anchors.end() && emoji) {
+            DropSymbols(fragment, true);
+            found = anchors.find(HeadingSlug(fragment));
+        }
         if (found != anchors.end()) {
-            const HeadingMark& heading = Mark(found->second.heading);
-            out.push_back({ pdf.Reserve(), &link, heading.page, heading.top + 4.0 });
+            const size_t index = found->second.heading;
+            const HeadingMark& heading = Mark(index);
+            Internal::StructTarget target{ Internal::StructTarget::Heading, 0, firstHeading + index };
+            if (index >= headings.size()) target = { Internal::StructTarget::Id, 0, firstId + index - headings.size() };
+            out.push_back({ pdf.Reserve(), &link, heading.page, heading.top + 4.0, target });
             return true;
         }
         const bool top = fragment.empty() || (fragment.size() == 3 && (fragment[0] | 0x20) == 't' &&
@@ -5320,6 +5709,16 @@ private:
         int repeats = 0;        // of the anchor in later headings
     };
 
+    // The anchor of a heading with emoji keeps their U+FE0F, which few who write a link see, and which WinAnsi text has lost. So
+    // in a build with emoji all go without. An address in WinAnsi text also has "[OK]", "[!]" and "[X]" for three of them, which an
+    // anchor, made of what was typed, has not (`words`).
+    RAYOMD_COLD static void DropSymbols(std::string& text, bool words) {
+        for (const std::string_view symbol : { "\xEF\xB8\x8F", "[OK]", "[!]", "[X]" }) {
+            for (size_t at; (at = text.find(symbol)) != std::string::npos;) text.erase(at, symbol.size());
+            if (!words) return;
+        }
+    }
+
     // Every heading's anchor, a repeated one numbered "-1", "-2", ... as on GitHub, skipping a
     // number that is already another heading's anchor; then every HTML id that is no heading's.
     RAYOMD_COLD void Index() {
@@ -5328,7 +5727,10 @@ private:
         for (size_t index = 0; index < headings.size(); index++) {
             std::string_view text = headings[index].text;
             if (winAnsi && !IsAllAscii(text)) text = utf8 = RayoMd::Text::WinAnsiToUtf8(text);
+            const bool emoji = CurrentEmoji() != nullptr;
+            if (emoji) text = utf8 = Internal::TypedText(text);
             std::string anchor = HeadingSlug(text);
+            if (emoji) DropSymbols(anchor, false);
             const auto found = anchors.find(anchor);
             if (found != anchors.end()) {
                 int& repeats = found->second.repeats;
@@ -5342,6 +5744,7 @@ private:
         for (size_t index = 0; ids != nullptr && index < ids->size(); index++) {
             std::string id((*ids)[index].text);
             if (winAnsi && !IsAllAscii(id)) id = RayoMd::Text::WinAnsiToUtf8(id);
+            if (CurrentEmoji() != nullptr) DropSymbols(id, false);
             anchors.emplace(std::move(id), Anchor{ headings.size() + index, 0 });
         }
     }
@@ -5365,7 +5768,8 @@ private:
         if (digits.empty() || number == 0 || number > points.size() || points[number - 1].top == NoteMarks::kUnplaced) {
             return false;
         }
-        out.push_back({ pdf.Reserve(), &link, points[number - 1].page, points[number - 1].top + 4.0 });
+        out.push_back({ pdf.Reserve(), &link, points[number - 1].page, points[number - 1].top + 4.0,
+            { back ? Internal::StructTarget::Reference : Internal::StructTarget::Note, file, number - 1 } });
         return true;
     }
 
@@ -5377,6 +5781,9 @@ private:
     const NoteMarks& notes;
     const std::vector<size_t>* contents = nullptr;
     const std::vector<HeadingMark>* ids = nullptr;     // where the HTML ids are, in their text
+    uint32_t file = 0;      // SetFile
+    size_t firstHeading = 0;
+    size_t firstId = 0;
 };
 
 // "<< /Type /Annot /Subtype /Link /Rect [...] /Border [0 0 0]": the start of a link annotation;
@@ -5575,18 +5982,31 @@ static std::vector<std::vector<int>> AddLinkAnnotationObjects(PdfObjects& pdf,
 }
 
 // Writes the annotations of the links to headings, now that the pages they go to exist; tagged,
-// with their place in the structure tree (`tags`, PDF/UA).
+// with their place in the structure tree (`tags`, PDF/UA). `pageTop`: the top of a page.
 RAYOMD_COLD static void AddInternalLinks(PdfObjects& pdf, const std::vector<InternalLink>& links,
-    const std::vector<int>& pageIds, bool print, const Internal::StructTree* tags = nullptr) {
+    const std::vector<int>& pageIds, bool print, double pageTop = 0.0, const Internal::StructTree* tags = nullptr) {
     for (const InternalLink& internal : links) {
         std::string annot;
         annot.reserve(176);
         AppendLinkAnnotationStart(annot, *internal.link, print);
-        AppendLit(annot, " /Dest [");
-        AppendInt(annot, pageIds[std::min(internal.page, pageIds.size() - 1)]);
-        AppendLit(annot, " 0 R /XYZ null ");
-        AppendF(annot, internal.top);
-        AppendLit(annot, " null]");
+        const int page = pageIds[std::min(internal.page, pageIds.size() - 1)];
+        if (tags != nullptr && tags->Part2()) {
+            // An HTML id at the foot of a page whose block begins on the next one goes there.
+            const int element = tags->ElementOf(internal.target, internal.page);
+            const int begins = tags->PageOf(element);
+            const bool later = internal.target.kind == Internal::StructTarget::Id && element != 0 && begins > static_cast<int>(internal.page);
+            AppendLit(annot, " /A ");
+            char action[kStructureGoToBytes];
+            const char* const end = WriteStructureGoTo(action, later ? pageIds[static_cast<size_t>(begins)] : page,
+                later ? pageTop : internal.top, tags->ObjectOf(element));
+            annot.append(action, static_cast<size_t>(end - action));
+        } else {
+            AppendLit(annot, " /Dest [");
+            AppendInt(annot, page);
+            AppendLit(annot, " 0 R /XYZ null ");
+            AppendF(annot, internal.top);
+            AppendLit(annot, " null]");
+        }
         if (tags != nullptr) annot += tags->AnnotationEntries(internal.id);
         AppendLit(annot, " >>");
         pdf.Set(internal.id, std::move(annot));
@@ -5644,6 +6064,8 @@ struct MathLineExtent {
 // shows the complete TeX source instead.
 RAYOMD_MATH_COLD static bool LayoutMathToFit(std::string_view tex, double size, bool display, bool bold,
     double maxWidth, double maxHeight, const MathFallbackFont* fallback, MathFormula& formula) {
+    // The mark of an emoji; as a display formula it is one between dollar signs of its own, "$😀$", which is a formula's text.
+    if (!tex.empty() && tex[0] == Internal::kEmojiMark) return !display && formula.TakePicture(tex, size) && formula.Width() <= maxWidth;
     formula = MathFormula::Layout(tex, size * kMathSizeFactor, display, fallback, maxWidth, bold, maxHeight);
     return !formula.Empty() && !formula.SourceFallback() && formula.Width() <= maxWidth &&
         formula.Ascent() + formula.Descent() <= maxHeight;
@@ -5660,9 +6082,6 @@ public:
     void Clear() { items.clear(); sourceShown = false; }
     bool Used() const { return used; }
     void MarkSourceShown() { sourceShown = true; }
-    // PDF/UA: every formula is shown as its source, as formulas have no structure tags yet.
-    void Disable() { disabled = true; }
-    bool Disabled() const { return disabled; }
     // The codes of the math faces the formulas painted, which the embedded math fonts hold.
     Internal::MathGlyphUse* GlyphUse() { return &glyphUse; }
     const Internal::MathGlyphUse& Glyphs() const { return glyphUse; }
@@ -5671,8 +6090,7 @@ public:
         const MathFallbackFont* fallback) {
         Item item;
         item.display = display;
-        if (disabled) return -1;
-        laidOut = true;
+        laidOut = laidOut || tex.empty() || tex[0] != Internal::kEmojiMark;     // an emoji is text
         if (!LayoutMathToFit(tex, size, display, bold, maxWidth, maxHeight, fallback, item.formula)) return -1;
         items.push_back(std::move(item));
         return (int)items.size() - 1;
@@ -5748,6 +6166,8 @@ public:
     }
     bool IsDisplay(int index) const { return items[(size_t)index].display; }
 
+    // The number of the emoji it is (EmojiSet::Glyphs), -1 for a formula.
+    int PictureOf(int index) const { return RAYOMD_EMOJI ? items[(size_t)index].formula.PictureNumber() : -1; }
     double Emit(int index, std::string& content, double x, double baseline, std::string_view rgb) {
         used = true;
         items[(size_t)index].formula.Emit(content, x, baseline, rgb, &glyphUse);
@@ -5774,7 +6194,6 @@ private:
     Internal::MathGlyphUse glyphUse;
     bool used = false;
     bool sourceShown = false;
-    bool disabled = false;
     bool laidOut = false;
 
 public:
@@ -5821,6 +6240,7 @@ struct MathTableCell {
     std::vector<std::vector<Span>> formulaLines;   // when the cell has a formula
     Plain plain;                                   // otherwise
     bool formula = false;
+    bool markdown = false;                         // of a table with emoji alone: its text is inline Markdown
     bool fromRight = false;                        // its text runs from the right
     MathLineExtent letters;                        // what its letters then take over the usual pitch
     size_t Count() const { return formula ? formulaLines.size() : plain.Count(); }
@@ -5843,6 +6263,19 @@ static bool IsDisplayMathLine(const MathPool& math, const std::vector<SpanType>&
     return line.size() == 1 && line[0].math >= 0 && math.IsDisplay(line[0].math);
 }
 
+// The emoji that ends `line` is of the link `url`, and so is the space before it where the text before that is.
+template <typename SpanType>
+RAYOMD_COLD static void LinkBox(std::vector<SpanType>& line, const Internal::SharedUrl& url) {
+    line.back().url = url;
+    if (url.empty() || line.size() < 3) return;
+    SpanType& space = line[line.size() - 2];
+    if (space.math < 0 && space.text.size() == 1 && space.text[0] == ' ' && line[line.size() - 3].url == url) space.url = url;
+}
+
+// A span's or word's `math` that is no formula of the pool: text, and in a build that shows emoji a <br>.
+constexpr int kNoFormula = -1;
+constexpr int kLineBreak = -2;
+
 // Source whitespace decides whether two words touch: "($x$)", "$n$-th", "[link](u)." and
 // "**a**b" stay tight, "a $x$ b" keeps its spaces. joins[i] != 0 means: no space and no
 // line break between word i and word i - 1, because word i starts a span (or is a formula)
@@ -5853,10 +6286,14 @@ RAYOMD_MATH_COLD static std::vector<unsigned char> MarkWordJoins(const std::vect
     size_t wordIndex = 0;
     bool gap = true;
     for (const SpanType& span : spans) {
-        if (span.math >= 0) {
+        if (span.math != kNoFormula) {
             if (wordIndex < wordCount) joins[wordIndex] = !gap && wordIndex > 0;
-            wordIndex++;
             gap = false;
+            if (span.math == kLineBreak) {
+                if (wordIndex < wordCount) joins[wordIndex] = 0;
+                gap = true;
+            }
+            wordIndex++;
             continue;
         }
         bool inWord = false;
@@ -6025,6 +6462,7 @@ RAYOMD_COLD static double MathTableRowHeight(RendererType& renderer, const Inter
     renderer.math.Clear();
     double tallest = kCellLine;
     decltype(renderer.mathTableCells) cells(1);
+    cells[0].markdown = rows.HoldsMarkdown();
     for (size_t c = 0; c < columns.size(); c++) {
         renderer.WrapMathCell(rows[row][c], columns[c].text, kCellSize, row == 0, cells[0]);
         double height = static_cast<double>(cells[0].Count()) * kCellLine;
@@ -6052,6 +6490,7 @@ RAYOMD_SHARED static void RenderMathTable(RendererType& renderer, const Block& b
     // Grows to the widest table; each row wraps its cells into these again.
     auto& cells = renderer.mathTableCells;
     if (cells.size() < columns) cells.resize(columns);
+    for (auto& cell : cells) cell.markdown = block.rows.HoldsMarkdown();
 
     // A plain line keeps the line box; a formula line, or letters from the right, may grow it.
     const bool right = renderer.HasRight();
@@ -6221,7 +6660,8 @@ static double HeadingKeep(RendererType& renderer, const Block& heading, const Bl
     const double fullH = renderer.fullH;
     const int own = std::max(1, std::min(6, heading.level));
     double keep = own <= 2 ? 8.0 : 5.0;
-    for (; next != end && keep <= fullH && (next->type == BlockType::Heading || next->type == BlockType::Anchor); next++) {
+    for (; next != end && keep <= fullH && (next->type == BlockType::Heading ||
+        (next->type == BlockType::Anchor && next->number != Internal::kCaptionedAnchor)); next++) {
         if (next->type == BlockType::Anchor) continue;
         const int level = std::max(1, std::min(6, next->level));
         keep += (level <= 2 ? 20.0 : 13.0) + kHeadingSizes[level] * 1.35;
@@ -6240,21 +6680,16 @@ static double AlignShift(double width, double used, uint8_t align) {
     return room <= 0.0 ? 0.0 : align == 2 ? room * 0.5 : align == 3 ? room : 0.0;
 }
 
-// An <img>'s width and height attributes (ImageSource::widthHint, heightHint), before the image
-// is fitted to the page: both set the size, one alone keeps the aspect ratio.
-static void ApplySizeHints(const Internal::ImageSource& source, double maxW, double& w, double& h) {
-    const double wantW = source.widthPercent ? source.widthHint * maxW : source.widthHint;
-    const double wantH = source.heightHint;
-    if (wantW > 0.0 && wantH > 0.0) {
-        w = wantW;
-        h = wantH;
-    } else if (wantW > 0.0) {
-        h *= wantW / w;
-        w = wantW;
-    } else if (wantH > 0.0) {
-        w *= wantH / h;
-        h = wantH;
-    }
+// An item that begins with a named figure or formula, which is its first child: its marker, on a line of its own, stands on
+// the page of that.
+template <typename RendererType>
+RAYOMD_COLD static void ReserveItem(RendererType& renderer, const Block& item, double edge) {
+    const std::vector<Block>& children = item.children;
+    if (children.size() < 2 || children[0].type != BlockType::Anchor || children[0].number == 0) return;
+    const auto column = renderer.Indent(edge);
+    const double room = renderer.lineHeight + 7.0 + LeadRoom<RendererType>::Of(renderer, children.data(), children.data() + children.size());
+    renderer.RestoreColumn(column);
+    renderer.Ensure(std::min(room, renderer.pageRoom - 1.0));
 }
 
 // An image fitted to the column and to `maxH`, `w` by `h` points and the registry's `index`; false when
@@ -6268,11 +6703,36 @@ static bool FitImage(RendererType& renderer, const Internal::ImageSource& source
     w = (double)image.width * 72.0 / 96.0;
     h = (double)image.height * 72.0 / 96.0;
     if (w <= 0.0 || h <= 0.0) return false;
-    ApplySizeHints(source, renderer.textW, w, h);
-    const double scale = std::min(1.0, std::min(renderer.textW / w, maxH / h));
-    w *= scale;
-    h *= scale;
+    Internal::PlacePicture(source, renderer.textW, maxH, false, w, h);
     return true;
+}
+
+// Shows an image that names several pages of a PDF file, "annex.pdf#pages=2-9", as a row of them (ShowPagesAsRow). Called once
+// the block could not be shown as it is, which the registry counted; false, all as it was, when it cannot be shown so either.
+template <typename RendererType>
+RAYOMD_COLD static bool ShowPdfPages(RendererType& renderer, const Block& block) {
+    ImageRegistry* const images = renderer.images;
+    if (images == nullptr) return false;
+    const ImageRegistry::Snapshot before = images->Save();
+    struct Shows {
+        RendererType& renderer;
+        const Block& block;
+    } shows{ renderer, block };
+    const Internal::PageRowHost host{ &shows, renderer.HasWinAnsiText(),
+        [](void* self, const std::string& src, const Internal::ImageSource& image, uint32_t* pages) {
+            return static_cast<Shows*>(self)->renderer.images->CanShow(src, image, pages);
+        },
+        [](void* self, const Block& row) {
+            RendererType& r = static_cast<Shows*>(self)->renderer;
+            r.images->ForgetFailures(r.images->FailedImages() - 1);
+            // As high as the block was made for the heading before it (LeadRoom::After).
+            if (r.fitted == &static_cast<Shows*>(self)->block) r.fitted = &row;
+            r.RenderImageRow(row);
+            if (r.fitted == &row) r.fitted = nullptr;
+        } };
+    if (Internal::ShowPagesAsRow(block, host)) return true;
+    images->Restore(before);    // without the pages that are there
+    return false;
 }
 
 // Where an image `w` wide stands in a text width `maxW` wide from `margin`: centred, as images
@@ -6480,7 +6940,10 @@ static void RenderBlockRange(RendererType& renderer, const Block* first, const B
         case BlockType::PageBreak: break;
         case BlockType::Image: renderer.RenderImage(block); break;
         case BlockType::Contents: renderer.RenderContents(); break;
-        case BlockType::Anchor: renderer.MarkAnchor(block.text); break;
+        case BlockType::Anchor:
+            if (block.number != 0) LeadRoom<RendererType>::ReserveNamed(renderer, at, end);
+            renderer.MarkAnchor(block.text);
+            break;
         }
         if (mapped) {
             NoteSourceBlock(*renderer.sourceMap, block, start, renderer.pageStarts, renderer.y, renderer.pageH, renderer.margin,
@@ -6525,7 +6988,7 @@ RAYOMD_COLD static void RenderFootnoteSection(RendererType& renderer, const Inte
         renderer.Ensure(renderer.lineHeight);
         renderer.noteMarks.notes[index] = { renderer.pageStarts.size() - 1, renderer.y };
         const Block& note = footnotes.notes[index];
-        const int tagged = renderer.TagBeginNote();
+        const int tagged = renderer.TagBeginNote(index);
         renderer.TurnForNote(note);
         renderer.RenderParagraph(note.text);
         if (!note.children.empty()) {
@@ -6643,7 +7106,7 @@ struct PageNoteLayout {
         switch (what) {
         case NoteCall::Note: {
             const Block& note = r.footnotes->notes[index];
-            const int tagged = r.TagBeginFootNote();
+            const int tagged = r.TagBeginFootNote(index);
             r.TurnForNote(note);
             r.RenderParagraph(note.text);
             if (!note.children.empty()) {
@@ -6829,6 +7292,7 @@ RAYOMD_COLD static void RenderBook(RendererType& renderer, ImageRegistry& images
         if (BuildCancelled()) break;
         const BookChapter& chapter = chapters[index];
         renderer.RenderPageBreak();
+        renderer.TagFile(index);
         parse.firstPages.push_back(renderer.pageStarts.size() - 1);
         if (chapter.part) {
             renderer.RenderTitlePage(source.titles[index], true);
@@ -6836,6 +7300,7 @@ RAYOMD_COLD static void RenderBook(RendererType& renderer, ImageRegistry& images
         }
         const size_t before = marks.size();
         images.SetChapter(chapter.path);
+        images.FitPhotosAhead(parse.files.blocks[index]);
         const Internal::Footnotes& footnotes = parse.files.footnotes[index];
         if (footnotes.notes.empty()) {
             renderer.Render(parse.files.blocks[index]);
@@ -6866,10 +7331,13 @@ public:
             // The marks of the pages from the file's first to the next one's; none of those before.
             const size_t end = index + 1 < files.size() ? parse.firstPages[index + 1] : std::string::npos;
             while (mark < marks.size() && marks[mark].page < parse.firstPages[index]) mark++;
+            const size_t firstMark = mark;
             while (mark < marks.size() && marks[mark].page < end) file.marks.push_back(marks[mark++]);
             while (id < ids.size() && ids[id].page < parse.firstPages[index]) id++;
+            const size_t firstId = id;
             while (id < ids.size() && ids[id].page < end) file.ids.push_back(ids[id++]);
             file.targets = std::make_unique<HeadingTargets>(file.marks, winAnsi, pageTop, parse.noteMarks[index], &file.ids);
+            file.targets->SetFile(index, firstMark, firstId);
             if (!chapters[index].part) {
                 RayoMd::File::Path normal = PathFromUtf8(chapters[index].path);
                 RayoMd::File::Normalize(normal);
@@ -6915,7 +7383,8 @@ private:
         const size_t entry = (size_t)std::strtoull(link.url.View().data() + 2, nullptr, 10);   // a NUL-ended string
         if (contents == nullptr || entry >= contents->size() || (*contents)[entry] >= marks.size()) return LinkTarget::Dropped;
         const HeadingMark& heading = marks[(*contents)[entry]];
-        out.push_back({ pdf.Reserve(), &link, heading.page, heading.top + 4.0 });
+        out.push_back({ pdf.Reserve(), &link, heading.page, heading.top + 4.0,
+            { Internal::StructTarget::Heading, 0, (*contents)[entry] } });
         return LinkTarget::Reserved;
     }
 
@@ -7166,7 +7635,10 @@ struct LeadRoom {
     // Of the first of blocks [at, end) that draws something. Laid out for it are only what decides it and only
     // where the page may be too short: a diagram or image, which the registry keeps, a formula and two rows.
     RAYOMD_COLD static double Of(RendererType& r, const Block* at, const Block* end) {
-        while (at != end && at->type == BlockType::Anchor) at++;
+        while (at != end && at->type == BlockType::Anchor) {
+            if (at->number == Internal::kCaptionedAnchor) return Captioned(r, at, end, 0.0);
+            at++;
+        }
         if (at == end) return 0.0;
         const Block& block = *at;
         const double text = r.lineHeight * 2.0;
@@ -7196,6 +7668,7 @@ struct LeadRoom {
     // The same for blocks after a heading that takes `used` points of the page with what lies between them. What
     // does not fit one page with it is left to the next, but for an image, which is made up to a half smaller.
     RAYOMD_COLD static double After(RendererType& r, const Block* at, const Block* end, double used) {
+        if (at->type == BlockType::Anchor && at->number == Internal::kCaptionedAnchor) return Captioned(r, at, end, used);
         const double most = r.pageRoom - used - 1.0;
         const double needed = Of(r, at, end);
         if (needed <= most) return needed;
@@ -7205,6 +7678,26 @@ struct LeadRoom {
             return most;
         }
         return r.lineHeight * 2.0;
+    }
+
+    // Before an anchor of CrossReference's: what it names begins on its page.
+    RAYOMD_COLD static void ReserveNamed(RendererType& r, const Block* anchor, const Block* end) {
+        const double room = anchor->number == Internal::kCaptionedAnchor ? Captioned(r, anchor, end, 0.0)
+            : anchor + 1 == end ? 0.0 : Of(r, anchor + 1, end) + 12.0;   // the space above a heading
+        r.Ensure(std::min(room, r.pageRoom - 1.0));
+        if (anchor->number == Internal::kCaptionedAnchor) r.TagCaptioned();
+    }
+
+    // An anchor of CrossReference's with the picture, table or code and the caption after it,
+    // which stay together, after `used` points as After has them.
+    RAYOMD_COLD static double Captioned(RendererType& r, const Block* anchor, const Block* end, double used) {
+        const Block* const next = anchor + 1;
+        if (next == end || next + 1 == end) return 0.0;
+        const bool above = next->type == BlockType::Paragraph;
+        // No more lines than its bytes can fill.
+        const double filled = static_cast<double>(next[above ? 0 : 1].text.size()) * r.bodySize * 0.6 / r.textW;
+        const double room = (1.0 + static_cast<double>(static_cast<int>(filled))) * r.lineHeight + 6.0;
+        return room + After(r, above ? next + 1 : next, end, used + room);
     }
 
     // A table's head and first row, as high as they are drawn: wrapped only where the page has no room for as many
@@ -7482,8 +7975,6 @@ public:
     bool MathUsed() const { return math.Used(); }
     bool FormulasLaidOut() const { return math.LaidOut(); }
     const Internal::MathGlyphUse& MathGlyphs() const { return math.Glyphs(); }
-    // PDF/UA: formulas show their TeX source, as they have no structure tags yet.
-    void DisableMath() { math.Disable(); }
     // PdfOptions::highlightCode off: every code block in one colour.
     void DisableHighlighting() { highlightCode = false; }
     const std::vector<HeadingMark>& Headings() const { return headings; }
@@ -7517,6 +8008,10 @@ private:
     friend double HeadingKeep(RendererType&, const Block&, const Block*, const Block*);
     template <typename RendererType>
     friend bool FitImage(RendererType&, const Internal::ImageSource&, const std::string&, double, int&, double&, double&);
+    template <typename RendererType>
+    friend bool ShowPdfPages(RendererType&, const Block&);
+    template <typename RendererType>
+    friend void ReserveItem(RendererType&, const Block&, double);
     template <typename RendererType>
     friend void NewPageInQuote(void*);
     template <typename RendererType>
@@ -7578,10 +8073,13 @@ private:
         if (text.empty()) return;
         if (firstLine > 0.0) Ensure(firstLine);
         headings.push_back({ level, text, pageStarts.size() - 1, y });
+        if (tags != nullptr) tags->MarkHeading();
     }
     // An HTML id: "#id" links go where the next block starts.
     RAYOMD_COLD void MarkAnchor(const std::string& id) {
-        if (!id.empty()) ids.push_back({ 0, id, pageStarts.size() - 1, y });
+        if (id.empty()) return;
+        ids.push_back({ 0, id, pageStarts.size() - 1, y });
+        if (tags != nullptr) tags->MarkId();
     }
     KeptCidSet keptCids;
     UsedCidSet& usedCids = keptCids.Get();
@@ -7797,6 +8295,7 @@ private:
         double edge = (listDepth == 0 ? kItemIndent : kNestedItemIndent) + block.level * 18.0 + bodySize * 0.75;
         // Numbers end at the edge, longer ones further left, but not far out of the column.
         if (block.type == BlockType::Numbered && block.number > 99) edge = std::max(edge, ItemNumberWidth(block) - 8.0);
+        if (block.text.empty()) ReserveItem(*this, block, edge);
         RenderParagraph(block.text, margin + edge, textW - edge, &block);
         y -= 2.0;
         if (!block.children.empty()) RenderIndentedBlocks(block.children, edge);
@@ -7996,7 +8495,7 @@ private:
         std::wstring wide = Utf8ToWide(text);
         if (!spans.empty() && spans.back().bold == bold && spans.back().italic == italic &&
             spans.back().strike == strike && spans.back().url == url && spans.back().code == code &&
-            spans.back().decor == decor && spans.back().math < 0) {
+            spans.back().decor == decor && spans.back().math == kNoFormula) {
             spans.back().text += wide;
         } else {
             spans.emplace_back();
@@ -8026,6 +8525,10 @@ private:
         }
         int index = math.Add(span.text, size, span.math == Internal::InlineMath::Display, bold, width,
             MaxMathHeight(), &mathFallback);
+        // The mark of an emoji is no formula: nothing was parsed.
+        if (tags != nullptr && (span.text.empty() || span.text[0] != Internal::kEmojiMark)) {
+            tags->KeepFormula(index, span.text, span.math == Internal::InlineMath::Display, MathFormula::LastParse());
+        }
         StyledSpan& added = MathAppend(spans);
         if (index < 0) {
             added.text = Utf8ToWide(MathSourceText(span));
@@ -8034,6 +8537,7 @@ private:
             return;
         }
         added.math = index;
+        if (CurrentEmoji() != nullptr) added.url = span.url;       // that of a link around an emoji
     }
 
     // A footnote reference as one box in the pool; one to a note the document lost, as written.
@@ -8071,16 +8575,20 @@ private:
         const double width = math.Width(index);
         const std::string number = std::to_string(note);
         int reference = -1;
-        if (tags != nullptr) {
+        if (tags != nullptr && !tags->Artifacts()) {   // not in a table's header drawn again
             tags->LinkRun({});
             reference = tags->Begin(Internal::StructType::Reference);
             tags->Begin(Internal::StructType::Link);
         }
         PaintText(x, raised, size * kNoteSizeFactor, std::wstring(number.begin(), number.end()), linkColor);
         AddLink(x, raised, width, size * kNoteSizeFactor, SharedUrl("#^" + number));
-        if (tags != nullptr) tags->End(reference);
         if (pageNotes == nullptr) noteMarks.MarkReference(note, pageStarts.size() - 1, baseline + size);
         else NoteReferenced(*pageNotes, noteMarks, note, pageStarts.size() - 1, baseline + size);
+        if (reference >= 0) {
+            tags->End(reference);
+            const std::vector<NoteMarks::Point>& marked = noteMarks.references;
+            tags->MarkReference(reference, note, marked.size() >= (size_t)note && marked[(size_t)note - 1].top != NoteMarks::kUnplaced);
+        }
         return width;
     }
 
@@ -8091,6 +8599,10 @@ private:
         for (Internal::InlineSpan& span : inlineSpans) {
             if (span.math != Internal::InlineMath::None) {
                 PushMathSpan(spans, span, size, width, false);
+                continue;
+            }
+            if (span.lineBreak && CurrentEmoji() != nullptr) {
+                MathAppend(spans).math = kLineBreak;
                 continue;
             }
             PushSpan(spans, span.text, span.bold, span.italic, span.strike, std::move(span.url), span.code, span.decor);
@@ -8124,8 +8636,10 @@ private:
     RAYOMD_MATH_COLD std::vector<StyledWord> SplitMathWords(const std::vector<StyledSpan>& spans) {
         std::vector<StyledWord> words;
         for (const StyledSpan& span : spans) {
-            if (span.math >= 0) {
-                MathAppend(words).math = span.math;
+            if (span.math != kNoFormula) {
+                StyledWord& box = MathAppend(words);
+                box.math = span.math;
+                box.span = &span;
                 continue;
             }
             const std::wstring_view text = span.text;
@@ -8169,6 +8683,17 @@ private:
         span.strike = strike;
         span.code = code;
         span.decor = decor;
+    }
+
+    // Whether the words from `first` on that touch have Chinese, Japanese or Korean text: with emoji in it that fills its lines
+    // as it does without, where it is one word.
+    RAYOMD_COLD static bool HasIdeographs(const std::vector<StyledWord>& words, const std::vector<unsigned char>& joins, size_t first) {
+        for (size_t next = first; next < words.size() && (next == first || joins[next] != 0); next++) {
+            for (const wchar_t ch : words[next].text) {
+                if (ch >= 0x2E80 && (ch <= 0x9FFF || (ch >= 0xAC00 && ch <= 0xFAFF))) return true;
+            }
+        }
+        return false;
     }
 
     // Line filling for text that contains at least one formula. Same greedy rule as
@@ -8222,16 +8747,24 @@ private:
             lineWidth = 0.0;
         };
 
-        bool groupOverflows = false;
+        enum : int { kFits, kOverflows, kFills } group = kFits;     // the words that touch, and a line (HasIdeographs)
         for (size_t index = 0; index < words.size(); index++) {
             const StyledWord& word = words[index];
             // The space before a word joins its span, in its face; a formula's or struck word's is unstyled.
             const double wordSpace = multiFace && word.math < 0 && !word.span->strike
                 ? TextWidth(SpanFont(word.span->bold, word.span->italic), L" ", size) : spaceWidth;
-            if (word.math >= 0 && math.IsDisplay(word.math)) {
-                flush();
-                MathAppend(MathAppend(lines)).math = word.math;
-                continue;
+            if (word.math != kNoFormula) {
+                if (word.math == kLineBreak) {
+                    // The line ends here, and one more after it leaves an empty line.
+                    if (!line.empty()) flush();
+                    else if (!lines.empty() && words[index - 1].math == kLineBreak) MathAppend(lines);
+                    continue;
+                }
+                if (math.IsDisplay(word.math)) {
+                    flush();
+                    MathAppend(MathAppend(lines)).math = word.math;
+                    continue;
+                }
             }
             const bool joined = joins[index] != 0;
             bool needsSpace = !line.empty() && !joined;
@@ -8245,8 +8778,9 @@ private:
                     flush();
                     needsSpace = false;
                 }
-                groupOverflows = lineWidth + groupWidth + (needsSpace ? wordSpace : 0.0) > width;
-            } else if (groupOverflows && !line.empty() && lineWidth + widths[index] > width) {
+                group = !(lineWidth + groupWidth + (needsSpace ? wordSpace : 0.0) > width) ? kFits
+                    : groupWidth > width && CurrentEmoji() != nullptr && HasIdeographs(words, joins, index) ? kFills : kOverflows;
+            } else if (group != kFits && !line.empty() && lineWidth + widths[index] > width && !(group == kFills && word.math < 0)) {
                 // Words that touch but are wider than a line together break where they touch.
                 flush();
             }
@@ -8256,19 +8790,20 @@ private:
                     lineWidth += spaceWidth;
                 }
                 MathAppend(line).math = word.math;
+                if (CurrentEmoji() != nullptr) LinkBox(line, word.span->url);
                 lineWidth += widths[index];
                 continue;
             }
-            if (widths[index] > width) {
+            if (widths[index] > width || (group == kFills && lineWidth + widths[index] > width)) {
                 // A word wider than the line is split by character, as PushWrappedWord does.
-                flush();
+                if (group != kFills) flush();
                 std::wstring part;
-                double partWidth = 0.0;
+                double partWidth = lineWidth;
                 const double scale = size * 0.001;
                 for (wchar_t ch : word.text) {
                     double chWidth = CodepointWidth(SpanFont(word.span->bold, word.span->italic), (uint16_t)ch, scale);
-                    if (!part.empty() && partWidth + chWidth > width) {
-                        appendText(part, false, word, true);
+                    if (partWidth > 0.0 && partWidth + chWidth > width) {
+                        if (!part.empty()) appendText(part, false, word, true);
                         flush();
                         part.clear();
                         partWidth = 0.0;
@@ -8301,8 +8836,13 @@ private:
     }
 
     // Wraps heading or table-cell text that carries formulas (Block::hasMath).
-    RAYOMD_MATH_COLD std::vector<std::vector<StyledSpan>> WrapMathText(const std::string& text, double width, double size, bool bold) {
-        std::vector<StyledSpan> spans = MathTextSpans(text, size, width, bold);
+    // With `markdown` it is inline Markdown.
+    RAYOMD_MATH_COLD std::vector<std::vector<StyledSpan>> WrapMathText(const std::string& text, double width, double size, bool bold,
+        bool markdown = false) {
+        std::vector<StyledSpan> spans = markdown ? ParseInlineStyled(text, size, width) : MathTextSpans(text, size, width, bold);
+        if (markdown && bold && multiFace) {
+            for (StyledSpan& span : spans) span.bold = true;
+        }
         if (rtl != nullptr) ShapeSpans(spans, rtl->textRight, false);
         std::vector<StyledWord> words = SplitMathWords(spans);
         std::vector<std::vector<StyledSpan>> lines = WrapMathWords(words, MarkWordJoins(spans, words.size()), width, size);
@@ -8316,13 +8856,13 @@ private:
     // A table cell inside a table with formulas. A cell without a formula wraps
     // exactly as RenderTable wraps it. Not cold: it runs for every cell of such a table.
     RAYOMD_SHARED void WrapMathCell(std::string_view cell, double width, double size, bool bold, MathCell& out) {
-        out.formula = memchr(cell.data(), Internal::kMathTextOpen, cell.size()) != nullptr;
+        out.formula = memchr(cell.data(), Internal::kMathTextOpen, cell.size()) != nullptr || out.markdown;
         if (rtl != nullptr) {
             WrapRightCell(cell, width, size, bold, out);
             return;
         }
         if (out.formula) {
-            out.formulaLines = WrapMathText(std::string(cell), width, size, bold);
+            out.formulaLines = WrapMathText(std::string(cell), width, size, bold, out.markdown);
             return;
         }
         WideLines& plain = out.plain;
@@ -8342,7 +8882,7 @@ private:
         out.fromRight = RunsFromRight(cell, table);
         if (out.formula) {
             rtl->textRight = out.fromRight;
-            out.formulaLines = WrapMathText(std::string(cell), width, size, bold);
+            out.formulaLines = WrapMathText(std::string(cell), width, size, bold, out.markdown);
             rtl->textRight = table;
             NoteRightCell();
             out.letters = TakeRightRow();
@@ -8373,8 +8913,12 @@ private:
 
     RAYOMD_MATH_COLD void PaintMathCellLine(const MathCell& cell, size_t i, double x, double baseline, double size,
         std::string_view color, bool bold) {
-        if (cell.formula) PaintMathTextLine(cell.formulaLines[i], x, baseline, size, color, bold);
+        if (cell.formula) PaintBoxedCellLine(cell, i, x, baseline, size, color, bold);
         else PaintSpanText(x, baseline, size, cell.plain.Line(i), color, bold, false, false);
+    }
+    RAYOMD_COLD void PaintBoxedCellLine(const MathCell& cell, size_t i, double x, double baseline, double size, std::string_view color, bool bold) {
+        if (cell.markdown) PaintMarkdownLine(cell.formulaLines[i], x, baseline + size, baseline, size, kCellLine, color, bold);
+        else PaintMathTextLine(cell.formulaLines[i], x, baseline, size, color, bold);
     }
 
     double MathLineWidth(const std::vector<StyledSpan>& line, double size, bool bold) const {
@@ -8385,6 +8929,54 @@ private:
         return width;
     }
 
+    // Paints a line of inline Markdown with formulas or emoji, of a paragraph or a cell, from x: its text of `size` in
+    // `textColor` or what its style has, all of it `bold` in a header cell. Its box begins at `top` and is `lh` high.
+    RAYOMD_MATH_COLD void PaintMarkdownLine(const std::vector<StyledSpan>& line, double x, double top, double baseline, double size, double lh,
+        std::string_view textColor, bool bold) {
+        for (const StyledSpan& span : line) {
+            if (span.math >= 0) {
+                x += math.Script(span.math) != 0 ? PaintScript(span.math, x, baseline, textColor)
+                    : math.Note(span.math) != 0 ? PaintNote(span.math, x, baseline)
+                    : EmitFormula(span, x, baseline, size, textColor);
+                continue;
+            }
+            TagLinkRun(span.url);
+            const double width = TextWidth(SpanFont(bold || span.bold, span.italic), span.text, size);
+            if (span.code) CodeBackground(x, top, width, lh, span.text, size, textColors->codeFill);
+            const std::string_view color = span.url.empty() ? (span.code ? textColors->code : textColor) : linkColor;
+            if (span.decor & Internal::kDecorMark) PaintDecor(x, baseline, width, size, span.text, true, color);
+            PaintSpanText(x, baseline, size, span.text, color, bold || span.bold, span.italic, span.strike);
+            if (span.decor & Internal::kDecorUnderline) PaintDecor(x, baseline, width, size, span.text, false, color);
+            AddLink(x, baseline, width, size, span.url);
+            x += width;
+        }
+    }
+
+    // An emoji, which is text: a link may be around it, and a tagged PDF has it in the element of its paragraph.
+    RAYOMD_COLD double PaintEmoji(const StyledSpan& span, double x, double baseline, double size) {
+        const double width = math.Width(span.math);
+        if (span.url.empty() && tags != nullptr) tags->EndLinkRun();
+        else TagLinkRun(span.url);
+#if RAYOMD_EMOJI
+        if (tags != nullptr) tags->Content(Utf8ToWide(CurrentEmoji()->Glyphs()[(size_t)math.PictureOf(span.math)].text));
+#endif
+        AddLink(x, baseline, width, size, span.url);
+        return math.Emit(span.math, content, PlaceOf(x, width), baseline, {});
+    }
+
+    // A formula of a line of text of `size`, laid out at `x`; tagged, a Formula with its words and its MathML. Or an emoji.
+    RAYOMD_MATH_COLD double EmitFormula(const StyledSpan& span, double x, double baseline, double size, std::string_view color) {
+        if (math.PictureOf(span.math) >= 0) return PaintEmoji(span, x, baseline, size);
+        int tagged = -1;
+        if (tags != nullptr) {
+            tagged = tags->BeginFormula(span.math);
+            tags->Content();
+        }
+        const double width = math.Emit(span.math, content, PlaceOf(x, math.Width(span.math)), baseline, color);
+        TagEnd(tagged);
+        return width;
+    }
+
     // Paints a line of plain text and formulas in one colour (headings, table cells).
     RAYOMD_MATH_COLD void PaintMathTextLine(const std::vector<StyledSpan>& line, double x, double baseline, double size,
         std::string_view color, bool bold) {
@@ -8392,7 +8984,7 @@ private:
         for (const StyledSpan& span : line) {
             if (span.math >= 0) {
                 cursor += math.Note(span.math) != 0 ? PaintNote(span.math, cursor, baseline)
-                    : math.Emit(span.math, content, PlaceOf(cursor, math.Width(span.math)), baseline, color);
+                    : EmitFormula(span, cursor, baseline, size, color);
                 continue;
             }
             PaintSpanText(cursor, baseline, size, span.text, color, bold || span.bold, span.italic, false);
@@ -8537,7 +9129,7 @@ private:
         if (span.math >= 0) {
             if (math.Script(span.math) != 0) PaintScript(span.math, x, baseline, textColors->text);
             else if (math.Note(span.math) != 0) PaintNote(span.math, x, baseline);
-            else math.Emit(span.math, content, PlaceOf(x, math.Width(span.math)), baseline, textColors->text);
+            else EmitFormula(span, x, baseline, bodySize, textColors->text);
             return;
         }
         TagLinkRun(span.url);
@@ -9586,9 +10178,14 @@ private:
         if (rtl != nullptr) ChooseWay(block, end);
         if (tags == nullptr || block.type == BlockType::Anchor) return;
         const bool item = block.type == BlockType::Bullet || block.type == BlockType::Numbered;
+        tags->Captioned(block.type == BlockType::Paragraph);
         tags->Block(item, block.task != 0 ? Internal::ListKind::Task
             : block.type == BlockType::Numbered ? Internal::ListKind::Ordered : Internal::ListKind::Bullet, block.level,
             listDepth + block.level);
+    }
+    // The next two blocks are a caption and what it captions.
+    void TagCaptioned() {
+        if (tags != nullptr) tags->BeginCaptioned();
     }
     void TagArtifact() {
         if (tags != nullptr) tags->Artifact();
@@ -9597,11 +10194,11 @@ private:
     int TagBegin(Internal::StructType type) {
         return tags != nullptr ? tags->Begin(type) : -1;
     }
-    int TagBeginNote() {
-        if (tags == nullptr) return -1;
-        const int note = tags->Begin(Internal::StructType::Note);
-        tags->MarkNote(note);
-        return note;
+    void TagFile(size_t index) {
+        if (tags != nullptr) tags->BeginFile(index);
+    }
+    int TagBeginNote(size_t index) {
+        return tags != nullptr ? tags->BeginNote(static_cast<int>(index) + 1) : -1;
     }
     void TagEnd(int element) {
         if (tags != nullptr) tags->End(element);
@@ -9675,6 +10272,7 @@ private:
     // An image that cannot be shown: its alt text, or else its source, as a paragraph. The
     // text of a linked image is a link.
     void RenderImageFallback(const Block& block) {
+        if (ShowPdfPages(*this, block)) return;
         const Internal::ImageSource& image = *block.image;
         std::string fallback = block.text.empty() ? image.src : block.text;
         if (fallback.empty()) fallback = "image";
@@ -9700,9 +10298,10 @@ private:
     }
 
     static const std::string& ImagePath(const std::string& source, std::string&) { return source; }
+    static bool HasWinAnsiText() { return false; }
     RAYOMD_COLD double FormulaHeight(const std::string& tex) {
         MathFormula formula;
-        if (math.Disabled() || !LayoutMathToFit(tex, bodySize, true, false, textW, fitH - pageMargin * 2.0 - kDisplayMathAbove - 3.0,
+        if (!LayoutMathToFit(tex, bodySize, true, false, textW, fitH - pageMargin * 2.0 - kDisplayMathAbove - 3.0,
                 &mathFallback, formula)) return 0.0;
         return formula.Ascent() + formula.Descent();
     }
@@ -9738,7 +10337,10 @@ private:
         if (images == nullptr) return 0.0;
         const uint32_t failed = images->FailedImages();
         const double maxH = MaxImageHeight(block);
-        bool shown = FitImage(*this, *block.image, block.text, maxH, index, w, h);
+        Internal::ImageSource page;   // the first of several of a PDF file
+        const bool pages = Internal::FirstOfPages(*block.image, page);
+        bool shown = FitImage(*this, pages ? page : *block.image, block.text, maxH, index, w, h);
+        if (pages) Internal::ForgetImageBase(page);
         double height = h;
         for (size_t item = 0; shown && item < block.image->row.size(); item++) {
             shown = FitImage(*this, block.image->row[item], block.image->row[item].alt, maxH, index, w, h);
@@ -9804,6 +10406,7 @@ private:
             shown = add(block.image->row[item], block.image->row[item].alt);
         }
         if (!shown) {
+            if (ShowPdfPages(*this, block)) return;
             const std::string text = ImageRowText(block);
             if (rtl != nullptr) TurnFor(text);
             const uint8_t align = AlignOf(block.align);
@@ -9942,8 +10545,6 @@ private:
     RAYOMD_MATH_COLD void RenderMathLines(const std::vector<std::vector<StyledSpan>>& lines, double x, double width, uint8_t align = 0,
         const Block* item = nullptr) {
         const std::string_view textColor = textColors->text;
-        const std::string_view codeColor = textColors->code;
-        const std::string_view codeFill = textColors->codeFill;
         const double more = rtl != nullptr ? RightLines(lineHeight, bodySize) - lineHeight : 0.0;   // between lines
         for (const auto& line : lines) {
             MathLineExtent extent = MeasureMathLine(math, line, bodySize, lineHeight);
@@ -9964,25 +10565,7 @@ private:
                 y -= lineHeight + extent.below;
                 continue;
             }
-            for (const StyledSpan& span : line) {
-                if (span.math >= 0) {
-                    cursor += math.Script(span.math) != 0 ? PaintScript(span.math, cursor, baseline, textColor)
-                        : math.Note(span.math) != 0 ? PaintNote(span.math, cursor, baseline)
-                        : math.Emit(span.math, content, PlaceOf(cursor, math.Width(span.math)), baseline, textColor);
-                    continue;
-                }
-                TagLinkRun(span.url);
-                double spanWidth = TextWidth(SpanFont(span.bold, span.italic), span.text, bodySize);
-                if (span.code) CodeBackground(cursor, y, spanWidth, lineHeight, span.text, bodySize, codeFill);
-                const std::string_view color = span.url.empty() ? (span.code ? codeColor : textColor) : linkColor;
-                if (span.decor & Internal::kDecorMark) PaintDecor(cursor, baseline, spanWidth, bodySize, span.text, true, color);
-                PaintSpanText(cursor, baseline, bodySize, span.text, color, span.bold, span.italic, span.strike);
-                if (span.decor & Internal::kDecorUnderline) {
-                    PaintDecor(cursor, baseline, spanWidth, bodySize, span.text, false, color);
-                }
-                AddLink(cursor, baseline, spanWidth, bodySize, span.url);
-                cursor += spanWidth;
-            }
+            PaintMarkdownLine(line, cursor, y, baseline, bodySize, lineHeight, textColor, false);
             y -= lineHeight + extent.below;
         }
     }
@@ -10122,6 +10705,11 @@ private:
         const int tagged = TagBegin(Internal::StructType::P);
         double pitch = lineHeight;
         if (rtl != nullptr) rtl->textRight = RunsFromRight(block.text, rtl->textRight);     // on the panel's side in any case
+        if (CurrentEmoji() != nullptr && block.text.find(Internal::kEmojiMark) != std::string::npos) {
+            RenderMarkedTitle(block.text);
+            TagEnd(tagged);
+            return;
+        }
         const std::vector<std::wstring> lines =
             WrapLines(block.text.empty() ? std::wstring(title.begin(), title.end()) : Utf8ToWide(block.text), textW, bodySize, true);
         if (rtl != nullptr) pitch = RightLines(lineHeight, bodySize);
@@ -10131,6 +10719,19 @@ private:
             y -= pitch;
         }
         TagEnd(tagged);
+    }
+
+    // The title of an Obsidian callout that has emoji.
+    RAYOMD_COLD void RenderMarkedTitle(const std::string& title) {
+        math.Clear();
+        const auto lines = WrapMathText(Internal::WithMarksIn(title, Internal::kMathTextOpen, Internal::kMathTextClose), textW, bodySize, true);
+        const double pitch = rtl != nullptr ? RightLines(lineHeight, bodySize) : lineHeight;
+        for (const std::vector<StyledSpan>& line : lines) {
+            Ensure(pitch);
+            PaintMathTextLine(line, margin, y - bodySize, bodySize, panel->bar, true);
+            y -= pitch;
+        }
+        math.Clear();
     }
 
     // A ```mermaid fence as its diagram (ImageRegistry::AddDiagram), centred, as large as it was
@@ -10477,8 +11078,8 @@ private:
         // A long page puts the nominal page at its top and keeps it whole; `top` is 0 on others.
         const double top = pageH - fitH;
         y = top + std::min(fitH - margin, fitH * 0.6 + (double)lines.size() * size * 1.35 * 0.5);
-        if (mark) MarkHeading(1, text, 0.0);
         const int tagged = tags != nullptr ? tags->BeginHeading(1) : -1;
+        if (mark) MarkHeading(1, text, 0.0);
         for (const std::wstring& line : lines) {
             DrawTextLine((pageW - TextWidth(titleFont, line, size)) * 0.5, size, line, headingColor, multiFace);
         }
@@ -10503,18 +11104,6 @@ private:
             y -= lh + extent.below;
         }
         math.Clear();
-    }
-
-    // Its text where formulas are not typeset (PDF/UA): plain, if the font has all of it, else as TeX.
-    RAYOMD_COLD std::wstring PlainFormulas(const std::string& text) const {
-        const std::wstring plain = Utf8ToWide(Internal::PlainText(text));
-        for (const wchar_t unit : plain) {
-            if ((uint32_t)unit <= 0x20 || font.HasGlyph((uint32_t)unit)) continue;
-            std::wstring source = Utf8ToWide(text);
-            source.erase(std::remove_if(source.begin(), source.end(), [](wchar_t ch) { return (uint32_t)ch < 0x20; }), source.end());
-            return source;
-        }
-        return plain;
     }
 
     // The table of contents (contents.h), once: a title, then each entry indented by its level and
@@ -10550,13 +11139,13 @@ private:
             TagBegin(Internal::StructType::Link);
             const double width = margin + textW - x - 2.55 * em;
             if (rtl != nullptr) rtl->textRight = RunsFromRight(entry.text, rtl->fromRight);   // on the document's side
-            if (HasFormulas(entry.text) && !math.Disabled()) {
+            if (HasFormulas(entry.text)) {
                 RenderContentsFormulas(entry.text, x, width, top, link, last);
                 TagEnd(item);
                 continue;
             }
             const TtfFont& entryFont = SpanFont(top, false);
-            const std::vector<std::wstring> lines = WrapLines(HasFormulas(entry.text) ? PlainFormulas(entry.text) : Utf8ToWide(entry.text), width, bodySize, top);
+            const std::vector<std::wstring> lines = WrapLines(Utf8ToWide(entry.text), width, bodySize, top);
             if (rtl != nullptr && index == 0) y -= RightRise(bodySize);
             for (const std::wstring& line : lines) {
                 Ensure(lh);
@@ -10616,15 +11205,15 @@ private:
     }
 
     // Display math: one unbreakable formula, centred in the available width.
-    // A formula that is empty or
-    // does not fit the page even at half size is shown as its source.
+    // A formula that is empty or does not fit the page even at half size is shown as its source.
     RAYOMD_MATH_COLD void RenderDisplayMath(const std::string& tex) {
         const double maxHeight = fitH - pageMargin * 2.0 - kDisplayMathAbove - 3.0;
-        const int tagged = TagBegin(Internal::StructType::Formula);
-        if (tagged >= 0) tags->SetAlt(tagged, tex);
         MathFormula formula;
-        if (!math.Disabled()) math.MarkLaidOut();
-        if (math.Disabled() || !LayoutMathToFit(tex, bodySize, true, false, textW, maxHeight, &mathFallback, formula)) {
+        math.MarkLaidOut();
+        const bool fits = LayoutMathToFit(tex, bodySize, true, false, textW, maxHeight, &mathFallback, formula);
+        // The mark of an emoji was not parsed, so this is another formula's parse; the build is given up, as no box takes the mark.
+        const int tagged = tags != nullptr ? tags->BeginFormula(tex, true, MathFormula::LastParse()) : -1;
+        if (!fits) {
             RenderMathSource(tex);
             TagEnd(tagged);
             return;
@@ -10898,10 +11487,10 @@ private:
         }
     }
     // PDF/UA: a note at the foot of the page, a Note of the Document over the elements open.
-    RAYOMD_COLD int TagBeginFootNote() {
+    RAYOMD_COLD int TagBeginFootNote(size_t index) {
         if (tags == nullptr) return -1;
         const int note = tags->BeginUnder(0, Internal::StructType::Note);
-        tags->MarkNote(note);
+        tags->MarkNote(note, static_cast<int>(index) + 1);
         return note;
     }
     RAYOMD_COLD void TagEndFootNote(int note) {
@@ -11584,31 +12173,6 @@ static char* WriteEscapedLiteral(char* out, std::string_view text) {
     return out;
 }
 
-// Whether `text` holds a byte WriteEscapedLiteral does not copy as it is (kByteLiteralSpecial:
-// ( ) \ and the control bytes 0..31 and 127). Asked once per paragraph, whose runs then skip
-// that test; in SSE2, 16 bytes at a time.
-static bool HasLiteralSpecial(std::string_view text) {
-    const char* at = text.data();
-    const char* const end = at + text.size();
-#ifdef FAST_MD_SSE2
-    const __m128i control = _mm_set1_epi8(31);
-    const __m128i del = _mm_set1_epi8(127);
-    const __m128i one = _mm_set1_epi8(1);
-    const __m128i parenthesis = _mm_set1_epi8(')');     // '(' | 1 is ')'
-    const __m128i backslash = _mm_set1_epi8('\\');
-    __m128i seen = _mm_setzero_si128();
-    for (; end - at >= 16; at += 16) {
-        const __m128i chunk = _mm_loadu_si128(reinterpret_cast<const __m128i*>(at));
-        seen = _mm_or_si128(seen, _mm_or_si128(
-            _mm_or_si128(_mm_cmpeq_epi8(_mm_min_epu8(chunk, control), chunk), _mm_cmpeq_epi8(chunk, del)),
-            _mm_or_si128(_mm_cmpeq_epi8(_mm_or_si128(chunk, one), parenthesis), _mm_cmpeq_epi8(chunk, backslash))));
-    }
-    if (_mm_movemask_epi8(seen) != 0) return true;
-#endif
-    return RayoMd::Text::ContainsByteClass(std::string_view(at, static_cast<size_t>(end - at)),
-        RayoMd::Text::kByteLiteralSpecial);
-}
-
 // WriteEscapedLiteral for text known to need no escape (HasLiteralSpecial was false): a copy.
 static char* WriteLiteral(char* out, std::string_view text, bool plain) {
     if (!plain) return WriteEscapedLiteral(out, text);
@@ -12026,6 +12590,10 @@ private:
     template <typename RendererType>
     friend bool FitImage(RendererType&, const Internal::ImageSource&, const std::string&, double, int&, double&, double&);
     template <typename RendererType>
+    friend bool ShowPdfPages(RendererType&, const Block&);
+    template <typename RendererType>
+    friend void ReserveItem(RendererType&, const Block&, double);
+    template <typename RendererType>
     friend void NewPageInQuote(void*);
     template <typename RendererType>
     friend struct LeadRoom;
@@ -12154,6 +12722,7 @@ private:
         double edge = (listDepth == 0 ? kItemIndent : kNestedItemIndent) + block.level * 18.0 + bodySize * 0.75;
         // Numbers end at the edge, longer ones further left, but not far out of the column.
         if (block.type == BlockType::Numbered && block.number > 99) edge = std::max(edge, ItemNumberWidth(block) - 8.0);
+        if (block.text.empty()) ReserveItem(*this, block, edge);
         RenderParagraph(block.text, margin + edge, textW - edge, &block);
         y -= 2.0;
         if (!block.children.empty()) RenderIndentedBlocks(block.children, edge);
@@ -12223,9 +12792,11 @@ private:
     static constexpr bool StopRender() { return false; }
     void TagLeaveBlocks() {}
     void TagBlock(const Block&, const Block*) {}
+    void TagCaptioned() {}
     void TagArtifact() {}
-    int TagBeginNote() { return -1; }
-    int TagBeginFootNote() { return -1; }
+    void TagFile(size_t) {}
+    int TagBeginNote(size_t) { return -1; }
+    int TagBeginFootNote(size_t) { return -1; }
     void TagEndFootNote(int) {}
     static int TagBegin(Internal::StructType) { return -1; }
     static constexpr bool Tagged() { return false; }
@@ -12405,7 +12976,7 @@ private:
 
     void PushAsciiSpan(std::vector<AsciiSpan>& spans, std::string&& text, SharedUrl&& url, uint8_t styleBits) {
         if (text.empty()) return;
-        if (!spans.empty() && spans.back().url == url && spans.back().style == styleBits && spans.back().math < 0) {
+        if (!spans.empty() && spans.back().url == url && spans.back().style == styleBits && spans.back().math == kNoFormula) {
             spans.back().text += text;
         } else {
             spans.emplace_back();
@@ -12442,6 +13013,7 @@ private:
             return;
         }
         added.math = index;
+        if (CurrentEmoji() != nullptr) added.url = span.url;       // that of a link around an emoji
     }
 
     // A footnote reference as one box in the pool; one to a note the document lost, as written.
@@ -12487,6 +13059,10 @@ private:
                 PushAsciiMathSpan(spans, span, size, width, false);
                 continue;
             }
+            if (span.lineBreak && CurrentEmoji() != nullptr) {
+                MathAppend(spans).math = kLineBreak;
+                continue;
+            }
             PushAsciiSpan(spans, std::move(span.text), std::move(span.url), SpanStyle(span));
         }
         return spans;
@@ -12514,8 +13090,10 @@ private:
     RAYOMD_MATH_COLD std::vector<AsciiWord> SplitAsciiMathWords(const std::vector<AsciiSpan>& spans) {
         std::vector<AsciiWord> words;
         for (const AsciiSpan& span : spans) {
-            if (span.math >= 0) {
-                MathAppend(words).math = span.math;
+            if (span.math != kNoFormula) {
+                AsciiWord& box = MathAppend(words);
+                box.math = span.math;
+                if (CurrentEmoji() != nullptr) box.url = span.url;
                 continue;
             }
             const size_t length = span.text.size();
@@ -12606,10 +13184,18 @@ private:
         bool groupOverflows = false;
         for (size_t index = 0; index < words.size(); index++) {
             const AsciiWord& word = words[index];
-            if (word.math >= 0 && math.IsDisplay(word.math)) {
-                flush();
-                MathAppend(MathAppend(lines)).math = word.math;
-                continue;
+            if (word.math != kNoFormula) {
+                if (word.math == kLineBreak) {
+                    // The line ends here, and one more after it leaves an empty line.
+                    if (!line.empty()) flush();
+                    else if (!lines.empty() && words[index - 1].math == kLineBreak) MathAppend(lines);
+                    continue;
+                }
+                if (math.IsDisplay(word.math)) {
+                    flush();
+                    MathAppend(MathAppend(lines)).math = word.math;
+                    continue;
+                }
             }
             // The space before a word is shown, and measured, in the font of that word.
             const double space = (word.style & kStyleCode) ? codeSpaceWidth : spaceWidth;
@@ -12636,6 +13222,7 @@ private:
                     lineWidth += spaceWidth;
                 }
                 MathAppend(line).math = word.math;
+                if (CurrentEmoji() != nullptr) LinkBox(line, word.url);
                 lineWidth += widths[index];
                 continue;
             }
@@ -12675,8 +13262,10 @@ private:
     }
 
     // Wraps heading or table-cell text that carries formulas (Block::hasMath).
-    RAYOMD_MATH_COLD std::vector<std::vector<AsciiSpan>> WrapMathText(const std::string& text, double width, double size, bool bold) {
-        std::vector<AsciiSpan> spans = MathTextSpans(text, size, width, bold);
+    // With `markdown` it is inline Markdown.
+    RAYOMD_MATH_COLD std::vector<std::vector<AsciiSpan>> WrapMathText(const std::string& text, double width, double size, bool bold,
+        bool markdown = false) {
+        std::vector<AsciiSpan> spans = markdown ? ParseAsciiLinkSpans(text, size, width) : MathTextSpans(text, size, width, bold);
         std::vector<AsciiWord> words = SplitAsciiMathWords(spans);
         return WrapAsciiMathWords(words, MarkWordJoins(spans, words.size()), width, size, bold);
     }
@@ -12687,8 +13276,8 @@ private:
     // A table cell inside a table with formulas. A cell without a formula wraps
     // exactly as RenderTable wraps it.
     RAYOMD_MATH_COLD void WrapMathCell(std::string_view cell, double width, double size, bool bold, MathCell& out) {
-        out.formula = memchr(cell.data(), Internal::kMathTextOpen, cell.size()) != nullptr;
-        if (out.formula) out.formulaLines = WrapMathText(std::string(cell), width, size, bold);
+        out.formula = memchr(cell.data(), Internal::kMathTextOpen, cell.size()) != nullptr || out.markdown;
+        if (out.formula) out.formulaLines = WrapMathText(std::string(cell), width, size, bold, out.markdown);
         else WrapAsciiTextCold(cell, width, size, bold ? StandardTextFont::Bold : StandardTextFont::Regular, out.plain);
     }
 
@@ -12706,8 +13295,9 @@ private:
 
     RAYOMD_MATH_COLD void PaintMathCellLine(const MathCell& cell, size_t i, double x, double baseline, double size,
         std::string_view color, bool bold) {
-        if (cell.formula) PaintMathTextLine(cell.formulaLines[i], x, baseline, size, color, bold);
-        else Text(x, baseline, size, cell.plain.Text(i), bold ? "F2" : "F1", color);
+        if (!cell.formula) Text(x, baseline, size, cell.plain.Text(i), bold ? "F2" : "F1", color);
+        else if (cell.markdown) PaintMarkdownLine(cell.formulaLines[i], x, baseline + size, baseline, size, kCellLine, color, bold);
+        else PaintMathTextLine(cell.formulaLines[i], x, baseline, size, color, bold);
     }
 
     double MathLineWidth(const std::vector<AsciiSpan>& line, double size, bool bold) const {
@@ -12716,6 +13306,32 @@ private:
             width += span.math >= 0 ? math.Width(span.math) : MathTextWidth(span.text, size, false, bold);
         }
         return width;
+    }
+
+    // Paints a line of inline Markdown with formulas or emoji, of a paragraph or a cell, from x: its text of `size` in
+    // `textColor` or what its style has, all of it `bold` in a header cell. Its box begins at `top` and is `lh` high.
+    RAYOMD_MATH_COLD void PaintMarkdownLine(const std::vector<AsciiSpan>& line, double x, double top, double baseline, double size, double lh,
+        std::string_view textColor, bool bold) {
+        for (const AsciiSpan& span : line) {
+            if (span.math >= 0) {
+                if (CurrentEmoji() != nullptr) AddLink(x, baseline, math.Width(span.math), size, span.url);
+                x += math.Script(span.math) != 0 ? PaintScript(span.math, x, baseline, textColor)
+                    : math.Note(span.math) != 0 ? PaintNote(span.math, x, baseline)
+                    : math.Emit(span.math, content, x, baseline, textColor);
+                continue;
+            }
+            const uint8_t look = bold ? static_cast<uint8_t>(span.style | kStyleBold) : span.style;
+            const bool code = (look & kStyleCode) != 0;
+            const double width = MathTextWidth(span.text, size, code, (look & kStyleBold) != 0);
+            if (code) CodeBackground(x, top, width, lh, span.text, size, textColors->codeFill);
+            const std::string_view color = span.url.empty() ? (code ? textColors->code : textColor) : linkColor;
+            if (look & kStyleMark) PaintDecor(x, baseline, width, size, span.text, look, true, color);
+            Text(x, baseline, size, span.text, StyleFontName(look), color);
+            if (look & kStyleStrike) StrikeThrough(x, baseline, width, size, span.text, look, color);
+            if (look & kStyleUnderline) PaintDecor(x, baseline, width, size, span.text, look, false, color);
+            AddLink(x, baseline, width, size, span.url);
+            x += width;
+        }
     }
 
     // Paints a line of plain text and formulas in one colour (headings, table cells).
@@ -12942,7 +13558,7 @@ private:
         out.segments.clear();
         out.runs.clear();
         out.lineEnds.clear();
-        out.plain = !HasLiteralSpecial(out.parsed.text);
+        out.plain = !RayoMd::Text::HasLiteralSpecial(out.parsed.text);
         const std::vector<Internal::InlineRun>& parsed = out.parsed.runs;
         for (size_t first = 0; first < parsed.size();) {
             const uint8_t styleBits = static_cast<uint8_t>(SpanStyle(parsed[first]) | baseStyle);
@@ -13212,6 +13828,7 @@ private:
     // An image that cannot be shown: its alt text, or else its source, as a paragraph. The
     // text of a linked image is a link.
     void RenderImageFallback(const Block& block) {
+        if (ShowPdfPages(*this, block)) return;
         const Internal::ImageSource& image = *block.image;
         std::string fallback = block.text.empty() ? image.src : block.text;
         if (fallback.empty()) fallback = "image";
@@ -13234,6 +13851,7 @@ private:
     }
 
     // Paths, URLs and diagrams are UTF-8; transcoded Latin text goes back first, into `utf8`.
+    bool HasWinAnsiText() const { return winAnsiText; }
     const std::string& ImagePath(const std::string& source, std::string& utf8) const {
         if (!winAnsiText || IsAllAscii(source)) return source;
         utf8 = RayoMd::Text::WinAnsiToUtf8(source);
@@ -13281,7 +13899,10 @@ private:
         if (images == nullptr) return 0.0;
         const uint32_t failed = images->FailedImages();
         const double maxH = MaxImageHeight(block);
-        bool shown = FitImage(*this, *block.image, block.text, maxH, index, w, h);
+        Internal::ImageSource page;   // the first of several of a PDF file
+        const bool pages = Internal::FirstOfPages(*block.image, page);
+        bool shown = FitImage(*this, pages ? page : *block.image, block.text, maxH, index, w, h);
+        if (pages) Internal::ForgetImageBase(page);
         double height = h;
         for (size_t item = 0; shown && item < block.image->row.size(); item++) {
             shown = FitImage(*this, block.image->row[item], block.image->row[item].alt, maxH, index, w, h);
@@ -13337,6 +13958,7 @@ private:
             shown = add(block.image->row[item], block.image->row[item].alt);
         }
         if (!shown) {
+            if (ShowPdfPages(*this, block)) return;
             const std::string text = ImageRowText(block);
             if (block.align >= 2) RenderAlignedParagraph(text, block.align);
             else RenderParagraph(text);
@@ -13473,8 +14095,6 @@ private:
     RAYOMD_MATH_COLD void RenderMathLines(const std::vector<std::vector<AsciiSpan>>& lines, double x, double width, uint8_t align = 0,
         const Block* item = nullptr) {
         const std::string_view textColor = textColors->text;
-        const std::string_view codeColor = textColors->code;
-        const std::string_view codeFill = textColors->codeFill;
         for (const auto& line : lines) {
             MathLineExtent extent = MeasureMathLine(math, line, bodySize, lineHeight);
             double extra = extent.above + extent.below;
@@ -13493,26 +14113,7 @@ private:
                 cursor = x + AlignShift(width, used, align);
             }
             double baseline = y - bodySize;
-            for (const AsciiSpan& span : line) {
-                if (span.math >= 0) {
-                    cursor += math.Script(span.math) != 0 ? PaintScript(span.math, cursor, baseline, textColor)
-                        : math.Note(span.math) != 0 ? PaintNote(span.math, cursor, baseline)
-                        : math.Emit(span.math, content, cursor, baseline, textColor);
-                    continue;
-                }
-                const bool code = (span.style & kStyleCode) != 0;
-                double spanWidth = MathTextWidth(span.text, bodySize, code, (span.style & kStyleBold) != 0);
-                if (code) CodeBackground(cursor, y, spanWidth, lineHeight, span.text, bodySize, codeFill);
-                const std::string_view color = span.url.empty() ? (code ? codeColor : textColor) : linkColor;
-                if (span.style & kStyleMark) PaintDecor(cursor, baseline, spanWidth, bodySize, span.text, span.style, true, color);
-                Text(cursor, baseline, bodySize, span.text, StyleFontName(span.style), color);
-                if (span.style & kStyleStrike) StrikeThrough(cursor, baseline, spanWidth, bodySize, span.text, span.style, color);
-                if (span.style & kStyleUnderline) {
-                    PaintDecor(cursor, baseline, spanWidth, bodySize, span.text, span.style, false, color);
-                }
-                AddLink(cursor, baseline, spanWidth, bodySize, span.url);
-                cursor += spanWidth;
-            }
+            PaintMarkdownLine(line, cursor, y, baseline, bodySize, lineHeight, textColor, false);
             y -= lineHeight + extent.below;
         }
     }
@@ -13656,6 +14257,16 @@ private:
 
     // An alert's title, bold in the colour of its bar: its kind, or an Obsidian callout's own title, wrapped.
     RAYOMD_COLD void RenderAlertTitle(const Block& block) {
+        if (CurrentEmoji() != nullptr && block.text.find(Internal::kEmojiMark) != std::string::npos) {
+            math.Clear();
+            for (const auto& line : WrapMathText(Internal::WithMarksIn(block.text, Internal::kMathTextOpen, Internal::kMathTextClose), textW, bodySize, true)) {
+                Ensure(lineHeight);
+                PaintMathTextLine(line, margin, y - bodySize, bodySize, panel->bar, true);
+                y -= lineHeight;
+            }
+            math.Clear();
+            return;
+        }
         AsciiLines lines;
         WrapAsciiTextCold(block.text.empty() ? std::string_view(kAlertTitles[block.alert]) : std::string_view(block.text), textW,
             bodySize, StandardTextFont::Bold, lines);
@@ -13969,8 +14580,7 @@ private:
     }
 
     // Display math: one unbreakable formula, centred in the available width.
-    // A formula that is empty or
-    // does not fit the page even at half size is shown as its source.
+    // A formula that is empty or does not fit the page even at half size is shown as its source.
     RAYOMD_MATH_COLD void RenderDisplayMath(const std::string& tex) {
         const double maxHeight = fitH - pageMargin * 2.0 - kDisplayMathAbove - 3.0;
         MathFormula formula;
@@ -14399,7 +15009,7 @@ RAYOMD_COLD static void LayOutTheme(const PdfOptions& options, const Internal::T
     const Internal::ThemePage& page, double coverHeight, const Internal::ThemeLogoImage& logo, const ThemePalette& palette,
     std::vector<std::string>& bands, std::string& cover) {
     const std::string title = !metadata.title.empty() || headings.empty() ? metadata.title
-        : winAnsi ? RayoMd::Text::WinAnsiToUtf8(headings.front().text) : std::string(headings.front().text);
+        : PlainHeading(headings.front().text, winAnsi, true);
     const Internal::ThemeDocument document{ title, metadata.author, metadata.subject, metadata.date };
     // PDF/A's and PDF/UA's page numbers too: a footer in the document's font, as Helvetica is not
     // embedded.
@@ -14525,7 +15135,8 @@ RAYOMD_COLD static std::vector<std::string> ContentsOverlays(RendererType& rende
 
 // A book's files parsed (Internal::ParseBookFiles), and the entries of its table of contents.
 RAYOMD_COLD static std::vector<Internal::ContentsEntry> ParseBook(const BookSource& source, const PdfOptions& options,
-    BookParse& parse) {
+    BookParse& parse, bool winAnsi) {
+    parse.files.winAnsi = winAnsi;
     Internal::ParseBookFiles(source.book->chapters, &source.texts, source.titles, options, parse.files);
     parse.contentsFirst = options.toc;
     parse.noteMarks.resize(source.book->chapters.size());
@@ -14854,6 +15465,55 @@ struct FallbackCheck;
 RAYOMD_COLD static bool NeedsRebuild(FallbackCheck& check, const TtfFont& font, const CidList& used, bool formulas, bool svg);
 RAYOMD_COLD static CidList CharactersOf(const CidList& used, const RightLayout& right);
 
+#if RAYOMD_EMOJI
+// After a layout of marked emoji: finds the marks that were painted as text, or are in the address of a link.
+template <typename RendererType>
+RAYOMD_COLD static void NoteEmojiText(RendererType& renderer, const std::string& content) {
+    constexpr bool wide = std::is_same<RendererType, Renderer>::value;
+    bool painted = true;
+    if constexpr (wide) {
+        const CidList& shown = renderer.UsedCids();
+        painted = std::find(shown.begin(), shown.end(), (uint16_t)Internal::kEmojiMark) != shown.end();
+    }
+    const std::vector<size_t>& starts = renderer.PageStarts();
+    for (size_t page = 0; painted && page < starts.size(); page++) {
+        // Not the gap after a page, which has what an earlier build left there.
+        const size_t end = page + 1 < starts.size() ? starts[page + 1] - PageGapBefore(page + 1) : content.size();
+        CurrentEmoji()->NoteText(std::string_view(content).substr(starts[page], end - starts[page]), wide);
+    }
+    for (const std::vector<LinkRect>& links : renderer.PageLinks()) {
+        for (const LinkRect& link : links) CurrentEmoji()->NoteText(link.url.View(), false);
+    }
+}
+
+// The Type 3 fonts of the emoji the pages show, /E1 and on, among `resources`.
+RAYOMD_COLD static void AddEmojiFonts(PdfObjects& pdf, std::string& resources) {
+    if (CurrentEmoji()->Shown().empty()) return;
+    const int first = pdf.Reserve();
+    Internal::EmojiFonts made = Internal::MakeEmojiFonts(*CurrentEmoji(), first);
+    for (size_t index = 1; index < made.objects.size(); index++) pdf.Reserve();
+    for (size_t index = 0; index < made.objects.size(); index++) pdf.Set(first + (int)index, std::move(made.objects[index]));
+    for (size_t index = 0; index < made.fonts.size(); index++) {
+        resources += " /E";
+        AppendSize(resources, index + 1);
+        resources += " ";
+        AppendInt(resources, made.fonts[index]);
+        resources += " 0 R";
+    }
+}
+
+// Whether every emoji of the build so far has its box: if not, it is built again before any page is given away.
+static bool EmojiWhole() { return CurrentEmoji() == nullptr || CurrentEmoji()->Whole(); }
+#else
+template <typename RendererType>
+static void NoteEmojiText(RendererType&, const std::string&) {}
+static void AddEmojiFonts(PdfObjects&, std::string&) {}
+static constexpr bool EmojiWhole() { return true; }
+#endif
+
+// The source as the caller gave it, which a build of marked emoji has not.
+static const std::string& SourceGiven(const std::string& source);
+
 // Whether a layout that knows nothing of text from the right (RightLayout) has met some and is to be made again; a PPTX's is
 // not, as PowerPoint orders its text.
 RAYOMD_COLD static bool NeedsRight(const Renderer& renderer, const BuildExtras* extras) {
@@ -14887,6 +15547,7 @@ template <typename RendererType>
 RAYOMD_COLD static bool FinishWithoutPdf(RendererType& renderer, const LaidOut& b, FallbackCheck* check, size_t* missing) {
     const PdfOptions& options = b.options;
     const bool pages = b.extras.pages != nullptr;
+    if (pages && !EmojiWhole()) return false;
     const std::vector<size_t>& starts = renderer.PageStarts();
     const double* const bottoms = renderer.PageBottoms();
     std::vector<std::string> overlays, bands;
@@ -14954,6 +15615,7 @@ RAYOMD_COLD static bool FinishWithoutPdf(RendererType& renderer, const LaidOut& 
         }
     }
     scene.serif = b.extras.deck != nullptr && b.extras.deck->theme == Internal::DeckTheme::SlidevSeriph && b.fonts == nullptr;
+    scene.emoji = CurrentEmoji();
     scene.fallback = [] { return SceneFont(GetCachedFont()); };
     const BuildResult drawn = b.extras.pages->Take(scene);
     b.stats.failedImages += drawn.failedImages;
@@ -15006,6 +15668,7 @@ static bool BuildStandardPdfBytes(const std::string& text, const std::string& so
         } else if (book == nullptr) {
             blocks = ParseMarkdown(text, &ownNotes);
             if (options.pageBreakBeforeLevel > 0) Internal::BreakBeforeHeadings(blocks, options.pageBreakBeforeLevel);
+            Internal::CrossReference(blocks, ownNotes, text, false, options);
 #ifdef RAYOMD_BUILD_SESSION
             // A session's parse it keeps for the next build holds no marker: nothing to place.
             if (options.toc || !Internal::SessionParseUnmarked())
@@ -15013,7 +15676,7 @@ static bool BuildStandardPdfBytes(const std::string& text, const std::string& so
             contents = Internal::PlaceContents(blocks, options.toc, options.tocDepth);
         } else {
             bookParse = std::make_unique<BookParse>();
-            contents = ParseBook(*book, options, *bookParse);
+            contents = ParseBook(*book, options, *bookParse, true);
         }
     }
     if (BuildCancelled()) return CancelBuild();
@@ -15047,6 +15710,7 @@ static bool BuildStandardPdfBytes(const std::string& text, const std::string& so
     {
         RayoMd::Profiling::ScopedPhase profile(RayoMd::Profiling::Phase::Render);
         const bool notesAtFoot = options.footnotes == FootnotePlacement::Page;
+        if (book == nullptr) imageRegistry.FitPhotosAhead(deck != nullptr ? *extras->blocks : blocks);
         if (book != nullptr) RenderBook(renderer, imageRegistry, *book, *bookParse, !book->title.empty() && !options.theme.cover, notesAtFoot);
         else if (session != nullptr) session->calls.render[0](&renderer, blocks, footnotes, contents, numbers, notesAtFoot, *session, winAnsi ? 1 : 0);
         else if (deck != nullptr) timesFaces = DeckLayout<StandardRenderer>::RenderStandard(renderer, *extras);
@@ -15054,6 +15718,7 @@ static bool BuildStandardPdfBytes(const std::string& text, const std::string& so
         else RenderWithFootnotes(renderer, blocks, footnotes, notesAtFoot);
     }
     if (BuildCancelled()) return CancelBuild();
+    if (CurrentEmoji() != nullptr) NoteEmojiText(renderer, pdfBytes);
     if (extras != nullptr && (extras->geometry != nullptr || extras->pages != nullptr)) {
         return FinishWithoutPdf(renderer, LaidOut{ options, *extras, source, book, !footnotes.notes.empty() || (bookParse && bookParse->files.notes),
             contents, palette, imageRegistry, StandardThemeText(), winAnsi, nullptr, pdfBytes, stats, nullptr, nullptr }, nullptr, nullptr);
@@ -15113,6 +15778,7 @@ static bool BuildStandardPdfBytes(const std::string& text, const std::string& so
     // no allocation, without formulas or images).
     std::string pageMathFonts, pageImages;
     AppendMathFontResources(pageMathFonts, mathFontIds);
+    if (CurrentEmoji() != nullptr) AddEmojiFonts(pdf, pageMathFonts);
     if (timesFaces != 0) AddTimesFonts(pdf, timesFaces, pageMathFonts);
     AppendXObjectResources(pageImages, imageObjectIds);
     // --page-numbers' objects, written for all pages at once into the thread's buffer, which the
@@ -15208,12 +15874,12 @@ static bool BuildStandardPdfBytes(const std::string& text, const std::string& so
     NumberedMarks numberedMarks;
     AddOutline(pdf, catalog, numbers.empty() ? headings : NumberedHeadings(headings, renderer.Headings(), numbers, numberedMarks),
 #ifdef RAYOMD_BUILD_SESSION
-        pageIds, winAnsi, deck != nullptr, assembly.next != nullptr ? assembly.next->outline : outline.value,
+        pageIds, winAnsi, deck != nullptr, nullptr, assembly.next != nullptr ? assembly.next->outline : outline.value,
         assembly.next != nullptr ? &assembly : nullptr);
 #else
-        pageIds, winAnsi, deck != nullptr, outline.value);
+        pageIds, winAnsi, deck != nullptr, nullptr, outline.value);
 #endif
-    if (options.embedSource) AddReversibleSource(pdf, catalog, source);
+    if (options.embedSource) AddReversibleSource(pdf, catalog, SourceGiven(source));
     AppendLit(catalog, " >>");
     int catalogId = pdf.Add(std::move(catalog));
     int infoId = pdf.Add(InfoDictionary(kStandardProducer, metadata, headings, winAnsi, deck != nullptr));
@@ -15221,6 +15887,7 @@ static bool BuildStandardPdfBytes(const std::string& text, const std::string& so
     pdf.BuildInto(catalogId, infoId, pdfBytes, options.embedSource);
     stats.pages = static_cast<uint32_t>(pageStarts.size() + (coverId != 0));
     stats.failedImages = imageRegistry.FailedImages();
+    stats.photosLeft = imageRegistry.PhotosLeft();
     if (session != nullptr) session->calls.commit[0](&renderer, *session, blocks, contents, numbers);
     return true;
 }
@@ -15669,6 +16336,35 @@ RAYOMD_COLD static void AppendTaggedPage(std::string& page, size_t pageIndex) {
     page += " /Tabs /S";
 }
 
+// PDF/UA: the formulas' MathML, for each a file specification and then its stream. With `names`, their entries in
+// the catalog's name tree of files, which PDF/A-4f asks for.
+RAYOMD_COLD static void AddFormulaFiles(PdfObjects& pdf, Internal::StructTree& tags, bool compress, std::string* names) {
+    const Internal::FormulaTexts& formulas = tags.WriteFormulaFiles(pdf.Count() + 1);
+    std::string dictionary, packed;
+    for (size_t file = 0; file < formulas.FileCount(); file++) {
+        const int id = pdf.AddView(formulas.Specification(file));
+        const std::string_view mathml = formulas.MathMl(file);
+        dictionary = "/Type /EmbeddedFile /Subtype /application#2Fmathml+xml /Params << /Size ";
+        AppendSize(dictionary, mathml.size());
+        AppendLit(dictionary, " >>");
+        if (compress && CompressPayload(mathml, packed)) {
+            AppendLit(dictionary, " /Filter /FlateDecode");
+            pdf.AddStream(dictionary, packed);
+        } else {
+            pdf.AddStreamView(dictionary, mathml);
+        }
+        if (names == nullptr) continue;
+        // By object, in as many digits each: a name tree is in the order of its names.
+        const std::string number = std::to_string(id);
+        AppendLit(*names, " (formula");
+        names->append(10 - number.size(), '0');
+        *names += number;
+        AppendLit(*names, ") ");
+        *names += number;
+        AppendLit(*names, " 0 R");
+    }
+}
+
 // PDF/UA: the structure tree's objects, numbered one after another from its root, which it
 // returns; they view the tree's buffer, which outlives BuildInto.
 RAYOMD_COLD static int AddStructTree(PdfObjects& pdf, Internal::StructTree& tags, const std::vector<int>& pageIds) {
@@ -15678,6 +16374,13 @@ RAYOMD_COLD static int AddStructTree(PdfObjects& pdf, Internal::StructTree& tags
     tags.Write(root, pageIds);
     for (size_t index = 0; index < count; index++) pdf.SetView(root + (int)index, tags.Object(index));
     return root;
+}
+
+// PDF/UA: whether a document's words are English, as they are when it names no language.
+RAYOMD_COLD static bool SpeaksEnglish(const DocumentMetadata& metadata) {
+    const std::string& lang = metadata.lang;
+    return lang.empty() || ((lang.size() == 2 || (lang.size() > 2 && lang[2] == '-')) && (lang[0] | 0x20) == 'e' &&
+        (lang[1] | 0x20) == 'n');
 }
 
 // PDF/UA: a language and a title every tagged document has; English when the front matter names
@@ -16118,6 +16821,7 @@ static bool LayOutUnicodePdf(const std::string& markdown, const TtfFont& documen
         } else if (book == nullptr) {
             blocks = ParseMarkdown(markdown, &ownNotes);
             if (options.pageBreakBeforeLevel > 0) Internal::BreakBeforeHeadings(blocks, options.pageBreakBeforeLevel);
+            Internal::CrossReference(blocks, ownNotes, markdown, true, options);
 #ifdef RAYOMD_BUILD_SESSION
             // A session's parse it keeps for the next build holds no marker: nothing to place.
             if (options.toc || !Internal::SessionParseUnmarked())
@@ -16125,7 +16829,7 @@ static bool LayOutUnicodePdf(const std::string& markdown, const TtfFont& documen
             contents = Internal::PlaceContents(blocks, options.toc, options.tocDepth);
         } else {
             bookParse = std::make_unique<BookParse>();
-            contents = ParseBook(*book, options, *bookParse);
+            contents = ParseBook(*book, options, *bookParse, false);
         }
     }
     if (BuildCancelled()) return CancelBuild();
@@ -16148,13 +16852,13 @@ static bool LayOutUnicodePdf(const std::string& markdown, const TtfFont& documen
     PrepareOutput(pdfBytes, markdown.size() * 8 + 256 * 1024);
     const ThemePalette palette(options.theme);
     Renderer renderer(pdfBytes, font, type0FontId, options.style, options.margin, options.pageSize, &imageRegistry, palette);
-    // PDF/UA shows formulas as their TeX source: they have no structure tags yet.
-    if (options.pdfua) renderer.DisableMath();
     // PDF/UA: the structure tree that the pages' marked content goes into; off the stack, which
     // untagged documents keep as it was.
     std::unique_ptr<Internal::StructTree> tags;
     if (options.pdfua) {
         tags = std::make_unique<Internal::StructTree>(pdfBytes);
+        if (options.pdfua2) tags->SetPart2();
+        tags->SetEnglish(SpeaksEnglish(book == nullptr ? FrontMatterMetadata(markdown) : BookMetadata(*book->book)));
         renderer.SetTags(tags.get());
     }
     // A theme's bold and italic faces, which the renderer draws those styles in and the SVG text its bold.
@@ -16189,6 +16893,7 @@ static bool LayOutUnicodePdf(const std::string& markdown, const TtfFont& documen
     {
         RayoMd::Profiling::ScopedPhase profile(RayoMd::Profiling::Phase::Render);
         const bool notesAtFoot = options.footnotes == FootnotePlacement::Page;
+        if (book == nullptr) imageRegistry.FitPhotosAhead(deck != nullptr ? *extras->blocks : blocks);
         if (book != nullptr) RenderBook(renderer, imageRegistry, *book, *bookParse, !book->title.empty() && !options.theme.cover, notesAtFoot);
         else if (session != nullptr) session->calls.render[1](&renderer, blocks, footnotes, contents, numbers, notesAtFoot, *session, 2);
         else if (deck != nullptr) {
@@ -16200,6 +16905,7 @@ static bool LayOutUnicodePdf(const std::string& markdown, const TtfFont& documen
     }
     if (BuildCancelled()) return CancelBuild();
     if (NeedsRight(renderer, extras)) return needsRight = true;
+    if (CurrentEmoji() != nullptr) NoteEmojiText(renderer, pdfBytes);
     // Laid out to find a fallback font to draw the document in: it was found.
     if (renderer.Guess() != nullptr) {
         check->guess = renderer.Guess();
@@ -16329,6 +17035,7 @@ static bool LayOutUnicodePdf(const std::string& markdown, const TtfFont& documen
     // preview of 700 copies of tester.md has 4,200 pages; empty strings without formulas or images).
     std::string pageMathFonts, pageImages;
     AppendMathFontResources(pageMathFonts, mathFontIds);
+    if (CurrentEmoji() != nullptr) AddEmojiFonts(pdf, pageMathFonts);
     AppendXObjectResources(pageImages, imageObjectIds);
     const Internal::PageNumberObjects* const numberObjects = options.pageNumbers && bands.empty()
         ? &Internal::WritePageNumbers(renderer.PageStarts().size(), renderer.Margin(), renderer.PageWidth(), "FN", bottoms,
@@ -16400,8 +17107,15 @@ static bool LayOutUnicodePdf(const std::string& markdown, const TtfFont& documen
         if (coverId != 0 && options.sourceMap != nullptr) ShiftSourceMapPages(*options.sourceMap);
     }
     pdf.Set(pagesId, PagesDictionary(pageIds, coverId));
+    const bool ua2 = tags != nullptr && options.pdfua2;
+    // PDF/A-4f asks for a name tree of files; the source's (AddReversibleSource) is one.
+    std::string formulaNames;
+    if (tags) {
+        AddFormulaFiles(pdf, *tags, options.compress, ua2 && options.pdfa && !options.embedSource ? &formulaNames : nullptr);
+        if (!contents.empty()) tags->SetContents(&contentsTargets);
+    }
     const int structTreeRoot = tags ? AddStructTree(pdf, *tags, pageIds) : 0;
-    AddInternalLinks(pdf, internalLinks, pageIds, options.pdfa, tags.get());
+    AddInternalLinks(pdf, internalLinks, pageIds, options.pdfa, renderer.PageHeight(), tags.get());
 
     std::string catalog;
     catalog.reserve(options.embedSource || options.pdfa || options.pdfua ? 512 : 64);
@@ -16415,27 +17129,33 @@ static bool LayOutUnicodePdf(const std::string& markdown, const TtfFont& documen
     NumberedMarks numberedMarks;
     AddOutline(pdf, catalog, numbers.empty() ? headings : NumberedHeadings(headings, renderer.Headings(), numbers, numberedMarks),
 #ifdef RAYOMD_BUILD_SESSION
-        pageIds, false, deck != nullptr, assembly.next != nullptr ? assembly.next->outline : outline.value,
+        pageIds, false, deck != nullptr, ua2 ? tags.get() : nullptr, assembly.next != nullptr ? assembly.next->outline : outline.value,
         assembly.next != nullptr ? &assembly : nullptr);
 #else
-        pageIds, false, deck != nullptr, outline.value);
+        pageIds, false, deck != nullptr, ua2 ? tags.get() : nullptr, outline.value);
 #endif
     const char* const producer = kUnicodeProducer;
     const std::string& source = deck != nullptr ? *extras->source : markdown;
     if (options.pdfa || tags) {
         AddArchivalCatalogEntries(pdf, catalog, metadata, headings, producer,
-            options.embedSource ? std::string_view(source) : std::string_view(), options.pdfa, structTreeRoot, deck != nullptr);
+            options.embedSource ? std::string_view(SourceGiven(source)) : std::string_view(), options.pdfa, structTreeRoot, deck != nullptr,
+            ua2, !formulaNames.empty());
     }
-    if (options.embedSource) AddReversibleSource(pdf, catalog, source, !options.pdfa && !tags);
+    if (!formulaNames.empty()) catalog += " /Names << /EmbeddedFiles << /Names [" + formulaNames + "] >> >>";
+    if (options.embedSource) AddReversibleSource(pdf, catalog, SourceGiven(source), !options.pdfa && !tags, ua2);
     AppendLit(catalog, " >>");
     int catalogId = pdf.Add(std::move(catalog));
     const std::vector<HeadingMark> noHeadings;      // PDF/A and PDF/UA: `metadata` has the title
-    int infoId = pdf.Add(InfoDictionary(producer, metadata, options.pdfa || tags ? noHeadings : headings, false, deck != nullptr));
+    // PDF/A-4 has no Info dictionary.
+    const int infoId = ua2 && options.pdfa ? 0
+        : pdf.Add(InfoDictionary(producer, metadata, options.pdfa || tags ? noHeadings : headings, false, deck != nullptr));
 
-    // PDF/A-3 and PDF/UA-1 are PDF 1.7, also with the source embedded; PDF/A has a file identifier.
-    pdf.BuildInto(catalogId, infoId, pdfBytes, options.embedSource && !options.pdfa && !tags, options.pdfa);
+    // PDF/A-3 and PDF/UA-1 are PDF 1.7, also with the source embedded, PDF/UA-2 and PDF/A-4 PDF 2.0; PDF/A and
+    // PDF 2.0 have a file identifier.
+    pdf.BuildInto(catalogId, infoId, pdfBytes, ua2 || (options.embedSource && !options.pdfa && !tags), options.pdfa || ua2);
     stats.pages = static_cast<uint32_t>(pageStarts.size() + (coverId != 0));
     stats.failedImages = imageRegistry.FailedImages();
+    stats.photosLeft = imageRegistry.PhotosLeft();
     if (session != nullptr) session->calls.commit[1](&renderer, *session, blocks, contents, numbers);
     return true;
 }
@@ -16578,10 +17298,110 @@ RAYOMD_COLD static void TranscodeBook(BookSource& source, bool lossy) {
     for (std::string& text : source.titles) transcode(text);
 }
 
+static thread_local const std::string* t_sourceGiven = nullptr;
+
+static const std::string& SourceGiven(const std::string& source) {
+    return t_sourceGiven != nullptr ? *t_sourceGiven : source;
+}
+
+#if RAYOMD_EMOJI
+// Whether a build is to show its emoji in colour (PdfOptions::emoji), and is not one that BuildWithEmoji has begun.
+static bool InColor(const PdfOptions& options) { return options.emoji == EmojiStyle::Color && CurrentEmoji() == nullptr; }
+#else
+static constexpr bool InColor(const PdfOptions&) { return false; }
+#endif
+
+// What BuildWithEmoji calls, by reference: builds `text`, with `book` that book, with `embeds` the notes it embeds.
+struct MarkedBuild {
+    template <typename Build>
+    explicit MarkedBuild(const Build& build) : self(&build), call([](const void* of, const std::string& text, BookSource* book, Internal::EmbedSet* embeds) {
+        return (*static_cast<const Build*>(of))(text, book, embeds);
+    }) {}
+    const void* self;
+    bool (*call)(const void* self, const std::string& text, BookSource* book, Internal::EmbedSet* embeds);
+};
+
+#if RAYOMD_EMOJI
+// Builds a document, or with `book` that book, with `embeds` the notes it embeds too, with its emoji marked (emoji.h). Where a mark
+// found no box, as in a formula, it is built again with the character that stood there; as long as each build finds a new one,
+// but not without end. -1 for a document without emoji, on a system without a font for them, and where marks do not settle:
+// the caller then builds the document as it is.
+RAYOMD_COLD static int BuildWithEmoji(const std::string& markdown, const BookSource* book, const Internal::EmbedSet* embeds, BuildResult& stats,
+    const MarkedBuild& build) {
+    // `markdown` is all the text there is, a book's too; but a deck may take in slides of other files, which nobody has read yet.
+    const std::string& all = embeds != nullptr ? embeds->all : markdown;
+    const bool deckFiles = book == nullptr && embeds == nullptr && markdown.find("\nsrc:") != std::string::npos;
+    if (!deckFiles && !Internal::HasEmoji(all)) return -1;
+    const Internal::ColorFont* const font = Internal::EmojiFont();
+    if (font == nullptr) {
+        stats.lacksEmojiFont = true;
+        return -1;
+    }
+    if (Internal::TypesMark(all)) return -1;        // a text with the marks' own character keeps its emoji as text
+    struct Scope {
+        Internal::EmojiSet emoji;
+        const Internal::PicturesScope pictures{ emoji };
+        Scope(const Internal::ColorFont& of, const std::string* source) : emoji(of) { t_sourceGiven = source; }
+        ~Scope() { t_sourceGiven = nullptr; }
+    } scope(*font, &markdown);
+    Internal::EmojiSet& emoji = scope.emoji;
+    constexpr int kMaxBuilds = 6;
+    for (int round = 0; round < kMaxBuilds; round++) {
+        emoji.Restart();
+        std::string marked;
+        std::unique_ptr<BookSource> own;
+        std::unique_ptr<Internal::EmbedSet> ownEmbeds;
+        bool any = deckFiles;
+        if (embeds != nullptr) {
+            ownEmbeds = std::make_unique<Internal::EmbedSet>(*embeds);
+            any = emoji.Mark(markdown, marked, *ownEmbeds);
+        } else if (book == nullptr) {
+            any = emoji.Mark(markdown, marked) || any;
+        } else {
+            own = std::make_unique<BookSource>(*book);
+            marked = book->title;
+            for (size_t index = 0; index < book->texts.size(); index++) {
+                any = emoji.Mark(book->texts[index], own->texts[index]) || any;
+                marked += '\n';
+                marked += book->titles[index];
+                marked += '\n';
+                marked += own->texts[index];
+            }
+        }
+        if (!any) return -1;
+        const bool built = build.call(build.self, marked, own.get(), ownEmbeds.get());
+        if (BuildCancelled()) return 0;
+        const Internal::EmojiSet::Outcome outcome = emoji.Settle();
+        if (outcome == Internal::EmojiSet::Outcome::Whole) return built ? 1 : 0;
+        g_lastError = 0;
+        if (g_output != nullptr) g_output->Clear();     // the images of that build
+        if (outcome == Internal::EmojiSet::Outcome::Lost) break;
+    }
+    return -1;
+}
+#else
+static int BuildWithEmoji(const std::string&, const BookSource*, const Internal::EmbedSet*, BuildResult&, const MarkedBuild&) { return -1; }
+#endif
+
+static bool BuildDocument(const std::string& markdown, const PdfOptions& options, std::string& pdfBytes,
+    BuildResult& stats, uint32_t& missingCharacters, BookSource* book, const BuildExtras* extras = nullptr);
+
+RAYOMD_COLD static int BuildDocumentWithEmoji(const std::string& markdown, const PdfOptions& options, std::string& pdfBytes,
+    BuildResult& stats, uint32_t& missingCharacters, const BookSource* book, const BuildExtras* extras) {
+    const auto build = [&](const std::string& text, BookSource* own, Internal::EmbedSet*) {
+        return BuildDocument(text, options, pdfBytes, stats, missingCharacters, own, extras);
+    };
+    return BuildWithEmoji(markdown, book, nullptr, stats, MarkedBuild(build));
+}
+
 // A document, or with `book` that book, of which `markdown` is then all the text, in the fonts its
 // text takes (ChooseFonts); `missingCharacters` gets how many characters they could not show.
 static bool BuildDocument(const std::string& markdown, const PdfOptions& options, std::string& pdfBytes,
-    BuildResult& stats, uint32_t& missingCharacters, BookSource* book, const BuildExtras* extras = nullptr) {
+    BuildResult& stats, uint32_t& missingCharacters, BookSource* book, const BuildExtras* extras) {
+    if (InColor(options)) {
+        const int built = BuildDocumentWithEmoji(markdown, options, pdfBytes, stats, missingCharacters, book, extras);
+        if (built >= 0) return built != 0;
+    }
     KeptLocal<std::string, 3> keptWinAnsi;  // the transcoded text, kept from export to export
     std::string& winAnsi = keptWinAnsi.value;
 #ifdef RAYOMD_BUILD_SESSION
@@ -16616,10 +17436,8 @@ static bool BuildDocument(const std::string& markdown, const PdfOptions& options
 // BuildDocument builds one: its fonts chosen for its text and the notes', which the parser splices
 // in (EmbedScope), transcoded with it for the standard fonts. -1 when it embeds no note, and the
 // caller builds it as any other document; else whether it was built.
-RAYOMD_COLD static int BuildWithEmbeds(const std::string& markdown, const PdfOptions& options, std::string& pdfBytes,
-    BuildResult& stats, uint32_t& missingCharacters, const BuildExtras* extras = nullptr) {
-    Internal::EmbedSet embeds;
-    if (!Internal::ResolveEmbeds(markdown, options, embeds)) return -1;
+RAYOMD_COLD static bool BuildEmbedded(const std::string& markdown, const PdfOptions& options, Internal::EmbedSet& embeds,
+    std::string& pdfBytes, BuildResult& stats, uint32_t& missingCharacters, const BuildExtras* extras) {
     const Internal::EmbedScope scope(embeds);
     // The notes' text for the standard fonts; with `lossy`, how many characters they cannot show.
     const auto transcode = [&embeds](bool lossy) {
@@ -16653,6 +17471,19 @@ RAYOMD_COLD static int BuildWithEmbeds(const std::string& markdown, const PdfOpt
             missing = RayoMd::Text::TranscodeToWinAnsiLossy(markdown, winAnsi) + transcode(true);
             return BuildStandardPdfBytes(winAnsi, markdown, true, options, pdfBytes, stats, nullptr, extras);
         });
+}
+RAYOMD_COLD static int BuildWithEmbeds(const std::string& markdown, const PdfOptions& options, std::string& pdfBytes,
+    BuildResult& stats, uint32_t& missingCharacters, const BuildExtras* extras = nullptr) {
+    Internal::EmbedSet embeds;
+    if (!Internal::ResolveEmbeds(markdown, options, embeds)) return -1;
+    if (InColor(options)) {
+        const auto build = [&](const std::string& text, BookSource*, Internal::EmbedSet* marked) {
+            return BuildEmbedded(text, options, *marked, pdfBytes, stats, missingCharacters, extras);
+        };
+        const int built = BuildWithEmoji(markdown, nullptr, &embeds, stats, MarkedBuild(build));
+        if (built >= 0) return built;
+    }
+    return BuildEmbedded(markdown, options, embeds, pdfBytes, stats, missingCharacters, extras);
 }
 
 // The fonts of a deck in TrueType fonts, and the regular one, which `held` keeps: the theme's; else RAYOMD_FONT's; else
@@ -16706,12 +17537,13 @@ RAYOMD_COLD static bool BuildDeck(const std::string& markdown, const PdfOptions&
         const Internal::KeepSymbolsScope symbols(extras.geometry != nullptr);
         blocks = ParseMarkdown(deck.text, &notes);
     }
+    Internal::CrossReferenceSlides(blocks, notes, markdown, options);
     Internal::MarkContents(blocks);
     Internal::DivideDeck(deck, blocks, notes);
     if (BuildCancelled()) return CancelBuild();
     extras.blocks = &blocks;
     extras.notes = &notes;
-    extras.source = &markdown;
+    extras.source = &SourceGiven(markdown);
     extras.options = &options;
 
     const auto own = std::make_unique<PdfOptions>(options);
@@ -16773,10 +17605,14 @@ RAYOMD_COLD static bool BuildDeck(const std::string& markdown, const PdfOptions&
 // BuildPdf's deck: a PDF of its slides.
 RAYOMD_COLD static bool BuildSlides(const std::string& markdown, const PdfOptions& options, std::string& pdfBytes, BuildResult& stats,
     uint32_t& missingCharacters) {
-    const auto deck = std::make_unique<Internal::Deck>();
-    BuildExtras extras;
-    extras.deck = deck.get();
-    return BuildDeck(markdown, options, pdfBytes, stats, missingCharacters, extras);
+    const auto build = [&](const std::string& text, BookSource*, Internal::EmbedSet*) {
+        const auto deck = std::make_unique<Internal::Deck>();
+        BuildExtras extras;
+        extras.deck = deck.get();
+        return BuildDeck(text, options, pdfBytes, stats, missingCharacters, extras);
+    };
+    const int built = InColor(options) ? BuildWithEmoji(markdown, nullptr, nullptr, stats, MarkedBuild(build)) : -1;
+    return built >= 0 ? built != 0 : build(markdown, nullptr, nullptr);
 }
 
 // The options of a build that makes no PDF: without what is a PDF's alone.
@@ -16827,9 +17663,13 @@ RAYOMD_COLD BuildResult Internal::DrawPages(const std::string& markdown, const P
     if (BuildCancelled()) {
         built = 0;
     } else if (BuildsDeck(markdown, *own)) {
-        deck = std::make_unique<Deck>();
-        extras.deck = deck.get();
-        built = BuildDeck(markdown, *own, content, stats, missingCharacters, extras);
+        const auto build = [&](const std::string& text, BookSource*, Internal::EmbedSet*) {
+            deck = std::make_unique<Deck>();
+            extras.deck = deck.get();
+            return BuildDeck(text, *own, content, stats, missingCharacters, extras);
+        };
+        if (InColor(*own)) built = BuildWithEmoji(markdown, nullptr, nullptr, stats, MarkedBuild(build));
+        if (built < 0) built = build(markdown, nullptr, nullptr);
     } else if (options.dialect == MarkdownDialect::Obsidian && MayEmbedNotes(markdown, *own)) {
         built = BuildWithEmbeds(markdown, *own, content, stats, missingCharacters, &extras);
     }
@@ -16883,7 +17723,8 @@ BuildResult BuildPdf(const std::string& markdown, const PdfOptions& options, std
 
 namespace {
 
-// What `build` makes of its text, with the large images as pieces of `output` where that takes them.
+// What `build` makes of its text, with the large images as pieces of `output` where that takes them: not (`plain`) a
+// file with an identifier, which is made of all of its bytes, or an embedded source.
 template <typename Build>
 BuildResult BuildInPieces(RayoMd::File::Pieces& output, bool plain, const Build& build) {
     g_output = output.apart && plain ? &output : nullptr;
@@ -16896,11 +17737,12 @@ BuildResult BuildInPieces(RayoMd::File::Pieces& output, bool plain, const Build&
 } // namespace
 
 BuildResult BuildPdf(const std::string& markdown, const PdfOptions& options, RayoMd::File::Pieces& output) {
-    return BuildInPieces(output, !options.embedSource && !options.pdfa, [&](std::string& bytes) { return BuildPdf(markdown, options, bytes); });
+    return BuildInPieces(output, !options.embedSource && !options.pdfa && !options.pdfua2,
+        [&](std::string& bytes) { return BuildPdf(markdown, options, bytes); });
 }
 
 BuildResult BuildBookPdf(const Book& book, const PdfOptions& options, RayoMd::File::Pieces& output) {
-    return BuildInPieces(output, !options.pdfa, [&](std::string& bytes) { return BuildBookPdf(book, options, bytes); });
+    return BuildInPieces(output, !options.pdfa && !options.pdfua2, [&](std::string& bytes) { return BuildBookPdf(book, options, bytes); });
 }
 
 // A book (BuildBookPdf, DrawBookPages) built as one document: its files' text as the renderer reads it, and

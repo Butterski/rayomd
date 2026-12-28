@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 from html.parser import HTMLParser
 import json
@@ -244,6 +245,84 @@ def verify_right_to_left(binary: Path, root: Path) -> None:
             raise AssertionError(f"{line!r} reads as {shown!r}")
 
 
+def verify_emoji(binary: Path, root: Path, formats: set[str]) -> None:
+    """--emoji: emoji in colour with the fuzz seeds' fonts (RAYOMD_EMOJI_FONT), one of layers, one of paint graphs, one of
+    pictures: a font of their own in a PDF whose text keeps the standard fonts, read by pdftotext in their places, drawn by
+    a PNG page as poppler draws them; a book, and the source a PDF carries. Without the option, and with --emoji=text, no such
+    font is asked for, and the warning about missing characters names it. With it a system without one gives the same PDF,
+    with a warning that says what to install. A build with RAYOMD_EMOJI=OFF (--doctor: emoji=disabled) refuses it."""
+    folder = root / "emoji"
+    folder.mkdir()
+    fonts = sorted((Path(__file__).resolve().parent / "fuzz" / "seeds" / "colorfont").glob("*.font"))
+    assert len(fonts) == 3
+    line = "Shipped \u2705 by \U0001f469\u200d\U0001f4bb from \U0001f1f5\U0001f1f1 with a \U0001f680 inside."
+    note = folder / "note.md"
+    note.write_text(f"# Release \u2705\n\n{line}\n\n| [a](https://e.org/a) | \u2705 |\n|---|---|\n| **b** | x |\n\n"
+                    "In a formula \\( \U0001f680 \\) it is text.\n\n\\pagebreak\n\nThe end \U0001f680.\n", encoding="utf-8")
+
+    def export(*options: str, source: Path = note, output: Path = folder / "note.pdf", code: int = 0) -> tuple[bytes, bytes]:
+        output.unlink(missing_ok=True)
+        told = subprocess.run([str(binary), "--export", str(source), str(output), *options], capture_output=True, check=False, timeout=60)
+        if told.returncode != code:
+            raise AssertionError(f"{options}: exit {told.returncode}, not {code}: {told.stderr!r}")
+        return output.read_bytes() if code == 0 else b"", told.stderr
+
+    if b"emoji=disabled" in run(binary, "--doctor").stdout:
+        told = {export("--emoji", code=2)[1], export("--emoji=text", code=2)[1], export("--emoji", "color", code=2)[1]}
+        if len(told) != 1 or b"built with RAYOMD_EMOJI=OFF" not in told.pop() or b"--emoji" in export()[1] + run(binary, "--help").stdout:
+            raise AssertionError("a build without --emoji does not refuse it, or names it")
+        return
+
+    saved = os.environ["RAYOMD_EMOJI_FONT"]
+    try:
+        os.environ["RAYOMD_EMOJI_FONT"] = str(fonts[0])
+        plain, told = export()
+        if b"/Type3" in plain or export("--emoji=text") != (plain, told) or export("--emoji", "text") != (plain, told):
+            raise AssertionError("emoji are not text unless --emoji is given")
+        if b"character(s) have no glyph" in told and b"in colour with --emoji." not in told:
+            raise AssertionError(f"the warning does not name --emoji: {told!r}")
+        export("--emoji=yes", code=2)
+        # The option takes no path for its value.
+        beside = folder / "beside.md"
+        shutil.copyfile(note, beside)
+        run(binary, "--emoji", "--export", str(beside))
+        run(binary, "--export", str(beside), "--emoji", str(folder / "after.pdf"), expect=2)
+        for font in fonts:
+            os.environ["RAYOMD_EMOJI_FONT"] = str(font)
+            data, told = export("--emoji")
+            require_pdf(folder / "note.pdf", b"/Subtype /Type3", b"(https://e.org/a)")
+            if shutil.which("pdftotext"):
+                shown = subprocess.run(["pdftotext", str(folder / "note.pdf"), "-"], capture_output=True, check=True, timeout=60).stdout.decode("utf-8")
+                if line not in shown or "Release \u2705" not in shown or any(ord(c) < 32 and c not in "\n\f" for c in shown):
+                    raise AssertionError(f"{font.name}: the page reads {shown!r}")
+            if "png" in formats and shutil.which("pdftocairo"):
+                pages = folder / font.stem
+                pages.mkdir()
+                compare_with_poppler(binary, pages, note, "--emoji")
+            if export("--emoji=color")[0] != data or export("--emoji", "color")[0] != data or b"with --emoji" in told:
+                raise AssertionError("--emoji and --emoji=color differ, or a warning names what was given")
+            if font == fonts[0] and folder.joinpath("beside.pdf").read_bytes() != data:
+                raise AssertionError("--emoji before --export is another PDF")
+        carried, back = folder / "carried.pdf", folder / "back.md"
+        run(binary, "--export", str(note), str(carried), "--embed-source", "--emoji")
+        run(binary, "--recover-source", str(carried), str(back))
+        if back.read_bytes() != note.read_bytes():
+            raise AssertionError("a PDF with emoji does not carry its source")
+        run(binary, "--book", str(note), str(back), str(folder / "book.pdf"), "--toc", "--emoji")
+        require_pdf(folder / "book.pdf", b"/Subtype /Type3")
+        # Its emoji have words in the standard fonts: no character is missing, but the font is.
+        words = folder / "words.md"
+        words.write_text("\u2705 done\n", encoding="utf-8")
+        for font, why in ((folder / "none.ttf", b"cannot be read"), (note, b"names no font"), ("", b"fonts-noto-color-emoji")):
+            if not font and os.name == "nt":
+                continue                                # an empty variable is none there
+            os.environ["RAYOMD_EMOJI_FONT"] = str(font)
+            if why not in export("--emoji", source=words)[1] or export("--emoji")[0] != plain or export(source=words)[1]:
+                raise AssertionError(f"RAYOMD_EMOJI_FONT={font} is not reported once --emoji asks for it")
+    finally:
+        os.environ["RAYOMD_EMOJI_FONT"] = saved
+
+
 def verify_highlight(binary: Path, root: Path) -> None:
     """Fenced code in a language GitHub knows takes its token colours, each run after its colour in
     one text object; --no-highlight shows it in one colour, as is a block in no known language."""
@@ -360,6 +439,70 @@ def verify_pdfua(binary: Path, root: Path) -> None:
                        b"/S /Link", b"/Type /OBJR", b"/StructParent ", b"/Tabs /S")
     if not data.startswith(b"%PDF-1.7") or data.count(b"BDC\n") + data.count(b"BMC\n") != data.count(b"EMC\n"):
         raise AssertionError("--pdfua: unbalanced marked content or wrong version")
+    # Formulas are typeset, with their words and their MathML; =1 is the same file.
+    source.write_text("# Tagged $x^2$\n\nSee [it](#tagged-x2), $\\frac{a+b}{c}$[^n].\n\n[^n]: Note.\n", encoding="utf-8")
+    run(binary, "--export", str(source), str(pdf), "--pdfua")
+    data = require_pdf(pdf, b"/Alt (x squared)", b"/Alt (the fraction a plus b, over c, end fraction)", b"/S /Note ", b" /Dest [",
+                       b"/Subtype /application#2Fmathml+xml", b"<mfrac>")
+    again = root / "tagged-1.pdf"
+    run(binary, "--export", str(source), str(again), "--pdfua=1")
+    if again.read_bytes() != data:
+        raise AssertionError("--pdfua=1 is not --pdfua")
+    # --pdfua=2: PDF 2.0, every destination an element's too; with --pdfa PDF/A-4f, or A-4 where no file is attached.
+    run(binary, "--export", str(source), str(pdf), "--pdfua=2")
+    data = require_pdf(pdf, b"pdfuaid:part=\"2\"", b"wtpdf#accessibility1.0", b"/S /FENote ", b"/SD [", b"/Ref [")
+    if not data.startswith(b"%PDF-2.0") or b"/Dest [" in data or b"pdfaid:part" in data:
+        raise AssertionError("--pdfua=2: a destination without an element, or a wrong claim")
+    run(binary, "--export", str(source), str(pdf), "--pdfua=2", "--pdfa", "--embed-source")
+    require_pdf(pdf, b"pdfaid:part=\"4\" pdfaid:rev=\"2020\" pdfaid:conformance=\"F\"")
+    recovered = root / "tagged-source.md"
+    run(binary, "--recover-source", str(pdf), str(recovered))
+    if recovered.read_bytes() != source.read_bytes():
+        raise AssertionError("--pdfua=2 --embed-source: another source came back")
+    source.write_text("# Tagged\n\nText.\n", encoding="utf-8")
+    run(binary, "--export", str(source), str(pdf), "--pdfua=2", "--pdfa")
+    if b"pdfaid:conformance" in require_pdf(pdf, b"pdfaid:part=\"4\" pdfaid:rev=\"2020\"/>"):
+        raise AssertionError("--pdfua=2 --pdfa: PDF/A-4f without a file")
+    refused = root / "refused.pdf"
+    if b"unrecognized" not in run(binary, "--export", str(source), str(refused), "--pdfua=3", expect=2).stdout or refused.exists():
+        raise AssertionError("--pdfua=3 was not refused")
+    check_verapdf(binary, root)
+
+
+def check_verapdf(binary: Path, root: Path) -> None:
+    """tester.md and a book, tagged and archival, through veraPDF (VERAPDF, its command line): each passes the profiles
+    of what it claims."""
+    validator = os.environ.get("VERAPDF")
+    if not validator:
+        return
+    repository = Path(__file__).resolve().parents[1]
+    tester = repository / "tester.md"
+    book = root / "verapdf-book"
+    book.mkdir()
+    (book / "a.md").write_text("# A\n\n## Same\n\n[b](b.md#same) [here](#same) $x$[^1]\n\n[^1]: Note.\n", encoding="utf-8")
+    (book / "b.md").write_text("# B\n\n## Same\n\n- [x] [a](a.md) $\\alpha$[^1]\n\n[^1]: Note.\n", encoding="utf-8")
+    named = root / "verapdf-named.md"
+    named.write_text("# N {#sec:n}\n\n- a\n\n![P](docs/a.png){#fig:p}\n\n: T {#tbl:t}\n\n| a |\n|---|\n| @fig:p |\n\n> - b\n>\n>   : U {#tbl:u}\n>\n"
+                     ">   | a |\n>   |---|\n>   | 1 |\n\n```{#lst:l caption=\"L\"}\nx\n```\n\n$$ x $$ {#eq:e}\n\n[@eq:e; @tbl:u; @sec:n]\n", encoding="utf-8")
+    (root / "docs").mkdir(exist_ok=True)
+    (root / "docs" / "a.png").write_bytes(png_file(2, 2, 2, [bytes(6)] * 2, b""))
+    cases = [
+        (["--export", str(named)], ["--pdfua"], ["ua1"]),
+        (["--export", str(named)], ["--pdfua=2", "--pdfa"], ["ua2", "wt1a", "4f"]),
+        (["--export", str(tester)], ["--pdfua"], ["ua1"]),
+        (["--export", str(tester)], ["--pdfa", "--pdfua", "--toc"], ["ua1", "3b"]),
+        (["--export", str(tester)], ["--pdfua=2", "--toc", "--footnotes=page"], ["ua2", "wt1a", "wt1r"]),
+        (["--export", str(tester)], ["--pdfua=2", "--pdfa", "--embed-source", "--compress"], ["ua2", "4f"]),
+        (["--book", str(book)], ["--pdfua=2", "--pdfa", "--toc"], ["ua2", "wt1a", "4f"]),
+    ]
+    for index, (what, options, profiles) in enumerate(cases):
+        pdf = root / f"verapdf-{index}.pdf"
+        run(binary, *what, str(pdf), *options)
+        for profile in profiles:
+            checked = subprocess.run(shlex.split(validator) + ["-f", profile, "--format", "text", str(pdf)],
+                                     capture_output=True, check=False, timeout=600)
+            if not checked.stdout.startswith(b"PASS"):
+                raise AssertionError(f"veraPDF {profile} refused {what[1]} with {options}: {checked.stdout!r} {checked.stderr!r}")
 
 
 def pdf_streams(data: bytes) -> list[tuple[bytes, bytes]]:
@@ -768,6 +911,195 @@ def jpeg_file(size: int, before_frame: int) -> bytes:
     return data + bytes(k * k % 253 for k in range(size - len(data))) + b"\xff\xd9"
 
 
+def photo_file(values: list[list[int]], width: int, height: int, orientation: int = 1, order: str = ">") -> bytes:
+    """A grey JPEG whose 8 x 8 blocks each have one value, `width` x `height` pixels, with an EXIF that says `orientation`
+    in either byte order: baseline, with a code of four bits for each size of a DC and one of a bit for the end of a block."""
+    def segment(marker: int, data: bytes) -> bytes:
+        return bytes([0xFF, marker]) + struct.pack(">H", len(data) + 2) + data
+    data = b"\xff\xd8"
+    if orientation != 1:
+        tiff = (b"II*\0" if order == "<" else b"MM\0*") + struct.pack(order + "IHHHIHHI", 8, 1, 0x112, 3, 1, orientation, 0, 0)
+        data += segment(0xE1, b"Exif\0\0" + tiff)
+    data += segment(0xDB, b"\0" + b"\x08" * 64) + segment(0xC0, struct.pack(">BHHB", 8, height, width, 1) + b"\1\x11\0")
+    data += segment(0xC4, b"\0\0\0\0\x0c" + b"\0" * 12 + bytes(range(12))) + segment(0xC4, b"\x10\1" + b"\0" * 15 + b"\0")
+    data += segment(0xDA, b"\1\1\0\0\x3f\0")
+    bits = ""
+    last = 0
+    for value in (value for row in values for value in row):
+        difference = value - 128 - last
+        last = value - 128
+        size = abs(difference).bit_length()
+        bits += f"{size:04b}" + (f"{difference if difference > 0 else difference + (1 << size) - 1:0{size}b}" if size else "") + "0"
+    bits += "1" * (-len(bits) % 8)
+    return data + bytes(int(bits[at:at + 8], 2) for at in range(0, len(bits), 8)).replace(b"\xff", b"\xff\0") + b"\xff\xd9"
+
+
+def file_of(upright: list[list[int]], orientation: int) -> list[list[int]]:
+    """The rows a camera stores for a picture that `orientation` turns into `upright`."""
+    rows = upright
+    if orientation in (4, 3, 8, 7):
+        rows = rows[::-1]
+    if orientation in (2, 3, 6, 7):
+        rows = [row[::-1] for row in rows]
+    return [list(row) for row in zip(*rows)] if orientation >= 5 else rows
+
+
+def jpeg_facts(data: bytes) -> tuple[int, int, bool]:
+    """A JPEG's width and height, and whether it has an EXIF segment."""
+    at = 2
+    exif = False
+    while True:
+        marker, length = data[at + 1], struct.unpack_from(">H", data, at + 2)[0]
+        exif = exif or data[at + 4:at + 8] == b"Exif"
+        if 0xC0 <= marker <= 0xC2:
+            height, width = struct.unpack_from(">HH", data, at + 5)
+            return width, height, exif
+        at += 2 + length
+
+
+def verify_photos(binary: Path, root: Path, formats: set[str]) -> None:
+    """Photos stand upright, whatever their EXIF says: in a PDF by the matrix of a form around the file's own bytes, in a
+    PPTX by the frame's rotation, in a DOCX and an ODT as a file that was turned; PNG pages of all eight orientations are
+    the page of the upright picture. --image-dpi reduces them to the pixels their places need and moves nothing on
+    the page; other values are refused."""
+    folder = root / "photos"
+    folder.mkdir()
+    upright = [[40 + 9 * column + 25 * row + (60 if column == 0 else 0) for column in range(6)] for row in range(4)]
+    (folder / "upright.jpg").write_bytes(photo_file(upright, 48, 32))
+    (folder / "upright.md").write_text("![A photo](upright.jpg)\n", encoding="utf-8")
+    turns = {2: b"-1 0 0 1 1 0", 3: b"-1 0 0 -1 1 1", 4: b"1 0 0 -1 0 1", 5: b"0 -1 -1 0 1 1", 6: b"0 -1 1 0 0 1", 7: b"0 1 1 0 0 0", 8: b"0 1 -1 0 1 0"}
+    frames = {2: ' flipH="1"', 3: ' rot="10800000"', 4: ' rot="10800000" flipH="1"', 5: ' rot="16200000" flipH="1"', 6: ' rot="5400000"',
+              7: ' rot="5400000" flipH="1"', 8: ' rot="16200000"'}
+    for orientation in range(2, 9):
+        stored = file_of(upright, orientation)
+        sides = (32, 48) if orientation >= 5 else (48, 32)
+        photo = photo_file(stored, *sides, orientation, "<" if orientation % 2 else ">")
+        (folder / "turned.jpg").write_bytes(photo)
+        note = folder / "turned.md"
+        note.write_text("![A photo](turned.jpg)\n", encoding="utf-8")
+        for word in sorted(formats):
+            run(binary, "--export", str(note), str(folder / f"turned.{word}"), "--no-image-cache", *(["--dpi=96"] if word == "png" else []))
+        if "pdf" in formats:
+            streams = pdf_streams(require_pdf(folder / "turned.pdf"))
+            forms = [body for dictionary, body in streams if b"/Subtype /Form" in dictionary]
+            if [body for dictionary, body in streams if b"/DCTDecode" in dictionary] != [photo] or len(forms) != 1 or \
+                    b"q 36 0 0 24 0 0 cm " + turns[orientation] + b" cm /Im1 Do Q" != forms[0]:
+                raise AssertionError(f"orientation {orientation} in a PDF: {forms}")
+        for word in formats & {"docx", "odt"}:
+            with zipfile.ZipFile(folder / f"turned.{word}") as package:
+                names = [name for name in package.namelist() if name.endswith(".jpg")]
+                if len(names) != 1 or jpeg_facts(package.read(names[0])) != (48, 32, False):
+                    raise AssertionError(f"orientation {orientation} in a {word}: {names}")
+        if "pptx" in formats:
+            with zipfile.ZipFile(folder / "turned.pptx") as package:
+                slide = package.read("ppt/slides/slide1.xml").decode()
+                if "<a:xfrm" + frames[orientation] + ">" not in slide or package.read("ppt/media/image1.jpg") != photo:
+                    raise AssertionError(f"orientation {orientation} in a PPTX: {re.findall('<a:xfrm[^>]*>', slide)}")
+        if "html" in formats and b"/9j/" not in (folder / "turned.html").read_bytes():
+            raise AssertionError("a photo in an HTML page")
+        if "png" in formats:
+            run(binary, "--export", str(folder / "upright.md"), str(folder / "upright.png"), "--no-image-cache", "--dpi=96")
+            pages = [read_png(folder / name) for name in ("turned.png", "upright.png")]
+            far = [abs(a - b) for one, other in zip(pages[0][4], pages[1][4]) for a, b in zip(one, other)]
+            if pages[0][:3] != pages[1][:3] or max(far) > 8:
+                raise AssertionError(f"orientation {orientation} on a PNG page: {max(far)} of 255 from the upright picture")
+
+    # An album turned on the helper threads is the one that a single CPU turns.
+    if hasattr(os, "sched_setaffinity"):
+        album = folder / "album.md"
+        for number in range(12):
+            width, height = (320 + 8 * number, 240 + 4 * (number % 2))
+            values = [[30 + (x * 7 + y * number) % 190 for x in range((width + 7) // 8)] for y in range((height + 7) // 8)]
+            (folder / f"p{number}.jpg").write_bytes(photo_file(values, width, height, (6, 8, 3)[number % 3]) + bytes(2000))
+        album.write_text("\n\n".join(f"![P](p{number}.jpg)" for number in range(12)) + "\n", encoding="utf-8")
+        for word in sorted(formats & {"docx", "odt"}):
+            cpu = min(os.sched_getaffinity(0))
+            for name, affinity in (("one", {cpu}), ("all", os.sched_getaffinity(0))):
+                done = subprocess.run([str(binary), "--export", str(album), str(folder / f"{name}.{word}"), "--no-image-cache"], check=True, timeout=60,
+                                      capture_output=True, preexec_fn=lambda cpus=affinity: os.sched_setaffinity(0, cpus))
+                if b"Warning" in done.stderr:
+                    raise AssertionError(f"an album as {word}: {done.stderr!r}")
+            if (folder / f"one.{word}").read_bytes() != (folder / f"all.{word}").read_bytes():
+                raise AssertionError(f"photos turned on helper threads make another {word}")
+
+    # No whole blocks along its edges: encoded again, turned.
+    (folder / "edges.jpg").write_bytes(photo_file(file_of(upright, 6), 28, 44, 6))
+    # 1,600 x 1,200 pixels, shown over the page, 200 pixels and half the text wide; phones append more to a photo.
+    large = [[40 + (x * 7 + y * 13) % 170 for x in range(200)] for y in range(150)]
+    (folder / "large.jpg").write_bytes(photo_file(large, 1600, 1200) + bytes(200000))
+    (folder / "turned.jpg").write_bytes(photo_file(file_of(large, 6), 1200, 1600, 6) + bytes(200000))
+    (folder / "upright.png").write_bytes(png_file(1200, 900, 0, [bytes([0]) + bytes(1200)] * 900, b""))
+    note = folder / "large.md"
+    note.write_text("# Photos\n\n![One](large.jpg)\n\n<img src=\"large.jpg\" width=\"200\">\n\nText.\n\n<img src=\"turned.jpg\" width=\"50%\">\n\n"
+                    "![Edges](edges.jpg)\n\n![A PNG](upright.png)\n", encoding="utf-8")
+    expected = {(1015, 761, False), (313, 235, False), (508, 381, False)}
+    for word in sorted(formats - {"png"}):
+        full, small = folder / f"full.{word}", folder / f"small.{word}"
+        run(binary, "--export", str(note), str(full), "--no-image-cache", "--page-size=a4")
+        run(binary, "--export", str(note), str(small), "--no-image-cache", "--page-size=a4", "--image-dpi")
+        if word == "html":
+            photos = [base64.b64decode(data) for data in re.findall(r"data:image/jpeg;base64,([^\"]*)", small.read_text(encoding="utf-8"))]
+        elif word == "pdf":
+            photos = [body for dictionary, body in pdf_streams(small.read_bytes()) if b"/DCTDecode" in dictionary]
+        else:
+            with zipfile.ZipFile(small) as package:
+                photos = [package.read(name) for name in package.namelist() if name.endswith(".jpg")]
+        facts = {jpeg_facts(photo) for photo in photos}
+        wanted = expected
+        if word in ("html", "epub"):   # text to 46 em; half of it
+            wanted = {(1150, 863, False), (313, 235, False), (575, 432, False)}
+        if word == "pptx":             # on a slide 720 x 540 points: 1,500 pixels are no reason, and a file that is whole serves its other places
+            wanted = {(1600, 1200, False), (1000, 750, False)}
+        if not wanted <= facts or len(photos) != len(wanted) + 1 or small.stat().st_size >= full.stat().st_size:
+            raise AssertionError(f"photos at 150 pixels an inch as {word}: {facts}, {full.stat().st_size} to {small.stat().st_size} bytes")
+        if word == "pdf":
+            # What the pages paint is the same, but for the numbers of the images.
+            pages = [[re.sub(rb"/Im\d+", b"/Im", body) for dictionary, body in pdf_streams(path.read_bytes())
+                      if b"/Type" not in dictionary] for path in (full, small)]
+            if pages[0] != pages[1] or not pages[0]:
+                raise AssertionError("--image-dpi moved something on a page")
+    if "pdf" in formats:
+        # The photos inside of an SVG are the SVG's: neither turned nor reduced.
+        inside = base64.b64encode((folder / "turned.jpg").read_bytes()).decode()
+        (folder / "inside.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="90" height="120">'
+                                           f'<image width="90" height="120" xlink:href="data:image/jpeg;base64,{inside}"/></svg>', encoding="utf-8")
+        (folder / "inside.md").write_text("![An SVG](inside.svg)\n", encoding="utf-8")
+        for name, options in (("plain", []), ("reduced", ["--image-dpi=96"])):
+            run(binary, "--export", str(folder / "inside.md"), str(folder / f"{name}.pdf"), "--no-image-cache", *options)
+        data = (folder / "plain.pdf").read_bytes()
+        if (folder / "reduced.pdf").read_bytes() != data or (folder / "turned.jpg").read_bytes() not in data or b"0 -1 1 0 0 1 cm" in data:
+            raise AssertionError("a photo inside of an SVG was turned or reduced")
+    word = sorted(formats)[0]
+    for wrong in ("--image-dpi=95", "--image-dpi=601", "--image-dpi=", "--image-dpi=1x"):
+        if b"--image-dpi must be 96 to 600, or stand alone for 150" not in run(binary, "--export", str(note), str(folder / f"x.{word}"), wrong, expect=2).stdout:
+            raise AssertionError(f"{wrong} was not refused")
+    if b"unrecognized export option" not in run(binary, "--export", str(note), str(folder / f"x.{word}"), "--image-dpis", expect=2).stdout:
+        raise AssertionError("--image-dpis was not refused")
+    if sys.platform == "linux" and word != "png":
+        # The image cache: what a process takes from there is what it would make, whichever format made it. One photo is so
+        # coarse that at the size it needs it would be a larger file: it stays whole, in every format and every order.
+        (folder / "coarse.jpg").write_bytes(photo_file(file_of(large, 6), 1200, 1600, 6))
+        coarse = folder / "coarse.md"
+        coarse.write_text("![Coarse](coarse.jpg)\n\n![One](large.jpg)\n\n<img src=\"large.jpg\" width=\"200\">\n\n![A PNG](upright.png)\n\n"
+                          "<img src=\"upright.png\" width=\"300\">\n", encoding="utf-8")
+        words = sorted(formats - {"png"})
+        alone = {}
+        for name in words:
+            for options in ((), ("--image-dpi",)):
+                run(binary, "--export", str(coarse), str(folder / f"alone.{name}"), "--no-image-cache", *options)
+                alone[name, options] = (folder / f"alone.{name}").read_bytes()
+            if len(alone[name, ("--image-dpi",)]) > len(alone[name, ()]) or (name == "pdf" and alone[name, ("--image-dpi",)] == alone[name, ()]):
+                raise AssertionError(f"--image-dpi made a larger {name}")
+        for order in (words, words[::-1], words):
+            environment = {**os.environ, "XDG_CACHE_HOME": str(folder / f"cache-{order[0]}")}
+            for name in order:
+                for options in (("--image-dpi",), ()):
+                    subprocess.run([str(binary), "--export", str(coarse), str(folder / f"kept.{name}"), *options], check=True, capture_output=True,
+                                   timeout=60, env=environment)
+                    if (folder / f"kept.{name}").read_bytes() != alone[name, options]:
+                        raise AssertionError(f"a {name} with {options} is another with the photos that exports before it kept")
+
+
 def verify_pictures_written(binary: Path, root: Path, formats: set[str]) -> None:
     """Large images are read as the output is written. The file is byte for byte what standard output gets, for which
     they are read first: beside each other, over a longer file, from a batch, through a pipe, and as an output that is
@@ -862,6 +1194,61 @@ def verify_pictures_written(binary: Path, root: Path, formats: set[str]) -> None
                 raise AssertionError(f"an output that may not be written said {refused.stdout!r}")
 
 
+def verify_pdf_pages(binary: Path, root: Path, formats: set[str]) -> None:
+    """Pages of a PDF file as images. In a PDF their painting is copied, not their scripts, actions, data in other files or
+    ways back into the document; a page that is not there, and with --pdfa one of a file that is no PDF/A, is alt text with
+    a warning. In every other format all of them are."""
+    folder = root / "pdf-pages"
+    folder.mkdir()
+    painted = b"BT /A 20 Tf 20 40 Td (painted text) Tj ET"
+    objects = [
+        b"<</Type/Catalog/Pages 2 0 R/OpenAction 9 0 R/Names<</JavaScript<</Names[(a) 9 0 R]>>>>>>",
+        b"<</Type/Pages/Kids[3 0 R 3 0 R 3 0 R]/Count 3>>",
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 100]/AA<</O 9 0 R>>/Annots[8 0 R]/Contents 4 0 R/Resources"
+        b"<</Font<</A 5 0 R>>/XObject<</X 6 0 R/Y 7 0 R/P 3 0 R>>/ExtGState<</G<</Up 9 0 R>>>>>>>>",
+        b"<</Length %d>>\nstream\n%s\nendstream" % (len(painted), painted),
+        b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+        b"<</Type/XObject/Subtype/Form/BBox[0 0 9 9]/AA<</O 9 0 R>>/Resources<</XObject<</X 6 0 R>>>>/Length 5>>\n"
+        b"stream\n/X Do\nendstream",
+        b"<</Type/XObject/Subtype/Image/Width 1/Height 1/F(//evil/share)/Length 0>>\nstream\n\nendstream",
+        b"<</Type/Annot/Subtype/Link/Rect[0 0 9 9]/A<</S/Launch/F(cmd.exe)>>>>",
+        b"<</Type/Action/S/JavaScript/JS(app.alert\\(1\\))>>",
+    ]
+    data = b"%PDF-1.7\n"
+    table = b"0000000000 65535 f \n"
+    for number, body in enumerate(objects, 1):
+        table += b"%010d 00000 n \n" % len(data)
+        data += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    data += b"xref\n0 10\n" + table + b"trailer\n<</Size 10/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF\n" % len(data)
+    (folder / "annex.pdf").write_bytes(data)
+    document = folder / "doc.md"
+    document.write_text("# Annexes\n\n![first](annex.pdf)\n\n![third](annex.pdf#page=3)\n\n![both](annex.pdf#pages=2-3)\n\n"
+                        "![gone](annex.pdf#page=4)\n", encoding="utf-8")
+
+    def export(output: Path, failed: int, *flags: str) -> None:
+        done = subprocess.run([str(binary), "--export", str(document), str(output), *flags], capture_output=True, check=False,
+                              timeout=60)
+        if done.returncode != 0 or b"%d image(s) could not be shown" % failed not in done.stderr or b"a PDF only" not in done.stderr:
+            raise AssertionError(f"pages of a PDF file in {output.name} {flags}: {done!r}")
+
+    for word in sorted(formats - {"pdf"}):
+        export(folder / f"out.{word}", 4)
+    if "pdf" not in formats:
+        return
+    export(folder / "out.pdf", 1)
+    pdf = (folder / "out.pdf").read_bytes()
+    # Three images of the one file: page 1, page 3 (twice, the same image) and page 2.
+    if pdf.count(b"(painted text)") != 3 or pdf.count(b"/Subtype /Form") != 4:
+        raise AssertionError("the pages of a PDF file were not copied")
+    for word in (b"JavaScript", b"app.alert", b"Launch", b"cmd.exe", b"evil", b"/AA"):
+        if word in pdf:
+            raise AssertionError(f"{word!r} of a copied page reached the output")
+    for flag in ("--pdfa", "--pdfua"):
+        export(folder / "archive.pdf", 4, flag)
+        if b"painted text" in (folder / "archive.pdf").read_bytes():
+            raise AssertionError(f"{flag} took a page of a file that is no PDF/A")
+
+
 def verify_warnings(binary: Path, root: Path) -> None:
     """Warnings on standard error, the PDF written (exit 0): images that could not be shown (with
     the flags that would admit them), standard input that was empty, a RAYOMD_FONT nobody can read
@@ -926,6 +1313,8 @@ def verify_arguments(binary: Path, root: Path) -> None:
     pairs = [
         (["--export", str(note), "{}", "--page-size=a5", "--toc", "--toc-depth=2", "--number-headings=2", "modern"],
          ["--page-size", "a5", "--toc", "modern", "--export", str(note), "{}", "--toc-depth", "2", "--number-headings", "2"]),
+        (["--export", str(note), "{}", "--pdfua=2", "--image-dpi=220"],
+         ["--image-dpi", "220", "--pdfua", "2", "--export", str(note), "{}"]),
     ]
     for usual, other in pairs:
         first, second = folder / "usual.pdf", folder / "other.pdf"
@@ -1155,6 +1544,105 @@ def verify_slides(binary: Path, root: Path) -> None:
     expect(folder / "batch" / "slidev.pdf", 1, 0)
     if b"/BaseFont" not in require_pdf(folder / "marp.pdf") or b"a note" in require_pdf(folder / "marp.pdf"):
         raise AssertionError("a presenter's note is shown on a slide")
+
+
+def verify_crossref(binary: Path, root: Path, formats: set[str]) -> None:
+    """Named figures, tables and others numbered and referred to: warnings that name the name, a link to a place
+    that is there in each format the build has, a book's links from file to file, slides."""
+    folder = root / "crossref"
+    (folder / "book" / "more parts").mkdir(parents=True)
+    (folder / "a.png").write_bytes(png_file(2, 2, 2, [bytes(6)] * 2, b""))
+    first = ("# One {#sec:one}\n\nshow $x$, @eq:e holds, $A$. See [@fig:b; @fig:a], @tbl:t, `@fig:a` and \\@fig:a.\n\n"
+             "![The *first*](a.png){.wide #fig:a width=50%}\n\n$$ y $$ {#eq:e}\n\n| a |\n|---|\n| 1 |\n\n: Cells {#tbl:t}\n\n")
+    second = "# Two\n\n![Second](a.png){#fig:b}\n\nAs @fig:a and @eq:e.\n"
+    (folder / "doc.md").write_text(first + second, encoding="utf-8")
+    (folder / "bad.md").write_text(first + second + "\n![Again](a.png){#fig:a}\n\n[@fig:a; @fig:none]\n", encoding="utf-8")
+    word = "html" if "html" in formats else sorted(formats)[0]
+    said = run(binary, "--export", str(folder / "bad.md"), str(folder / ("bad." + word)), f"--format={word}").stdout
+    if b'nothing is named "fig:none"; the references stay' not in said or b'named more than once: "fig:a"; references go' not in said:
+        raise AssertionError(f"no warning of an unknown and a repeated name: {said!r}")
+    for kind in sorted(formats):
+        out = folder / f"doc.{kind}"
+        said = run(binary, "--export", str(folder / "doc.md"), str(out), f"--format={kind}", "--no-image-cache").stdout
+        if b"named" in said:
+            raise AssertionError(f"a warning without a cause: {said!r}")
+        if kind == "html":
+            page = check_html(out, first + second)
+            text = " ".join("".join(page.text).replace("\u00a0", " ").split())
+            for shown in ("eq. 1 holds", "See figs. 1, 2, tbl. 1, @fig:a and @fig:a.", "Figure 1: The first", "Table 1: Cells", "Figure 2: Second"):
+                if shown not in text:
+                    raise AssertionError(f"{shown!r} is not in {text!r}")
+            if page.links.count("#fig:a") != 2 or page.links.count("#eq:e") != 2:
+                raise AssertionError(f"references without links: {page.links}")
+        elif kind == "docx":
+            body = check_docx(out)["word/document.xml"].decode("utf-8")
+            links, marks = (set(re.findall(pattern, body)) for pattern in (r'w:hyperlink w:anchor="([^"]+)"', r'<w:bookmarkStart [^>]*w:name="([^"]+)"'))
+            if len(links) != 4 or not links <= marks:
+                raise AssertionError(f"DOCX references to {links}, bookmarks {marks}")
+            check_docx_tools(out)
+        elif kind == "odt":
+            check_odt(out)
+        elif kind == "epub":
+            check_epub(out)
+        elif kind == "pptx":
+            check_docx(out, "ppt/presentation.xml")
+    # A note put into another: its figure is found in the note's folder and counted, though the other names nothing.
+    (folder / "vault" / "sub").mkdir(parents=True)
+    (folder / "vault" / "sub" / "pic.png").write_bytes(png_file(2, 2, 2, [bytes(6)] * 2, b""))
+    (folder / "vault" / "sub" / "note.md").write_text("![Cap](pic.png){#fig:x}\n", encoding="utf-8")
+    (folder / "vault" / "main.md").write_text("See @fig:x.\n\n![[sub/note]]\n", encoding="utf-8")
+    for kind in sorted(formats - {"pptx"}):
+        out = folder / f"vault.{kind}"
+        said = run(binary, "--export", str(folder / "vault" / "main.md"), str(out), f"--format={kind}", "--dialect=obsidian", "--no-image-cache").stdout
+        if b"Warning" in said or (kind == "html" and "Figure 1: Cap" not in out.read_text(encoding="utf-8").replace("\u00a0", " ")):
+            raise AssertionError(f"the figure of a note in a note, as {kind}: {said!r}")
+    if "pptx" in formats:
+        (folder / "toc.md").write_text("---\nlayout: cover\n---\n\n# One {#sec:one}\n\n<Toc />\n\n---\n\n# Two\n\n$$\na\n+ b\n$$ {#eq:s}\n\n@eq:s\n", encoding="utf-8")
+        run(binary, "--export", str(folder / "toc.md"), str(folder / "toc.pptx"), "--no-image-cache")
+        slides = b"".join(body for name, body in check_docx(folder / "toc.pptx", "ppt/presentation.xml").items() if name.startswith("ppt/slides/slide"))
+        if b"{#" in slides or "eq.\u00a01".encode() not in slides:
+            raise AssertionError("a name stands on a slide, or a formula of several lines has none")
+    (folder / "book" / "one.md").write_text(first.replace("a.png", "../a.png"), encoding="utf-8")
+    (folder / "book" / "more parts" / "two (2).md").write_text(second.replace("a.png", "../../a.png"), encoding="utf-8")
+    files = [str(folder / "book" / "one.md"), str(folder / "book" / "more parts" / "two (2).md")]
+    if "pdf" in formats:
+        for name in ("doc.md", "deck.md"):
+            (folder / "deck.md").write_text("---\nmarp: true\n---\n\n" + first + "---\n\n" + second, encoding="utf-8")
+            run(binary, "--export", str(folder / name), str(folder / "links.pdf"))
+            if require_pdf(folder / "links.pdf").count(b"/Subtype /Link") != 6:
+                raise AssertionError(f"{name} as a PDF has not its six links")
+        # A page of a PDF file as a figure.
+        (folder / "plot.md").write_text("one\n\n\\pagebreak\n\nsecond page\n", encoding="utf-8")
+        run(binary, "--export", str(folder / "plot.md"), str(folder / "plot.pdf"))
+        (folder / "page.md").write_text("@fig:p\n\n![Plot](plot.pdf#page=2){#fig:p width=60%}\n", encoding="utf-8")
+        said = run(binary, "--export", str(folder / "page.md"), str(folder / "page.pdf")).stdout
+        data = require_pdf(folder / "page.pdf", b"/Subtype /Form", b"second page")
+        if b"Warning" in said or data.count(b"/Subtype /Link") != 1 or data.find(b"Plot") < 0:
+            raise AssertionError(f"a page of a PDF file as a figure: {said!r}")
+        # Several pages: in a note put into another, found in its folder; and never apart from the heading before them.
+        (folder / "vault" / "sub" / "plot.pdf").write_bytes((folder / "plot.pdf").read_bytes())
+        (folder / "vault" / "sub" / "pages.md").write_text("![Pages](plot.pdf#pages=1-2){#fig:p}\n", encoding="utf-8")
+        (folder / "vault" / "pages.md").write_text("![[sub/pages]]\n", encoding="utf-8")
+        said = run(binary, "--export", str(folder / "vault" / "pages.md"), str(folder / "pages.pdf"), "--dialect=obsidian").stdout
+        if b"Warning" in said or require_pdf(folder / "pages.pdf").count(b"/Subtype /Form") != 2:
+            raise AssertionError(f"pages of a PDF file in a note in a note: {said!r}")
+        for width in ("", "{#fig:p width=30%}"):
+            for lines in range(20, 50, 3):
+                (folder / "pages.md").write_text("line<br>" * lines + f"\n\n## Annexword\n\n![A](plot.pdf#pages=1-2){width}\n", encoding="utf-8")
+                run(binary, "--export", str(folder / "pages.md"), str(folder / "pages.pdf"))
+                data = require_pdf(folder / "pages.pdf")
+                heading = data.index(b"Annexword")
+                if b" Do" not in data[heading:data.index(b"endstream", heading)]:
+                    raise AssertionError(f"a heading alone before pages of a PDF file, after {lines} lines")
+        run(binary, "--book", *files, str(folder / "book.pdf"))
+        if require_pdf(folder / "book.pdf").count(b"/Subtype /Link") != 6:
+            raise AssertionError("the book's PDF has not its six links")
+    if "html" in formats:
+        run(binary, "--book", *files, str(folder / "site"), "--format=html")
+        pages = check_site(folder / "site")
+        across = [link for name, page in pages.items() if name != "index.html" for link in page.links if re.search(r"\.html#(fig|eq):", link)]
+        if len(across) != 3:
+            raise AssertionError(f"the site's links from page to page: {across}")
 
 
 def check_epub(path: Path) -> dict[str, bytes]:
@@ -2158,6 +2646,8 @@ def verify(binary: Path, keep: Path | None) -> None:
     # Images are kept in a cache of this run's own: an earlier build's could hide a broken encoder.
     os.environ["XDG_CACHE_HOME"] = str(root / "user-cache")
     os.environ["LOCALAPPDATA"] = str(root / "user-cache")
+    # Whatever font for emoji the system has: verify_emoji brings its own. An empty variable is none on Windows.
+    os.environ["RAYOMD_EMOJI_FONT"] = str(root / "no-emoji-font") if os.name == "nt" else ""
     try:
         run(binary, "--version")
         run(binary, "--doctor")
@@ -2181,7 +2671,10 @@ def verify(binary: Path, keep: Path | None) -> None:
         if "odt" in formats:
             verify_odt(binary, root)
         verify_format_options(binary, root, formats)
+        verify_crossref(binary, root, formats)
         verify_pictures_written(binary, root, formats)
+        verify_photos(binary, root, formats)
+        verify_pdf_pages(binary, root, formats)
         if "pdf" not in formats:
             print(f"RayoMD CLI verification passed: {binary}")
             return
@@ -2236,6 +2729,7 @@ def verify(binary: Path, keep: Path | None) -> None:
         verify_serve_json(binary, root)
         verify_footnotes(binary, root)
         verify_right_to_left(binary, root)
+        verify_emoji(binary, root, formats)
         verify_highlight(binary, root)
         verify_contents(binary, root)
         verify_book(binary, root)

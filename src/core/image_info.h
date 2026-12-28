@@ -15,5 +15,8 @@ namespace TinyPdf::Internal {
 // to SOF15 but the DHT, JPG and DAC markers among them) or a GIF (its logical screen), each at
 // least 1; false for other bytes, a header cut short or a zero side.
 bool ImagePixelSize(std::string_view bytes, uint32_t& width, uint32_t& height);
+// As above, `width` and `height` as the file has them, and the EXIF orientation of a JPEG, 1 to 8: how it is turned
+// to be shown (1 for any other image and for a tag that cannot be read). 5 to 8 change width and height.
+bool ImagePixelSize(std::string_view bytes, uint32_t& width, uint32_t& height, uint8_t& orientation);
 
 } // namespace TinyPdf::Internal

@@ -136,6 +136,11 @@ struct BuildResult {
     uint32_t pages = 0;
     // Standalone images that could not be loaded or decoded and show their fallback text.
     uint32_t failedImages = 0;
+    // PDF, PNG with EmojiStyle::Color: the text has emoji, but the system no font that has them in colour.
+    bool lacksEmojiFont = false;
+    // Photos shown as their files are: on their side in a DOCX or an ODT that could not turn them, or whole although
+    // PdfOptions::imageDpi asks for fewer pixels, as the build had decoded as many as it may.
+    uint32_t photosLeft = 0;
 
     constexpr bool Ok() const { return error == BuildError::None; }
     constexpr explicit operator bool() const { return Ok(); }
@@ -159,6 +164,9 @@ struct SourceBlock {
 // ![[embedded images]].
 enum class MarkdownDialect : uint8_t { GitHub, Obsidian };
 
+// How emoji are shown on PDF and PNG pages: as the text font has them, mostly not at all, or in colour.
+enum class EmojiStyle : uint8_t { Text, Color };
+
 // Where footnotes are set: after the text, as GitHub shows them, or at the foot of the page of
 // their first reference, as in a book.
 enum class FootnotePlacement : uint8_t { End, Page };
@@ -174,6 +182,12 @@ enum class SlideSyntax : uint8_t {
     Slidev,
 };
 
+// PdfOptions::referenceFaults: names, each once and at most 20 a list.
+struct ReferenceFaults {
+    std::vector<std::string> unknown;    // asked for and given to nothing: the reference stays as typed
+    std::vector<std::string> repeated;   // given more than once: references go to the first
+};
+
 struct PdfOptions {
     PdfStyle style = PdfStyle::Elegant;
     PdfMargin margin = PdfMargin::Normal();
@@ -184,8 +198,8 @@ struct PdfOptions {
     bool embedSource = false;
     // A directory (UTF-8) where re-encoded PNGs with transparency are kept between runs, each
     // named by the SHA-256 of the PNG: a later export of the same image, in any process, reads it
-    // instead of decoding the PNG again. A DOCX's PNGs of its diagrams and SVG images are kept
-    // there too, by the SHA-256 of what draws them. The bytes are the same either way. At most
+    // instead of decoding the PNG again. The PNGs of a DOCX's, PPTX's or ODT's diagrams and SVG images, and
+    // photos turned or reduced (imageDpi), are kept there too, by the SHA-256 of what makes them. The bytes are the same either way. At most
     // about 256 MB, the least recently used images removed first. Empty, the default: nothing is
     // kept.
     std::string imageCacheDirectory;
@@ -203,8 +217,9 @@ struct PdfOptions {
     bool pdfa = false;
     // PDF/UA-1 (ISO 14289-1), a tagged PDF for assistive technology: a structure tree of the
     // headings, paragraphs, lists, tables, figures (their alt text), links and notes in reading
-    // order, decoration marked as artifacts, and, as with pdfa, every font embedded and formulas
-    // as their TeX source. The language is the front matter's `lang`, else "en".
+    // order, decoration marked as artifacts, formulas with their words as alternate text and their
+    // MathML attached, and, as with pdfa, every font embedded. The language is the front matter's
+    // `lang`, else "en".
     bool pdfua = false;
     // Fenced code whose info string names a language GitHub knows (python, js, bash, ...) in
     // the colours of GitHub's light theme; false shows every code block in one colour.
@@ -262,6 +277,23 @@ struct PdfOptions {
     SlideSyntax slides = SlideSyntax::Auto;
     // PNG: the pixels an inch of a page takes, 36 to 600 (144: two pixels a point).
     int dpi = 144;
+    // With `pdfua`: PDF/UA-2 (ISO 14289-2) and WTPDF 1.0 in a PDF 2.0 file in place of PDF/UA-1; with
+    // `pdfa` too the file is PDF/A-4, or A-4f when a file is attached (a formula's MathML, the source).
+    bool pdfua2 = false;
+    // All but PNG: JPEG photos in the document are reduced to the pixels their place on the page needs at this many
+    // an inch, 96 to 600; 0 leaves them as they are.
+    int imageDpi = 0;
+    // Receives the faults of the names of figures, tables and others ("{#fig:x}") and of the references to
+    // them ("@fig:x"), in a document or book that names one.
+    ReferenceFaults* referenceFaults = nullptr;
+    // Receives the source of the first of BuildResult::failedImages that the document names, as the document has it, at most
+    // 4,096 bytes. Empty for none, and where only others failed: a theme's logo, a picture in an SVG, one of a PNG's pages that is
+    // found damaged when it is drawn.
+    std::string* failedImage = nullptr;
+    // PDF, PNG: with Color, emoji in the colours of the system's emoji font, or of the one the environment variable
+    // RAYOMD_EMOJI_FONT names; without one, and in an engine built with RAYOMD_EMOJI=OFF, as Text. The other formats
+    // leave them to their readers.
+    EmojiStyle emoji = EmojiStyle::Text;
 };
 
 // Legacy error reporting is retained for the bool-returning compatibility

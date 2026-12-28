@@ -48,9 +48,15 @@ inline void AppendUtf8(std::string& out, uint32_t cp) {
     out.append(bytes, EncodeUtf8(cp, bytes));
 }
 
+inline bool IsDigit(uint32_t cp) {
+    return cp >= '0' && cp <= '9';
+}
+inline bool IsLatin(uint32_t cp) {
+    return (cp | 0x20) >= 'a' && (cp | 0x20) <= 'z';
+}
 // A Latin or Greek letter: Office Math and MathML set a single one in italic unless told otherwise.
 inline bool IsMathLetter(uint32_t cp) {
-    return (cp >= 'A' && cp <= 'Z') || (cp >= 'a' && cp <= 'z') || (cp >= 0x391 && cp <= 0x3A9) ||
+    return IsLatin(cp) || (cp >= 0x391 && cp <= 0x3A9) ||
         (cp >= 0x3B1 && cp <= 0x3C9) || cp == 0x3D1 || cp == 0x3D5 || cp == 0x3D6 || cp == 0x3F0 || cp == 0x3F1 ||
         cp == 0x3F5;
 }

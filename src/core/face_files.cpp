@@ -16,7 +16,7 @@ FaceFile::~FaceFile() {
 #endif
 }
 
-std::unique_ptr<FaceFile> OpenFaceFile(const std::string& path) {
+std::unique_ptr<FaceFile> OpenFontFile(const std::string& path) {
     if (path.empty()) return nullptr;
     std::unique_ptr<FaceFile> file(new FaceFile);
 #ifndef _WIN32
@@ -38,9 +38,14 @@ std::unique_ptr<FaceFile> OpenFaceFile(const std::string& path) {
     file->data = reinterpret_cast<const uint8_t*>(file->owned.data());
     file->size = file->owned.size();
 #endif
-    if (!file->face.Open(file->data, file->size)) return nullptr;
     file->path = path;
     file->stamp = RayoMd::File::StampOf(RayoMd::File::PathFromUtf8(path));
+    return file;
+}
+
+std::unique_ptr<FaceFile> OpenFaceFile(const std::string& path) {
+    std::unique_ptr<FaceFile> file = OpenFontFile(path);
+    if (file != nullptr && !file->face.Open(file->data, file->size)) return nullptr;
     return file;
 }
 

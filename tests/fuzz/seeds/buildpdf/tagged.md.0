@@ -1,0 +1,24 @@
+€# T $x^2$
+
+[TOC]
+
+## Same
+
+## Same
+
+[a](#same-1) [b $y$](#same) [c](#spot) [d](#top) [e](#nope) [f](https://a.b/)
+
+One[^n], two[^n].[^m]
+
+<a id="spot"></a>
+
+> $$\frac{a}{b}$$
+>
+> - $x^2$
+
+- [x] $\ce{H2O}$
+
+[^n]: # In a note $z$
+
+    [g](#same)
+[^m]: $x^2$

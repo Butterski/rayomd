@@ -48,6 +48,7 @@ PINNED_INPUTS = {
                                "e2408ff2c92b175b0f7bf62c989bbb54c7b077528fe31f8d69b96fa09e7d61ed"),
     "Scripts.txt": ("Scripts.txt", "0071fd81b6aeae25f6e8bce8efec3066a6476a91b49bdb2f52dc76e817862a6a"),
     "ScriptExtensions.txt": ("ScriptExtensions.txt", "5c9d34a922f687726f2a8bcf57d49f905987e51f1b21b58c95a00fbe255cec23"),
+    "emoji-data.txt": ("emoji/emoji-data.txt", "80d00f8e616a0ef27fd6b8de3b758c06383b5d917e2977709578e68baf733bf1"),
 }
 
 CODE_POINTS = 0x110000
@@ -130,6 +131,13 @@ class Database:
         for points, fields in records(texts["DerivedBidiClass.txt"]):
             for point in points:
                 self.bidi[point] = fields[0]
+
+        # 2 for the emoji that are shown in colour without a selector (Emoji_Presentation), 1 for the others.
+        self.emoji: dict[int, int] = {}
+        for wanted, kind in (("Emoji", 1), ("Emoji_Presentation", 2)):
+            for points, fields in records(texts["emoji-data.txt"]):
+                if fields[0] == wanted:
+                    self.emoji.update(dict.fromkeys(points, kind))
 
         category = ["Cn"] * CODE_POINTS
         self.combining = [0] * CODE_POINTS
@@ -333,6 +341,16 @@ def mark_table(data: Database) -> dict[str, tuple[str, list[int]]]:
     return {"kMarks": ("uint32_t", [point << 15 | more << 8 | combining for point, more, combining in runs])}
 
 
+def emoji_table(data: Database) -> dict[str, tuple[str, list[int]]]:
+    runs: list[list[int]] = []
+    for point, kind in sorted(data.emoji.items()):
+        if runs and runs[-1][0] + runs[-1][1] + 1 == point and runs[-1][2] == kind and runs[-1][1] < 0x7F:
+            runs[-1][1] += 1
+        else:
+            runs.append([point, 0, kind])
+    return {"kEmoji": ("uint32_t", [point << 8 | more << 1 | kind - 1 for point, more, kind in runs])}
+
+
 def form_table(data: Database) -> dict[str, tuple[str, list[int]]]:
     forms = data.forms()
     runs: list[list[int]] = []
@@ -382,9 +400,10 @@ def generate(data: Database) -> tuple[str, int]:
         "kMirrorOf": "the one that mirrors it,",
         "kMirrorKinds": "and MirrorKind's bits with the number of characters.",
         "kMarks": "Runs of marks of one class: the first << 15 | how many more << 8 | Canonical_Combining_Class.",
+        "kEmoji": "Runs of emoji: the first << 8 | how many more << 1 | whether Emoji_Presentation is theirs.",
         "kForms": "Presentation forms: a letter less 0x600 << 24 | a form << 22 | how many from it on << 16 | the character of the first.",
     }
-    for tables in (property_tables(data), mirror_tables(data), mark_table(data), form_table(data)):
+    for tables in (property_tables(data), mirror_tables(data), mark_table(data), emoji_table(data), form_table(data)):
         for name, (kind, values) in tables.items():
             expect(max(values) < 256 ** WIDTHS[kind], "%s does not fit %s" % (name, kind))
             wide = max(values) > 0xFF
@@ -413,8 +432,8 @@ DUMP = r"""
 
 using namespace TinyPdf::Internal;
 
-// For every code point nine uint32_t: class, joining type, combining class, mirror, bracket, opens, and the decomposition
-// (whether, base, mark). Then for each argument, a mark, and each code point U that composes with it: mark, U, composed.
+// For every code point ten uint32_t: class, joining type, combining class, mirror, bracket, opens, the decomposition
+// (whether, base, mark) and what it is as an emoji. Then for each argument, a mark, and each code point U that composes with it: mark, U, composed.
 // Then the same for U+0627 and U+05E9 before every code point, the arguments' order turned round. Last, after three zeros,
 // each letter, form and its presentation form, and each two of the characters of a ligature and the ligature.
 int main(int count, char** marks) {
@@ -423,9 +442,10 @@ int main(int count, char** marks) {
         uint32_t base = 0, mark = 0;
         const uint32_t bracket = BidiBracket(point, opens);
         const bool parts = DecomposePair(point, base, mark);
-        const uint32_t values[9] = { static_cast<uint32_t>(BidiClassOf(point)), static_cast<uint32_t>(JoiningTypeOf(point)),
-            CombiningClassOf(point), BidiMirror(point), bracket, opens, parts, base, mark };
-        std::fwrite(values, 4, 9, stdout);
+        const uint32_t values[10] = { static_cast<uint32_t>(BidiClassOf(point)), static_cast<uint32_t>(JoiningTypeOf(point)),
+            CombiningClassOf(point), BidiMirror(point), bracket, opens, parts, base, mark,
+            static_cast<uint32_t>(EmojiKindOf(point)) };
+        std::fwrite(values, 4, 10, stdout);
     }
     for (int index = 1; index < count; index++) {
         const uint32_t mark = static_cast<uint32_t>(std::atoi(marks[index]));
@@ -464,7 +484,7 @@ def expected_record(data: Database, point: int, parts: dict[int, tuple[int, int]
     base, mark = parts.get(point, (0, 0))
     return (CLASSES.index(data.bidi[point]), JOINING.index(data.joining[point]), data.marks.get(point, 0),
             data.mirrors.get(point, point), {0x2329: 0x3008, 0x232A: 0x3009}.get(bracket, bracket), int(kind == "o"),
-            int(point in parts), base, mark)
+            int(point in parts), base, mark, data.emoji.get(point, 0))
 
 
 def check_lookups(data: Database) -> list[str]:
@@ -481,8 +501,8 @@ def check_lookups(data: Database) -> list[str]:
 
     differences = []
     parts = {composed: (base, mark) for composed, base, mark in decompositions}
-    end = CODE_POINTS * 36
-    for point, got in enumerate(struct.iter_unpack("=9I", dump[:end])):
+    end = CODE_POINTS * 40
+    for point, got in enumerate(struct.iter_unpack("=10I", dump[:end])):
         if got != expected_record(data, point, parts):
             differences.append("U+%04X: %s, not %s" % (point, got, expected_record(data, point, parts)))
     # Every pair, by the definition: Normalization Form D of both is the same.

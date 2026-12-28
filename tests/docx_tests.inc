@@ -868,8 +868,7 @@ uint32_t PngPixel(const std::string& png, int x, int y, int* width = nullptr, in
 
 // The vector kernels against the references, on random bytes and cells (their arithmetic wraps
 // alike for any value), at every length to 70 and four alignments.
-bool CheckRasterKernels() {
-    const RayoMd::Raster::Kernels& vector = RayoMd::Raster::ActiveKernels();
+bool CheckRasterKernels(const RayoMd::Raster::Kernels& vector) {
     const RayoMd::Raster::Kernels& scalar = RayoMd::Raster::ScalarKernels();
     uint64_t state = 0x9E3779B97F4A7C15ull;
     const auto next = [&state] {
@@ -936,7 +935,7 @@ bool CheckRasterKernels() {
 }
 
 bool CheckFormRaster() {
-    if (!CheckRasterKernels()) return false;
+    if (!CheckRasterKernels(RayoMd::Raster::ActiveKernels()) || !CheckRasterKernels(RayoMd::Raster::Sse2Kernels())) return false;
     // A form drawn at two pixels a point: fills, a clip, an opacity, a dashed stroke, a gradient.
     TinyPdf::PdfOptions options;
     TinyPdf::Internal::FormRasterizer rasterizer(options);

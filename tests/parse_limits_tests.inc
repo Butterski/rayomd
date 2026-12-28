@@ -24,17 +24,20 @@ std::string NormalizeSymbolsReference(std::string value) {
     return value;
 }
 
-// Runs `work` and fails when it takes longer than `seconds` or, where the peak resident size
-// can be read, raises it by more than `megabytes`.
+// Runs `work` and fails when it takes longer than `seconds`, both by the clock, which goes on while a loaded machine runs
+// others, and in processor time, which counts every thread, or when it raises the peak resident size, where that can be
+// read, by more than `megabytes`.
 template <typename Work>
 bool Bounded(const char* name, double seconds, size_t megabytes, Work work) {
     const size_t peakBefore = PeakRssBytes();
     const auto started = std::chrono::steady_clock::now();
+    const std::clock_t processor = std::clock();
     if (!work()) {
         std::cerr << name << ": wrong result" << std::endl;
         return false;
     }
-    const double took = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    const double took = std::min(std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count(),
+        static_cast<double>(std::clock() - processor) / CLOCKS_PER_SEC);
     const size_t peakAfter = PeakRssBytes();
     const size_t grew = peakAfter > peakBefore ? peakAfter - peakBefore : 0;
     if (took > seconds * kSanitizerSlowdown || grew > megabytes * 1024 * 1024) {

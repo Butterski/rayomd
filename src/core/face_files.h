@@ -33,8 +33,11 @@ struct FaceFile {
     RayoMd::File::Stamp stamp;
 };
 
-// The first face of the font file at `path` (UTF-8); null for an empty path, a file that cannot be read
-// (a regular file of at most kMaxFontBytes) and one without TrueType outlines.
+// The font file at `path` (UTF-8), its face not opened; null for an empty path and a file that cannot be read (a regular
+// file of at most kMaxFontBytes).
+std::unique_ptr<FaceFile> OpenFontFile(const std::string& path);
+
+// The first face of that file; null for one without TrueType outlines too.
 std::unique_ptr<FaceFile> OpenFaceFile(const std::string& path);
 
 // The regular face of the first of the system's families of `kind` that opens, and the paths of the family's

@@ -6,7 +6,10 @@
 
 #include "dialect.h"
 
+#include "inline_markdown.h"
+#include "label.h"
 #include "markdown_parser.h"
+#include "math_layout.h"
 #include "../common/text_utils.h"
 
 #include <algorithm>
@@ -149,9 +152,19 @@ void AppendAlt(std::string& out, std::string_view text) {
     }
 }
 
-// `text` as a link destination in angle brackets.
+// `text` as a link destination in angle brackets; an emoji's mark as what was typed, percent-encoded, as the text may be WinAnsi.
 void AppendDestination(std::string& out, std::string_view text) {
-    for (const char c : text) {
+    for (size_t at = 0; at < text.size(); at++) {
+        const char c = text[at];
+        if (const size_t end = c == kMarkSign && at + 1 < text.size() && text[at + 1] == kEmojiMark ? text.find(kMarkSign, at + 1) + 1 : 0) {
+            for (const char byte : CurrentPictures() != nullptr ? CurrentPictures()->TextOf(text.substr(at + 1, end - at - 2)) : std::string_view()) {
+                constexpr const char* kHex = "0123456789ABCDEF";
+                const char encoded[3] = { '%', kHex[static_cast<unsigned char>(byte) >> 4], kHex[static_cast<unsigned char>(byte) & 15] };
+                out.append(encoded, 3);
+            }
+            at = end - 1;
+            continue;
+        }
         if (c == '<' || c == '>' || c == '\\') out += '\\';
         out += c;
     }
@@ -615,6 +628,7 @@ public:
 
 private:
     RAYOMD_NOINLINE void Scan(size_t lineStart, size_t lineEnd, size_t from);
+    bool NamesReference(std::string_view text, size_t at, size_t end);
 
     std::string_view markdown;
     std::string& out;
@@ -627,6 +641,8 @@ private:
     NextOf dollar{ "$" };
     NextOf dollars{ "$$" };
     CodeSpans spans;
+    size_t braceRead = 0;   // the line up to here is read for braces, which `inBrace` tells one of to be open
+    bool inBrace = false;
 };
 
 bool TagHider::Run() {
@@ -693,6 +709,17 @@ bool TagHider::Run() {
     return true;
 }
 
+// Whether the '#' at `at` of a line, whose tag would end at `end`, begins the name of a figure or the like among
+// attributes, "{.wide #fig:x}" (label.h). Asked with growing positions, each byte is read once.
+RAYOMD_COLD bool TagHider::NamesReference(std::string_view text, size_t at, size_t end) {
+    if (KindAt(text, at + 1) == Label::None || end + 1 >= text.size() || !IsTagByte(static_cast<unsigned char>(text[end + 1]))) return false;
+    for (; braceRead < at; braceRead++) {
+        if (text[braceRead] == '{') inBrace = true;
+        else if (text[braceRead] == '}') inBrace = false;
+    }
+    return inBrace;
+}
+
 // The line [lineStart, lineEnd) from `from` on: escapes, code spans, formulas, comments and wiki
 // links skipped as Converter::Convert reads them, the tags in the text dropped.
 void TagHider::Scan(size_t lineStart, size_t lineEnd, size_t from) {
@@ -702,6 +729,8 @@ void TagHider::Scan(size_t lineStart, size_t lineEnd, size_t from) {
     dollar.Reset(text);
     dollars.Reset(text);
     spans.Reset();
+    braceRead = 0;
+    inBrace = false;
     const size_t size = text.size();
     for (size_t i = from; (i = RayoMd::Text::FindAny(text, i, '#', '\\', '`', '$', '%', '[')) < size;) {
         const char c = text[i];
@@ -714,7 +743,7 @@ void TagHider::Scan(size_t lineStart, size_t lineEnd, size_t from) {
                     word |= text[end] < '0' || text[end] > '9';
                 }
             }
-            if (word) {
+            if (word && !NamesReference(text, i, end)) {
                 // The tag and the space after it, else the space before it.
                 size_t dropFrom = lineStart + i;
                 size_t dropTo = lineStart + end;

@@ -2,7 +2,7 @@
 
 #pragma once
 
-// Formulas as MathML for ODT, written from the math parser's node tree: the structure of the TeX,
+// Formulas as MathML for ODT and tagged PDFs, written from the math parser's node tree: the structure of the TeX,
 // not a layout (omml.h does the same for DOCX). Beside the MathML stands the same formula in
 // LibreOffice Math's own language, StarMath 5.0, as the annotation LibreOffice writes and reads:
 // it lays a formula out from that text, and what it would make of the MathML alone loses accents
@@ -32,5 +32,9 @@ struct MathMlBox {
 // that is 0.
 bool AppendMathMl(std::string& out, std::string_view tex, bool display, MathParseResult& parsed, std::string& star,
     MathMlBox& box, uint32_t rgb = 0);
+
+// The same for a tagged PDF, of a formula already parsed: no annotation, no colour, and a symbol that no
+// reader sets in italics is not marked as upright, which one would say ("normal infinity").
+bool AppendPlainMathMl(std::string& out, const MathParseResult& parsed, bool display);
 
 } // namespace TinyPdf::Internal

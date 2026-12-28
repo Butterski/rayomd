@@ -1138,7 +1138,8 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Layou
         entries.back().file = std::move(pictures[index].file);
     }
     BuildResult result;
-    result.failedImages = builder.pictures.failed;
+    result.failedImages = builder.pictures.failures.Count();
+    result.photosLeft = builder.pictures.photos.asTheyAre;
     return result;
 }
 
@@ -1178,7 +1179,10 @@ public:
         builder.next = next_.get();
         builder.markdown = *parse.documentText;
         const std::unique_ptr<DocxSession::Kept>& last = tDocxSession->kept;
-        if (last != nullptr && SameOptions(last->options, parse.Options())) builder.last = last.get();
+        if (last == nullptr) return;
+        if (SameOptions(last->options, parse.Options())) builder.last = last.get();
+        // Room for this body at once, about as long as the last: grown by doubling, one of 30 MB took 15 of an edit's 71 ms.
+        builder.body.reserve(last->body->size() + (size_t(64) << 10));
     }
 
     // Once the package is made: to the caller where its text comes from, to the session the build.
@@ -1189,6 +1193,8 @@ public:
         next_->options = parse_.Options();
         next_->options.cancel = nullptr;
         next_->options.sourceMap = nullptr;
+        next_->options.referenceFaults = nullptr;
+        next_->options.failedImage = nullptr;
         next_->markdown = *parse_.documentText;
         next_->blocks = parse_.TakeBlocks();
         next_->sources = tDocxSource->body;
@@ -1258,6 +1264,8 @@ BuildResult BuildDocxEntries(const std::string& markdown, const PdfOptions& opti
 BuildResult BuildDocxEntriesWithSource(const std::string& markdown, const PdfOptions& options,
     std::vector<PackageEntry>& entries, DocxSource& source, DocxSession* session) {
     source = DocxSource();
+    const std::shared_ptr<ReferenceTrace> references = std::make_shared<ReferenceTrace>();
+    const ReferenceTrace::Scope tracing(*references);
     DocxSource* const outer = tDocxSource;
     DocxSession* const outerSession = tDocxSession;
     tDocxSource = &source;
@@ -1265,6 +1273,7 @@ BuildResult BuildDocxEntriesWithSource(const std::string& markdown, const PdfOpt
     const BuildResult result = BuildDocxEntries(markdown, options, entries);
     tDocxSource = outer;
     tDocxSession = outerSession;
+    if (references->Named()) source.references = references;
     return result;
 }
 

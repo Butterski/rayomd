@@ -104,9 +104,9 @@ Deliberate deviations and degradations:
   dictionary with `/FirstChar /LastChar /Widths` and no `/Encoding`. The fonts are named
   `/ABCDEF+RayoMDMath-…`, the tag made from the codes, and listed in every page's `/Font`
   resources. A document without a painted glyph adds nothing.
-- PDF/A (`--pdfa`) typesets formulas like any export. PDF/UA (`--pdfua`) shows every
-  formula's complete TeX source, as over a limit (`MathPool::Disable`): formulas have no
-  structure tags yet.
+- PDF/A (`--pdfa`) typesets formulas like any export. PDF/UA (`--pdfua`) makes
+  each a `Formula` with its words and its MathML
+  ([native_tagged_pdf.md](native_tagged_pdf.md)).
 - Symbol glyphs are shown one per text operator, so every glyph is placed by the layout,
   whatever its advance.
 - `MathFormula::Emit` is graphics-state neutral (one `q … Q`), writes 7-bit ASCII, and

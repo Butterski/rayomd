@@ -2,6 +2,7 @@
 
 #include "rayomd/tiny_pdf.h"
 #include "../src/core/access_policy.h"
+#include "../src/core/crossref.h"
 #include "../src/common/batch_report.h"
 #include "../src/common/exact_math.h"
 #include "../src/common/file_io.h"
@@ -21,6 +22,9 @@
 #include "../src/core/markdown_parser.h"
 #include "../src/core/math_layout.h"
 #include "../src/core/math_parser.h"
+#include "../src/core/mathml.h"
+#include "../src/core/spoken_math.h"
+#include "../src/core/export_pieces.h"
 #include "../src/core/rayomd_pdf_source.h"
 #include "../src/core/pdfa.h"
 #include "../src/core/highlight.h"
@@ -42,7 +46,16 @@
 #include "../src/core/text_way.h"
 #include "../src/core/bidi.h"
 #include "../src/core/right_text.h"
+#include "../src/core/color_font.h"
+#include "../src/core/color_tile.h"
+#include "../src/core/tile_kernels.h"
+#include "../src/core/emoji.h"
+#include "../src/core/emoji_fonts.h"
 #include "../src/core/shaping.h"
+#include "../src/core/pdf_operators.h"
+#include "../src/core/pdf_page.h"
+#include "../src/core/pdf_read/budget.h"
+#include "../src/core/pdf_read/filters.h"
 #include "../src/core/unicode_props.h"
 #include "../src/core/xml_check.h"
 #include "../src/core/zip_writer.h"
@@ -54,6 +67,7 @@
 #include "../src/core/form_raster.h"
 #include "../src/core/image_source.h"
 #include "../src/core/inline_trace.h"
+#include "../src/core/reference_trace.h"
 #include "../src/core/deck.h"
 #include "../src/core/deck_looks.h"
 #include "../src/core/font_families.h"
@@ -64,7 +78,12 @@
 #include "../src/core/png_codec.h"
 #include "../src/raster/glyph_masks.h"
 #include "../src/raster/jpeg.h"
+#include "../src/raster/jpeg_bits.h"
+#include "../src/raster/jpeg_encode.h"
 #include "../src/raster/jpeg_kernels.h"
+#include "../src/raster/plane_scale.h"
+#include "../src/core/image_info.h"
+#include "../src/core/photo_fit.h"
 #include "../src/raster/kernels.h"
 #include "../src/raster/canvas.h"
 #include "../src/raster/palette.h"
@@ -74,9 +93,11 @@
 #include "html_checks.h"
 #include "../src/common/base64.h"
 #include "odt_checks.h"
+#include "tagged_checks.h"
 #include "../src/common/crc32.h"
 #include "../src/common/thread_object.h"
 #include "../src/core/helper_pool.h"
+#include "../src/core/text_string.h"
 
 #include <algorithm>
 #include <array>
@@ -89,6 +110,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <ctime>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -1043,7 +1065,8 @@ bool CheckDirectImageLinks() {
 
 // How much slower the code runs under a sanitizer: the time bounds of the checks tell linear from
 // quadratic work (a quadratic input takes hours), so they grow with it. AddressSanitizer with
-// UBSan made bounded work 2 to 3.5 times slower on a busy machine.
+// UBSan and ThreadSanitizer run bounded work 10 to 40 times as slow as a release build, which needs
+// at most a fifth of its bounds.
 #if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
 #define RAYOMD_TEST_SANITIZER 1
 #elif defined(__has_feature)
@@ -1052,7 +1075,7 @@ bool CheckDirectImageLinks() {
 #endif
 #endif
 #ifdef RAYOMD_TEST_SANITIZER
-constexpr double kSanitizerSlowdown = 6.0;
+constexpr double kSanitizerSlowdown = 20.0;
 #else
 constexpr double kSanitizerSlowdown = 1.0;
 #endif
@@ -3686,7 +3709,8 @@ bool CheckChangedImageFiles() {
         ok = build("changing", 0, created) && created == mascotPdf;
     }
     if (ok) {
-        fs::copy_file(screenshot, changing, fs::copy_options::overwrite_existing);
+        fs::remove(changing);    // under Wine a copy does not overwrite
+        fs::copy_file(screenshot, changing);
         ok = build("changing", 0, replaced) && replaced == screenshotPdf;
     }
     if (ok) {
@@ -4799,6 +4823,7 @@ bool CheckSourceMap() {
 #include "pptx_tests.inc"
 #include "deck_looks_tests.inc"
 #include "png_tests.inc"
+#include "photo_tests.inc"
 #include "palette_tests.inc"
 #include "packed_parts_tests.inc"
 #include "pieces_tests.inc"
@@ -4808,12 +4833,18 @@ bool CheckSourceMap() {
 #include "shaping_tests.inc"
 #include "right_text_tests.inc"
 #include "right_slides_tests.inc"
+#include "spoken_tests.inc"
+#include "tagged_two_tests.inc"
+#include "pdf_pages_tests.inc"
+#include "crossref_tests.inc"
+#include "emoji_tests.inc"
 
 } // namespace
 
 int main(int argc, char** argv) {
     // makepkg and other builders set it, and packages without a date of their own then have that one: the tests expect none.
     epub_tests::SetEnvironment("SOURCE_DATE_EPOCH", "");
+    TinyPdf::Internal::SetEmojiFont(nullptr);       // whatever fonts the system has; emoji_tests makes its own
     if (argc == 3 && std::string_view(argv[1]) == "--packed-parts") return packed_parts_tests::Write(argv[2]);
     if (!CheckFormatter()) return 1;
     if (!CheckClassicMarkdownPhaseOne()) return 48;
@@ -4905,6 +4936,7 @@ int main(int argc, char** argv) {
     if (!pptx_tests::CheckPptx()) return 146;
     if (!deck_looks_tests::CheckLooks()) return 153;
     if (!png_tests::CheckPng()) return 147;
+    if (!photo_tests::CheckPhotos()) return 167;
     if (!html_export_tests::CheckHtmlExport()) return 148;
     if (!odt_tests::CheckOdt()) return 149;
     if (!palette_tests::Check()) return 150;
@@ -4917,6 +4949,11 @@ int main(int argc, char** argv) {
     if (!shaping_tests::Check()) return 162;
     if (!right_text_tests::Check()) return 163;
     if (!right_slides_tests::Check()) return 164;
+    if (!spoken_tests::Check()) return 165;
+    if (!tagged_two_tests::Check()) return 166;
+    if (!pdf_pages_tests::Check()) return 168;
+    if (!crossref_tests::Check()) return 169;
+    if (!emoji_tests::Check()) return 170;
 #ifdef _WIN32
     if (!CheckDirectImageLinks()) return 123;
 #endif

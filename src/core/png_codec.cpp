@@ -6,6 +6,7 @@
 #include "png_filter.h"
 #include "../common/crc32.h"
 #include "../common/large_room.h"
+#include "../common/string_growth.h"
 #include "../common/thread_object.h"
 
 #include <algorithm>
@@ -179,7 +180,16 @@ bool PremultiplyRow(const uint8_t* rgba, size_t width, uint32_t* out) {
 void AddToSquares(const uint32_t* pixels, size_t width, int shift, uint32_t* sums) {
 #if defined(__SSE2__)
     const __m128i zero = _mm_setzero_si128();
-    for (size_t x = 0; x < width; x++) {
+    size_t x = 0;
+    // Four pixels a step, where they are of one square.
+    for (; shift >= 2 && x + 4 <= width; x += 4) {
+        const __m128i four = _mm_loadu_si128(reinterpret_cast<const __m128i*>(pixels + x));
+        const __m128i two = _mm_add_epi16(_mm_unpacklo_epi8(four, zero), _mm_unpackhi_epi8(four, zero));
+        const __m128i channels = _mm_add_epi32(_mm_unpacklo_epi16(two, zero), _mm_unpackhi_epi16(two, zero));
+        __m128i* const sum = reinterpret_cast<__m128i*>(sums + (x >> shift) * 4);
+        _mm_storeu_si128(sum, _mm_add_epi32(_mm_loadu_si128(sum), channels));
+    }
+    for (; x < width; x++) {
         __m128i* const sum = reinterpret_cast<__m128i*>(sums + (x >> shift) * 4);
         const __m128i channels = _mm_unpacklo_epi16(_mm_unpacklo_epi8(_mm_cvtsi32_si128(static_cast<int>(pixels[x])), zero), zero);
         _mm_storeu_si128(sum, _mm_add_epi32(_mm_loadu_si128(sum), channels));
@@ -343,89 +353,171 @@ bool EncodePng(const uint32_t* pixels, size_t width, size_t height, PngRows& row
     return true;
 }
 
-bool DecodePng(std::string_view bytes, R::Image& image, uint64_t& budget, int shift, bool page) {
-    const auto* const data = reinterpret_cast<const uint8_t*>(bytes.data());
-    if (bytes.size() < 8 || std::memcmp(data, "\x89PNG\r\n\x1A\n", 8) != 0) return false;
-    uint32_t width = 0, height = 0;
-    uint8_t depth = 0, color = 0, interlace = 0;
+bool ReadPngParts(std::string_view png, PngParts& parts) {
+    const auto* const data = reinterpret_cast<const uint8_t*>(png.data());
+    if (png.size() < 8 || std::memcmp(data, "\x89PNG\r\n\x1A\n", 8) != 0) return false;
     bool header = false;
-    uint8_t palette[256][4] = {};
-    size_t paletteSize = 0;
-    bool key = false;
-    uint32_t keys[3] = {};
-    std::string idat;
-    for (size_t at = 8; at + 12 <= bytes.size();) {
+    size_t pieces = 0;
+    for (size_t at = 8; at + 12 <= png.size();) {
         const uint32_t length = Be32(data + at);
-        if (length > bytes.size() - at - 12) return false;
-        const uint8_t* const type = data + at + 4;
-        const uint8_t* const body = data + at + 8;
-        if (std::memcmp(type, "IHDR", 4) == 0 && length == 13) {
-            width = Be32(body);
-            height = Be32(body + 4);
-            depth = body[8];
-            color = body[9];
-            if (body[10] != 0 || body[11] != 0) return false;
-            interlace = body[12];
+        if (length > png.size() - at - 12) return false;
+        const std::string_view type = png.substr(at + 4, 4), body = png.substr(at + 8, length);
+        if (type == "IHDR" && length == 13) {
+            const uint8_t* const fields = data + at + 8;
+            parts.width = Be32(fields);
+            parts.height = Be32(fields + 4);
+            parts.depth = fields[8];
+            parts.color = fields[9];
+            if (fields[10] != 0 || fields[11] != 0) return false;
+            parts.interlaced = fields[12] != 0;
             header = true;
-        } else if (std::memcmp(type, "PLTE", 4) == 0) {
-            paletteSize = std::min<size_t>(256, length / 3);
-            for (size_t index = 0; index < paletteSize; index++) {
-                palette[index][0] = body[index * 3];
-                palette[index][1] = body[index * 3 + 1];
-                palette[index][2] = body[index * 3 + 2];
-                palette[index][3] = 255;
-            }
-        } else if (std::memcmp(type, "tRNS", 4) == 0) {
-            if (color == 3) {
-                for (size_t index = 0; index < length && index < 256; index++) palette[index][3] = body[index];
-            } else if (color == 0 && length >= 2) {
-                key = true;
-                keys[0] = static_cast<uint32_t>(body[0] << 8 | body[1]);
-            } else if (color == 2 && length >= 6) {
-                key = true;
-                for (int channel = 0; channel < 3; channel++) keys[channel] = static_cast<uint32_t>(body[2 * channel] << 8 | body[2 * channel + 1]);
-            }
-        } else if (std::memcmp(type, "IDAT", 4) == 0) {
-            idat.append(reinterpret_cast<const char*>(body), length);
-        } else if (std::memcmp(type, "IEND", 4) == 0) {
+        } else if (type == "PLTE") {
+            parts.palette = body;
+        } else if (type == "tRNS") {
+            parts.transparency = body;
+        } else if (type == "IDAT") {
+            if (pieces == 1) parts.joined = parts.rows;
+            if (pieces++ != 0) parts.joined += body;
+            parts.rows = pieces == 1 ? body : std::string_view(parts.joined);
+        } else if (type == "IEND") {
             break;
         }
         at += 12 + static_cast<size_t>(length);
     }
-    static constexpr int kChannels[7] = { 1, 0, 3, 1, 2, 0, 4 };
-    const double side = page ? kMaxPageImageSide : kMaxPictureSide;
-    if (!header || interlace != 0 || color > 6 || kChannels[color] == 0 || width == 0 || height == 0 || width > side || height > side) {
+    return header;
+}
+
+namespace {
+
+constexpr size_t kChannels[7] = { 1, 0, 3, 1, 2, 0, 4 };     // of a colour type, 0 for none
+
+size_t PaletteSize(const PngParts& parts) { return std::min<size_t>(256, parts.palette.size() / 3); }
+
+// Whether the picture is of a kind that is read, its sides at most `side`; its pixels are taken from `budget`.
+bool TakesPixels(const PngParts& parts, double side, uint64_t& budget) {
+    if (parts.interlaced || parts.color > 6 || kChannels[parts.color] == 0 || parts.width == 0 || parts.height == 0 ||
+        parts.width > side || parts.height > side) {
         return false;
     }
+    const int depth = parts.depth, color = parts.color;
     const bool lowDepth = depth == 1 || depth == 2 || depth == 4;
     if (!(depth == 8 || (depth == 16 && color != 3) || (lowDepth && (color == 0 || color == 3)))) return false;
-    if (color == 3 && paletteSize == 0) return false;
-    const uint64_t pixels = static_cast<uint64_t>(width) * height;
+    if (color == 3 && PaletteSize(parts) == 0) return false;
+    const uint64_t pixels = static_cast<uint64_t>(parts.width) * parts.height;
     if (pixels > budget) return false;
     budget -= pixels;
-    const size_t channels = static_cast<size_t>(kChannels[color]);
-    const size_t bits = channels * depth;
+    return true;
+}
+
+} // namespace
+
+bool ReadPngIndexes(const PngParts& png, std::string& indexes, uint64_t& budget) {
+    if (!TakesPixels(png, kMaxPictureSide, budget)) return false;
+    const size_t width = png.width, height = png.height;
+    RayoMd::Inflate::ZlibReader reader;
+    if (!reader.Start(reinterpret_cast<const uint8_t*>(png.rows.data()), png.rows.size(), (width + 1) * height, width + 1)) return false;
+    ResizeForOverwrite(indexes, width * height);
+    uint8_t* const pixels = reinterpret_cast<uint8_t*>(&indexes[0]);
+    const std::vector<uint8_t> none(width, 0);
+    for (size_t y = 0; y < height; y++) {
+        const uint8_t* const raw = reader.Take(width + 1);
+        uint8_t* const row = pixels + y * width;
+        if (raw == nullptr || !UnfilterPngRow(raw[0], raw + 1, y == 0 ? none.data() : row - width, width, 1, row)) return false;
+    }
+    unsigned most = 0;
+    size_t at = 0;
+#if defined(__SSE2__)
+    __m128i all = _mm_setzero_si128();
+    for (; at + 16 <= indexes.size(); at += 16) all = _mm_max_epu8(all, _mm_loadu_si128(reinterpret_cast<const __m128i*>(pixels + at)));
+    alignas(16) uint8_t lanes[16];
+    _mm_store_si128(reinterpret_cast<__m128i*>(lanes), all);
+    for (const uint8_t lane : lanes) most = std::max<unsigned>(most, lane);
+#endif
+    for (; at < indexes.size(); at++) most = std::max<unsigned>(most, pixels[at]);
+    return most < PaletteSize(png);
+}
+
+void PngOpacity(const PngParts& png, std::string_view indexes, std::string& opacity) {
+    uint8_t of[256];
+    std::memset(of, 255, sizeof(of));
+    png.transparency.copy(reinterpret_cast<char*>(of), sizeof(of));
+    ResizeForOverwrite(opacity, indexes.size());
+    const uint8_t* const from = reinterpret_cast<const uint8_t*>(indexes.data());
+    uint8_t* const to = reinterpret_cast<uint8_t*>(&opacity[0]);
+    size_t at = 0;
+#if defined(__SSE2__)
+    // Sixteen a step: a third of an emoji is of one clear colour.
+    const uint8_t* const none = static_cast<const uint8_t*>(std::memchr(of, 0, sizeof(of)));
+    const __m128i clear = _mm_set1_epi8(static_cast<char>(none != nullptr ? none - of : 0));
+    for (; at + 16 <= indexes.size(); at += 16) {
+        const __m128i sixteen = _mm_loadu_si128(reinterpret_cast<const __m128i*>(from + at));
+        if (none != nullptr && _mm_movemask_epi8(_mm_cmpeq_epi8(sixteen, clear)) == 0xFFFF) {
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(to + at), _mm_setzero_si128());
+            continue;
+        }
+        for (size_t next = at; next < at + 16; next += 4) {
+            to[next] = of[from[next]];
+            to[next + 1] = of[from[next + 1]];
+            to[next + 2] = of[from[next + 2]];
+            to[next + 3] = of[from[next + 3]];
+        }
+    }
+#endif
+    for (; at < indexes.size(); at++) to[at] = of[from[at]];
+}
+
+bool DecodePng(std::string_view bytes, R::Image& image, uint64_t& budget, int shift, bool page, const std::string* indexes) {
+    PngParts parts;
+    if (!ReadPngParts(bytes, parts) || !TakesPixels(parts, page ? kMaxPageImageSide : kMaxPictureSide, budget)) return false;
+    const uint32_t width = parts.width, height = parts.height;
+    const int depth = parts.depth, color = parts.color;
+    const auto part = [](std::string_view of, size_t at) { return static_cast<uint8_t>(of[at]); };
+    // The colour that stands for a clear pixel, where there is one.
+    const size_t samples = color == 0 ? 1 : 3;
+    const bool key = (color == 0 || color == 2) && parts.transparency.size() >= 2 * samples;
+    uint32_t keys[3] = {};
+    for (size_t index = 0; key && index < samples; index++) {
+        keys[index] = static_cast<uint32_t>(part(parts.transparency, 2 * index) << 8 | part(parts.transparency, 2 * index + 1));
+    }
+    // A palette's colours as pixels; an index past them is the last one's.
+    const size_t paletteSize = PaletteSize(parts);
+    uint32_t colors[256];
+    for (size_t index = 0; color == 3 && index < 256; index++) {
+        const size_t at = std::min(index, paletteSize - 1);
+        const uint8_t alpha = at < parts.transparency.size() ? part(parts.transparency, at) : uint8_t(255);
+        colors[index] = R::Premultiply(part(parts.palette, at * 3), part(parts.palette, at * 3 + 1), part(parts.palette, at * 3 + 2), alpha);
+    }
+    const size_t channels = kChannels[color];
+    const size_t bits = channels * static_cast<size_t>(depth);
     const size_t rowBytes = (static_cast<size_t>(width) * bits + 7) / 8;
     const size_t bpp = std::max<size_t>(1, bits / 8);
     RayoMd::Inflate::ZlibReader reader;
-    if (!reader.Start(reinterpret_cast<const uint8_t*>(idat.data()), idat.size(), (rowBytes + 1) * height, rowBytes + 1)) return false;
+    if (indexes == nullptr &&
+        !reader.Start(reinterpret_cast<const uint8_t*>(parts.rows.data()), parts.rows.size(), (rowBytes + 1) * height, rowBytes + 1)) {
+        return false;
+    }
     const uint32_t square = 1u << shift;   // pixels a side of a reduced one
     image.width = static_cast<int>((width + square - 1) >> shift);
     image.height = static_cast<int>((height + square - 1) >> shift);
     image.pixels.resize(static_cast<size_t>(image.width) * static_cast<size_t>(image.height));
     image.opaque = true;
-    std::vector<uint8_t> row(rowBytes), up(rowBytes, 0);
+    std::vector<uint8_t> row(indexes == nullptr ? rowBytes : 0), up(row.size(), 0);
     // The row being reduced, and the sums of its squares' channels.
     std::vector<uint32_t> full(shift > 0 ? width : 0), sums(shift > 0 ? static_cast<size_t>(image.width) * 4 : 0);
     const uint32_t maxLow = (1u << depth) - 1;
     for (uint32_t y = 0; y < height; y++) {
-        const uint8_t* const raw = reader.Take(rowBytes + 1);
-        if (raw == nullptr || !UnfilterPngRow(raw[0], raw + 1, up.data(), rowBytes, bpp, row.data())) return false;
+        const uint8_t* bytesOfRow = row.data();
+        if (indexes != nullptr) {
+            bytesOfRow = reinterpret_cast<const uint8_t*>(indexes->data()) + static_cast<size_t>(y) * width;
+        } else {
+            const uint8_t* const raw = reader.Take(rowBytes + 1);
+            if (raw == nullptr || !UnfilterPngRow(raw[0], raw + 1, up.data(), rowBytes, bpp, row.data())) return false;
+        }
         const auto sample = [&](size_t index) -> uint32_t {
             if (depth == 8) return row[index];
             if (depth == 16) return static_cast<uint32_t>(row[2 * index] << 8 | row[2 * index + 1]);
-            const size_t bit = index * depth;
-            return static_cast<uint32_t>(row[bit >> 3] >> (8 - depth - (bit & 7))) & maxLow;
+            const size_t bit = index * static_cast<size_t>(depth);
+            return static_cast<uint32_t>(row[bit >> 3] >> (8 - depth - static_cast<int>(bit & 7))) & maxLow;
         };
         const auto eight = [&](uint32_t value) -> uint8_t {
             if (depth == 16) return static_cast<uint8_t>(value >> 8);
@@ -433,25 +525,24 @@ bool DecodePng(std::string_view bytes, R::Image& image, uint64_t& budget, int sh
             return static_cast<uint8_t>(value * 255 / maxLow);
         };
         uint32_t* const out = shift > 0 ? full.data() : image.pixels.data() + static_cast<size_t>(y) * width;
-        const bool plain = depth == 8 && (color == 6 || (color == 2 && !key));
-        if (plain && color == 6) {
+        const bool plain = color == 3 || (depth == 8 && (color == 6 || (color == 2 && !key)));
+        if (color == 3) {
+            uint32_t most = 0, all = 0xFFFFFFFFu;
+            for (size_t x = 0; x < width; x++) {
+                const uint32_t index = depth == 8 ? bytesOfRow[x] : sample(x);
+                most = std::max(most, index);
+                all &= out[x] = colors[index];
+            }
+            if (most >= paletteSize && !page) return false;
+            image.opaque &= all >> 24 == 255;
+        } else if (plain && color == 6) {
             image.opaque &= PremultiplyRow(row.data(), width, out);
         } else if (plain) {
             for (size_t x = 0; x < width; x++) out[x] = R::PackArgb(255, row[3 * x], row[3 * x + 1], row[3 * x + 2]);
         }
         for (size_t x = 0; !plain && x < width; x++) {
             uint8_t r = 0, g = 0, b = 0, a = 255;
-            if (color == 3) {
-                uint32_t index = sample(x);
-                if (index >= paletteSize) {
-                    if (!page) return false;
-                    index = static_cast<uint32_t>(paletteSize - 1);
-                }
-                r = palette[index][0];
-                g = palette[index][1];
-                b = palette[index][2];
-                a = palette[index][3];
-            } else if (color == 0 || color == 4) {
+            if (color == 0 || color == 4) {
                 const uint32_t grey = sample(x * channels);
                 r = g = b = eight(grey);
                 if (color == 4) a = eight(sample(x * channels + 1));
@@ -473,11 +564,22 @@ bool DecodePng(std::string_view bytes, R::Image& image, uint64_t& budget, int sh
         const uint32_t line = y >> shift;
         if (y + 1 != height && (y + 1) >> shift == line) continue;
         const uint32_t rows = y + 1 - (line << shift);
-        for (uint32_t x = 0; x < static_cast<uint32_t>(image.width); x++) {
+        uint32_t* const means = image.pixels.data() + static_cast<size_t>(line) * static_cast<size_t>(image.width);
+        uint32_t x = 0;
+#if defined(__SSE2__)
+        // A whole square has a power of two of pixels, so its mean is a shift.
+        const __m128i half = _mm_set1_epi32(1 << (2 * shift - 1)), by = _mm_cvtsi32_si128(2 * shift);
+        for (; rows == square && x < width >> shift; x++) {
+            const __m128i sum = _mm_loadu_si128(reinterpret_cast<const __m128i*>(&sums[x * 4]));
+            const __m128i mean = _mm_srl_epi32(_mm_add_epi32(sum, half), by), words = _mm_packs_epi32(mean, mean);
+            means[x] = static_cast<uint32_t>(_mm_cvtsi128_si32(_mm_packus_epi16(words, words)));
+        }
+#endif
+        for (; x < static_cast<uint32_t>(image.width); x++) {
             const uint32_t count = rows * std::min(square, width - (x << shift));
             uint32_t pixel = 0;
             for (int channel = 0; channel < 4; channel++) pixel |= (sums[x * 4 + channel] + count / 2) / count << (8 * channel);
-            image.pixels[static_cast<size_t>(line) * static_cast<size_t>(image.width) + x] = pixel;
+            means[x] = pixel;
         }
         std::fill(sums.begin(), sums.end(), 0u);
     }

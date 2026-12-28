@@ -129,7 +129,7 @@ thread-local scope, as `ParseBudget` already passes per-parse state.
    (basename without `.md`, as Obsidian resolves them) added to `BookTargets::FileOfLink`.
    `[[a\|b]]` in tables as in Obsidian.
 4. **Embeds.** `![[image.png]]` and `![[image.png|300]]` (width) through the image path and
-   `ApplySizeHints`, under the local-image policy. Note embeds `![[Note]]` (transclusion) come
+   `PlacePicture`, under the local-image policy. Note embeds `![[Note]]` (transclusion) come
    later, confined to the book's folder like chapters.
 5. **Comments** `%%...%%`, inline and as blocks, are left out of the PDF.
 
@@ -265,9 +265,9 @@ footnotes, long pages and print output, from the follow-up report, are planned i
 - Code line numbers and highlighted lines from fence attributes (`{.numberLines}`,
   `{hl_lines="2-4"}`).
 - Captions, figure and table numbering, cross-references (pandoc-crossref syntax).
-- PDF/UA formulas as `Formula` elements with their TeX as alternate text (today `--pdfua`
-  shows the source); PDF/UA-2; PDF/A-2b.
-- Emoji: per-glyph fallback to an installed emoji font, monochrome first.
+- PDF/A-2b; tagged slides; MathML as structure elements (`native_tagged_pdf.md`).
+- Emoji: done, in colour with `--emoji`, in PDF, PNG and slides ([native_emoji.md](native_emoji.md)). Left: `:shortcodes:`, emoji in the
+  labels of diagrams, `sbix` fonts.
 - A diagram renderer hook (`--diagram=dot:CMD`) for Graphviz, PlantUML, D2 or Kroki, named only
   on the command line, never by a document.
 - `--watch`; `--show-properties` (front matter as a key/value block); MkDocs `nav` as a book

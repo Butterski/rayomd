@@ -13,6 +13,7 @@
 #endif
 #include "export_parse.h"
 #include "export_shared.h"
+#include "image_source.h"
 #include "markdown_parser.h"
 #include "math_layout.h"
 
@@ -154,7 +155,8 @@ public:
     std::vector<std::string> chapters;       // their bodies; an EPUB's from chapterStart on
     std::vector<MediaFile> media;
     std::vector<SourceFile> files;
-    uint32_t failedImages = 0;
+    ImageFailures failures;
+    uint32_t photosLeft = 0;           // PhotoFitter::asTheyAre
     bool visual = false;                     // an image, diagram or formula was shown
     bool turned = false;                     // text runs from the right: the page's (ExportParse) or an element's
     bool wideFormula = false;                // a line of an HTML page holds a formula wider than a phone's page

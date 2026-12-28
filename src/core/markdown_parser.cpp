@@ -7,6 +7,7 @@
 #include "highlight.h"
 #include "html.h"
 #include "inline_markdown.h"
+#include "label.h"
 #include "../common/text_utils.h"
 #include "../common/compiler.h"
 #include "../common/string_growth.h"
@@ -804,10 +805,13 @@ static bool IsEscapedAt(std::string_view text, size_t position) {
     return (slashes & 1) != 0;
 }
 
-// First "$$" in text that is not preceded by an odd number of backslashes.
+// First "$$" in text that is not preceded by an odd number of backslashes, nor an emoji's.
 static size_t FindDisplayClose(std::string_view text) {
     for (size_t position = text.find("$$"); position != std::string_view::npos;
          position = text.find("$$", position + 1)) {
+        // Of a dollar sign and an emoji's mark, or of two marks. As two tests: GCC then inlines the rest of this file as before.
+        if (position + 2 < text.size() && text[position + 2] == kEmojiMark) continue;
+        if (EndsEmojiMark(text, position)) continue;
         if (!IsEscapedAt(text, position)) return position;
     }
     return std::string_view::npos;
@@ -829,7 +833,7 @@ static bool IsBlankChar(char ch) {
 //   (false)   neither: the line is classified like any other text.
 static bool ClassifyMathLine(LineInfo& info) {
     std::string_view trimmed = info.trimmed;
-    if (StartsWith(trimmed, "$$")) {
+    if (StartsWith(trimmed, "$$") && (trimmed.size() == 2 || trimmed[2] != kEmojiMark)) {
         std::string_view rest = trimmed.substr(2);
         size_t close = FindDisplayClose(rest);
         if (close == std::string_view::npos) {
@@ -1005,6 +1009,7 @@ static RAYOMD_NOINLINE void JoinParagraph(const std::vector<std::string_view>& l
     size_t first, size_t end, std::string& text) {
     if (end - first == 1 && !HasHardLineBreak(lines[first])) {
         text.assign(infos[first].trimmed.data(), infos[first].trimmed.size());
+        NoteText(text);
         return;
     }
     const std::string_view last = lines[end - 1];
@@ -1020,6 +1025,7 @@ static RAYOMD_NOINLINE void JoinParagraph(const std::vector<std::string_view>& l
         out += line.size();
     }
     text.resize(static_cast<size_t>(out - begin));
+    NoteText(text);
 }
 
 static Block& AppendBlock(std::vector<Block>& blocks, BlockType type) {
@@ -1049,7 +1055,12 @@ static size_t FindMathBlockClose(const std::vector<LineInfo>& infos, size_t open
         } else {
             size_t close = FindDisplayClose(trimmed);
             if (close != std::string_view::npos) {
-                if (!TrimView(trimmed.substr(close + 2)).empty()) break;
+                const std::string_view rest = TrimView(trimmed.substr(close + 2));
+                // Its label, "$$ {#eq:x}", or text, and then no display formula.
+                if (!rest.empty()) {
+                    const Label label = LabelEnds(rest);
+                    if (label.kind != Label::Equation || label.begin != 0) break;
+                }
                 lastContent = TrimView(trimmed.substr(0, close));
                 return hasContent || !lastContent.empty() ? index : std::string_view::npos;
             }
@@ -1228,12 +1239,12 @@ std::vector<Block> ParseMarkdownLevel(const std::string& markdown, int depth, Fo
     return ParseMarkdownText(markdown, depth, notes);
 }
 
-// Obsidian's dialect: its syntax turned into RayoMD's first (RewriteDocument, RewriteObsidian with
+// Obsidian's dialect, and any of a build whose emoji are marks: turned into RayoMD's syntax first (RewriteDocument, RewriteObsidian with
 // a build's embed lines taken out), out of line; a document without any is parsed as it is. The
 // rewrite fills a string of this frame, no assignment: a move-assignment here changed what GCC
 // inlined into ParseMarkdownImpl (+0.36 % instructions on notes.md, a string destructor no longer
 // inlined), and so did a test for embeds here (+0.35 %).
-static RAYOMD_NOINLINE std::vector<Block> ParseObsidian(const std::string& markdown, Footnotes* footnotes) {
+static RAYOMD_NOINLINE std::vector<Block> ParseRewritten(const std::string& markdown, Footnotes* footnotes) {
     std::string converted;
     const std::string& text = RewriteDocument(markdown, converted) ? converted : markdown;
     const ParseBudget budget(text.size());
@@ -1244,7 +1255,7 @@ std::vector<Block> ParseMarkdown(const std::string& markdown, Footnotes* footnot
 #ifdef RAYOMD_BUILD_SESSION
     if (footnotes != nullptr && SessionParses()) return ParseInSession(markdown, *footnotes);
 #endif
-    if (ObsidianDialect()) return ParseObsidian(markdown, footnotes);
+    if (RewritesDocument()) return ParseRewritten(markdown, footnotes);
     const ParseBudget budget(markdown.size());
     return footnotes == nullptr ? ParseMarkdownText(markdown, 0, nullptr) : ParseWithFootnotes(markdown, *footnotes);
 }

@@ -24,6 +24,7 @@ struct BookFiles {
     std::vector<Footnotes> footnotes;         // each file's
     std::vector<ContentsEntry> contents;      // the book's table of contents, none without one
     bool notes = false;                       // some file has footnotes
+    bool winAnsi = false;                     // set before: the texts are WinAnsi bytes, not UTF-8
 
     BookFiles();
     ~BookFiles();
@@ -48,6 +49,11 @@ void ParseBookFiles(const std::vector<BookChapter>& chapters, const std::vector<
 // files' paths, normalized (lexically_normal), none for a part.
 size_t BookFileOfLink(const std::vector<BookChapter>& chapters, const std::vector<std::string>& paths, size_t from,
     std::string_view link);
+
+// The link to a book's file `to` for a file `from` of it (paths as BookChapter::path has them), relative and percent-encoded but
+// for unreserved bytes and '/', so that it holds no syntax of Markdown or Obsidian's dialect; BookFileOfLink reads it. Empty for
+// a file on another drive.
+std::string BookLink(std::string_view from, std::string_view to);
 
 // --backlinks (PdfOptions::backlinks): ends each of `texts`, the Markdown of `book`'s files, that
 // other files link to with a paragraph "Linked from: [A](<a.md>), [B](<b.md>)", those files in

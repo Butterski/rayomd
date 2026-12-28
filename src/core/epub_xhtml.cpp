@@ -7,10 +7,10 @@
 #include "embeds.h"
 #include "highlight.h"
 #include "html.h"
-#include "image_source.h"
 #include "inline_markdown.h"
 #include "math_layout.h"
 #include "mermaid.h"
+#include "photo_fit.h"
 #include "svg.h"
 #include "table_words.h"
 #include "text_way.h"
@@ -20,6 +20,7 @@
 #include "../common/file_io.h"
 #include "../common/path.h"
 #include "../common/text_utils.h"
+#include "../common/thread_object.h"
 
 #include <algorithm>
 #include <atomic>
@@ -220,12 +221,16 @@ unsigned ViewBoxWidth(std::string_view svg) {
 class Builder::Impl {
 public:
     Impl(Builder& owner, const PdfOptions& buildOptions, const ExportParse& buildParse)
-        : b(owner), options(buildOptions), parse(buildParse), policy(buildOptions), fromRight(buildParse.fromRight) {}
+        : b(owner), options(buildOptions), parse(buildParse), policy(buildOptions), photos(buildOptions), fromRight(buildParse.fromRight) {
+        // Readers and browsers set text wider than the page: up to 46 em (StyleSheet).
+        if (photos.Reduces()) photos.SetRoom(std::max(photos.RoomWidth(), 552.0), photos.RoomHeight());
+    }
 
     Builder& b;
     const PdfOptions& options;
     const ExportParse& parse;
     LocalImagePolicy policy;
+    PhotoFitter photos;
     std::string folder;   // ExportParse::LinkFolder of the file being written
     UrlFetchBudget urlBudget;
     InlineRuns runs;
@@ -265,9 +270,11 @@ public:
     size_t diagramBytes = 0;
     struct Formula {
         std::string element;   // <svg ...>; empty: shown as its source
+        size_t bytes = 0;      // of the element with its drawing
         uint32_t glyphs = 0;   // an HTML page's: in formulaGlyphs
     };
-    std::unordered_map<std::string, Formula> formulas;
+    using Formulas = std::unordered_map<std::string, Formula>;
+    Formulas formulas;
     std::vector<MathGlyphUse> formulaGlyphs;
     size_t formulaBytes = 0;
     std::vector<uint8_t> codeClasses;
@@ -421,6 +428,7 @@ public:
         file = index;
         SourceFile& f = b.files[index];
         if (parse.book != nullptr) policy.SetChapter(f.path);   // as the PDF does, for every file
+        if (photos.Reduces()) photos.FitAhead(*f.blocks, policy, false);
         if (parse.book != nullptr && Html()) folder = parse.LinkFolder(f.bookIndex);
         const size_t noteCount = f.notes != nullptr ? f.notes->notes.size() : 0;
         queued.assign(noteCount, false);
@@ -935,24 +943,39 @@ public:
         if (!IsHttpUrl(source.src)) sourceKey += RayoMd::File::ParentOf(b.files[file].path);
         sourceKey += '\0';
         sourceKey += source.src;
+        if (photos.Reduces()) sourceKey += photos.SizeKey(source);
         const auto known = sourceNames.find(sourceKey);
         if (known != sourceNames.end()) return known->second;
         std::string name;
         ResolvedImage resolved;
-        if (ResolveImageSource(policy, options, source.src, base, resolved) && failedKeys.count(resolved.key) == 0) {
+        const bool allowed = ResolveImageSource(policy, options, source.src, base, resolved);
+        std::string data;
+        FittedPhoto photo;
+        PhotoFitter::Outcome outcome = PhotoFitter::Outcome::Whole;
+        if (allowed && photos.Reduces()) {
+            // A photo that is not reduced stays as it is: readers turn it as its EXIF says. A URL is fetched once: its photo
+            // has one size, the room's.
+            PhotoFile photoFile(*this, resolved, source.src);
+            outcome = photos.Reduce(resolved.key, resolved.url ? nullptr : &source, photoFile, data, photo);
+            b.photosLeft = photos.asTheyAre;
+        }
+        if (allowed && failedKeys.count(resolved.key) == 0) {
             const auto added = imageNames.find(resolved.key);
             if (added != imageNames.end()) {
                 name = added->second;
             } else {
-                std::string data;
-                auto kept = b.keepFiles ? KeepResolvedImage(resolved, options, [&data](std::string_view head) {
+                const bool reduced = outcome == PhotoFitter::Outcome::Reduced;
+                if (reduced) data = std::move(photo.bytes);
+                const bool have = !data.empty();
+                auto kept = b.keepFiles && !reduced ? KeepResolvedImage(resolved, options, [&data](std::string_view head) {
                     const char* extension = "";
                     bool stored = false;   // not of an SVG, whose end is looked at too
-                    if (ImageType(head, extension, stored) == nullptr || !stored) return false;
+                    if (ImageType(head, extension, stored) == nullptr || !stored) return HeadTells::More;
                     data = head;
-                    return true;
+                    return HeadTells::All;
                 }) : nullptr;
-                const bool read = kept != nullptr || ReadResolvedImage(resolved, options, urlBudget, source.src, data);
+                const bool read = kept != nullptr || have ||
+                    (outcome != PhotoFitter::Outcome::Unread && ReadResolvedImage(resolved, options, urlBudget, source.src, data));
                 if (Stopped()) return std::string();   // a cancelled read is no failure to keep
                 if (read && !b.AddImage(resolved.key, std::move(data), name, std::move(kept))) name.clear();
                 if (name.empty()) failedKeys.insert(resolved.key);
@@ -961,6 +984,16 @@ public:
         sourceNames.emplace(std::move(sourceKey), name);
         return name;
     }
+
+    class PhotoFile final : public ResolvedPhotoFile {
+    public:
+        PhotoFile(Impl& writer, ResolvedImage& image, const std::string& src)
+            : ResolvedPhotoFile(writer.options, writer.urlBudget, image, src), writer_(writer) {}
+        bool Has(const std::string& key, size_t&) override { return writer_.imageNames.count(key) != 0; }
+
+    private:
+        Impl& writer_;
+    };
 
     // An image block: its images side by side, one of a row that cannot be shown as its alt text
     // among them; with none to show, the PDF's fallback paragraph. Each counts in failedImages.
@@ -974,7 +1007,7 @@ public:
         }
         size_t shown = 0;
         for (const Shown& item : items) {
-            if (item.name.empty()) b.failedImages++;
+            if (item.name.empty()) b.failures.Add(item.source->src);
             else shown++;
         }
         if (shown == 0) {
@@ -1146,7 +1179,7 @@ public:
         const std::string name = ShowImage(image);
         const bool linked = !target.link.empty() && OpenLink(target.link);
         if (name.empty()) {
-            b.failedImages++;
+            b.failures.Add(image.src);
             out->Text(ImageFallbackText(image, std::string(alt)));
         } else {
             b.visual = true;
@@ -1386,6 +1419,7 @@ public:
         key += display ? 'd' : 't';
         key += bold ? 'b' : 'r';
         auto found = formulas.find(key);
+        RAYOMD_SOURCE(if (found == formulas.end() && !DrawsFormulas()) found = TakeLastFormula(key);)
         if (found == formulas.end()) {
             Formula entry;
             if (formulaBytes < kMaxFormulaBytes) {
@@ -1395,7 +1429,9 @@ public:
                 if (!formula.Empty() && !formula.SourceFallback() &&
                     (Html() ? formula.EmitSvgUses(svg, glyphs) : formula.EmitSvgElement(svg)) &&
                     formulaBytes + svg.size() <= kMaxFormulaBytes) {
-                    const bool wide = AppendInlineFormula(entry.element, formula, tex, svg);
+                    const std::string_view drawing = DrawsFormulas() ? std::string_view(svg) : "<svg/>";
+                    const bool wide = AppendInlineFormula(entry.element, formula, tex, drawing);
+                    entry.bytes = entry.element.size() + svg.size() - drawing.size();
                     if (wide && !display) b.wideFormula = true;
                     if (Html()) {
                         formulaBytes += svg.size();
@@ -1415,8 +1451,8 @@ public:
                 for (int word = 0; word < 4; word++) page.bits[face][word] |= own.bits[face][word];
             }
         } else {
-            if (formulaBytes + formula.element.size() > kMaxFormulaBytes) return false;
-            formulaBytes += formula.element.size();
+            if (formulaBytes + formula.bytes > kMaxFormulaBytes) return false;
+            formulaBytes += formula.bytes;
             b.svgChapters.resize(b.chapters.size());
             b.svgChapters[chapter] = 1;
         }
@@ -1425,6 +1461,34 @@ public:
         out->Bytes(formula.element);
         return true;
     }
+
+    // False for a viewer, which sets a formula from its label: outlines are most of a chapter with formulas.
+    bool DrawsFormulas() const {
+#ifdef RAYOMD_VIEWER
+        return b.sourceBlocks == nullptr;
+#else
+        return true;
+#endif
+    }
+
+#ifdef RAYOMD_VIEWER
+    // The formulas of the thread's last build for a viewer. It builds at every key, which changes one of them at most:
+    // to lay the others out, and to draw them for their size, was five sixths of the build of a chapter of formulas.
+    static Formulas& LastFormulas() {
+        RAYOMD_THREAD_OBJECT(Formulas, last);
+        return last;
+    }
+    Formulas::iterator TakeLastFormula(const std::string& key) {
+        auto last = LastFormulas().extract(key);
+        // One that showed its source may have come after the 64 MiB.
+        return last.empty() || last.mapped().element.empty() ? formulas.end() : formulas.insert(std::move(last)).position;
+    }
+    ~Impl() {
+        if (DrawsFormulas()) return;
+        if (b.cancelled) LastFormulas().merge(formulas);
+        else LastFormulas().swap(formulas);
+    }
+#endif
 
     // `svg` ("<svg ...", EmitSvgElement, EmitSvgUses) of `formula` with its label, and its size and place
     // on the line in em of the text. Whether it is wider than a phone's page.
@@ -1457,7 +1521,7 @@ const char* PageKey(const SourceFile& file) {
 }
 
 Builder::Builder(const PdfOptions& options, const ExportParse& parse, Flavour outputFlavour)
-    : flavour(outputFlavour), impl(new Impl(*this, options, parse)) {
+    : flavour(outputFlavour), failures(options), impl(new Impl(*this, options, parse)) {
     turned = parse.fromRight;
     files.reserve(parse.files.size());
     for (const ParsedFile& file : parse.files) {
@@ -1940,7 +2004,7 @@ void AppendCover(std::string& body, const std::string& logo, const std::string& 
         Lit(body, "\" alt=\"\"/></p>\n");
         builder.visual = true;
     } else if (!logo.empty()) {
-        builder.failedImages++;   // as the PDF counts a logo it cannot show
+        builder.failures.Add();   // as the PDF counts a logo it cannot show
     }
     Lit(body, "<h1>");
     AppendXmlText(body, title);

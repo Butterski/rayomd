@@ -251,8 +251,10 @@ struct Exported {
 // Runs `job` with `options`: 0 with `exported`, or the exit code with its message in `error`.
 // Characters no font could show and images that could not be are said through `writers.warn`, a text at a
 // time. `buffer` is the output's, kept from export to export.
-inline int RunExport(const ExportJob& job, const TinyPdf::PdfOptions& options, const Writers& writers,
+inline int RunExport(const ExportJob& job, TinyPdf::PdfOptions options, const Writers& writers,
     std::string& buffer, Exported& exported, std::string& error) {
+    TinyPdf::ReferenceFaults faults;
+    options.referenceFaults = &faults;
     exported.output = job.output;
     TinyPdf::BuildResult& result = exported.result;
     const auto build = [&](RayoMd::File::Pieces& into) {
@@ -288,10 +290,24 @@ inline int RunExport(const ExportJob& job, const TinyPdf::PdfOptions& options, c
 #endif
         result = build(output);
     if (!result) return failed();
-    if (result.missingCharacters != 0) writers.warn(MissingCharactersWarning(job.label, result.missingCharacters));
+    if (!faults.unknown.empty()) {
+        writers.warn(ReferencesWarning(job.label, "nothing is named", faults.unknown, "the references stay as typed"));
+    }
+    if (!faults.repeated.empty()) {
+        writers.warn(ReferencesWarning(job.label, "named more than once:", faults.repeated, "references go to the first"));
+    }
+    if (result.missingCharacters != 0) {
+        const bool emoji = RAYOMD_EMOJI && options.emoji == TinyPdf::EmojiStyle::Text &&
+            (job.format == OutputFormat::Pdf || job.format == OutputFormat::Png);
+        writers.warn(MissingCharactersWarning(job.label, result.missingCharacters, emoji));
+    }
+#if RAYOMD_EMOJI
+    if (result.lacksEmojiFont) writers.warn(EmojiFontWarning(job.label));
+#endif
     if (result.failedImages != 0) {
         writers.warn(FailedImagesWarning(job.label, result.failedImages, options.enableUrlImages, options.allowUnsafeLocalImages));
     }
+    if (result.photosLeft != 0) writers.warn(PhotosLeftWarning(job.label, result.photosLeft));
     if (job.markdown != nullptr && (job.format == OutputFormat::Pdf || job.format == OutputFormat::Png) &&
         options.slides == TinyPdf::SlideSyntax::Auto && !options.pdfua && LooksLikeSlidev(*job.markdown)) {
         writers.warn(SlidevNote(job.label));

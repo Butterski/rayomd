@@ -2,6 +2,8 @@
 
 #include "contents.h"
 
+#include "label.h"
+
 #include <algorithm>
 #include <string_view>
 #include <unordered_map>
@@ -236,7 +238,7 @@ std::vector<HeadingNumber> NumberHeadings(const std::vector<Block>& blocks, int 
     SectionCounters counters;
     for (size_t index = 0; index < blocks.size(); index++) {
         const Block& block = blocks[index];
-        if (!IsListedHeading(block) || index == census.title) continue;
+        if (!IsListedHeading(block) || index == census.title || block.task == kUnnumbered) continue;
         const int level = std::clamp(block.level, 1, 6);
         if (level <= last) numbers.push_back({ block.text.data(), counters.Next(level - top) });
     }
@@ -259,7 +261,7 @@ std::vector<HeadingNumber> NumberBookHeadings(const std::vector<BookContentsFile
     for (const BookContentsFile& file : files) {
         if (file.blocks == nullptr) continue;
         for (const Block& block : *file.blocks) {
-            if (!IsListedHeading(block)) continue;
+            if (!IsListedHeading(block) || block.task == kUnnumbered) continue;
             const int level = levelOf(block, file.shift);
             if (level <= last) numbers.push_back({ block.text.data(), counters.Next(level - top) });
         }

@@ -205,7 +205,21 @@ void TableRows::Set(size_t row, size_t column, std::string_view text) {
     SetCell(table->cells[row * table->columns + column], text);
 }
 
+// Whether one of the cells has a formula or a note's mark, not emoji alone.
+static bool HasFormulas(const std::vector<TableRows::Special>& cells) {
+    for (const TableRows::Special& cell : cells) {
+        for (size_t at = cell.text.find(kMathTextOpen); at != std::string::npos; at = cell.text.find(kMathTextOpen, at + 1)) {
+            if (cell.text[at + 1] != kEmojiMark) return true;
+        }
+    }
+    return false;
+}
+
 void TableRows::ShowPlain(const std::vector<Special>& special) {
+    if (!HasFormulas(special)) {
+        table->markdown = true;
+        return;
+    }
     constexpr unsigned char kSyntax = RayoMd::Text::kByteInlineSyntax | RayoMd::Text::kByteSymbolLead;
     const bool marked = HasMathTextBytes(table->text);
     ScratchRuns scratch;
@@ -233,6 +247,11 @@ void TableRows::ShowPlain(const std::vector<Special>& special) {
         }
         SetCell(cell, cleaned);
     }
+}
+
+bool TableRows::FindEmoji() {
+    table->markdown = table->text.find(kEmojiMark) != std::string::npos;
+    return table->markdown;
 }
 
 } // namespace TinyPdf::Internal

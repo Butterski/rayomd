@@ -72,4 +72,9 @@ jobs:
           test -f docs/development/native_odt.md
           test -f docs/development/native_html.md
           test -f docs/development/native_png.md
+          test -f docs/development/native_photos.md
+          test -f docs/development/pdf_pages.md
           test -f docs/development/native_rtl.md
+          test -f docs/development/native_tagged_pdf.md
+          test -f docs/development/native_crossref.md
+          test -f docs/development/native_emoji.md

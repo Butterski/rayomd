@@ -4,6 +4,7 @@
 
 #include "access_policy.h"
 #include "embeds.h"
+#include "markdown_parser.h"
 #include "vault.h"
 #include "../common/path.h"
 #include "../common/string_growth.h"
@@ -949,6 +950,25 @@ bool ReadImageHead([[maybe_unused]] const ResolvedImage& image, [[maybe_unused]]
     return RayoMd::File::ReadHead(file.path, !options.allowUnsafeLocalImages, most, head, file.identity) &&
         file.identity.size >= kKeptImageBytes && file.identity.size <= kMaxImageBytes;
 #endif
+}
+
+void PlacePicture(const ImageSource& source, double roomW, double roomH, bool covers, double& w, double& h) {
+    const double wantW = source.widthPercent ? source.widthHint * roomW : source.widthHint;
+    const double wantH = source.heightHint;
+    if (wantW > 0.0 && wantH > 0.0) {
+        w = wantW;
+        h = wantH;
+    } else if (wantW > 0.0) {
+        h *= wantW / w;
+        w = wantW;
+    } else if (wantH > 0.0) {
+        w *= wantH / h;
+        h = wantH;
+    }
+    const double across = roomW / w, down = roomH / h;
+    const double scale = std::min(1.0, covers ? std::max(across, down) : std::min(across, down));
+    w *= scale;
+    h *= scale;
 }
 
 } // namespace TinyPdf::Internal

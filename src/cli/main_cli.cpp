@@ -261,6 +261,7 @@ struct CliExportOptions {
     bool fastImages = false;
     bool pdfa = false;
     bool pdfua = false;
+    bool pdfua2 = false;
     bool highlightCode = true;
     bool diagrams = true;
     bool toc = false;
@@ -277,6 +278,8 @@ struct CliExportOptions {
     bool hideTags = false;
     TinyPdf::SlideSyntax slides = TinyPdf::SlideSyntax::Auto;   // --slides[=marp|slidev], --no-slides
     int dpi = 144;               // --dpi=N
+    int imageDpi = 0;            // --image-dpi[=N]
+    TinyPdf::EmojiStyle emoji = TinyPdf::EmojiStyle::Text;      // --emoji[=color|text]
     TinyPdf::PdfTheme theme;
     unsigned workers = 0;
     // Batch modes: subfolders too, mirrored under the output folder; documents whose PDF is
@@ -312,7 +315,8 @@ bool ParseExportOptions(int argc, char** argv, int start, CliExportOptions& opti
         else if (value == "--compress") options.compress = true;
         else if (value == "--fast-images") options.fastImages = true;
         else if (value == "--pdfa") options.pdfa = true;
-        else if (value == "--pdfua") options.pdfua = true;
+        else if (value == "--pdfua" || value == "--pdfua=1") options.pdfua = true, options.pdfua2 = false;
+        else if (value == "--pdfua=2") options.pdfua = options.pdfua2 = true;
         else if (value == "--no-highlight") options.highlightCode = false;
         else if (value == "--no-diagrams") options.diagrams = false;
         else if (value == "--black-text") options.blackText = true;
@@ -355,6 +359,18 @@ bool ParseExportOptions(int argc, char** argv, int start, CliExportOptions& opti
             return false;
         }
         else if (value == "--no-slides") options.slides = TinyPdf::SlideSyntax::Off;
+        else if (RayoMd::Cli::TakeImageDpi(value, options.imageDpi)) {
+            if (options.imageDpi == 0) {
+                error = RayoMd::Cli::kImageDpiError;
+                return false;
+            }
+        }
+        else if (const char* wrong = nullptr; RayoMd::Cli::TakeEmoji(value, options.emoji, wrong)) {
+            if (wrong != nullptr) {
+                error = wrong;
+                return false;
+            }
+        }
         else if (value.rfind("--dpi=", 0) == 0) {
             if (!RayoMd::Cli::ParseDpi(std::string_view(value).substr(6), options.dpi)) {
                 error = RayoMd::Cli::kDpiError;
@@ -583,6 +599,7 @@ TinyPdf::PdfOptions PdfOptionsFor(const CliExportOptions& options, const std::st
     pdfOptions.fastImages = options.fastImages;
     pdfOptions.pdfa = options.pdfa;
     pdfOptions.pdfua = options.pdfua;
+    pdfOptions.pdfua2 = options.pdfua2;
     pdfOptions.highlightCode = options.highlightCode;
     pdfOptions.diagrams = options.diagrams;
     pdfOptions.toc = options.toc;
@@ -599,6 +616,8 @@ TinyPdf::PdfOptions PdfOptionsFor(const CliExportOptions& options, const std::st
     pdfOptions.embedFonts = options.embedFonts;
     pdfOptions.slides = options.slides;
     pdfOptions.dpi = options.dpi;
+    pdfOptions.imageDpi = options.imageDpi;
+    pdfOptions.emoji = options.emoji;
     pdfOptions.theme = options.theme;
     return pdfOptions;
 }
@@ -1125,6 +1144,7 @@ int RunDoctor() {
 #else
     facts += "serve_json=disabled\n";
 #endif
+    facts += RAYOMD_EMOJI ? "emoji=enabled\n" : "emoji=disabled\n";
     facts += std::string("formats=") + RayoMd::Cli::BuiltFormats() + "\n";
 #ifdef _WIN32
     facts += "platform_images=winhttp,wic\n";
@@ -1211,7 +1231,7 @@ bool AnsweredBeforeCommand(int argc, char** argv) {
     if (RayoMd::Cli::IsCommand(argv[1])) return false;
     int at = 1;
     while (at < argc && !RayoMd::Cli::IsCommand(argv[at]) &&
-           (IsOptionWord(argv[at]) || (at > 1 && RayoMd::Cli::TakesValue(argv[at - 1])))) {
+           (IsOptionWord(argv[at]) || (at > 1 && (RayoMd::Cli::TakesValue(argv[at - 1]) || RayoMd::Cli::TakesLevel(argv[at - 1], argv[at]))))) {
         at++;
     }
     if (at == argc || !RayoMd::Cli::IsCommand(argv[at])) return false;

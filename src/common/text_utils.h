@@ -153,6 +153,40 @@ RAYOMD_HOT_INLINE bool ContainsByteClass(std::string_view text, unsigned char ma
     return false;
 }
 
+// Whether `text` holds a byte that a PDF literal string does not have as it is (kByteLiteralSpecial: ( ) \ and the
+// control bytes 0..31 and 127), or with `kOrNotAscii` one from 0x80 on. In SSE2, 16 bytes at a time.
+template <bool kOrNotAscii>
+static bool FindLiteralSpecial(std::string_view text) {
+    const char* at = text.data();
+    const char* const end = at + text.size();
+#ifdef RAYOMD_TEXT_SSE2
+    const __m128i control = _mm_set1_epi8(31);
+    const __m128i del = _mm_set1_epi8(127);
+    const __m128i one = _mm_set1_epi8(1);
+    const __m128i parenthesis = _mm_set1_epi8(')');     // '(' | 1 is ')'
+    const __m128i backslash = _mm_set1_epi8('\\');
+    __m128i seen = _mm_setzero_si128();
+    for (; end - at >= 16; at += 16) {
+        const __m128i chunk = _mm_loadu_si128(reinterpret_cast<const __m128i*>(at));
+        seen = _mm_or_si128(seen, _mm_or_si128(
+            _mm_or_si128(_mm_cmpeq_epi8(_mm_min_epu8(chunk, control), chunk), _mm_cmpeq_epi8(chunk, del)),
+            _mm_or_si128(_mm_cmpeq_epi8(_mm_or_si128(chunk, one), parenthesis), _mm_cmpeq_epi8(chunk, backslash))));
+        if constexpr (kOrNotAscii) seen = _mm_or_si128(seen, chunk);    // the top bit of each byte is asked
+    }
+    if (_mm_movemask_epi8(seen) != 0) return true;
+#endif
+    if constexpr (kOrNotAscii) {
+        for (const char* rest = at; rest != end; rest++) {
+            if (static_cast<unsigned char>(*rest) >= 0x80) return true;
+        }
+    }
+    return ContainsByteClass(std::string_view(at, static_cast<size_t>(end - at)), kByteLiteralSpecial);
+}
+// Asked once per paragraph, whose runs then skip that test.
+RAYOMD_HOT_INLINE bool HasLiteralSpecial(std::string_view text) { return FindLiteralSpecial<false>(text); }
+// Whether `text` is printable ASCII that a literal string has as it is.
+inline bool IsPlainLiteral(std::string_view text) { return !FindLiteralSpecial<true>(text); }
+
 namespace Detail {
 template <unsigned char Mask>
 constexpr size_t ClassByteCount() {

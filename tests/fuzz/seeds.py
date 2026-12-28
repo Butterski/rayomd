@@ -4,13 +4,14 @@
 
   seeds.py generate [--rayomd BUILD/rayomd] [--cjpeg cjpeg]
       Writes the synthetic seeds committed under tests/fuzz/seeds/: PNGs of every colour type the
-      engine reads, JPEGs (baseline, 4:2:0, progressive, restarts) when cjpeg is given, a TrueType
+      engine reads, JPEGs (baseline, 4:2:0, progressive, restarts) and photos (turned by their EXIF, in
+      three scans) when cjpeg is given, a TrueType
       and an OpenType/CFF font drawn here (no third-party font data), the CFF table alone, SVGs,
-      theme files, Markdown and Mermaid diagrams, words in fonts of a few shaping lookups each, and, with --rayomd, PDFs of the reversible
+      theme files, Markdown and Mermaid diagrams, words in fonts of a few shaping lookups each, fonts of emoji, and, with --rayomd, PDFs of the reversible
       profile.
   seeds.py collect OUT
       Makes OUT/<target>/ corpora for libFuzzer: the committed seeds (buildpdf's for the other targets
-      that take a document as well, the JPEGs among the images for jpeg) plus the repository's Markdown
+      that take a document as well, the JPEGs among the images for jpeg and photo) plus the repository's Markdown
       (tester.md, docs/**/*.md) and the string literals of the core tests, each Markdown file under a few
       option prefixes of those targets, and the Markdown files up to eight at a time as books within
       -max_len (buildbook).
@@ -24,6 +25,7 @@ import json
 import pathlib
 import re
 import shutil
+import random
 import struct
 import subprocess
 import sys
@@ -92,6 +94,10 @@ def make_jpegs(cjpeg):
         color = b"P6 %d %d 255\n" % (w, h) + bytes(v for y in range(h) for x in range(w) for v in (x * 10, y * 15, 90))
         (tmp / "gray.pgm").write_bytes(gray)
         (tmp / "color.ppm").write_bytes(color)
+        # Noise at the best quality: blocks full to the last coefficient, long codes, and scans that refine them.
+        noise = random.Random(5)
+        (tmp / "dense.ppm").write_bytes(b"P6 88 56 255\n" + bytes(min(255, max(0, int(110 + 40 * (x // 9 % 2) + noise.gauss(0, 30 if x > 44 else 3))))
+                                                                 for y in range(56) for x in range(88) for _ in range(3)))
         jobs = {
             "gray.jpg": ["-quality", "50", "gray.pgm"],
             "color.jpg": ["-quality", "60", "color.ppm"],
@@ -100,10 +106,50 @@ def make_jpegs(cjpeg):
             "color410.jpg": ["-sample", "4x2", "-optimize", "color.ppm"],
             "progressive.jpg": ["-progressive", "color.ppm"],
             "restart.jpg": ["-restart", "1B", "color.ppm"],
+            "dense.jpg": ["-quality", "100", "-sample", "2x2", "dense.ppm"],
+            "dense_restart.jpg": ["-quality", "100", "-sample", "2x2", "-restart", "1", "dense.ppm"],
+            "dense_progressive.jpg": ["-quality", "100", "-sample", "2x2", "-progressive", "dense.ppm"],
         }
         for name, args in jobs.items():
             data = subprocess.run([cjpeg] + args, cwd=tmp, check=True, capture_output=True).stdout
             write(SEEDS / "image" / name, data)
+
+
+def make_photos(cjpeg):
+    """The colour picture as phones write it: turned by its EXIF, in both byte orders; in three scans; with a profile. The last
+    two bytes are the photo target's options."""
+    def exif(orientation, order):
+        tiff = b"II*\0" + struct.pack("<IHHHIHH", 8, 1, 0x112, 3, 1, orientation, 0) if order == "<" else \
+            b"MM\0*" + struct.pack(">IHHHIHH", 8, 1, 0x112, 3, 1, orientation, 0)
+        body = b"Exif\0\0" + tiff + bytes(4)
+        return b"\xff\xe1" + struct.pack(">H", len(body) + 2) + body
+    color = (SEEDS / "image" / "color.jpg").read_bytes()
+    whole = (SEEDS / "image" / "color444.jpg").read_bytes()
+    profile = b"ICC_PROFILE\0\1\1" + bytes(16)
+    profile = b"\xff\xe2" + struct.pack(">H", len(profile) + 2) + profile
+    write(SEEDS / "photo" / "turned6.jpg", color[:2] + exif(6, ">") + color[2:] + b"\x85\x69")
+    write(SEEDS / "photo" / "turned3.jpg", whole[:2] + exif(3, "<") + profile + whole[2:] + b"\x42\x50")
+    write(SEEDS / "photo" / "turned7.jpg", whole[:2] + exif(7, ">") + whole[2:] + b"\xfe\x7f")
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = pathlib.Path(tmp)
+        (tmp / "color.ppm").write_bytes(b"P6 24 16 255\n" + bytes(v for y in range(16) for x in range(24) for v in (x * 10, y * 15, 90)))
+        (tmp / "scans").write_text("0;\n1;\n2;\n")
+        data = subprocess.run([cjpeg, "-scans", "scans", "-optimize", "color.ppm"], cwd=tmp, check=True, capture_output=True).stdout
+        (tmp / "wide.ppm").write_bytes(b"P6 32 16 255\n" + bytes(v for y in range(16) for x in range(32) for v in (x * 7, y * 15, 90)))
+        twelve = subprocess.run([cjpeg, "-sample", "2x2,2x2,2x2", "-scans", "scans", "-optimize", "wide.ppm"], cwd=tmp, check=True,
+                                capture_output=True).stdout
+    write(SEEDS / "photo" / "scans.jpg", data + b"\x45\x6a")
+    restart = (SEEDS / "image" / "dense_restart.jpg").read_bytes()
+    write(SEEDS / "photo" / "rows.jpg", restart + b"\x5d\x12")
+    # Twelve blocks an MCU, which a file of three scans may have and its turned one of a single scan not.
+    write(ROOT / "tests" / "fuzz" / "regressions" / "photo" / "twelve_blocks.jpg", twelve[:2] + exif(3, ">") + twelve[2:] + b"\x42\x40")
+    # RGB samples, says a marker behind a picture whose chroma has half the size.
+    adobe = b"\xff\xee\0\x0eAdobe\0\x64\0\0\0\0\0"
+    write(ROOT / "tests" / "fuzz" / "regressions" / "photo" / "adobe_after_scan.jpg", color[:2] + exif(6, "<") + color[2:-2] + adobe + b"\xff\xd9\x85\x6a")
+    write(SEEDS / "photo" / "adobe.jpg", color[:-2] + b"\xff\xd9\x45\xea")
+    # Its last scan once more: the rows of the component are written already.
+    last = data.rindex(b"\xff\xda")
+    write(ROOT / "tests" / "fuzz" / "regressions" / "photo" / "component_twice.jpg", data[:-2] + data[last:] + b"\x45\x6a")
 
 
 # Fonts -------------------------------------------------------------------------------------------
@@ -721,6 +767,11 @@ def make_text_seeds(images):
         for index, prefix in enumerate(OPTION_PREFIXES[:4]):
             # The other DOCUMENT_TARGETS replay these too (replay_main.cpp, collect).
             write(SEEDS / "buildpdf" / ("%s.%d" % (name, index)), prefix + text.encode("utf-8"))
+    for name, text in TAGGED_MARKDOWN.items():
+        for index, prefix in enumerate(TAGGED_PREFIXES):
+            write(SEEDS / "buildpdf" / ("%s.%d" % (name, index)), prefix + text.encode("utf-8"))
+    for name, text in FORMULAS.items():
+        write(SEEDS / "math" / name, text)
     for name, text in DECKS.items():
         for index, prefix in enumerate(DECK_PREFIXES):
             write(SEEDS / "builddeck" / ("%s.%d" % (name, index)), prefix + text.encode("utf-8"))
@@ -729,6 +780,29 @@ def make_text_seeds(images):
     for name, text in ODT_MARKDOWN.items():
         for index, prefix in enumerate(OPTION_PREFIXES[:2]):
             write(SEEDS / "buildodt" / ("%s.%d" % (name, index)), prefix + text.encode("utf-8"))
+
+
+# Tagged PDFs of the buildpdf target: every kind of link into the document, notes with headings and formulas, formulas in
+# each kind of block, a header row that is repeated; the second's first byte sets its notes at the foot of the pages.
+# The options: PDF/UA-1 with a table of contents, PDF/UA-2 with one, PDF/UA-2 and PDF/A-4, the same with the source.
+TAGGED_MARKDOWN = {
+    "tagged.md": "# T $x^2$\n\n[TOC]\n\n## Same\n\n## Same\n\n[a](#same-1) [b $y$](#same) [c](#spot) [d](#top) [e](#nope) [f](https://a.b/)\n\n"
+        "One[^n], two[^n].[^m]\n\n<a id=\"spot\"></a>\n\n> $$\\frac{a}{b}$$\n>\n> - $x^2$\n\n- [x] $\\ce{H2O}$\n\n[^n]: # In a note $z$\n\n    [g](#same)\n[^m]: $x^2$\n",
+    "tagged-foot.md": "h[^n]\n\n<a id=\"at end\"></a>\n\n| $a$ | b[^n] |\n|---|---|\n" + "| [x](#h) | $\\sqrt{b}$ |\n" * 70
+        + "\n[^n]: $a$ and\n\n    - [y](#at%20end)\n\n<a id=\"last\"></a>\n",
+}
+TAGGED_PREFIXES = [b"\x80\x08", b"\x80\x88", b"\x25\x8c", b"\x00\xbc"]
+
+
+# TeX of the math target: what the words and the MathML of a formula have a form for.
+FORMULAS = {
+    "scripts.tex": "\\hat{x}_i^{2'} \\overline{AB}^{n+1} {}^{14}C f'' x^* 90^\\circ {ab}_{c_d} \\widehat{xy} \\underbrace{a+b}_{c} \\overbrace{z}",
+    "operators.tex": "\\sum_{i=1}^{n} i^2 + \\int\\limits_a b \\lim_{x\\to 0^+} \\sin^2 x - \\log_2 8 \\max_{x \\in A} f \\prod^k \\not= \\not\\sim",
+    "fractions.tex": "\\frac{1}{k^2} \\binom{n+1}{k} {n \\atop k} \\sqrt[n]{\\frac12} \\sqrt[3]{x} \\left[ \\frac{a}{b} \\middle| c \\right) \\cfrac{1}{2}",
+    "arrays.tex": "\\begin{pmatrix} a, b & \\\\ 1 & 2 \\end{pmatrix}^T \\begin{cases} 1 & x>0 \\\\ 0 \\end{cases} \\begin{aligned} a &= b \\tag{1} \\\\ c \\end{aligned} \\tag{2}",
+    "letters.tex": "\\mathbf{12x} \\mathbb{R} \\mathcal{L} \\Omega \\text{if $q$ \u017c < \" &} 1.5 \\boxed{x} \\cancel{y} \\xrightarrow[a]{b} \\overset{!}{=} \\phantom{z}",
+    "unknown.tex": "\\ce{H2O} \\begin{foo} a \\end{foo} \\right \\limits \\over { \\frac",
+}
 
 
 # Decks for the builddeck target, each in the three syntaxes its first byte chooses; `src` slides are read
@@ -788,6 +862,23 @@ BOOKS = {
         "# E\n\n[[f0#A]] ==mark== #tag %%comment%%\n\n> [!tip] Title\n> body\nZ",
     ],
 }
+
+
+# Texts for the crossref target, behind the file of names it adds; NUL bytes between a book's files.
+CROSSREFS = {
+    "references": "@fig:a, [@fig:b; @fig:a; @tbl:t], [-@eq:e] and [see @lst:l, p. 3]: @Sec:s. @fig:no [@fig:a; @fig:no]\n",
+    "beside": "show $x$, @eq:e holds, $A$. `@fig:a` @fig:b `c` $5 @tbl:t $6 $$ @fig:a $$ \\( @fig:a \\) \\@fig:a\n\n"
+              "[to @fig:a](http://e.org) <a href=\"@fig:a\">@fig:b</a> *@fig:a* **[@fig:b]** \u201c@fig:a\u201d me@fig:a [[@fig:a]\n",
+    "names": "- item\n\n  ![In *a* [list](u)](rgb.png){#fig:c .x}\n\n> ![Quote](rgb.png){#fig:c}\n\n| a |\n|---|\n| $x$ @fig:c |\n\n"
+             "Table: Late {#tbl:u}\n\ntext $$ y $$ {#eq:f} more\n\n## Sub {#sec:u .unnumbered}\n\n@tbl:u [^n]\n\n[^n]: @eq:f\n",
+    "book": "# Two {#sec:t}\n\n@fig:a @fig:z\n\0![Z](rgba.png){#fig:z}\n\n@sec:t [@fig:a; @fig:z; @fig:b]\n\0## Last\n\n@fig:z\n",
+}
+
+
+def make_crossref_seeds():
+    for name, text in CROSSREFS.items():
+        for first in (0, 1, 58, 127):
+            write(SEEDS / "crossref" / ("%s.%d" % (name, first)), bytes([first]) + text.encode("utf-8"))
 
 
 def make_book_seeds():
@@ -1390,6 +1481,118 @@ def make_pdfs(rayomd):
             write(SEEDS / "pdfsource" / name, output.read_bytes())
 
 
+# Pages of PDF files --------------------------------------------------------------------------------
+
+def pdf_file(objects, trailer=b"", packed=False):
+    """A PDF of `objects`, the first of which is the catalog: with a cross-reference table, or, `packed`, with one stream of
+    the objects that are no streams and a cross-reference stream."""
+    out = b"%PDF-1.7\n"
+    if not packed:
+        offsets = []
+        for number, body in enumerate(objects, 1):
+            offsets.append(len(out))
+            out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+        table = b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+        return out + b"xref\n0 %d\n0000000000 65535 f \n%strailer\n<</Size %d/Root 1 0 R%s>>\nstartxref\n%d\n%%%%EOF\n" % (
+            len(objects) + 1, table, len(objects) + 1, trailer, len(out))
+    index, data, entries, container, count = b"", b"", struct.pack(">BHB", 0, 0, 0), len(objects) + 1, 0
+    for number, body in enumerate(objects, 1):
+        if b"stream\n" in body:
+            entries += struct.pack(">BHB", 1, len(out), 0)
+            out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+            continue
+        entries += struct.pack(">BHB", 2, container, count)
+        index += b"%d %d " % (number, len(data))
+        data += body + b" "
+        count += 1
+    entries += struct.pack(">BHB", 1, len(out), 0)
+    out += b"%d 0 obj\n%s\nendobj\n" % (container, pdf_stream(b"/Type/ObjStm/N %d/First %d" % (count, len(index)), index + data, True))
+    entries += struct.pack(">BHB", 1, len(out), 0)
+    # Rows with PNG's Up predictor, as most writers have them.
+    rows = [entries[at:at + 4] for at in range(0, len(entries), 4)]
+    coded = b"".join(b"\x02" + bytes((a - b) & 255 for a, b in zip(row, above)) for row, above in zip(rows, [bytes(4)] + rows))
+    body = pdf_stream(b"/Type/XRef/W[1 2 1]/Root 1 0 R/Size %d%s/DecodeParms<</Predictor 12/Columns 4>>" % (container + 2, trailer), coded, True)
+    return out + b"%d 0 obj\n%s\nendobj\nstartxref\n%d\n%%%%EOF\n" % (container + 1, body, len(out))
+
+
+def pdf_stream(entries, data, deflated=False):
+    if deflated:
+        data, entries = zlib.compress(data, 9), entries + b"/Filter/FlateDecode"
+    return b"<<%s/Length %d>>\nstream\n%s\nendstream" % (entries, len(data), data)
+
+
+def make_pdf_page_seeds():
+    """Small files with what pdf_page.cpp reads, copies and refuses; the first byte is the target's rule."""
+    archive = b'<x pdfaid:part="2" pdfaid:conformance="U"/>'
+    objects = [
+        b"<</Type/Catalog/Pages 2 0 R/Metadata 13 0 R/OCProperties<</OCGs[14 0 R 15 0 R]/D<</OFF[15 0 R]>>>>/OpenAction 12 0 R>>",
+        b"<</Type/Pages/Count 2/Kids[3 0 R 4 0 R]/MediaBox[0 0 200 100]/Resources 5 0 R>>",
+        b"<</Type/Page/Parent 2 0 R/Contents[6 0 R 7 0 R]/Rotate 90/Annots[10 0 R]/Group<</S/Transparency/CS/DeviceRGB>>>>",
+        b"<</Type/Page/Parent 2 0 R/Contents 6 0 R/CropBox[10 10 90 90]/UserUnit 2/AA<</O 12 0 R>>>>",
+        b"<</Font<</F1 8 0 R>>/XObject<</X 9 0 R>>/Properties<</L 14 0 R>>/ExtGState<</G<</CA .5>>>>/Up 3 0 R>>",
+        pdf_stream(b"", b"/OC /L BDC BT /F1 12 Tf (a\\)b) Tj ET EMC /X Do", True),
+        pdf_stream(b"", b"BI /W 1 /H 1 /BPC 8 /CS /G ID x EI 1 0 0 rg % k\n0 0 9 9 re f"),
+        b"<</Type/Font/Subtype/Type3/FontBBox[0 0 9 9]/FontMatrix[.1 0 0 .1 0 0]/Encoding<</Differences[97/A/B]>>/FirstChar 97/LastChar 98"
+        b"/Widths[9 9]/CharProcs<</A 11 0 R/B 11 0 R>>/Resources<<>>>>",
+        pdf_stream(b"/Type/XObject/Subtype/Form/BBox[0 0 9 9]/Resources<</XObject<</X 9 0 R>>>>", b"/X Do"),
+        b"<</Type/Annot/Subtype/Widget/Rect[5 5 50 20]/AS/On/AP<</N<</On 9 0 R/Off 11 0 R>>>>/A 12 0 R>>",
+        pdf_stream(b"", b"9 0 d0 0 0 5 5 re f"),
+        b"<</S/JavaScript/JS(app.alert\\(1\\))>>",
+        pdf_stream(b"/Type/Metadata/Subtype/XML", archive),
+        b"<</Type/OCG/Name(on)>>",
+        b"<</Type/OCG/Name(off)>>",
+    ]
+    hidden = list(objects)
+    hidden[4] = hidden[4].replace(b"/L 14 0 R", b"/L 15 0 R")
+    coded = list(objects)
+    coded[5] = b"<</Filter[/A85/Fl]/Length %d>>\nstream\n%s\nendstream" % ((lambda data: (len(data), data))(
+        base64.a85encode(zlib.compress(b"0 0 9 9 re f")) + b"~>"))
+    # Actions, files and the document itself where resources are expected.
+    script, attachment = b"<</Type/Action/S/JavaScript/JS(app.alert\\(1\\))>>", pdf_stream(b"/Type/EmbeddedFile", b"attached")
+    leaks = [
+        b"<</Type/Catalog/Pages 2 0 R/OpenAction 5 0 R>>", b"<</Type/Pages/Count 1/Kids[3 0 R]/MediaBox[0 0 9 9]>>",
+        b"<</Type/Page/Parent 2 0 R/Contents 4 0 R/Resources<</Font 5 0 R/XObject<</E 6 0 R/P 7 0 R>>/ExtGState<</G<</S/Launch/F(a)/URI(b)>>/C 1 0 R>>"
+        b"/Properties<</F<</Type/Filespec/EF<</F 6 0 R>>>>>>/ColorSpace<</S/JavaScript/D[/DeviceRGB]>>/Shading 3 0 R/Pattern 8 0 R>>>>",
+        pdf_stream(b"", b"q Q"), script, attachment, pdf_stream(b"/Subtype/PS", b"showpage"), b"<</AA 5 0 R/P<</PatternType 2/Shading 5 0 R>>>>",
+    ]
+    # Work and memory: objects open to the end of the file, streams decoded again and again, bytes that are values.
+    zeros = zlib.compress(bytes(8 << 20), 9)
+    again = list(leaks[:4])
+    again[2] = b"<</Type/Page/Parent 2 0 R/Contents[" + b"5 0 R " * 2000 + b"]>>"
+    policy = list(objects)
+    policy[4] = policy[4].replace(b"/L 14 0 R", b"/L<</Type/OCMD/OCGs[14 0 R]/P/AllOff>>")
+    # A form its own layer hides, and an appearance that is not called a form.
+    left_out = objects + [pdf_stream(b"/BBox[0 0 9 9]", b"0 0 9 9 re f")]
+    left_out[8] = left_out[8].replace(b"/Subtype/Form", b"/Subtype/Form/OC<</Type/OCMD/OCGs[14 0 R]/P/AllOff>>")
+    left_out[9] = left_out[9].replace(b"/On 9 0 R", b"/On 16 0 R")
+    write(SEEDS / "pdfpage" / "left-out", b"\x00" + pdf_file(left_out))
+    write(SEEDS / "pdfpage" / "text-before", b"\x00<br />\n<b>Warning</b>: no such file\n" + pdf_file(objects))
+    write(SEEDS / "pdfpage" / "leaks", b"\x00" + pdf_file(leaks))
+    write(SEEDS / "pdfpage" / "open-strings", b"\x00%PDF-1.7\n" + b"".join(b"%d 0 obj(\n" % i for i in range(1, 400)))
+    write(SEEDS / "pdfpage" / "open-hexadecimal", b"\x00%PDF-1.7\n" + b"".join(b"%d 0 obj<a\n" % i for i in range(1, 400)))
+    write(SEEDS / "pdfpage" / "streams-without-end", b"\x00%PDF-1.7\n" + b"stream\n" * 500)
+    write(SEEDS / "pdfpage" / "long-rows", b"\x00" + pdf_file(again + [
+        pdf_stream(b"/DecodeParms<</Predictor 12/Columns 268435455/Colors 8/BitsPerComponent 1>>", b"\x00q Q", True)]))
+    write(SEEDS / "pdfpage" / "failing-filter", b"\x00" + pdf_file(again + [b"<</Filter[/Fl/Fl]/Length %d>>\nstream\n%s\nendstream" % (len(zeros), zeros)]))
+    write(SEEDS / "pdfpage" / "empty-names", b"\x00" + pdf_file(leaks[:2] + [
+        b"<</Type/Page/Contents 4 0 R/Resources<</ExtGState<</G<</D[" + b"/" * 20000 + b"]>>>>>>>>"] + leaks[3:4], packed=True))
+    write(SEEDS / "pdfpage" / "parameters-without-filter", b"\x80" + pdf_file(leaks[:2] + [
+        b"<</Type/Page/Contents 4 0 R>>", pdf_stream(b"/DecodeParms<</Predictor 12/Columns 4>>", b"0 0 9 9 re f " * 40)]))
+    write(SEEDS / "pdfpage" / "policy", b"\x00" + pdf_file(policy))
+    whole = pdf_file(objects)
+    write(SEEDS / "pdfpage" / "table", b"\x00" + whole)
+    write(SEEDS / "pdfpage" / "archive", b"\x01" + whole)
+    write(SEEDS / "pdfpage" / "tagged", b"\x02" + pdf_file(objects, packed=True))
+    write(SEEDS / "pdfpage" / "packed", b"\x00" + pdf_file(objects, packed=True))
+    write(SEEDS / "pdfpage" / "hidden", b"\x00" + pdf_file(hidden))
+    write(SEEDS / "pdfpage" / "coded", b"\x00" + pdf_file(coded))
+    write(SEEDS / "pdfpage" / "encrypted", b"\x00" + pdf_file(objects, b"/Encrypt<</Filter/Standard/V 1/R 2/O()/U()/P -4>>"))
+    write(SEEDS / "pdfpage" / "without-a-table", b"\x00" + whole[:whole.rindex(b"xref\n0")])
+    changed = b"3 0 obj\n<</Type/Page/Parent 2 0 R/Contents 7 0 R>>\nendobj\n"
+    write(SEEDS / "pdfpage" / "updated", b"\x00" + whole + changed + b"xref\n3 1\n%010d 00000 n \ntrailer\n<</Size 16/Root 1 0 R/Prev %d>>\n"
+          b"startxref\n%d\n%%%%EOF\n" % (len(whole), whole.rindex(b"xref\n0"), len(whole) + len(changed)))
+
+
 # Shaping -----------------------------------------------------------------------------------------
 
 # Glyphs of the shaping target's font: places in kShapedCharacters (fuzz_public.cpp), from 1 on.
@@ -1498,18 +1701,103 @@ def make_shaping_seeds():
               struct.pack(">HH", len(gsub), len(gpos)) + gsub + gpos + classes)
 
 
+# Fonts of emoji ----------------------------------------------------------------------------------
+
+EMOJI = [0x200D, 0x2705, 0x1F1F1, 0x1F1F5, 0x1F469, 0x1F4BB, 0x1F680]     # glyphs 1 to 7, then two ligatures and two shapes
+JOINER, CHECK, FLAG_L, FLAG_P, WOMAN, LAPTOP, ROCKET, CODER, FLAG, SQUARE, TRIANGLE, EMOJI_GLYPHS = range(1, 13)
+
+
+def emoji_font(tables, outlines):
+    """A font with those characters, their ligatures and, with `outlines`, the shapes that layers and paints are of."""
+    head = bytearray(54)
+    head[18:20] = struct.pack(">H", 1000)
+    head[51] = 1
+    groups = b"".join(struct.pack(">III", c, c, index + 1) for index, c in enumerate(EMOJI))
+    ligatures = layout("DFLT", [("ccmp", [0])], [lookup(4, 0, pack(1, coverage(FLAG_P, WOMAN), 2, pack(1, pack(FLAG, 2, FLAG_L)),
+        pack(1, pack(CODER, 3, JOINER, LAPTOP))))])
+    tables = dict(tables, head=bytes(head), maxp=pack(1, 0, EMOJI_GLYPHS) + bytes(26), hhea=bytes(34) + pack(1),
+        hmtx=pack(1200, 0) + bytes(2 * (EMOJI_GLYPHS - 1)), cmap=pack(0, 1, 3, 10, 0, 12, 12, 0) + struct.pack(">III", 16 + len(groups), 0, len(EMOJI)) + groups,
+        GSUB=ligatures)
+    if outlines:
+        glyf, loca = b"", []
+        for glyph in range(EMOJI_GLYPHS + 1):
+            loca.append(len(glyf))
+            points = {SQUARE: [(100, 0), (100, 800), (900, 800), (900, 0)], TRIANGLE: [(100, 0), (500, 800), (900, 0)]}.get(glyph)
+            if points:
+                steps = [[b[axis] - a[axis] for a, b in zip([(0, 0)] + points, points)] for axis in (0, 1)]
+                data = pack(1, 0, 0, 1000, 1000, len(points) - 1, 0) + b"\x01" * len(points) + pack(*steps[0], *steps[1])
+                glyf += data + bytes(-len(data) % 4)
+        tables.update(glyf=glyf, loca=struct.pack(">%dI" % len(loca), *loca))
+    out, body = pack(1, 0, len(tables), 0, 0, 0), b""
+    for tag, data in sorted(tables.items()):
+        out += tag.encode() + struct.pack(">III", 0, 12 + len(tables) * 16 + len(body), len(data))
+        body += data + bytes(-len(data) % 4)
+    return out + body
+
+
+def paint(form, first, tail=b"", second=b""):
+    """A table of COLR's paint graph: its format, the offset of a part, what follows, perhaps the offset of another."""
+    size = 4 + len(tail) + (3 if second else 0)
+    return (bytes([form]) + struct.pack(">I", size)[1:] + tail + (struct.pack(">I", size + len(first))[1:] if second else b"") + first + second)
+
+
+def make_color_font_seeds():
+    palette = pack(0, 4, 1, 4, 0, 14, 0) + bytes.fromhex("0000ffff 00ff00ff ff0000ff 00000080")
+    emoji = [CHECK, WOMAN, LAPTOP, ROCKET, CODER, FLAG]
+    records = b"".join(pack(glyph, 2 * index, 2) for index, glyph in enumerate(emoji))
+    layers = pack(0, len(emoji), 0, 14, 0, 14 + len(records), 2 * len(emoji)) + records + pack(SQUARE, 0, TRIANGLE, 1) * len(emoji)
+
+    solid = lambda color, alpha=1.0: b"\x02" + pack(color, int(alpha * 16384))
+    shape = lambda glyph, inner: paint(10, inner, pack(glyph))
+    stops = lambda *of: b"\0" + pack(len(of)) + b"".join(pack(int(offset * 16384)) + color[1:] for offset, color in of)
+    transform = struct.pack(">6i", 32768, 6554, -6554, 32768, 100 << 16, 0)
+    turned = lambda inner: b"\x0c" + struct.pack(">I", 7)[1:] + struct.pack(">I", 7 + len(inner))[1:] + inner + transform
+    paints = {
+        CHECK: shape(SQUARE, paint(4, stops((0, solid(0)), (1, solid(2))), pack(100, 0, 900, 0, 100, 800))),
+        WOMAN: shape(SQUARE, paint(6, stops((0, solid(1)), (0.5, solid(0, 0.5)), (1, solid(0, 0))), pack(500, 400, 0, 500, 400, 400))),
+        LAPTOP: paint(32, shape(SQUARE, solid(2)), b"\x05", shape(TRIANGLE, solid(0))),
+        ROCKET: paint(32, solid(3), b"\x14", paint(18, shape(SQUARE, solid(1)), pack(8192, 16384, 500, 0))),
+        CODER: turned(paint(14, shape(TRIANGLE, solid(0)), pack(50, 0))),
+        FLAG: b"\x0b" + pack(CODER),
+    }
+    listed, bodies = struct.pack(">I", len(paints)), b""
+    for glyph, table in paints.items():
+        listed += pack(glyph) + struct.pack(">I", 4 + 6 * len(paints) + len(bodies))
+        bodies += table
+    graphs = pack(1, *[0] * 7, 34, *[0] * 8) + listed + bodies
+
+    # The rows' filters add up to any index, so the palette has all of them.
+    rows = [bytes((x * y) & 7 for x in range(16)) for y in range(16)]
+    picture = png(16, 16, 3, 8, rows, palette=bytes(range(256)) * 3, trns=bytes(255 - index for index in range(256)))
+    data, offsets = b"", []
+    for _ in range(CHECK, FLAG + 1):
+        offsets.append(len(data))
+        data += bytes([16, 16, 1, 13, 17]) + struct.pack(">I", len(picture)) + picture
+    offsets.append(len(data))
+    size = pack(0, 56, 0, 0, 0, 1, 0, 0) + bytes(24) + pack(CHECK, FLAG) + bytes([14, 14, 32, 1])
+    strikes = pack(3, 0, 0, 1) + size + pack(CHECK, FLAG, 0, 8, 1, 17, 0, 4) + struct.pack(">%dI" % len(offsets), *offsets)
+
+    write(SEEDS / "colorfont" / "layers.font", emoji_font({"COLR": layers, "CPAL": palette}, True))
+    write(SEEDS / "colorfont" / "graphs.font", emoji_font({"COLR": graphs, "CPAL": palette}, True))
+    write(SEEDS / "colorfont" / "pictures.font", emoji_font({"CBLC": strikes, "CBDT": pack(3, 0) + data}, False))
+
+
 def generate(args):
     images = make_pngs()
     if args.cjpeg:
         make_jpegs(args.cjpeg)
+        make_photos(args.cjpeg)
     write(SEEDS / "font" / "tiny.ttf", make_truetype())
     cff, count = make_cff()
     write(SEEDS / "font" / "tiny.otf", make_opentype(cff, count))
     write(SEEDS / "cff" / "tiny.cff", struct.pack(">H", count) + cff)
     make_text_seeds(images)
     make_book_seeds()
+    make_crossref_seeds()
     make_mermaid_seeds()
     make_shaping_seeds()
+    make_pdf_page_seeds()
+    make_color_font_seeds()
     make_serve_seeds()
     if args.rayomd:
         make_pdfs(args.rayomd)
@@ -1568,9 +1856,10 @@ def collect(args):
                 (out / target).mkdir(parents=True, exist_ok=True)
                 for item in folder.iterdir():
                     shutil.copy(item, out / target / item.name)
-    (out / "jpeg").mkdir(parents=True, exist_ok=True)
-    for item in (SEEDS / "image").glob("*.jpg"):
-        shutil.copy(item, out / "jpeg" / item.name)
+    for target in ("jpeg", "photo"):
+        (out / target).mkdir(parents=True, exist_ok=True)
+        for item in (SEEDS / "image").glob("*.jpg"):
+            shutil.copy(item, out / target / item.name)
     # The image and SVG seeds are fonts' and SVG's too: svg gets the SVGs, font the fonts.
     markdown = [ROOT / "tester.md"] + sorted((ROOT / "docs").rglob("*.md"))
     documents = [path.read_bytes() for path in markdown]

@@ -4,6 +4,7 @@
 
 #include "dialect.h"
 #include "embeds.h"
+#include "label.h"
 
 #include <algorithm>
 #include <cstring>
@@ -79,6 +80,14 @@ bool IsFence(std::string_view text) {
     return StartsWith(text, "```") || StartsWith(text, "~~~");
 }
 
+// Whether that fence is a formula's: "math" stands behind it alone, in any letter case.
+bool IsMathFence(std::string_view text) {
+    const std::string_view word = "math";
+    const size_t at = std::min(text.find_first_not_of("`~ \t"), text.size());
+    text = IsFence(text) ? TrimEnd(text.substr(at)) : std::string_view();
+    return std::equal(text.begin(), text.end(), word.begin(), word.end(), [](char a, char b) { return static_cast<char>(a | 0x20) == b; });
+}
+
 // Where a resolved reference link's "(<destination>)", which the parser put after "[text]" in place
 // of "[label]", ends at text[at], and where `line` goes on after the label it stands for; false when
 // none is there.
@@ -97,10 +106,23 @@ bool SkipReference(std::string_view text, size_t& at, std::string_view line, siz
     return true;
 }
 
+// The byte of a text's source that byte `offset` of the text is or, with `end`, where the source of the one before it ends.
+// The pieces cover the text.
+size_t PlaceOf(const std::vector<InlinePiece>& pieces, size_t offset, bool end) {
+    for (const InlinePiece& piece : pieces) {
+        const size_t stop = static_cast<size_t>(piece.at) + piece.length;
+        if (end ? offset > stop : offset >= stop) continue;
+        if (piece.copied) return piece.from + (offset - piece.at);
+        return end ? static_cast<size_t>(piece.from) + piece.size : piece.from;
+    }
+    return pieces.empty() ? 0 : static_cast<size_t>(pieces.back().from) + pieces.back().size;
+}
+
 } // namespace
 
 SourceText::SourceText(const std::string& markdown, const Footnotes& notes)
-    : original_(markdown), text_(markdown), notes_(notes) {
+    : original_(markdown), text_(markdown), notes_(notes), references_(ReferenceTrace::Current()) {
+    if (references_ != nullptr && !references_->Named()) references_ = nullptr;
     if (ObsidianDialect() && RewriteDocument(markdown, rewritten_)) text_ = rewritten_;
     LineStarts(text_, lines_);
     if (text_.data() != original_.data()) LineStarts(original_, originalLines_);
@@ -125,17 +147,43 @@ size_t SourceText::First(const Traced& traced, size_t offset) {
 
 // ---- where the writer is ------------------------------------------------------------------------
 
-bool SourceText::EnterBlock(const Block& block) {
+const SourceText::Typed* SourceText::CaptionOf(const std::vector<Typed>* typed) {
+    if (typed == nullptr) return nullptr;
+    const auto found = std::find_if(typed->begin(), typed->end(), [](const Typed& one) { return one.kind >= Typed::Caption; });
+    return found != typed->end() ? &*found : nullptr;
+}
+
+bool SourceText::GoesOn(const Block& block) const {
+    if (references_ == nullptr) return false;
+    size_t line = block.sourceLine;
+    if (block.sourceLine == kNoSourceLine) {
+        const Typed* const caption = CaptionOf(TypedAs(block.text));
+        if (caption == nullptr) return false;
+        line = caption->line;
+    }
+    return line >= first_ && line < end_;
+}
+
+bool SourceText::EnterBlock(const Block& block, const Block* next) {
     block_.Clear();
     runs_.Clear();
     ranged_ = false;
     tableLine_ = kNoLine;
-    if (block.sourceLine == kNoSourceLine || block.sourceLine + size_t(1) >= lines_.size()) {
-        cursor_ = end_ = budget_ = 0;
+    part_ = nullptr;
+    size_t line = block.sourceLine, stop = line + std::max<size_t>(1, block.sourceLines);
+    if (block.sourceLine == kNoSourceLine) {
+        const Typed* const caption = CaptionOf(TypedAs(block.text));
+        if (caption != nullptr && caption->line != kNoSourceLine && next != nullptr && next->sourceLine != kNoSourceLine) {
+            line = std::min(caption->line, next->sourceLine);
+            stop = std::max(caption->line + std::max(1u, caption->lines), next->sourceLine + std::max<uint32_t>(1, next->sourceLines));
+        }
+    }
+    if (line == kNoSourceLine || line + 1 >= lines_.size()) {
+        first_ = cursor_ = caption_ = end_ = budget_ = 0;
         return false;
     }
-    cursor_ = block.sourceLine;
-    end_ = std::min(lines_.size() - 1, cursor_ + std::max<size_t>(1, block.sourceLines));
+    first_ = cursor_ = caption_ = line;
+    end_ = std::min(lines_.size() - 1, stop);
     budget_ = 4 * (end_ - cursor_) + 64;
     base_ = Original(lines_[cursor_], false);
     baseEnd_ = end_ + 1 == lines_.size() ? original_.size() : Original(lines_[end_], false);
@@ -158,7 +206,8 @@ bool SourceText::EnterNote(size_t number) {
     runs_.Clear();
     ranged_ = false;
     tableLine_ = kNoLine;
-    cursor_ = end_ = budget_ = 0;
+    part_ = nullptr;
+    first_ = cursor_ = caption_ = end_ = budget_ = 0;
     if (!noteLinesFound_) {
         noteLinesFound_ = true;
         noteLines_.assign(notes_.notes.size(), kNoSourceLine);
@@ -177,7 +226,7 @@ bool SourceText::EnterNote(size_t number) {
     if (number == 0 || number > noteLines_.size() || noteLines_[number - 1] == kNoSourceLine) return false;
     // The definition's lines, as ReadFootnoteDefinition takes them: indented ones, also after blank
     // lines, and text that goes on without indentation.
-    cursor_ = noteLines_[number - 1];
+    first_ = cursor_ = caption_ = noteLines_[number - 1];
     end_ = cursor_ + 1;
     const auto indented = [&](size_t line) {
         const std::string_view text = Line(line);
@@ -216,7 +265,8 @@ void SourceText::SetRange(size_t begin, size_t end) {
 // ---- lines ----------------------------------------------------------------------------------------
 
 // Where the content of `line` may start: at its start, and after each marker of the containers it may
-// be in (white space, '>', a list marker, a task box, a footnote's or a callout's label).
+// be in (white space, '>', a list marker, a task box, a footnote's or a callout's label) and each comment
+// before it.
 void SourceText::Starts(std::string_view line, std::vector<uint32_t>& starts) const {
     starts.clear();
     starts.push_back(0);
@@ -240,6 +290,8 @@ void SourceText::Starts(std::string_view line, std::vector<uint32_t>& starts) co
             size_t digits = at;
             while (digits < line.size() && IsDigit(line[digits])) digits++;
             if (digits < line.size() && (line[digits] == '.' || line[digits] == ')') && blank(digits + 1)) after = digits + 1;
+        } else if (line.compare(at, 4, "<!--") == 0) {
+            if (const size_t close = line.find("-->", at + 4); close != kNone) after = close + 3;
         } else if (c == '[' && at + 2 < line.size()) {
             const char next = line[at + 1];
             const size_t close = line.find(']', at);
@@ -247,7 +299,7 @@ void SourceText::Starts(std::string_view line, std::vector<uint32_t>& starts) co
                 after = at + 3;
             } else if (next == '^' && close != kNone && close + 1 < line.size() && line[close + 1] == ':') {
                 after = close + 2;
-            } else if (next == '!' && close != kNone) {
+            } else if (next == '!' && line[at + 2] != '[' && close != kNone) {   // no picture in a link
                 after = close + 1;
                 if (after < line.size() && (line[after] == '+' || line[after] == '-')) after++;
             }
@@ -265,8 +317,11 @@ size_t SourceText::MatchLine(std::string_view text, size_t at, size_t line, size
     std::vector<InlinePiece>& pieces) const {
     const std::string_view content = TrimEnd(Line(line));
     if (start >= content.size() || at >= text.size()) return kNone;
+    // Blanks that are left of the ones before a paragraph with a line end in it.
+    size_t blanks = 0;
+    while (blanks < start && at + blanks < text.size() && text[at + blanks] == ' ' && content[start - blanks - 1] == ' ') blanks++;
     const size_t kept = pieces.size();
-    size_t i = start;
+    size_t i = content[start] == ' ' ? start : start - blanks;
     for (;;) {
         const size_t same = CommonStart(content.substr(i), text.substr(at));
         if (same != 0) pieces.push_back(Copied(at, lines_[line] + i, same));
@@ -288,6 +343,8 @@ bool SourceText::MatchText(std::string_view text, size_t line, std::vector<Inlin
     std::vector<uint32_t> starts;
     Starts(Line(line), starts_);
     starts.swap(starts_);
+    // Markers without text; a box is some.
+    if (const std::string_view content = TrimEnd(Line(line)); content.empty() || (starts.size() > 1 && starts.back() == Line(line).size() && content.back() != ']')) return false;
     for (const uint32_t start : starts) {
         pieces.clear();
         size_t at = MatchLine(text, 0, line, start, pieces);
@@ -330,19 +387,90 @@ void SourceText::SetBlock(std::string_view text, std::vector<InlinePiece>& piece
     block_.pieces.swap(pieces);
 }
 
+// `text` written of `typed`, whose own bytes come from where typed_ says.
+void SourceText::SetTyped(std::string_view text, const Typed& typed) {
+    pieces_.clear();
+    ComposePieces(typed.pieces, 0, typed_, pieces_);
+    const size_t begin = PlaceOf(typed_, typed.begin, false), end = PlaceOf(typed_, typed.end, true);
+    SetBlock(text, pieces_);
+    SetRange(Original(begin, false), Original(std::max(begin, end), true));
+}
+
+// A caption, or a part of a paragraph in pieces, by the whole paragraph it stands in.
+bool SourceText::FindPart(std::string_view text, const Typed& typed) {
+    if (typed.line != kNoSourceLine && (typed.line < first_ || typed.line >= end_)) return false;
+    const bool caption = typed.kind == Typed::Caption;
+    // The next part of the paragraph found last, or of another one like it.
+    const bool same = !caption && part_ != nullptr && part_->text == typed.text && typed.begin >= part_->end;
+    for (size_t line = caption ? caption_ : same ? partLine_ : cursor_; line < end_ && budget_ > 0; line++, budget_--) {
+        size_t last = 0;
+        if (!MatchText(typed.text, line, typed_, last)) continue;
+        if (caption) {
+            caption_ = last + 1;
+        } else {
+            part_ = &typed;
+            partLine_ = line;
+            cursor_ = std::max(cursor_, last + 1);
+        }
+        SetTyped(text, typed);
+        return true;
+    }
+    return false;
+}
+
+// A caption in the info string of its listing's fence: ```{#lst:x .python caption="words"}.
+bool SourceText::FindListing(std::string_view text, const Typed& typed) {
+    const std::string_view name = std::string_view(typed.text).substr(0, typed.text.find(' '));
+    const std::string_view words = std::string_view(typed.text).substr(typed.begin, typed.end - typed.begin);
+    for (size_t line = caption_; line < end_ && budget_ > 0; line++, budget_--) {
+        const std::string_view content = TrimEnd(Line(line));
+        Starts(content, starts_);
+        const size_t fence = starts_.back();
+        if (!IsFence(content.substr(std::min(fence, content.size())))) continue;
+        const Label label = LabelAt(content, content.find('{', fence));
+        const std::string_view value = label.Value("caption");
+        const size_t at = value.find(words);
+        if (label.kind != Label::Listing || label.name != name || at == kNone) continue;
+        caption_ = line + 1;
+        typed_.assign(1, Copied(typed.begin, lines_[line] + static_cast<size_t>(value.data() - content.data()) + at, words.size()));
+        SetTyped(text, typed);
+        return true;
+    }
+    return false;
+}
+
+// Whether `text` stands in a line that is not passed yet and lies above `typed`: a paragraph with the
+// words of a picture below it.
+bool SourceText::StandsBefore(std::string_view text, const Typed& typed) {
+    if (part_ != nullptr && part_->text == typed.text) return false;   // the next part
+    size_t last = 0;
+    for (size_t line = cursor_; line < std::min<size_t>(typed.line, end_) && budget_ > 0; line++, budget_--) {
+        if (typed.kind == Typed::Listing ? Line(line).find("caption=") != kNone : MatchText(typed.text, line, pieces_, last)) return false;
+        if (MatchText(text, line, pieces_, last)) return true;
+    }
+    return false;
+}
+
 void SourceText::Text(std::string_view text) {
     block_.Clear();
     runs_.Clear();
     ranged_ = false;
+    const std::vector<Typed>* const typed = text.empty() ? nullptr : TypedAs(text);
+    for (size_t k = 0; typed != nullptr && k < typed->size(); k++) {
+        const Typed& one = (*typed)[k];
+        if (one.kind == Typed::Text || StandsBefore(text, one)) continue;
+        if (one.kind == Typed::Listing ? FindListing(text, one) : FindPart(text, one)) return;
+    }
     for (size_t line = cursor_; line < end_ && budget_ > 0; line++, budget_--) {
         if (text.empty()) {
-            // An item without text: the end of the markers of a line that has nothing else.
+            // An item without text: the end of the markers of a line that has nothing else, below the blank lines of a quote
+            // and an alert's label.
             const std::string_view content = Line(line);
+            const size_t marker = content.find_first_not_of("> \t\r");
+            if (marker == kNone) continue;
             Starts(content, starts_);
-            if (starts_.back() < content.size() || starts_.size() < 2) {
-                if (TrimEnd(content).empty()) continue;
-                return;
-            }
+            if (starts_.back() < content.size() || starts_.size() < 2) return;
+            if (content.compare(marker, 2, "[!") == 0) continue;
             cursor_ = line + 1;
             const size_t at = Original(lines_[line] + content.size(), true);
             SetRange(at, at);
@@ -352,6 +480,12 @@ void SourceText::Text(std::string_view text) {
         if (MatchText(text, line, pieces_, last)) {
             cursor_ = last + 1;
             SetBlock(text, pieces_);
+            return;
+        }
+        for (size_t k = 0; typed != nullptr && k < typed->size(); k++) {
+            if ((*typed)[k].kind != Typed::Text || !MatchText((*typed)[k].text, line, typed_, last)) continue;
+            cursor_ = last + 1;
+            SetTyped(text, (*typed)[k]);
             return;
         }
     }
@@ -366,6 +500,7 @@ bool SourceText::MatchVisible(std::string_view raw, std::vector<InlinePiece>& ra
     bool special, std::vector<InlinePiece>& pieces) {
     TraceInlineRuns(raw, scratch_, trace_, &notes_.numbers);
     pieces.clear();
+    if (scratch_.text.find(kNoWords) != std::string::npos) DropWordless(scratch_, trace_);
     if (!special) {
         size_t lead = 0;
         while (lead < scratch_.text.size() && (IsBlank(scratch_.text[lead]) || scratch_.text[lead] == '\n')) lead++;
@@ -385,7 +520,7 @@ bool SourceText::MatchVisible(std::string_view raw, std::vector<InlinePiece>& ra
             piece.length -= static_cast<uint32_t>(cut + over);
         }
         trace_.erase(std::remove_if(trace_.begin(), trace_.end(), [](const InlinePiece& p) { return p.length == 0; }), trace_.end());
-        Compose(trace_, 0, rawPieces, pieces);
+        ComposePieces(trace_, 0, rawPieces, pieces);
         return true;
     }
     if (scratch_.text.find_first_of("\x01\x02") != std::string::npos) return false;
@@ -424,8 +559,23 @@ bool SourceText::MatchVisible(std::string_view raw, std::vector<InlinePiece>& ra
         if (index < trace_.size()) inner.push_back(Thing(at, built.size() - at, trace_[index].from, trace_[index].size));
     }
     if (TrimEnd(built) != visible) return false;
-    Compose(inner, 0, rawPieces, pieces);
+    ComposePieces(inner, 0, rawPieces, pieces);
     return true;
+}
+
+// `text`, or what it was typed as, by matches(text, pieces): pieces_ says where its bytes come from.
+template <typename Matches>
+bool SourceText::MatchTyped(std::string_view text, const Matches& matches) {
+    if (matches(text, pieces_)) return true;
+    if (const std::vector<Typed>* const typed = TypedAs(text)) {
+        for (const Typed& one : *typed) {
+            if (one.kind != Typed::Text || !matches(one.text, typed_)) continue;
+            pieces_.clear();
+            ComposePieces(one.pieces, 0, typed_, pieces_);
+            return true;
+        }
+    }
+    return false;
 }
 
 // A callout's title is what its first line shows after "[!type]" (TakeCallout).
@@ -457,7 +607,7 @@ void SourceText::Heading(const Block& block) {
         const std::string_view content = TrimEnd(Line(line));
         if (content.empty()) continue;
         const bool underlined = line + 1 < end_ && !TrimEnd(Line(line + 1)).empty() &&
-            Line(line + 1).find_first_not_of("=- \t>") == kNone;
+            Line(line + 1).find_first_not_of("=- \t>") == kNone && Line(line + 1).find_first_of("=-") != kNone;
         Starts(content, starts_);
         const std::vector<uint32_t> starts = starts_;
         for (const uint32_t start : starts) {
@@ -475,7 +625,7 @@ void SourceText::Heading(const Block& block) {
             } else if (!underlined) {
                 continue;
             }
-            const std::string_view raw = content.substr(begin, end - begin);
+            std::string_view raw = content.substr(begin, end - begin);
             const size_t from = lines_[line] + begin;
             if (raw.empty()) {
                 if (!block.text.empty()) continue;
@@ -484,8 +634,17 @@ void SourceText::Heading(const Block& block) {
                 SetRange(at, at);
                 return;
             }
-            rawPieces_.assign(1, Copied(0, from, raw.size()));
-            if (!MatchVisible(raw, rawPieces_, block.text, block.hasMath, pieces_)) continue;
+            const auto matches = [&](std::string_view heading, std::vector<InlinePiece>& pieces) {
+                rawPieces_.assign(1, Copied(0, from, raw.size()));
+                return MatchVisible(raw, rawPieces_, heading, block.hasMath, pieces);
+            };
+            if (!MatchTyped(block.text, matches)) {
+                // Without its label, "{#sec:x}".
+                const size_t label = references_ != nullptr ? SectionLabel(raw) : kNone;
+                if (label == kNone || label == 0) continue;
+                raw = TrimEnd(raw.substr(0, label));
+                if (!MatchTyped(block.text, matches)) continue;
+            }
             cursor_ = line + (atx ? 1 : 2);
             SetBlock(block.text, pieces_);
             SetRange(Original(from, false), Original(from + raw.size(), true));
@@ -580,27 +739,26 @@ void SourceText::Cell(size_t row, size_t column, std::string_view text, bool vis
             at += 2;
         }
     }
-    bool found = false;
-    if (visible) {
-        found = MatchVisible(raw_, rawPieces_, text, text.find(kMathTextOpen) != kNone, pieces_);
-    } else {
-        // As in MatchLine, with the parser's references resolved in the cell.
+    // As in MatchLine, with the parser's references resolved in the cell.
+    const auto matches = [&](std::string_view cell, std::vector<InlinePiece>& pieces) {
+        if (visible) return MatchVisible(raw_, rawPieces_, cell, cell.find(kMathTextOpen) != kNone, pieces);
         std::vector<InlinePiece> same;
         size_t i = 0, at = 0;
         for (;;) {
-            const size_t alike = CommonStart(std::string_view(raw_).substr(i), text.substr(at));
+            const size_t alike = CommonStart(std::string_view(raw_).substr(i), cell.substr(at));
             if (alike != 0) same.push_back(Copied(at, i, alike));
             i += alike;
             at += alike;
             const size_t reference = at, label = i;
-            if (at >= text.size() || !SkipReference(text, at, raw_, i)) break;
+            if (at >= cell.size() || !SkipReference(cell, at, raw_, i)) break;
             same.push_back(Thing(reference, at - reference, label, i - label));
         }
-        found = i == raw_.size() && at == text.size();
-        pieces_.clear();
-        if (found) Compose(same, 0, rawPieces_, pieces_);
-    }
-    if (!found) return;
+        pieces.clear();
+        if (i != raw_.size() || at != cell.size()) return false;
+        ComposePieces(same, 0, rawPieces_, pieces);
+        return true;
+    };
+    if (!MatchTyped(text, matches)) return;
     SetBlock(text, pieces_);
     SetRange(Original(lines_[line] + begin, false), Original(lines_[line] + end, true));
 }
@@ -619,10 +777,9 @@ void SourceText::Code(std::string_view text) {
         Starts(content, starts_);
         const bool fence = IsFence(content.substr(std::min<size_t>(starts_.back(), content.size())));
         size_t here = line + (fence ? 1 : 0);
-        if (!fence && blank(line)) continue;
+        if (!fence && (text.find_first_not_of('\n') == kNone || blank(line))) continue;   // a caption stands before it
         pieces_.clear();
         size_t before = here < end_ ? lines_[here] : lines_[end_] - 1;   // where the line before ends
-        const size_t first = before;
         bool found = true;
         for (size_t at = 0; found;) {
             size_t stop = text.find('\n', at);
@@ -662,7 +819,7 @@ void SourceText::Code(std::string_view text) {
             cursor_++;
         }
         SetBlock(text, pieces_);
-        if (text.empty()) SetRange(Original(first, false), Original(first, false));
+        if (text.empty()) SetRange(Original(before, false), Original(before, false));
         return;
     }
 }
@@ -692,7 +849,7 @@ size_t SourceText::FindLine(BlockType type) const {
         for (const uint32_t start : starts) {
             const std::string_view text = content.substr(std::min<size_t>(start, content.size()));
             bool here = false;
-            if (type == BlockType::MathBlock) here = StartsWith(text, "$$") || StartsWith(text, "\\[") || IsFence(text);
+            if (type == BlockType::MathBlock) here = StartsWith(text, "$$") || StartsWith(text, "\\[") || IsMathFence(text);
             else if (type == BlockType::Code) here = IsFence(text);
             else if (type == BlockType::Image) here = StartsWith(text, "![") || StartsWith(text, "[![") || StartsWith(text, "<");
             else here = text.size() >= 3 && text.find_first_not_of("-*_ \t") == kNone;
@@ -702,10 +859,16 @@ size_t SourceText::FindLine(BlockType type) const {
     return kNoLine;
 }
 
-void SourceText::Whole(BlockType type) {
+void SourceText::Whole(BlockType type, std::string_view written) {
     block_.Clear();
     runs_.Clear();
     ranged_ = false;
+    const std::vector<Typed>* const typed = written.empty() ? nullptr : TypedAs(written);
+    for (size_t k = 0; typed != nullptr && k < typed->size(); k++) {
+        if ((*typed)[k].kind != Typed::Part || !FindPart(written, (*typed)[k])) continue;
+        block_.Clear();   // a thing of its own, no text
+        return;
+    }
     const size_t line = FindLine(type);
     if (line == kNoLine) return;
     const std::string_view content = TrimEnd(Line(line));
@@ -721,6 +884,10 @@ void SourceText::Whole(BlockType type) {
             last = line + 1;
             while (last + 1 < end_ && Line(last).find(close) == kNone) last++;
             if (last >= end_) last = line;
+        } else {
+            // One with text behind it is a sentence's, whose place was not found: another's would be wrong.
+            const size_t behind = text.find_first_not_of(" \t", text.find(close, 2) + close.size());
+            if (behind != kNone && LabelAt(text, behind).end != text.size()) return;
         }
     }
     cursor_ = last + 1;
@@ -729,42 +896,12 @@ void SourceText::Whole(BlockType type) {
 
 // ---- runs -----------------------------------------------------------------------------------------
 
-// `inner`, pieces that come from a text (its bytes counted from `shift` on), whose own bytes come
-// from where `outer` says: `out` has the pieces `inner` makes of that. What outer lacks (a
-// destination the parser put in) stays without a source.
-void SourceText::Compose(const std::vector<InlinePiece>& inner, size_t shift, const std::vector<InlinePiece>& outer,
-    std::vector<InlinePiece>& out) {
-    size_t index = 0;
-    const auto end = [&](size_t k) { return static_cast<size_t>(outer[k].at) + outer[k].length; };
-    for (const InlinePiece& piece : inner) {
-        const size_t from = piece.from + shift, to = from + piece.size;
-        while (index < outer.size() && end(index) <= from) index++;
-        if (piece.copied) {
-            for (size_t k = index; k < outer.size() && outer[k].at < to; k++) {
-                const size_t begin = std::max<size_t>(outer[k].at, from), stop = std::min(end(k), to);
-                const size_t at = piece.at + (begin - from);
-                if (outer[k].copied) out.push_back(Copied(at, outer[k].from + (begin - outer[k].at), stop - begin));
-                else out.push_back(Thing(at, stop - begin, outer[k].from, outer[k].size));
-            }
-            continue;
-        }
-        if (index >= outer.size() || outer[index].at > from) continue;
-        size_t last = index;
-        while (last < outer.size() && end(last) < to) last++;
-        if (last >= outer.size() || outer[last].at >= to) continue;
-        const size_t begin = outer[index].copied ? outer[index].from + (from - outer[index].at) : outer[index].from;
-        const size_t stop = outer[last].copied ? outer[last].from + (to - outer[last].at)
-                                               : static_cast<size_t>(outer[last].from) + outer[last].size;
-        if (stop >= begin) out.push_back(Thing(piece.at, piece.length, begin, stop - begin));
-    }
-}
-
 void SourceText::Parse(std::string_view part, InlineRuns& runs) {
     TraceInlineRuns(part, runs, trace_, &notes_.numbers);
     runs_.Clear();
     runs_.data = runs.text.data();
     runs_.size = runs.text.size();
-    if (Holds(block_, part)) Compose(trace_, static_cast<size_t>(part.data() - block_.data), block_.pieces, runs_.pieces);
+    if (Holds(block_, part)) ComposePieces(trace_, static_cast<size_t>(part.data() - block_.data), block_.pieces, runs_.pieces);
 }
 
 // ---- Obsidian's dialect ---------------------------------------------------------------------------
@@ -811,7 +948,13 @@ void SourceText::MapLine(size_t line, std::vector<InlinePiece>& pieces) const {
                 const size_t kept = pieces.size();
                 while (k < shownEnd && s < close) {
                     if (to[k] == source[s]) {
-                        pieces.push_back(Copied(at + k, s, 1));
+                        // One piece: a run of its text ends with it, and no letter may lie in two.
+                        if (pieces.size() > kept && pieces.back().copied) {
+                            pieces.back().length++;
+                            pieces.back().size++;
+                        } else {
+                            pieces.push_back(Copied(at + k, s, 1));
+                        }
                         k++;
                         s++;
                     } else if (to[k] == '\\' && k + 1 < shownEnd && to[k + 1] == source[s]) {
@@ -915,7 +1058,7 @@ void SourceText::ToOriginal(std::vector<InlinePiece>& pieces) const {
         mappedLine = index;
         InlinePiece part = Copied(piece.at, rel, piece.length);
         const size_t from = mapped.size();
-        Compose({ part }, 0, line, mapped);
+        ComposePieces({ part }, 0, line, mapped);
         for (size_t k = from; k < mapped.size(); k++) mapped[k].from += static_cast<uint32_t>(start);
     }
     pieces.swap(mapped);

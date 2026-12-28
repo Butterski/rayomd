@@ -2,6 +2,7 @@
 
 #include "math_plain.h"
 
+#include "inline_markdown.h"
 #include "markdown_parser.h"
 #include "math_layout.h"
 #include "math_parser.h"
@@ -12,9 +13,6 @@
 
 namespace TinyPdf::Internal {
 namespace {
-
-constexpr uint8_t kFontItalic = 2;   // MathNode::aux of variables
-constexpr uint8_t kFontBold = 3;     // and of the glyphs \mathbb outlines
 
 // What Writer puts around the runs of AppendMathRuns: the start of one in italics, raised or lowered, and its end.
 constexpr char kItalicRun = '\x11';
@@ -100,16 +98,19 @@ public:
     // With `runs` the marks above are in the text.
     explicit Writer(const MathParseResult& parsed, bool runs = false) : p_(parsed), runs_(runs), italics_(runs) {}
 
-    std::string Formula() {
+    // `number`: where the \tag begins in the text, with the blank before it, or the text's end.
+    std::string Formula(size_t* number = nullptr) {
         std::string text;
         List(p_.root, text);
         if (p_.tag != 0) {
             Blank(text);
+            if (number != nullptr) *number = text.size() - (!text.empty() && text.back() == ' ' ? 1 : 0);
             if (p_.tagParens) text += '(';
             List(p_.tag, text);
             if (p_.tagParens) text += ')';
         }
         Trim(text);
+        if (p_.tag == 0 && number != nullptr) *number = text.size();
         return text;
     }
 
@@ -374,8 +375,15 @@ private:
 void AppendPlainMath(std::string& out, std::string_view tex) {
     MathParseResult parsed;
     ParseMath(tex, false, true, parsed);
+    size_t number = 0;
+    AppendPlainMath(out, tex, parsed, number);
+}
+
+void AppendPlainMath(std::string& out, std::string_view tex, const MathParseResult& parsed, size_t& number) {
     std::string text;
-    if (!parsed.sourceFallback && parsed.root != 0) text = Writer(parsed).Formula();
+    size_t tag = 0;
+    if (!parsed.sourceFallback && parsed.root != 0) text = Writer(parsed).Formula(&tag);
+    number = out.size() + (text.empty() ? tex.size() : std::min(tag, text.size()));
     if (text.empty()) out += tex;
     else out += text;
 }
@@ -411,9 +419,52 @@ std::string PlainText(std::string_view text) {
     plain.reserve(text.size());
     ForEachMathTextSegment(text, [&](std::string_view segment, bool isMath) {
         if (!isMath) plain += segment;
+        else if (segment[0] == kEmojiMark) plain += TypedText(segment);
         else if (segment[0] != kNoteMark) AppendPlainMath(plain, segment);
     });
     return plain;
+}
+
+std::string TypedText(std::string_view text) {
+    const InlinePictures* const pictures = CurrentPictures();
+    if (pictures == nullptr) return std::string(text);
+    std::string typed;
+    for (size_t at = 0;;) {
+        const size_t mark = std::min(text.find(kEmojiMark, at), text.size());
+        // In heading text a mark is between the bytes that hold a formula.
+        const bool held = mark > at && mark < text.size() && text[mark - 1] == kMathTextOpen;
+        typed += text.substr(at, mark - at - (held ? 1 : 0));
+        if (mark == text.size()) return typed;
+        at = MarkDigitsEnd(text, mark + 1);
+        typed += pictures->TextOf(text.substr(mark, at - mark));
+        if (held && at < text.size() && text[at] == kMathTextClose) at++;
+    }
+}
+
+std::string WithMarksIn(std::string_view text, char open, char close) {
+    std::string out;
+    for (size_t at = 0; at < text.size();) {
+        size_t end = text[at] == '$' ? EmojiMarkEnd(text, at) : 0;
+        if (end != 0) {
+            // One of a formula, which is its TeX here.
+            out += open;
+            out += text.substr(at + 1, end - at - 2);
+            out += close;
+            at = end;
+            continue;
+        }
+        end = at + 1;
+        if (text[at] == kEmojiMark) {
+            end = MarkDigitsEnd(text, end);
+            out += open;
+            out += text.substr(at, end - at);
+            out += close;
+        } else {
+            out += text[at];
+        }
+        at = end;
+    }
+    return out;
 }
 
 } // namespace TinyPdf::Internal

@@ -64,32 +64,60 @@ inline std::string ExportFailure(const TinyPdf::BuildResult& result, const std::
     return message;
 }
 
-// A warning, not an error: the PDF is written. With its line break, so a batch worker writes it
-// in one piece.
-inline std::string MissingCharactersWarning(const std::string& inputLabel, uint32_t count) {
-    std::string message = "Warning: ";
-    message += inputLabel.empty() ? std::string("the document") : inputLabel;
-    message += ": ";
+// How a warning begins: it is no error, the file is written. The warnings end with a line break, so a batch
+// worker writes each in one piece.
+inline std::string WarningAbout(const std::string& inputLabel) {
+    return "Warning: " + (inputLabel.empty() ? std::string("the document") : inputLabel) + ": ";
+}
+
+// `emojiHint`: some may be emoji, which --emoji would show.
+inline std::string MissingCharactersWarning(const std::string& inputLabel, uint32_t count, bool emojiHint) {
+    std::string message = WarningAbout(inputLabel);
     message += std::to_string(count);
     message += " character(s) have no glyph in the fonts found and are shown as a base letter or '?'."
         " Install a font that has them (DejaVu Sans or Noto Sans for most alphabets, DejaVu Sans or Noto"
         " Naskh Arabic for Persian and Arabic, Noto Sans CJK or WenQuanYi Micro Hei for Chinese, Japanese"
         " and Korean), or set RAYOMD_FONT or RAYOMD_FALLBACK_FONT"
         " to a .ttf, .otf or .ttc file.";
+    if (emojiHint) message += " Emoji are drawn in colour with --emoji.";
     message += UnreadableFontVariables();
     message += '\n';
     return message;
 }
 
-// A warning, not an error: the PDF is written, each image that could not be shown standing as its
-// alt text. With its line break. `urlImages` and `unsafeLocalImages` are the export's options,
+// A warning about names of figures, tables and others (TinyPdf::ReferenceFaults): `fault`, the names, `effect`.
+inline std::string ReferencesWarning(const std::string& inputLabel, std::string_view fault,
+    const std::vector<std::string>& names, std::string_view effect) {
+    std::string message = WarningAbout(inputLabel);
+    message += fault;
+    for (size_t index = 0; index < names.size(); index++) {
+        message += index == 0 ? " \"" : ", \"";
+        message += names[index];
+        message += '"';
+    }
+    message += "; ";
+    message += effect;
+    message += ".\n";
+    return message;
+}
+
+// Of a document with emoji that no font for them was found for, though they were to be in colour (BuildResult::lacksEmojiFont).
+inline std::string EmojiFontWarning(const std::string& inputLabel);
+
+// Photos in the output as their files are (BuildResult::photosLeft).
+inline std::string PhotosLeftWarning(const std::string& inputLabel, uint32_t count) {
+    return WarningAbout(inputLabel) + std::to_string(count) +
+        " photo(s) are in it as their files are, on their side or larger than --image-dpi asks: of a kind that cannot be turned,"
+        " or with more pixels than one export decodes.\n";
+}
+
+// Each image that could not be shown stands as its alt text. `urlImages` and `unsafeLocalImages` are the export's options,
 // which tell what may have kept an image out.
 inline std::string FailedImagesWarning(const std::string& inputLabel, uint32_t count, bool urlImages,
     bool unsafeLocalImages) {
-    std::string message = "Warning: ";
-    message += inputLabel.empty() ? std::string("the document") : inputLabel;
-    message += ": " + std::to_string(count) + " image(s) could not be shown and stand as their alt text:"
-        " a file that is missing, unreadable or in no format RayoMD reads";
+    std::string message = WarningAbout(inputLabel) + std::to_string(count) + " image(s) could not be shown and stand as their alt text:"
+        " a file that is missing, unreadable or in no format RayoMD reads (a page of a PDF file is shown in a PDF only,"
+        " with --pdfa where the file is PDF/A-1, -2 or -3, with --pdfua where it is that at level A or U or PDF/UA too)";
     if (!unsafeLocalImages) message += ", one outside the Markdown's folder (--allow-unsafe-local-images)";
 #if defined(_WIN32) || defined(RAYOMD_USE_CURL)
     message += urlImages ? ", a URL that could not be fetched" : ", a URL (--allow-url-images)";
@@ -246,28 +274,51 @@ inline std::string ReadFailure(const RayoMd::File::Path& path, uint64_t maximum,
     return error != 0 ? SystemErrorText(error) : std::string();
 }
 
-// " RAYOMD_FONT=path cannot be read (why)." for each of RAYOMD_FONT and RAYOMD_FALLBACK_FONT that
-// names a file nobody can open, which the export passes over in silence; empty otherwise.
-inline std::string UnreadableFontVariables() {
-    std::string said;
+// The value of an environment variable; empty for none.
+inline RayoMd::File::Path FontVariable(const RayoMd::File::PathChar* name) {
 #ifdef _WIN32
-    for (const wchar_t* name : { L"RAYOMD_FONT", L"RAYOMD_FALLBACK_FONT" }) {
-        const wchar_t* value = _wgetenv(name);
+    const wchar_t* const value = _wgetenv(name);
 #else
-    for (const char* name : { "RAYOMD_FONT", "RAYOMD_FALLBACK_FONT" }) {
-        const char* value = std::getenv(name);
+    const char* const value = std::getenv(name);
 #endif
-        if (value == nullptr || *value == 0) continue;
-        const RayoMd::File::Path path(value);
-        if (std::FILE* file = RayoMd::File::Open(path, "rb")) {
-            std::fclose(file);
-            continue;
-        }
-        const int error = LastSystemError();
-        said += std::string(" ") + RayoMd::File::PathToUtf8(name) + "=" + RayoMd::File::PathToUtf8(path) +
-            " cannot be read" + Reason(ReadFailure(path, UINT64_MAX, error)) + ".";
+    return value != nullptr ? value : RayoMd::File::Path();
+}
+
+// " NAME=path cannot be read (why)." for such a variable that names a file nobody can open; empty otherwise.
+inline std::string UnreadableFontVariable(const RayoMd::File::PathChar* name) {
+    const RayoMd::File::Path path = FontVariable(name);
+    if (path.empty()) return {};
+    if (std::FILE* file = RayoMd::File::Open(path, "rb")) {
+        std::fclose(file);
+        return {};
     }
-    return said;
+    const int error = LastSystemError();
+    return " " + RayoMd::File::PathToUtf8(name) + "=" + RayoMd::File::PathToUtf8(path) + " cannot be read" +
+        Reason(ReadFailure(path, UINT64_MAX, error)) + ".";
+}
+
+// Those of RAYOMD_FONT and RAYOMD_FALLBACK_FONT, which the export passes over in silence.
+inline std::string UnreadableFontVariables() {
+#ifdef _WIN32
+    return UnreadableFontVariable(L"RAYOMD_FONT") + UnreadableFontVariable(L"RAYOMD_FALLBACK_FONT");
+#else
+    return UnreadableFontVariable("RAYOMD_FONT") + UnreadableFontVariable("RAYOMD_FALLBACK_FONT");
+#endif
+}
+
+inline std::string EmojiFontWarning(const std::string& inputLabel) {
+#ifdef _WIN32
+    constexpr const wchar_t* kName = L"RAYOMD_EMOJI_FONT";
+#else
+    constexpr const char* kName = "RAYOMD_EMOJI_FONT";
+#endif
+    std::string why = UnreadableFontVariable(kName);
+    if (why.empty()) {
+        why = FontVariable(kName).empty() ? " No font has them: install Noto Color Emoji (the package fonts-noto-color-emoji of Debian"
+                                            " and Ubuntu) or set RAYOMD_EMOJI_FONT."
+                                          : " RAYOMD_EMOJI_FONT names no font with emoji that can be drawn in colour.";
+    }
+    return WarningAbout(inputLabel) + "its emoji are not in colour." + why + "\n";
 }
 
 // Why the file `path` could not be written, after the write failed with `error`

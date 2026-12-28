@@ -324,7 +324,8 @@ BuildError WriteText(const ExportParse& parse, Builder& builder) {
 BuildResult Made(const Builder& builder, size_t pages) {
     BuildResult result;
     result.pages = static_cast<uint32_t>(pages);
-    result.failedImages = builder.failedImages;
+    result.failedImages = builder.failures.Count();
+    result.photosLeft = builder.photosLeft;
     return result;
 }
 

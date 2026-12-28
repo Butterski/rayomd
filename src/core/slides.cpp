@@ -5,6 +5,7 @@
 #include "deck_looks.h"
 #include "highlight.h"
 #include "html.h"
+#include "photo_fit.h"
 #include "text_way.h"
 #include "../common/exact_math.h"
 #include "../common/text_utils.h"
@@ -176,11 +177,13 @@ void DeckRenderer::DrawSlide(size_t index) {
     // The pictures first: whether one can be shown decides the text's colours.
     std::vector<SlideImage> pictures;
     slide_->pictureShown = false;
-    const ImageSource plain;
+    ImageSource covering, sized;   // what PhotoFitter reads of them
+    covering.heightHint = kCoversRoom;
+    sized.heightHint = kKeepsPixels;
     for (const DeckPicture& picture : slide_->pictures) {
         SlidePicture request;
         request.path = picture.src.get();
-        request.source = &plain;
+        request.source = picture.fit == DeckPicture::Fit::Size ? &sized : &covering;
         if (!h.call(h.renderer, SlideCall::Picture, &request)) request.image.index = -1;
         slide_->pictureShown = slide_->pictureShown || request.image.index >= 0;
         pictures.push_back(request.image);

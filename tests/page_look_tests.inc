@@ -453,9 +453,9 @@ bool CheckContentsFormulas() {
     options.pdfua = true;
     std::string pdf;
     if (!TinyPdf::BuildPdf(kUnicode + body, options, pdf).Ok()) return false;
-    size_t squares = 0;   // the CID of the raised two is its code point
-    for (const Mark& mark : Marks(pdf)) squares += mark.text && mark.shown.find(std::string("\0x\0\xB2", 4)) != std::string::npos;
-    return squares == 1 || Fail("a formula in a tagged table of contents");
+    size_t squares = 0;   // typeset in the table and in the heading, each a Formula
+    for (const Mark& mark : Marks(pdf)) squares += mark.text && (mark.font == "/M2" || mark.font == "/M4") && mark.shown == "x";
+    return (squares == 2 && CountOccurrences(pdf, "/Formula <</MCID") == 4) || Fail("a formula in a tagged table of contents");
 }
 
 // Columns as wide as their content wants: no word is cut while all fit side by side, and the columns fill the

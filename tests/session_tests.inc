@@ -165,10 +165,13 @@ bool Run(const char* name, std::string text, const std::string& script, TinyPdf:
         TinyPdf::PdfOptions freshOptions = options;
         sessionOptions.sourceMap = mapped ? &sessionMap : nullptr;
         freshOptions.sourceMap = mapped ? &freshMap : nullptr;
+        std::string sessionFailed, freshFailed;
+        sessionOptions.failedImage = &sessionFailed;
+        freshOptions.failedImage = &freshFailed;
         const TinyPdf::BuildResult a = session.Build(text, sessionOptions, sessionPdf);
         const TinyPdf::BuildResult b = TinyPdf::BuildPdf(text, freshOptions, freshPdf);
         if (a.error != b.error || a.pages != b.pages || a.missingCharacters != b.missingCharacters ||
-            a.failedImages != b.failedImages || sessionPdf != freshPdf || (mapped && !SameSourceMaps(sessionMap, freshMap))) {
+            a.failedImages != b.failedImages || sessionFailed != freshFailed || sessionPdf != freshPdf || (mapped && !SameSourceMaps(sessionMap, freshMap))) {
             std::cerr << "BuildSession differs from BuildPdf: " << name << ", seed " << seed << ", step " << step
                       << " (" << sessionPdf.size() << " and " << freshPdf.size() << " bytes)" << std::endl;
             return false;

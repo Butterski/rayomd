@@ -137,6 +137,14 @@ void BlendMask(uint32_t* dst, size_t dstStride, const uint8_t* mask, size_t mask
     for (size_t r = 0; r < h; r++) BlendSolid(dst + r * dstStride, mask + r * maskStride, w, color);
 }
 
+inline uint16_t GradientStep(double t, double last) {
+    return static_cast<uint16_t>((t > 0 ? std::min(t, 1.0) : 0.0) * last + 0.5);
+}
+
+void GradientRow(double start, double step, double last, size_t n, uint16_t* out) {
+    for (size_t i = 0; i < n; i++) out[i] = GradientStep(start + step * static_cast<double>(i), last);
+}
+
 // Whether every pixel of a group that `coverage` covers is `under`.
 inline bool OverOne(const uint8_t* dst, const uint8_t* coverage, size_t n, uint8_t under) {
     for (size_t i = 0; i < n; i++) {
@@ -308,6 +316,27 @@ void BilinearRowSse2(const uint32_t* rowA, const uint32_t* rowB, uint32_t wy1, c
         _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i), _mm_packus_epi16(_mm_packs_epi32(r0, r1), _mm_packs_epi32(r2, r3)));
     }
     BilinearRow(rowA, rowB, wy1, xs + i, ws + i, n - i, dst + i);
+}
+
+// Two pixels a vector, four a step. `at` counts them in whole numbers, so t is what the reference gets.
+void GradientRowSse2(double start, double step, double last, size_t n, uint16_t* out) {
+    const __m128d first = _mm_set1_pd(start), each = _mm_set1_pd(step), scale = _mm_set1_pd(last), half = _mm_set1_pd(0.5);
+    const __m128d zero = _mm_setzero_pd(), one = _mm_set1_pd(1.0), two = _mm_set1_pd(2.0);
+    const auto steps = [&](__m128d at) {
+        // The second operand is what max gives for NaN.
+        const __m128d t = _mm_min_pd(_mm_max_pd(_mm_add_pd(first, _mm_mul_pd(each, at)), zero), one);
+        return _mm_cvttpd_epi32(_mm_add_pd(_mm_mul_pd(t, scale), half));
+    };
+    __m128d at = _mm_set_pd(1.0, 0.0);
+    size_t i = 0;
+    for (; i + 4 <= n; i += 4) {
+        const __m128i low = steps(at);
+        at = _mm_add_pd(at, two);
+        const __m128i four = _mm_unpacklo_epi64(low, steps(at));
+        at = _mm_add_pd(at, two);
+        _mm_storel_epi64(reinterpret_cast<__m128i*>(out + i), _mm_packs_epi32(four, four));
+    }
+    for (; i < n; i++) out[i] = GradientStep(start + step * static_cast<double>(i), last);
 }
 
 // Four cells a step: the covers' running sum in the lanes (shifted adds), carried from the last
@@ -649,24 +678,33 @@ RAYOMD_AVX2 void BlendMaskAvx2(uint32_t* dst, size_t dstStride, const uint8_t* m
 } // namespace
 
 const Kernels& ScalarKernels() {
-    static const Kernels kernels{ AccumulateRow, CoverRow, BlendSolid, BlendSpan, BilinearRow, BlendMask, RampRow, RampMask, "scalar" };
+    static const Kernels kernels{ AccumulateRow, CoverRow, BlendSolid, BlendSpan, BilinearRow, BlendMask, RampRow, RampMask, GradientRow, "scalar" };
     return kernels;
 }
 
-const Kernels& ActiveKernels() {
+const Kernels& Sse2Kernels() {
+#if RAYOMD_RASTER_SSE2
+    static const Kernels kernels{ AccumulateRowSse2, CoverRowSse2, BlendSolidSse2, BlendSpanSse2, BilinearRowSse2, BlendMaskSse2,
 #if RAYOMD_RASTER_AVX2
-    static const Kernels kernels =
-        RayoMd::Cpu::HasAvx2()
-            ? Kernels{ AccumulateRowAvx2, CoverRowSse2, BlendSolidAvx2, BlendSpanAvx2, BilinearRowAvx2, BlendMaskAvx2, RampRowSsse3, RampMaskAvx2, "avx2" }
-            : Kernels{ AccumulateRowSse2, CoverRowSse2, BlendSolidSse2, BlendSpanSse2, BilinearRowSse2, BlendMaskSse2,
-                       RayoMd::Cpu::HasSsse3() ? RampRowSsse3 : RampRow, RayoMd::Cpu::HasSsse3() ? RampMaskSsse3 : RampMask, "sse2" };
-    return kernels;
-#elif RAYOMD_RASTER_SSE2
-    static const Kernels kernels{ AccumulateRowSse2, CoverRowSse2, BlendSolidSse2, BlendSpanSse2, BilinearRowSse2, BlendMaskSse2, RampRow, RampMask, "sse2" };
+                                  RayoMd::Cpu::HasSsse3() ? RampRowSsse3 : RampRow, RayoMd::Cpu::HasSsse3() ? RampMaskSsse3 : RampMask,
+#else
+                                  RampRow, RampMask,
+#endif
+                                  GradientRowSse2, "sse2" };
     return kernels;
 #else
     return ScalarKernels();
 #endif
+}
+
+const Kernels& ActiveKernels() {
+#if RAYOMD_RASTER_AVX2
+    static constexpr Kernels kernels{ AccumulateRowAvx2, CoverRowSse2, BlendSolidAvx2, BlendSpanAvx2, BilinearRowAvx2, BlendMaskAvx2, RampRowSsse3, RampMaskAvx2,
+                                      GradientRowSse2, "avx2" };
+    static const bool avx2 = RayoMd::Cpu::HasAvx2();
+    if (avx2) return kernels;
+#endif
+    return Sse2Kernels();
 }
 
 } // namespace RayoMd::Raster

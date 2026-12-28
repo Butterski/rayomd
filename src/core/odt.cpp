@@ -1113,7 +1113,8 @@ BuildResult Assemble(const ExportParse& parse, const Colors& colors, const Layou
     else write();
     entries.push_back(manifest.Take());
     BuildResult result;
-    result.failedImages = builder.pictures.failed;
+    result.failedImages = builder.pictures.failures.Count();
+    result.photosLeft = builder.pictures.photos.asTheyAre;
     return result;
 }
 

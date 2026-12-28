@@ -22,6 +22,10 @@ option(RAYOMD_USE_CURL "Use libcurl for HTTP/HTTPS image URLs on non-Windows" OF
 # src/cli/serve_request.cpp, and the session loop, 12 KB of the Linux binary. OFF answers
 # `--serve --json` with an error (exit 2); everything else and every PDF stay the same.
 option(RAYOMD_SERVE_JSON "Build --serve --json (protocol 1 for front ends)" ON)
+# Emoji in the colours of the system's emoji font (--emoji, docs/development/native_emoji.md): the reader of such fonts, the marks
+# and the glyphs of PDF and PNG pages, 76 KB of the Linux binary. OFF answers `--emoji` with an error (exit 2); every document
+# without the option stays the same.
+option(RAYOMD_EMOJI "Build --emoji (emoji in colour in PDF and PNG)" ON)
 option(RAYOMD_ENABLE_LTO "Enable interprocedural optimization for measured release experiments" OFF)
 option(RAYOMD_ENABLE_PROFILING "Enable phase timing and allocation counters" OFF)
 option(RAYOMD_ENABLE_TSAN "Enable ThreadSanitizer on supported non-Windows builds" OFF)
@@ -58,12 +62,22 @@ endforeach()
 if(NOT rayomd_any_format)
     message(FATAL_ERROR "RAYOMD_FORMATS: no format; use any of \"${rayomd_known_formats}\".")
 endif()
-function(rayomd_format_definitions target scope)
+# What is compiled in, for the sources: RAYOMD_FORMAT_X and RAYOMD_EMOJI, 0 or 1.
+function(rayomd_part_definitions target scope)
     foreach(format IN LISTS rayomd_known_formats)
         string(TOUPPER "${format}" name)
         target_compile_definitions(${target} ${scope} RAYOMD_FORMAT_${name}=${RAYOMD_FORMAT_${name}})
     endforeach()
+    target_compile_definitions(${target} ${scope} RAYOMD_EMOJI=$<BOOL:${RAYOMD_EMOJI}>)
 endfunction()
+
+# No multiply-add fused into one operation with one rounding, as GCC makes them by itself where the CPU it builds for has
+# them (-march=native, Ubuntu's amd64v3 GCC, ARM): a document gives the same bytes from every build (17 of 243 exports of the
+# documentation did not), and the vector code those of the C++ it is held to. Plain x86-64 has no such operation: its code is
+# the same with and without the flag.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_compile_options(-ffp-contract=off)
+endif()
 
 function(rayomd_release_flags target)
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -248,11 +262,22 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/file_identifier.cpp
         src/core/footnotes.cpp
         src/core/contents.cpp
+        src/core/label.cpp
+        src/core/crossref.cpp
         src/core/book.cpp
         src/core/svg.cpp
+        src/core/pdf_page.cpp
+        src/core/pdf_page_row.cpp
+        src/core/kept_pdfs.cpp
+        src/core/pdf_read/document.cpp
+        src/core/pdf_read/filters.cpp
+        src/core/pdf_read/syntax.cpp
         src/core/mermaid.cpp
         src/core/cff.cpp
         src/core/tagged.cpp
+        src/core/formula_texts.cpp
+        src/core/text_string.cpp
+        src/core/spoken_math.cpp
         src/core/html_blocks.cpp
         src/core/access_policy.cpp
         src/core/dialect.cpp
@@ -276,6 +301,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/style_colors.cpp
         src/core/export_parse.cpp
         src/core/picture_store.cpp
+        src/core/photo_fit.cpp
         src/core/opc.cpp
         src/core/font_names.cpp
         src/core/math_text.cpp
@@ -290,6 +316,10 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         src/core/bidi.cpp
         src/core/right_text.cpp
         src/core/shaping.cpp
+        src/core/color_font.cpp
+        src/core/emoji.cpp
+        src/core/emoji_fonts.cpp
+        src/core/color_tile.cpp
         src/core/epub.cpp
         src/core/epub_xhtml.cpp
         src/core/html_export.cpp
@@ -338,14 +368,14 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     # rasterizer's sweep and the canvas's span sinks run per operator, cell and row: diagrams.md
     # 11 % faster for 17 KB (the stroker, flattener and glyph readers at -O2: 1 % for 11 KB more).
     # An HTML page has its images as base64: every byte of them. PNG pages paint their operators, blend
-    # their letters' masks and decode their JPEGs a pixel at a time.
+    # their letters' masks and decode their JPEGs a pixel at a time. A page of a PDF file is scanned 64 bytes a step.
     set_source_files_properties(src/core/flate.cpp src/core/flate_block.cpp src/core/part_deflate.cpp src/core/inflate.cpp src/core/highlight.cpp
         src/core/html.cpp src/core/table_rows.cpp
         src/core/dialect_rewrite.cpp src/core/print_colors.cpp src/core/png_filter.cpp src/common/crc32.cpp
         src/core/xml_check.cpp src/raster/kernels.cpp src/core/form_raster.cpp src/core/png_codec.cpp src/raster/raster.cpp
         src/raster/canvas.cpp src/raster/display_list.cpp src/raster/palette.cpp src/common/base64.cpp src/core/content_painter.cpp src/core/page_text.cpp
-        src/core/page_raster.cpp src/core/page_png.cpp src/core/indexed_png.cpp src/raster/glyph_masks.cpp src/raster/jpeg.cpp src/raster/jpeg_kernels.cpp src/core/table_columns.cpp
-        src/core/table_words.cpp src/core/text_way.cpp
+        src/core/page_raster.cpp src/core/tile_kernels.cpp src/core/page_png.cpp src/core/indexed_png.cpp src/raster/glyph_masks.cpp src/raster/jpeg.cpp src/raster/jpeg_bits.cpp src/raster/jpeg_kernels.cpp
+        src/raster/jpeg_encode.cpp src/raster/plane_scale.cpp src/core/table_columns.cpp src/core/table_words.cpp src/core/text_way.cpp src/core/pdf_operators.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Release>:-O2>")
     # The command lines' terminate handler rethrows the exception it reports.
     set_source_files_properties(src/cli/terminate.cpp PROPERTIES COMPILE_OPTIONS "-fexceptions;$<$<CONFIG:Release>:-Os>")
@@ -389,10 +419,17 @@ set(RAYOMD_CORE_SOURCES
     src/core/html.cpp
     src/core/html_blocks.cpp
     src/core/contents.cpp
+    src/core/label.cpp
+    src/core/crossref.cpp
     src/core/book.cpp
     src/core/svg.cpp
     src/core/cff.cpp
     src/core/tagged.cpp
+    src/core/formula_texts.cpp
+    src/core/text_string.cpp
+    src/core/spoken_math.cpp
+    src/core/mathml.cpp
+    src/core/xml_text.cpp
     src/core/math_parser.cpp
     src/core/math_layout.cpp
     src/common/text_utils.cpp
@@ -434,7 +471,17 @@ set(RAYOMD_CORE_SOURCES
     src/core/unicode_props.cpp
     src/core/bidi.cpp
     src/core/right_text.cpp
-    src/core/shaping.cpp)
+    src/core/shaping.cpp
+    src/core/pdf_page.cpp
+    src/core/pdf_page_row.cpp
+    src/core/kept_pdfs.cpp
+    src/core/pdf_operators.cpp
+    src/core/pdf_read/document.cpp
+    src/core/pdf_read/filters.cpp
+    src/core/pdf_read/syntax.cpp
+    src/core/color_font.cpp
+    src/core/emoji.cpp
+    src/core/emoji_fonts.cpp)
 # The page layout and what only it needs: the core is compiled whole for the formats made of pages
 # (PDF, PPTX, PNG) and without these for the others. A unit EPUB calls stays shared.
 set(RAYOMD_PDF_ONLY_SOURCES
@@ -448,6 +495,11 @@ set(RAYOMD_PDF_ONLY_SOURCES
     src/core/inflate.cpp
     src/core/svg.cpp
     src/core/tagged.cpp
+    src/core/formula_texts.cpp
+    src/core/text_string.cpp
+    src/core/spoken_math.cpp
+    src/core/mathml.cpp
+    src/core/xml_text.cpp
     src/core/diagram_cache.cpp
     src/core/long_page.cpp
     src/core/page_notes.cpp
@@ -466,7 +518,17 @@ set(RAYOMD_PDF_ONLY_SOURCES
     src/core/unicode_props.cpp
     src/core/bidi.cpp
     src/core/right_text.cpp
-    src/core/shaping.cpp)
+    src/core/shaping.cpp
+    src/core/pdf_page.cpp
+    src/core/pdf_page_row.cpp
+    src/core/kept_pdfs.cpp
+    src/core/pdf_operators.cpp
+    src/core/pdf_read/document.cpp
+    src/core/pdf_read/filters.cpp
+    src/core/pdf_read/syntax.cpp
+    src/core/color_font.cpp
+    src/core/emoji.cpp
+    src/core/emoji_fonts.cpp)
 # What the outputs without a layout of their own share (the parse, XML and ZIP), then what some of
 # them do, then each format's own, after the shared sources: the PDF build's link order stays as it
 # was. A unit in several lists is compiled once (REMOVE_DUPLICATES, below).
@@ -482,6 +544,17 @@ set(RAYOMD_PACKAGE_SOURCES
     src/core/math_text.cpp
     src/core/math_plain.cpp
     src/core/table_columns.cpp)
+# Photos of any output that takes images: turned and reduced (photo_fit.h).
+set(RAYOMD_PHOTO_SOURCES
+    src/core/photo_fit.cpp
+    src/core/image_cache.cpp
+    src/core/image_info.cpp
+    src/common/large_room.cpp
+    src/raster/jpeg.cpp
+    src/raster/jpeg_bits.cpp
+    src/raster/jpeg_kernels.cpp
+    src/raster/jpeg_encode.cpp
+    src/raster/plane_scale.cpp)
 # Drawing: SVG pictures beside their SVG (DOCX, PPTX, ODT) and pages (PNG).
 set(RAYOMD_RASTER_SOURCES
     src/core/content_painter.cpp
@@ -526,19 +599,32 @@ set(RAYOMD_PPTX_SOURCES
 set(RAYOMD_HTML_SOURCES src/core/html_export.cpp src/common/base64.cpp)
 set(RAYOMD_PNG_SOURCES
     src/core/page_raster.cpp
+    src/core/color_tile.cpp
+    src/core/tile_kernels.cpp
     src/core/page_png.cpp
     src/core/page_text.cpp
     src/raster/jpeg.cpp
+    src/raster/jpeg_bits.cpp
     src/raster/jpeg_kernels.cpp)
 set(RAYOMD_ODT_SOURCES
     src/core/odt.cpp
     src/core/odt_body.cpp
     src/core/mathml.cpp
     src/core/table_columns.cpp)
+# What pages take of those to read a font of emoji (color_font.cpp) and its pictures.
+set(RAYOMD_EMOJI_SOURCES
+    src/core/face_files.cpp
+    src/core/png_codec.cpp
+    src/common/crc32.cpp
+    src/raster/path.cpp
+    src/raster/sfnt.cpp
+    src/raster/glyf.cpp)
 # The engine of this build's formats.
 set(RAYOMD_ENGINE_SOURCES ${RAYOMD_CORE_SOURCES})
 if(NOT (RAYOMD_FORMAT_PDF OR RAYOMD_FORMAT_PPTX OR RAYOMD_FORMAT_PNG))
     list(REMOVE_ITEM RAYOMD_ENGINE_SOURCES ${RAYOMD_PDF_ONLY_SOURCES})
+elseif(RAYOMD_EMOJI)
+    list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_EMOJI_SOURCES})
 endif()
 if(RAYOMD_FORMAT_EPUB OR RAYOMD_FORMAT_DOCX OR RAYOMD_FORMAT_PPTX OR RAYOMD_FORMAT_ODT OR RAYOMD_FORMAT_HTML)
     list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_PACKAGE_SOURCES})
@@ -573,6 +659,12 @@ endif()
 if(RAYOMD_FORMAT_DOCX OR RAYOMD_FORMAT_PPTX OR RAYOMD_FORMAT_ODT OR RAYOMD_FORMAT_PNG)
     list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_RASTER_SOURCES} ${RAYOMD_RASTER_CORE_SOURCES})
 endif()
+list(APPEND RAYOMD_ENGINE_SOURCES ${RAYOMD_PHOTO_SOURCES})
+if(NOT RAYOMD_EMOJI)
+    list(REMOVE_ITEM RAYOMD_ENGINE_SOURCES
+        src/core/color_font.cpp src/core/emoji.cpp src/core/emoji_fonts.cpp src/core/color_tile.cpp
+        src/core/tile_kernels.cpp)
+endif()
 list(REMOVE_DUPLICATES RAYOMD_ENGINE_SOURCES)
 # BuildSession (incremental builds for an editor's preview): only the engine library and the core
 # tests have it, compiled with RAYOMD_BUILD_SESSION; the command lines make no session and carry
@@ -601,8 +693,13 @@ endif()
 
 # The exporter as a static library for other programs (rayomd-gui adds this directory with
 # add_subdirectory). Not built by default; rayomd's own executables compile the sources directly.
-add_library(rayomd_engine STATIC EXCLUDE_FROM_ALL ${RAYOMD_ENGINE_SOURCES} ${RAYOMD_SESSION_SOURCES}
-    ${RAYOMD_VIEWER_SOURCES})
+# It has DrawColorTile without PNG output too, for a program that shows emoji in text of its own.
+set(RAYOMD_LIBRARY_SOURCES ${RAYOMD_ENGINE_SOURCES} ${RAYOMD_SESSION_SOURCES} ${RAYOMD_VIEWER_SOURCES})
+if(RAYOMD_EMOJI AND "src/core/color_font.cpp" IN_LIST RAYOMD_LIBRARY_SOURCES)
+    list(APPEND RAYOMD_LIBRARY_SOURCES src/core/color_tile.cpp src/core/tile_kernels.cpp ${RAYOMD_RASTER_SOURCES})
+    list(REMOVE_DUPLICATES RAYOMD_LIBRARY_SOURCES)
+endif()
+add_library(rayomd_engine STATIC EXCLUDE_FROM_ALL ${RAYOMD_LIBRARY_SOURCES})
 add_library(rayomd::engine ALIAS rayomd_engine)
 target_include_directories(rayomd_engine PUBLIC include src)
 if(RAYOMD_FORMAT_PDF)
@@ -611,7 +708,7 @@ endif()
 if(RAYOMD_FORMAT_DOCX)
     target_compile_definitions(rayomd_engine PRIVATE RAYOMD_VIEWER)
 endif()
-rayomd_format_definitions(rayomd_engine PUBLIC)
+rayomd_part_definitions(rayomd_engine PUBLIC)
 target_link_libraries(rayomd_engine PUBLIC Threads::Threads)
 if(WIN32)
     target_compile_definitions(rayomd_engine PUBLIC UNICODE _UNICODE)
@@ -708,11 +805,11 @@ if(RAYOMD_BUILD_CLI)
         target_sources(rayomd PRIVATE src/cli/serve_request.cpp)
         target_compile_definitions(rayomd PRIVATE RAYOMD_SERVE_JSON=1)
     endif()
-    rayomd_format_definitions(rayomd PRIVATE)
+    rayomd_part_definitions(rayomd PRIVATE)
 endif()
 
-# The tests and the fuzz targets cover every format: a build without one has neither.
-if(RAYOMD_TOP_LEVEL AND RAYOMD_FORMAT_PDF AND RAYOMD_FORMAT_EPUB AND RAYOMD_FORMAT_DOCX AND RAYOMD_FORMAT_PPTX
+# The tests and the fuzz targets cover every format and emoji in colour: a build without one of them has neither.
+if(RAYOMD_TOP_LEVEL AND RAYOMD_EMOJI AND RAYOMD_FORMAT_PDF AND RAYOMD_FORMAT_EPUB AND RAYOMD_FORMAT_DOCX AND RAYOMD_FORMAT_PPTX
    AND RAYOMD_FORMAT_ODT AND RAYOMD_FORMAT_HTML AND RAYOMD_FORMAT_PNG)
     include(CTest)
     if(BUILD_TESTING)
@@ -731,7 +828,7 @@ if(RAYOMD_TOP_LEVEL AND RAYOMD_FORMAT_PDF AND RAYOMD_FORMAT_EPUB AND RAYOMD_FORM
         rayomd_release_flags(rayomd-core-tests)
         rayomd_warnings(rayomd-core-tests)
         rayomd_experiments(rayomd-core-tests)
-        rayomd_format_definitions(rayomd-core-tests PRIVATE)
+        rayomd_part_definitions(rayomd-core-tests PRIVATE)
         add_test(NAME rayomd-core COMMAND rayomd-core-tests)
         if(Python3_Interpreter_FOUND AND TARGET rayomd)
             add_test(

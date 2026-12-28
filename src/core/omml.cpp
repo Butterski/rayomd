@@ -12,11 +12,6 @@
 namespace TinyPdf::Internal {
 namespace {
 
-constexpr uint8_t kFontItalic = 2;
-constexpr uint8_t kFontBold = 3;
-constexpr uint8_t kFontBoldItalic = 4;
-constexpr uint8_t kFontSymbol = 5;
-
 // U+200B: what an argument that holds nothing gets, so that Word draws no dashed box and
 // LibreOffice no "<?>"; kept with xml:space, as LibreOffice trims U+2000 to U+200B otherwise.
 constexpr char kZeroWidthSpace[] = "\xE2\x80\x8B";

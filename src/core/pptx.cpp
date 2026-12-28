@@ -676,6 +676,8 @@ BuildResult BuildPptxEntries(const std::string& markdown, const PdfOptions& opti
     const SlideTextScope slideText;
     const std::vector<Block>& blocks = geometry.blocks;
     const Footnotes& notes = geometry.notes;
+    std::string first;   // PdfOptions::failedImage as the layout left it: the writer begins anew
+    if (own->failedImage != nullptr) first.swap(*own->failedImage);
     SlideWriter writer(*own, *deck, blocks, notes, geometry);
     writer.pictures.keepFiles = use == EntriesFor::Filing;
     if (options.diagrams) {
@@ -695,6 +697,7 @@ BuildResult BuildPptxEntries(const std::string& markdown, const PdfOptions& opti
                 }
             }
         }
+        writer.pictures.FitPhotosAhead(blocks);
         writer.pictures.DrawDiagramsAhead(diagrams);
     }
 
@@ -795,7 +798,9 @@ BuildResult BuildPptxEntries(const std::string& markdown, const PdfOptions& opti
     }
     result.pages = static_cast<uint32_t>(deck->slides.size());
     // The layout's: images it could not show, for which the slides have their text; or the writer's.
-    result.failedImages = std::max(result.failedImages, writer.pictures.failed);
+    result.failedImages = std::max(result.failedImages, writer.pictures.failures.Count());
+    if (!first.empty()) *own->failedImage = std::move(first);
+    result.photosLeft = writer.pictures.photos.asTheyAre;
     result.missingCharacters = 0;   // the fonts of the reader show the text
     return result;
 }

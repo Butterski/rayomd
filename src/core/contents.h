@@ -71,7 +71,7 @@ struct HeadingNumber {
 
 // The numbers of the headings of a document's top level, in its order: from the top level of the
 // headings a table of contents lists (the title, a document's only level-1 heading when it comes
-// first, and headings of footnote references alone have none), `depth` levels deep (taken as 1 to
+// first, headings of footnote references alone, and those named "{#sec:x .unnumbered}" have none), `depth` levels deep (taken as 1 to
 // 6), each level counted within the one above; a level skipped shows 0 ("1.0.1"), as LaTeX
 // numbers sections.
 std::vector<HeadingNumber> NumberHeadings(const std::vector<Block>& blocks, int depth);

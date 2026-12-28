@@ -6,6 +6,8 @@
 #include "embeds.h"
 #include "html.h"
 #include "inline_markdown.h"
+#include "label.h"
+#include "math_layout.h"
 #include "svg.h"
 #include "vault.h"
 #include "../common/exact_math.h"
@@ -1647,7 +1649,8 @@ void FileReader::AddSlide(std::string_view note) {
         if (!title.empty()) {
             const std::string_view level = setting("level"sv);
             r_.titles.push_back({ static_cast<uint32_t>(deck_.slides.size()),
-                level.size() == 1 && IsDigit(level[0]) ? level[0] - '0' : std::max(titleLevel_, 1), StripInlineMarkdown(title) });
+                level.size() == 1 && IsDigit(level[0]) ? level[0] - '0' : std::max(titleLevel_, 1),
+                StripInlineMarkdown(title.substr(0, SectionLabel(title))) });
         }
     }
 }
@@ -1692,6 +1695,16 @@ bool FileReader::Import(const std::string& source) {
         view = own;
     }
     if (StartsWith(view, "\xEF\xBB\xBF"sv)) view.remove_prefix(3);
+    std::string marked;
+    if (InlinePictures* const pictures = CurrentPictures()) {
+        // Its emoji are marks as the deck's are (emoji.h), and the marks' own character none.
+        if (view.find(kEmojiMark) != kNone) {
+            own.assign(view);
+            std::replace(own.begin(), own.end(), kEmojiMark, ' ');
+            view = own;
+        }
+        if (pictures->Mark(view, marked)) view = marked;
+    }
 
     const auto file = std::make_unique<FileReader>(r_, view, this);
     file->path_ = path;

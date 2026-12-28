@@ -155,6 +155,7 @@
             block.level = setextLevel;
             block.text = std::move(heading);
             block.hasMath = headingHasMath;
+            if (trimmed.back() == '}') NoteHeading(block, trimmed);
             i += 2;
             continue;
         }
@@ -217,7 +218,10 @@
             }
             Block& code = AppendBlock(blocks, BlockType::Code);
             FenceText(lines, firstContent, contentEnd, code.text);
-            if (!infoString.empty()) code.codeLanguage = FenceLanguage(infoString);
+            if (!infoString.empty()) {
+                code.codeLanguage = FenceLanguage(infoString);
+                if (infoString.back() == '}') NoteListing(blocks, infoString);
+            }
             continue;
         }
 
@@ -241,7 +245,9 @@
                     if (!text.empty()) text += "\n";
                     text.append(lastContent.data(), lastContent.size());
                 }
-                AppendBlock(blocks, BlockType::MathBlock).text = std::move(text);
+                Block& formula = AppendBlock(blocks, BlockType::MathBlock);
+                formula.text = std::move(text);
+                if (infos[close].trimmed.back() == '}') NoteFormula(formula, infos[close].trimmed);
                 i = close + 1;
                 continue;
             }
@@ -317,6 +323,7 @@
             block.level = info.level;
             block.text = std::move(heading);
             block.hasMath = headingHasMath;
+            if (!info.text.empty() && info.text.back() == '}') NoteHeading(block, info.text);
             i++;
             continue;
         }
@@ -345,7 +352,10 @@
             }
             if (end < lines.size()) {
                 const std::string_view rest = TrimView(lines[end].substr(close + 3));
-                if (!rest.empty()) AppendBlock(blocks, BlockType::Paragraph).text = ToString(rest);
+                if (!rest.empty()) {
+                    AppendBlock(blocks, BlockType::Paragraph).text = ToString(rest);
+                    NoteText(rest);
+                }
             }
             i = end + 1;
             continue;
@@ -422,6 +432,7 @@
                 while (count > 1 && nested[count - 1].empty()) count--;
                 if (count == 1 && IsSingleParagraphLine(nested[0])) {
                     item.text.assign(nested[0].data(), nested[0].size());
+                    NoteText(nested[0]);
                 } else {
                     if (!rewrite && SplitsOtherwise(nested)) {
                         resolved = JoinLines(nested);
@@ -485,6 +496,7 @@
             if (depth < 8) {
                 if (nested.size() == 1 && IsSingleParagraphLine(nested[0])) {
                     AppendBlock(quote.children, BlockType::Paragraph).text.assign(nested[0].data(), nested[0].size());
+                    NoteText(nested[0]);
                 } else {
                     if (!rewrite && SplitsOtherwise(nested)) {
                         rewritten = JoinLines(nested);
@@ -510,6 +522,7 @@
             JoinParagraph(lines, infos, paragraphStart, i, paragraph);
         } else {
             paragraph = ToString(trimmed);
+            NoteText(trimmed);
             i++;
         }
         if (!definitions.empty() && paragraph.find('[') != std::string::npos) paragraph = ResolveReferenceLinks(paragraph, definitions);

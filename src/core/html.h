@@ -103,8 +103,9 @@ bool HtmlBlockEnds(std::string_view line, int condition);
 // backslashes a slash). HTML and Markdown links and linked images all take this policy.
 bool SafeUrl(std::string_view url, bool image = false);
 
-// Gives `image` the size an <img>'s attributes ask for: pixels, or a width in percent of the text's.
-void SetImageSize(ImageSource& image, std::string_view width, std::string_view height);
+// Gives `image` the size an <img>'s attributes ask for: pixels, or a width in percent of the text's; with `units`, a named
+// figure's, also in "in", "cm", "mm" and "pt".
+void SetImageSize(ImageSource& image, std::string_view width, std::string_view height, bool units = false);
 
 // The HTML elements open at one level of a document (the document, a list item, a quote) while
 // ParseMarkdown reads it. An element an HTML block leaves open stays open for the blocks after

@@ -34,6 +34,27 @@ constexpr bool HoldsText(InlineMath math) {
     return math == InlineMath::None || math >= InlineMath::Sup;
 }
 
+// An emoji of a document whose emoji are shown in colour (emoji.h) is a formula: kEmojiMark and its number.
+constexpr char kEmojiMark = '\x04';
+// The number in decimal, in ten characters from this one on: none is part of a name, a number or a heading's anchor.
+constexpr char kMarkZero = '\x0E';
+constexpr bool IsMarkDigit(char c) { return c >= kMarkZero && c < kMarkZero + 10; }
+inline size_t MarkDigitsEnd(std::string_view text, size_t at) {
+    while (at < text.size() && IsMarkDigit(text[at])) at++;
+    return at;
+}
+// Its dollar signs until the parser reads the text. What runs before it, Obsidian's dialect, the decks and the embedded notes, looks for
+// formulas too, to leave them alone, and would pair them with others; so it meets none. ParseMarkdown puts them in (ShowMarks).
+constexpr char kMarkSign = '\x05';
+std::string ShowMarks(std::string_view text);
+// Whether the dollar sign at text[at] ends a mark.
+bool EndsEmojiMark(std::string_view text, size_t at);
+// The end of "$", such a formula and "$" at source[at], a dollar sign; 0 for anything else.
+size_t EmojiMarkEndBehind(std::string_view source, size_t at);
+inline size_t EmojiMarkEnd(std::string_view source, size_t at) {
+    return RAYOMD_EMOJI && at + 1 < source.size() && source[at + 1] == kEmojiMark ? EmojiMarkEndBehind(source, at + 1) : 0;
+}
+
 // InlineRun::decor and InlineSpan::decor bits: HTML's <u> and <ins>, and <mark>.
 constexpr uint8_t kDecorUnderline = 1;
 constexpr uint8_t kDecorMark = 2;
@@ -146,6 +167,8 @@ public:
 
     size_t referenceBytes;      // destination bytes reference links may still copy in
     size_t paddedCells = kPaddedCells;  // empty cells short table rows may still get
+    bool countLabels = false;   // labels, "{#fig:x}", name what they stand by (label.h): not in footnotes
+    bool hasLabel = false;      // and some block has one
 
 private:
     ParseBudget* previous;

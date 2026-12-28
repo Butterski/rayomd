@@ -26,7 +26,8 @@ void Pieces::Add(std::shared_ptr<const std::string> held) {
     outside += held->size();
     pieces.emplace_back();
     pieces.back().at = bytes.size();
-    pieces.back().held = std::move(held);
+    pieces.back().held = *held;
+    pieces.back().keeper = std::move(held);
 }
 
 void Pieces::Add(Piece&& piece) {

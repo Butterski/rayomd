@@ -35,6 +35,8 @@ struct PdfaMetadata {
     bool pdfa = true;
     bool pdfua = false;
     bool embedded = false;      // the source is embedded: told by this, as an empty one can be
+    bool ua2 = false;           // PDF/UA-2 and WTPDF 1.0 in place of PDF/UA-1, and PDF/A-4 of A-3b
+    bool attached = false;      // with `ua2` a file is attached: PDF/A-4f
 };
 
 std::string PdfaXmpMetadata(const PdfaMetadata& metadata);

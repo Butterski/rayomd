@@ -33,15 +33,20 @@ const NamedTarget kTargets[] = {
     { "buildpng", BuildPng },
     { "buildodt", BuildOdt },
     { "buildbook", BuildBook },
+    { "crossref", Crossref },
     { "pdfsource", PdfSource },
+    { "pdfpage", PdfPage },
     { "theme", Theme },
     { "font", Font },
     { "cff", Cff },
     { "image", Image },
     { "jpeg", Jpeg },
+    { "photo", Photo },
     { "shaping", Shaping },
+    { "colorfont", ColorFont },
     { "svg", Svg },
     { "mermaid", Mermaid },
+    { "math", Math },
     { "serve_request", ServeRequest },
 };
 const size_t kTargetCount = sizeof(kTargets) / sizeof(kTargets[0]);
@@ -72,6 +77,8 @@ struct Scratch {
         CopyFlat(seeds / "image", root);
         CopyFlat(seeds / "svg", root);
         CopyFlat(seeds / "font", root);
+        CopyFlat(seeds / "colorfont", root);
+        setenv("RAYOMD_EMOJI_FONT", (root / "graphs.font").c_str(), 1);
         // Notes beside the document, which the buildpdf seeds' note embeds name.
         CopyFlat(seeds / "notes", root);
         // tester.md's own image.

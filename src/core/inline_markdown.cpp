@@ -476,7 +476,12 @@ public:
     // A formula is always its own run: it never joins neighbouring text or another
     // formula, and it carries no emphasis, link, or code state.
     void Math(bool display) {
-        Add(out.text.size()).math = display ? InlineMath::Display : InlineMath::Inline;
+        InlineRun& run = Add(out.text.size());
+        run.math = display ? InlineMath::Display : InlineMath::Inline;
+        if (html.active && out.text[run.begin] == kEmojiMark) {     // but for an emoji's, which the link of an <a> takes in
+            run.urlBegin = html.urlBegin;
+            run.urlEnd = html.urlEnd;
+        }
     }
 
     // A footnote reference: its label as the text of a run of its own, like a formula.
@@ -534,6 +539,7 @@ public:
                 continue;
             }
             InlineRun& run = Add(out.text.size());
+            if (part.math == InlineMath::Inline) run.math = InlineMath::Inline;     // an emoji
             run.urlBegin = urlBegin;
             run.urlEnd = urlEnd;
             run.bold = bold || part.bold;
@@ -921,6 +927,7 @@ RAYOMD_COLD void WritePicture(RunWriter& writer, InlineRuns& out, std::string_vi
     std::string_view width, std::string_view height) {
     AppendDecoded(out.text, alt);
     if (source.empty() || !Html::SafeUrl(source, true) || source.find(kPictureSeparator) != std::string_view::npos) return;
+    RAYOMD_TRACE(if (alt.empty()) out.text += kNoWords;)
     std::string target;
     for (const std::string_view part : { source, width, height }) {
         target += kPictureSeparator;
@@ -1114,7 +1121,13 @@ size_t FindMathClose(InlineScanner& scan, size_t from, MathOpener delimiter) {
         }
         if (ch == '$') {
             if (delimiter == MathOpener::Dollar) return i;
-            if (delimiter == MathOpener::DoubleDollar && i + 1 < source.size() && source[i + 1] == '$') return i;
+            if (delimiter == MathOpener::DoubleDollar) {
+                if (const size_t end = EmojiMarkEnd(source, i)) {
+                    i = end;
+                    continue;
+                }
+                if (i + 1 < source.size() && source[i + 1] == '$' && EmojiMarkEnd(source, i + 1) == 0) return i;
+            }
         }
         i++;
     }
@@ -1133,7 +1146,11 @@ size_t FindMathClose(InlineScanner& scan, size_t from, MathOpener delimiter) {
 bool MatchMathAt(InlineScanner& scan, size_t i, MathMatch& match) {
     const std::string_view source = scan.source;
     if (source[i] == '$') {
-        if (i + 1 < source.size() && source[i + 1] == '$') {
+        if (const size_t end = EmojiMarkEnd(source, i)) {
+            match = { i + 1, end - 1, end, false };
+            return true;
+        }
+        if (i + 1 < source.size() && source[i + 1] == '$' && EmojiMarkEnd(source, i + 1) == 0) {
             match.end = i + 2;
             size_t close = FindMathClose(scan, i + 2, MathOpener::DoubleDollar);
             if (close == std::string_view::npos) return false;
@@ -1152,6 +1169,10 @@ bool MatchMathAt(InlineScanner& scan, size_t i, MathMatch& match) {
         match.end = i + 1;
         if (i + 1 >= source.size() || IsSpace(source[i + 1])) return false;
         size_t close = FindMathClose(scan, i + 1, MathOpener::Dollar);
+        // An emoji's mark ends no formula.
+        while (close != std::string_view::npos && EmojiMarkEnd(source, close) != 0) {
+            close = FindMathClose(scan, EmojiMarkEnd(source, close), MathOpener::Dollar);
+        }
         if (close == std::string_view::npos || IsSpace(source[close - 1])) return false;
         if (close + 1 < source.size() && std::isdigit((unsigned char)source[close + 1])) return false;
         if (close - (i + 1) > kMaxInlineMathBytes) match = { i, close + 1, close + 1, false, true };
@@ -2033,6 +2054,29 @@ bool PlainInline(std::string_view input) {
     return FindStops(input, 0) == input.size();
 }
 
+RAYOMD_COLD std::string ShowMarks(std::string_view text) {
+    std::string shown(text);
+    for (size_t at = text.find(kMarkSign); at != std::string_view::npos; at = text.find(kMarkSign, at + 1)) {
+        if (at + 1 == text.size() || text[at + 1] != kEmojiMark) continue;
+        const size_t end = text.find(kMarkSign, at + 2);
+        if (end == std::string_view::npos) break;
+        shown[at] = shown[end] = '$';
+        at = end;
+    }
+    return shown;
+}
+
+RAYOMD_COLD bool EndsEmojiMark(std::string_view text, size_t at) {
+    size_t mark = at;
+    while (mark > 0 && IsMarkDigit(text[mark - 1])) mark--;
+    return mark < at && mark > 1 && text[mark - 1] == kEmojiMark && text[mark - 2] == '$';
+}
+
+RAYOMD_COLD size_t EmojiMarkEndBehind(std::string_view source, size_t at) {
+    while (at < source.size() && source[at] != '$') at++;
+    return at < source.size() ? at + 1 : 0;
+}
+
 void ParseInlineRuns(std::string_view input, InlineRuns& out, bool recognizeMath, size_t lookaheadBudget, bool maySymbols) {
     // Only text with a status symbol needs a normalised copy; all other text is read in place.
     std::string normalized;
@@ -2207,7 +2251,7 @@ void ParseInlineRuns(std::string_view input, InlineRuns& out, bool recognizeMath
                 }
             }
         }
-        if (source[i] == '$' && recognizeMath) {
+        if (source[i] == '$' && (recognizeMath || EmojiMarkEnd(source, i) != 0)) {
             MathMatch math;
             if (MatchMathAt(scan, i, math)) {
                 pushMath(math);

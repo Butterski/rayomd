@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 #include "build_session.h"
+#include "emoji.h"
 
 #include "../common/text_utils.h"
 
@@ -1675,13 +1676,16 @@ std::vector<Block> ParseInSession(const std::string& markdown, Footnotes& footno
         }
         return blocks;
     };
-    // Embeds are spliced in after the parse: parsed whole, and nothing kept for the next build.
-    if (EmbedsActive()) {
+    // Embeds are spliced in after the parse, and so are captions and anchors, where one name may renumber all: parsed whole,
+    // and nothing kept for the next build.
+    const auto parseWhole = [&]() {
         store.pending.reset();
         std::vector<Block> blocks = parse(nullptr);
         store.made = blocks.size();
+        store.named = !EmbedsActive() && footnotes.named;
         return blocks;
-    }
+    };
+    if (EmbedsActive() || store.named) return parseWhole();
     if (!store.pending && store.spare) store.pending = std::move(store.spare);
     if (!store.pending) {
         store.pending = std::make_unique<ParseRecord>();
@@ -1702,6 +1706,12 @@ std::vector<Block> ParseInSession(const std::string& markdown, Footnotes& footno
         DocumentParse whole(store, nullptr, *store.pending);
         blocks = parse(&whole);
         valid = whole.ended && whole.valid;
+    }
+    if (footnotes.named) {   // the first build with a name
+        store.blocks.swap(blocks);
+        UndoParse(store);
+        store.parsed = true;
+        return parseWhole();
     }
     if (!valid || !store.reusable) store.spare = std::move(store.pending);
     return blocks;
@@ -1756,9 +1766,9 @@ static bool SameTheme(const PdfTheme& a, const PdfTheme& b) {
         a.footerRight == b.footerRight && a.logoPath == b.logoPath && a.cover == b.cover;
 }
 
-// Whether two builds take the same options: all of them but `cancel` and `sourceMap`.
+// Whether two builds take the same options: all of them but `cancel`, `sourceMap`, `referenceFaults` and `failedImage`.
 #if defined(__GLIBCXX__) && defined(__x86_64__)
-static_assert(sizeof(PdfOptions) == 656, "a new option: compare it in SameOptions");
+static_assert(sizeof(PdfOptions) == 688, "a new option: compare it in SameOptions");
 static_assert(sizeof(PdfTheme) == 440, "a new theme field: compare it in SameTheme");
 static_assert(sizeof(PdfTheme::Palette) == 17 * sizeof(int32_t), "a palette without padding: memcmp compares it");
 #endif
@@ -1776,7 +1786,8 @@ bool SameOptions(const PdfOptions& a, const PdfOptions& b) {
         a.numberHeadings == b.numberHeadings && a.dialect == b.dialect && SameTheme(a.theme, b.theme) &&
         a.footnotes == b.footnotes && a.vaultRoot == b.vaultRoot && a.embedsAsLinks == b.embedsAsLinks &&
         a.backlinks == b.backlinks && a.blackText == b.blackText && a.hideTags == b.hideTags &&
-        a.embedFonts == b.embedFonts && a.slides == b.slides && a.dpi == b.dpi;
+        a.embedFonts == b.embedFonts && a.slides == b.slides && a.dpi == b.dpi && a.pdfua2 == b.pdfua2 &&
+        a.imageDpi == b.imageDpi && a.emoji == b.emoji;
 }
 
 } // namespace TinyPdf::Internal
@@ -1817,8 +1828,13 @@ BuildSession::~BuildSession() = default;
 
 BuildResult BuildSession::Build(const std::string& markdown, const PdfOptions& options, std::string& pdfBytes) {
     State& session = *state;
-    if (Internal::BuildsDeck(markdown, options)) {
-        // Slides are laid out whole, and nothing of them is kept.
+#if RAYOMD_EMOJI
+    const bool emoji = options.emoji == EmojiStyle::Color && Internal::HasEmoji(markdown) && Internal::EmojiFont() != nullptr;
+#else
+    constexpr bool emoji = false;
+#endif
+    if (emoji || Internal::BuildsDeck(markdown, options)) {
+        // Slides, and pages with emoji in colour, are laid out whole, and nothing of them is kept.
         Clear();
         session.layout.reuse = {};
         return BuildPdf(markdown, options, pdfBytes);
@@ -1830,6 +1846,8 @@ BuildResult BuildSession::Build(const std::string& markdown, const PdfOptions& o
         session.options = options;
         session.options.cancel = nullptr;
         session.options.sourceMap = nullptr;
+        session.options.referenceFaults = nullptr;
+        session.options.failedImage = nullptr;
         session.built = true;
     }
     // Blocks that the build changes after the parse (a table of contents put in, page breaks before

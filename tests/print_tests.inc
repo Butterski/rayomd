@@ -433,6 +433,8 @@ bool CheckHideTags() {
         { "a\t#t b", "a\tb" },
         { "a #b\r\n", "a\r\n" },
         { "# Head #h", "# Head" },
+        { "![A](a.png){.wide #fig:a} #fig", "![A](a.png){.wide #fig:a}" },
+        { "At #sec: keys #fig:a", "At: keys:a" },
     };
     for (const auto& [text, expected] : cases) {
         std::string out;
@@ -475,11 +477,14 @@ bool CheckHideTagsBounded() {
     using math_markdown_tests::Repeat;
     const std::string tags = Repeat("#a ", size_t(350000));
     const std::string openers = Repeat("` #a $ #b [[ #c %", size_t(1) << 16);
+    const std::string names = Repeat("#fig:a ", size_t(150000));
     return parse_limits_tests::Bounded("a megabyte of #a #a with hidden tags", 5.0, 256, [&]() {
         std::string out;
         std::string mixed;
         const TinyPdf::Internal::DialectScope scope(TinyPdf::MarkdownDialect::Obsidian, true);
+        std::string named;
         return TinyPdf::Internal::HideTags(tags, out) && out.empty() && TinyPdf::Internal::HideTags(openers, mixed) &&
+            TinyPdf::Internal::HideTags(names, named) && TinyPdf::Internal::HideTags("{" + names, mixed) == false &&
             !TinyPdf::Internal::ParseMarkdown(tags + "\n" + openers).empty();
     });
 }

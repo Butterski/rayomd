@@ -1651,7 +1651,7 @@ private:
     // A distance, a space before it unless it follows the command or has its sign.
     static char* Distance(char* out, int distance, bool first) {
         *out = distance < 0 ? '-' : ' ';
-        out += (distance < 0) | !first;
+        out += (distance < 0) | (first ? 0 : 1);
         const unsigned size = static_cast<unsigned>(distance < 0 ? -distance : distance);
         const unsigned whole = size / 100, fraction = size - whole * 100;
         if (whole < 10) {
@@ -1936,12 +1936,44 @@ static constexpr std::array<StandardWordAdvances, 3> MakeStandardWordAdvances() 
 
 const std::array<StandardWordAdvances, 3> kStandardWordAdvances = MakeStandardWordAdvances();
 
+#if RAYOMD_EMOJI
+static thread_local InlinePictures* tPictures = nullptr;
+
+InlinePictures* CurrentPictures() { return tPictures; }
+
+PicturesScope::PicturesScope(InlinePictures& pictures) : previous_(tPictures) { tPictures = &pictures; }
+
+PicturesScope::~PicturesScope() { tPictures = previous_; }
+#endif
+
+bool MathFormula::TakePicture(std::string_view mark, double textSize) {
+    uint32_t picture = 0;
+    double width = 0.0;
+    InlinePictures* const pictures = CurrentPictures();
+    if (pictures == nullptr || !pictures->Measure(mark, picture, width)) return false;
+    picture_ = static_cast<int32_t>(picture);
+    size_ = textSize;
+    width_ = width * textSize;
+    ascent_ = 0.93 * textSize;      // as emoji fonts have them, which moves no line
+    descent_ = 0.2 * textSize;
+    return true;
+}
+
+// The arena is the thread's, kept from formula to formula (at most kMathMaxSourceBytes + 16
+// nodes, 262 KB): one allocation a formula less.
+static MathParseResult& ThreadParse() {
+    RAYOMD_THREAD_OBJECT(MathParseResult, parsed);
+    return parsed;
+}
+
+const MathParseResult& MathFormula::LastParse() {
+    return ThreadParse();
+}
+
 MathFormula MathFormula::Layout(std::string_view tex, double fontSize, bool display,
                                 const MathFallbackFont* fallback, double maxWidth, bool bold,
                                 double maxHeight) {
-    // The arena is the thread's, kept from formula to formula (at most kMathMaxSourceBytes + 16
-    // nodes, 262 KB): one allocation a formula less.
-    RAYOMD_THREAD_OBJECT(MathParseResult, parsed);
+    MathParseResult& parsed = ThreadParse();
     ParseMath(tex, display, fallback != nullptr, parsed);
     return LayoutParsed(parsed, tex, fontSize, display, fallback, maxWidth, bold, maxHeight);
 }
@@ -2010,6 +2042,10 @@ MathFormula MathFormula::LayoutParsed(const MathParseResult& parsed, std::string
 }
 
 void MathFormula::Emit(std::string& content, double x, double baseline, std::string_view rgb, MathGlyphUse* use) const {
+    if (picture_ >= 0) {
+        if (InlinePictures* const pictures = CurrentPictures()) pictures->Show(content, static_cast<uint32_t>(picture_), size_, x, baseline);
+        return;
+    }
     if (rgb.empty()) rgb = "0 0 0";
     size_t glyphs = 0, paths = 0, fallbacks = 0;
     for (const MathItem& item : items_) {

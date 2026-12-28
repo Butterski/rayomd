@@ -2,6 +2,8 @@
 
 #include "export_parse.h"
 
+#include "crossref.h"
+
 #include "export_shared.h"
 #include "math_plain.h"
 #include "text_way.h"
@@ -137,6 +139,7 @@ BuildError ExportParse::Read(const std::string& markdown) {
     documentText = &markdown;
     blocks_ = ParseMarkdown(markdown, &notes_);
     if (options_.pageBreakBeforeLevel > 0) BreakBeforeHeadings(blocks_, options_.pageBreakBeforeLevel);
+    CrossReference(blocks_, notes_, markdown, true, options_);
     contents = PlaceContents(blocks_, options_.toc, options_.tocDepth);
     if (navigation_) nav = ListContents(blocks_, options_.tocDepth);
     ShowFormulas(contents);

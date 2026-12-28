@@ -25,6 +25,7 @@ class TableRows {
         std::vector<Cell> cells;    // row by row, `columns` a row
         std::vector<int> aligns;
         size_t columns = 0;
+        bool markdown = false;      // HoldsMarkdown
     };
 
 public:
@@ -113,8 +114,13 @@ public:
     void Set(size_t row, size_t column, std::string_view text);
     // The cells of a table with formulas or note references: those in `special`, in reading order,
     // take its text, the inline Markdown of all others is made plain and loses the bytes that mark
-    // a formula, so that the only ones left are those `special` has.
+    // a formula, so that the only ones left are those `special` has. But where these
+    // have emoji alone (kEmojiMark) all cells keep their inline Markdown.
     void ShowPlain(const std::vector<Special>& special);
+    // Of a table with Block::hasMath: whether it is one with emoji alone, whose cells are inline Markdown.
+    bool HoldsMarkdown() const { return table->markdown; }
+    // The same of a table made of inline Markdown (HTML's): whether it has emoji, and so is one with Block::hasMath.
+    bool FindEmoji();
 
 private:
     size_t Split(std::string_view line, size_t maxCells);

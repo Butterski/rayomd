@@ -6,6 +6,7 @@
 #include "footnotes.h"
 #include "highlight.h"
 #include "inline_markdown.h"
+#include "math_plain.h"
 #include "markdown_parser.h"
 #include "print_colors.h"
 #include "word_bounds.h"
@@ -483,8 +484,13 @@ void SlideFlow::AddWords(std::string_view shown, const Run& like) {
 
 // Lays the formula `tex` out for `run`; false when it is to show its source.
 bool SlideFlow::LayFormula(Run& run, std::string_view tex, const Look& look, double width) {
-    MathFormula formula = MathFormula::Layout(tex, look.size * kSlideMathSize, run.display, fonts_.math, width, (look.face & kFaceBold) != 0,
-        std::max(cap, look.size));
+    MathFormula formula;
+    if (tex.empty() || tex[0] != kEmojiMark) {
+        formula = MathFormula::Layout(tex, look.size * kSlideMathSize, run.display, fonts_.math, width, (look.face & kFaceBold) != 0,
+            std::max(cap, look.size));
+    } else if (run.display || !formula.TakePicture(tex, look.size)) {
+        return false;
+    }
     if (formula.Empty() || formula.SourceFallback() || formula.Width() > width) return false;
     run.formula = static_cast<int>(formulas.size());
     run.width = formula.Width();
@@ -497,8 +503,9 @@ bool SlideFlow::LayFormula(Run& run, std::string_view tex, const Look& look, dou
     return true;
 }
 
-void SlideFlow::AddFormula(std::string_view tex, bool display, const Look& look, double width) {
+void SlideFlow::AddFormula(std::string_view tex, bool display, const Look& look, double width, int url) {
     Run run;
+    run.url = url;
     const uint8_t level = shaped_ ? NextLevel() : static_cast<uint8_t>(0);
     run.level = level;
     run.rgb = look.rgb;
@@ -512,6 +519,7 @@ void SlideFlow::AddFormula(std::string_view tex, bool display, const Look& look,
         return;
     }
     // One that is not typeset shows its source.
+    run.url = -1;
     const std::string mark = display ? "$$" : "$";
     run.display = false;
     run.face = kFaceCode;
@@ -583,7 +591,9 @@ void SlideFlow::ParseLine(std::string_view line, const Look& look, double width)
         }
         switch (found.math) {
         case InlineMath::Inline:
-        case InlineMath::Display: AddFormula(shown, found.math == InlineMath::Display, look, width); continue;
+        case InlineMath::Display:
+            AddFormula(shown, found.math == InlineMath::Display, look, width, found.urlEnd == found.urlBegin ? -1 : Url(runs.Url(found)));
+            continue;
         case InlineMath::Note: {
             const auto number = notes_.numbers.find(NormalizeReferenceLabel(shown));
             AddReference(number != notes_.numbers.end() ? number->second : 0, shown, look);
@@ -975,6 +985,7 @@ void SlideFlow::DrawLine(const Look& look, double start, double at, double top) 
             item.x = x;
             item.y = at;
             item.width = first.width;
+            if (run.url >= 0) links.push_back({ x, at - item.width, item.width, item.width * 1.2, urls_[static_cast<size_t>(run.url)] });    // an emoji
             index++;
             continue;
         }
@@ -1312,7 +1323,9 @@ void SlideFlow::Quote(const Block& block, const FlowBox& box) {
         Look look = TextLook(inner);
         look.rgb = roles.alertTitles[alert];
         look.face = kFaceBold;
-        Text(block.text.empty() ? std::string_view(kAlertTitles[alert]) : std::string_view(block.text), look, inner.left, inner.width);
+        const std::string marked = CurrentPictures() != nullptr ? WithMarksIn(block.text, '$', '$') : std::string();
+        Text(block.text.empty() ? std::string_view(kAlertTitles[alert]) : marked.empty() ? std::string_view(block.text) : std::string_view(marked),
+            look, inner.left, inner.width);
         if (block.text.empty() || CalloutHasBody(block)) Add(block.children, inner);
     } else if (block.children.empty()) {
         Text(block.text, TextLook(inner), inner.left, inner.width);

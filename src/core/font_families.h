@@ -32,6 +32,9 @@ inline bool FindSystemFamily(FontKind kind, std::string (&paths)[kFaceStyles]) {
 // many have no Latin ones. It may not be there. Empty behind the last.
 std::string NextScriptFont(size_t& next);
 
+// The same for fonts with emoji in colour.
+std::string NextEmojiFont(size_t& next);
+
 #ifndef _WIN32
 // The fonts in the folders where systems and users have them, for text no known one shows.
 class FontFolders {

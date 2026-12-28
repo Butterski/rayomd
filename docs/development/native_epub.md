@@ -149,7 +149,7 @@ properties that turn lists and quote bars; any other EPUB has the older physical
   `--allow-url-images`, under the same address filters and deadlines, and are always embedded,
   never left remote.
 - PNG, JPEG, GIF and WebP are copied as they are, their type taken from their magic bytes;
-  pixels are never decoded. An SVG file is copied as it is if it is XML an EPUB may hold
+  pixels are never decoded, but of photos that `--image-dpi` reduces ([native_photos.md](native_photos.md)). An SVG file is copied as it is if it is XML an EPUB may hold
   (`XmlWellFormed`: well-formed with namespaces, every prefix bound, qualified names of NCNames,
   namespace names without references or white space other than spaces, XML 1.0 in UTF-8, no
   DOCTYPE identifier but SVG 1.1's, names in ASCII, as expat, Firefox's XML parser, refuses many
@@ -215,7 +215,9 @@ holds the chapter count.
 
 The engine library (`RAYOMD_VIEWER`) also has `BuildEpubEntriesWithSource` (`src/core/epub.h`) for a
 viewer that keeps an editor and the EPUB together: `BuildEpubEntries`' entries, and for each top-level
-block of the Markdown (of a list, each item) its lines and its markup's place in its chapter.
+block of the Markdown (of a list, each item) its lines and its markup's place in its chapter. A formula
+there is its `<svg>` element without the drawing (`<svg class="mi" ... aria-label="x^2" style="..."/>`):
+the viewer sets it from its label. It shows its source where the EPUB's does.
 
 ## Command line
 

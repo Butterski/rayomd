@@ -16,6 +16,7 @@
 namespace TinyPdf::Internal {
 
 struct SvgForm;   // svg.h
+class EmojiSet;   // emoji.h
 class RightText;  // right_text.h
 namespace Cff {
 struct CffFont;   // cff.h
@@ -60,6 +61,7 @@ struct PageScene {
     std::vector<PageImage> images;
     DocumentFont fonts[kDocumentFonts];   // by the number in their names less one; no first one: the standard fonts
     bool serif = false;              // pages name Times' faces, /S1, /S2, /S4 and /S5
+    const EmojiSet* emoji = nullptr; // of /E1 and on, null for a document without
     DocumentFont (*fallback)() = nullptr;   // a font for the standard fonts where the system has no faces like them
 };
 

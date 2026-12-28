@@ -11,7 +11,8 @@ options change.
 ## Guarantees
 
 - **A page is the PDF's page**: the same layout, line and page breaks, colours, pictures, page numbers,
-  bands, cover and table of contents. `tests/verify_cli.py` compares every page of `tester.md` and of the
+  bands, cover and table of contents. One thing is not: a page of a PDF file shown as an image
+  ([`pdf_pages.md`](pdf_pages.md)) is its alt text here. `tests/verify_cli.py` compares every page of `tester.md` and of the
   sample deck with poppler's picture of the PDF: the means of 4 x 4 pixel squares differ by at most 3 of
   255 on average, and at most 0.5 % of them by more than 48 (2026-12-22, embedded font: 0.5 and none).
 - **The files do not depend on the machine's load**: the same input, options, fonts and build give the
@@ -36,7 +37,7 @@ BuildResult BuildBookPng(const Book& book, const PdfOptions& options, PngPages& 
 `Page` is called from several threads at once, for each page once, in any order but the first page last;
 `png` is the builder's and changes after the call. False ends the build, which returns `Cancelled`.
 `PdfOptions::dpi` (36 to 600, 144) is the pixels an inch takes. `BuildResult::pages` holds the pages.
-PDF/A, PDF/UA, compression, the embedded source and the source map do not apply; everything else that
+PDF/A, PDF/UA, compression, the embedded source, `imageDpi` and the source map do not apply; everything else that
 changes a PDF's pages changes these.
 
 ## Size
@@ -114,7 +115,7 @@ its pages have no text.
 |---|---|
 | 2^26 pixels a page, 32,767 a side | drawn smaller |
 | memory for a page's pixels | `OutputTooLarge` (exit 20) |
-| 2^30 pixels of pictures a build (`DecodeBudget`) | alt text |
+| 2^30 pixels of pictures a build (`DecodeBudget`), of a JPEG those past 32 a byte | alt text |
 | 256 MiB of decoded pictures kept | decoded again |
 | a form's work: 2^21 operators, 2^22 segments, 2^27 rows they cross, 64 times its pixels and 2^24, 2^18 dashes; of more than eight forms on a build's pages each its share of eight times that (`FormLimits`) | what was drawn until then; counts in `failedImages` |
 | a JPEG of 2^28 pixels, 512 MiB of planes, 1,000 scans | left out |

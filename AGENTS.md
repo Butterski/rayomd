@@ -66,8 +66,15 @@ bottom limit `textBottom` starts a margin above the page's bottom (`margin + (pa
 so `margin` bit for bit on fixed sizes, where `fitH` and `fullH` are `pageH`). `NewPage` notes
 each finished long page's box bottom (cold `EndLongPage`, a margin below the cursor; `PageBottoms`
 is nullptr otherwise): its MediaBox, page number and footer band start there),
-standalone local images (PNG, JPEG, and SVG drawn as vectors), and HTTP/HTTPS
+standalone local images (PNG, JPEG, SVG drawn as vectors, and pages of PDF files, `a.pdf#page=3`,
+`a.pdf#pages=2-9`, `docs/development/pdf_pages.md`), and HTTP/HTTPS
 images on Windows or curl-enabled Linux builds with fallback text.
+Photos stand upright in every format, as their EXIF says (contract: `docs/development/native_photos.md`): in a PDF and on
+PNG pages by a form around the file's own bytes (`ImageRegistry::AsShown`), in a PPTX by the frame (`AppendTurn`), in a DOCX
+and an ODT as a turned file, without loss where the edges are whole blocks (`TurnPhoto`). `--image-dpi[=N]` (`PdfOptions::imageDpi`) reduces JPEGs to the
+pixels their places need (`PhotoFitter`), all but PNG pages; a picture's place is measured by the size it had
+(`PdfImage::shownWidth`, `Picture::width`), so nothing moves. Without a turned JPEG or the option no byte changes: keep new
+work on photos behind `PhotoFitter::Reduces` or an orientation.
 Inline HTML (`WriteHtmlTag` in `inline_markdown.cpp`, on `html.h`'s `ScanTag`): emphasis,
 code and link tags set counters in `RunWriter::html`, which only then (`html.active`) takes the
 out-of-line `FlushHtml`/`CloseHtml`; `<u>`/`<ins>` and `<mark>` are `InlineRun::decor`, which
@@ -78,7 +85,7 @@ that table cells lay out as text. Elements dropped with their content and script
 close tag, so each byte is read once. HTML blocks give `Block::align` (2 centre, 3 right take the
 cold `RenderAlignedParagraph`/`RenderAlignedHeading`, each line moved by what it leaves; 0 and 1
 keep the unchanged renderers), image sizes (`ImageSource::widthHint`/`heightHint`, applied before
-the fit to the page by `ApplySizeHints`) and rows (`ImageSource::row`, `RenderImageRow`: 6 points
+the fit to the page by `PlacePicture`) and rows (`ImageSource::row`, `RenderImageRow`: 6 points
 apart, one bottom per line, the alt texts joined by " · " when one image cannot be shown), and
 `BlockType::Anchor`, a `#id` target where the next block starts (`MarkAnchor`, the renderers'
 `ids`). Of `style` and `class` only page breaks are read (`PageBreaks` in `html_blocks.cpp`:
@@ -135,6 +142,14 @@ notes. Under PDF/UA a foot note is a Note of the Document opened over the open e
 (`StructTree::BeginUnder`/`EndUnder`, which keep the flow's label, table and artifact state),
 painted before `PageBreak`, so its MCIDs are its page's. End placement keeps the code path and the
 bytes it had.
+Captions and cross-references (`{#fig:x}`, `@fig:x`, pandoc-crossref's syntax; contract:
+`docs/development/native_crossref.md`): `CrossReference` (`crossref.cpp`) numbers the named blocks after the parse and writes
+captions, anchors and links as ordinary blocks and Markdown, for all formats; `CrossReferenceBook` in `ParseBookFiles`, one
+count through the files; `CrossReferenceSlides` before `DivideDeck`. What a name looks like is `label.h`'s alone. The parser notes
+that a block has one (`NoteText` and the functions after it, into `Footnotes::named`), so that a document without names pays
+a few instructions a paragraph and no walk: a new place that makes a paragraph or an item calls `NoteText`. The renderers know its anchors by
+`Block::number` (`kCaptionedAnchor`, `kNamedAnchor`): `LeadRoom::ReserveNamed` keeps a caption with its picture. A
+`BuildSession` parses and lays out such a document whole (`ParseInSession`).
 Fenced code whose info string names a language GitHub knows (29 lexers: shell and
 console, PowerShell, batch, JavaScript and TypeScript, Python, C, C++, C#, Java, Kotlin,
 Go, Rust, Swift, PHP, Ruby, SQL, HTML and XML, CSS and SCSS, JSON, YAML, TOML, INI,
@@ -165,7 +180,7 @@ lay out its entries in the flow and link them to the headings; the builder adds 
 numbers and the dot leaders afterwards as a content stream of each table page's own,
 beside a theme's header and footer, so one layout pass suffices. A TOC entry finds its
 heading by the address of the heading's text, which `HeadingMark::text` keeps.
-Formulas in an entry are typeset as in the heading (`RenderContentsFormulas`; as text under PDF/UA),
+Formulas in an entry are typeset as in the heading (`RenderContentsFormulas`),
 the bookmarks and the title show them as text (`PlainHeading`, `math_plain.h`).
 `--number-headings[=N]` (`PdfOptions::numberHeadings`) numbers the headings of the top level as
 the table would list them (`NumberHeadings`, `NumberBookHeadings` in `contents.cpp`: a side table
@@ -247,6 +262,15 @@ below 0.5) over the same bytes, padded with spaces, so no offset or length moves
 `Mermaid::kPrintPalette` (the cache keys on the palette) and their form's colours the same pass;
 images keep theirs. A new paint needs nothing: its colour operator is rewritten with the rest.
 Without the flag nothing runs and the bytes stay as they are.
+Emoji in colour (contract: `docs/development/native_emoji.md`; `--emoji`, `PdfOptions::emoji`, off by default) in PDF, PNG and slides:
+without the option one test a build (`InColor`), and the bytes and instructions of a build that knows nothing of them; keep it so. With it
+`BuildWithEmoji` builds a document that has some (`HasEmoji`) with each written as a mark that is a formula to the parser (`kEmojiMark`,
+in dollar signs) and a box to the renderers (`MathFormula::Picture`, `InlinePictures`), filled with a glyph of a Type 3 font
+(`AddEmojiFonts`) or a tile of a PNG page. `CurrentEmoji` is the set of the build. A mark must never be read on a page: each is
+accounted for (`EmojiSet::Settle`), text painted and addresses are searched (`NoteEmojiText`), and the document is built again without
+those that found no box. A new place that shows source text needs nothing. One that hands text over before the build has ended (a page,
+a callback) must ask `EmojiWhole` first. A table with emoji alone has `hasMath` false and its cells' Markdown; `HasBoxes` sends it to
+`RenderMathTable` all the same, whose cells then go through `PaintMarkdownLine`, as the lines of paragraphs with formulas do.
 Text from the right (Persian, Arabic, Hebrew, Urdu; contract: `docs/development/native_rtl.md`) in PDF, PNG and slides:
 nothing of it runs in a document without such a letter. The first one painted stops the layout (`UsedCidSet::fromRight`,
 `NeedsRight`), and `BuildUnicodePdfBytes` lays the document out again with a `RightLayout`, for which the Unicode renderer's
@@ -301,7 +325,7 @@ sRGB output intent, XMP metadata that tells what the Info dictionary does
 and stays PDF 1.7 with an embedded source. Check changes with veraPDF
 (`verapdf -f 3b`). Without it the PDF bytes stay as they are.
 `PdfOptions::pdfua` (`--pdfua`) writes tagged PDF/UA-1: the fonts as with `pdfa`, formulas
-as their TeX source (`MathPool::Disable`: they have no structure tags yet), and a structure
+typeset, each a `Formula` with its words and MathML, and a structure
 tree (`src/core/tagged.h`) that the Unicode renderer fills as it
 paints. Every paint of that renderer goes through it: `PaintText` and `DrawImage` mark
 content of the open element, `DrawRect`, `DrawStrokeRect` and rules mark artifacts, and
@@ -309,6 +333,10 @@ every block opens its element. A new paint call in the Unicode renderer must do 
 or veraPDF fails with "content neither marked as Artifact nor tagged" (`verapdf -f ua1`),
 and Debug builds assert. Untagged documents keep their bytes: each hook tests `tags` first,
 and the tagged-only work is in `RAYOMD_COLD` functions and `tagged.cpp`.
+`PdfOptions::pdfua2` (`--pdfua=2`) makes it PDF/UA-2 and WTPDF 1.0: contract, limits and price in
+`docs/development/native_tagged_pdf.md`. A new kind of link into the document must set
+`InternalLink::target`, or it goes to the top of its page (core check 166). A new construct in
+`spoken_math.cpp` must not make two formulas sound alike (core check 165).
 `PdfOptions::sourceMap` (rayomd-gui keeps its editor and preview together with it) gets each
 top-level block's source lines and where it is laid out (`SourceBlock`: pages counted with a
 theme's cover, y down from the page's top edge). The parser stamps the lines at depth 0 only
@@ -603,7 +631,9 @@ Important image/link details:
   sooner): its image streams a few percent larger, the same pixels. Without it the PDF bytes stay
   as they are; its streams are kept apart in both image caches.
 - Failed images should degrade to useful fallback text instead of failing the
-  whole conversion. A source that failed (the policy refused it, the file is missing, it cannot be
+  whole conversion. Each is counted through `ImageFailures` (`image_source.h`) with its source, of which `PdfOptions::failedImage` gets
+  the first; a layout that is thrown away takes its own back (`Forget`). One that only the drawing of a PNG's pages finds damaged
+  (`PageImages`) is counted there, without its source. A source that failed (the policy refused it, the file is missing, it cannot be
   read or decoded) fails at once for the rest of its build (`ImageRegistry::FailSource`: index -1
   under its `source:` key), as one that resolved takes its index: a missing file shown 700 times
   cost 700 `realpath` walks a build. Not one the decode budget refused or a cancel ended.
@@ -628,7 +658,10 @@ Important image/link details:
   taken from a cache (the process's or the persistent one) what its decode took
   (`PdfImage::decodedPixels`), so a PDF never depends on what the caches hold. Past it an
   image is not decoded: it shows its alt text and counts in `failedImages`. A new way to
-  decode pixels must charge it.
+  decode pixels must charge it. Photos that `--image-dpi` reduces, or that a DOCX or an ODT turns, have a budget
+  of their own of the same size (`PhotoFitter::Charge`), charged on a cache hit too. The first 32 pixels a byte of a file are free,
+  so an album of any length comes out whole and upright. A photo past the budget goes in as its file is and is counted
+  (`BuildResult::photosLeft`).
 - Links are emitted as PDF annotations; keep visible text and annotation rects
   aligned when changing wrapping or text layout.
 - A link's target is one `SharedUrl` (`shared_url.h`) for all its spans, words, lines and
@@ -734,6 +767,16 @@ Important image/link details:
   numbers of `--number-headings`. Built at `-Os`; the marker scan runs for every document, so
   it looks at a block's text length first.
 
+- `src/core/label.h` and `src/core/label.cpp`
+  The grammar of `{#fig:x}` and `@fig:x` (`LabelAt`, `LabelEnds`, `KindAt`, `NameEnd`), and what the parser notes of labels.
+  No other unit searches a text for `#fig:` to tell what it is. Built at `-Os`.
+
+- `src/core/crossref.h` and `src/core/crossref.cpp`
+  Named figures, tables, equations, listings and sections and the references to them: `Naming` walks the blocks,
+  then `Referring` their texts. Which `@` stand in the text is the inline parser's word: `AskWhatShows` has it read a copy with
+  a mark of the same length over each reference, and `FormulasOf` the same for `$$ ... $$ {#eq:x}`; do not judge code or
+  formulas here. Built at `-Os`; checked by `tests/crossref_tests.inc` and the fuzz target `crossref`.
+
 - `src/core/dialect.h`, `src/core/dialect.cpp` and `src/core/dialect_rewrite.cpp`
   Obsidian's dialect: the thread's dialect (`DialectScope`, `ObsidianDialect`: `dialect.cpp`, at
   `-Os`, as every build reads it), its syntax turned into RayoMD's before the parse
@@ -797,6 +840,48 @@ Important image/link details:
   tests hold the vector scans to (`CheckRewriteScans`) and the scan of streams under 64 bytes.
   Built at `-O2`. README.md: 3.9 % more instructions with the flag (18.8 % in 5.2.1).
 
+- `src/core/pdf_page.h` and `src/core/pdf_page.cpp`
+  Pages of PDF files as images (contract: `docs/development/pdf_pages.md`), only in a PDF. `PdfFile` is an open file,
+  `PdfFile::Look` walks all a page names without writing it (size, hidden layers, limits, what `--pdfa` and `--pdfua`
+  refuse: `PdfPageRule`), `PdfPageCopies` writes it through a `PdfObjectSink` as a form XObject over the unit square.
+  One class does both, `PdfPageCopier`, so what was looked at is what is written. Two things decide what can reach a copy:
+  `kPaintingKeys`, all the keys painting needs, and `Belongs`, whether a value is what its place holds (`Role`), also where
+  the page chose the names. An object is known by its number and its role (`NumberOf`). Never copy by another way, and
+  add a key only with its entry in `CheckKept` of the tests. In `tiny_pdf.cpp`: `ImageRegistry::ResolvePdfPage` (`#page=`),
+  `ShowPdfPage` (a file is opened once a build, `pdfFiles`, its bytes kept for later ones, `kept_pdfs.h`), the page on
+  `PdfImage::svg` (`PdfPageForm`), `AddPdfPages` before `AddSvgForms`, whose large streams are pieces of the output, not
+  copied (`PdfObjects::MoveApart`). Built at `-Os`.
+- `src/core/pdf_operators.h` and `src/core/pdf_operators.cpp`
+  `ScanOperators`, the one pass over the operators of a page: it keeps them from the state around the form, and refuses what
+  a `PdfPageRule` does; only a stream it changes is written anew. The bytes it stops at are found 64 at a time (`FindStops`:
+  AVX2, chosen once, or SSE2, a bit for each) and everything else is one state machine for all forms, `OperatorPass`. A
+  new stop goes into `kBalanceStops` or `kArchiveStops`, the SSE2 form's comparisons, and the parts `CheckScanForms` of the
+  tests makes its texts of, which holds both to the loop over bytes. Built at `-O2`.
+- `src/core/kept_pdfs.h` and `src/core/kept_pdfs.cpp`
+  The bytes of those files for later builds of the process, by path and stamp (64 MiB at most, the longest unused out
+  first): a shown scan of 25 MB takes 2.2 ms a build of a preview, 22 when it was read each time. Only of a file that was not
+  written to for the vault's settle time before it was read (`IsSettled`): RayoMD itself writes a PDF over the old one, and a
+  build that read it meanwhile would leave a page of both to all builds after it. Keep no more than the
+  bytes: what a file may show depends on the build's rule and account. Built at `-Os`.
+- `src/core/pdf_page_row.h` and `src/core/pdf_page_row.cpp`
+  `#pages=` read, and turned into a row of images (`ShowPagesAsRow`) where the block could not be shown as it is
+  (`ShowPdfPages` in `tiny_pdf.cpp`), so no other image pays for it. Built at `-Os`.
+- `src/core/pdf_read/`
+  The object layer that reads those files: values and syntax, cross-reference tables and streams, object streams,
+  `/Prev` chains, repair of damaged files, filters, the page tree, which is walked only as far as pages are asked for
+  (`Document::HasPage`). It is RayoPDF's (`../rayopdf`, Apache-2.0, the same authors) at commit 90736c6, `src/pdf/{value.h,syntax,filters,document}`, because reading any PDF safely is a
+  project of its own, with its own fuzz targets: `rayomd_pdf_source.cpp` reads only what RayoMD writes, on purpose. A copy, not a
+  dependency, as RayoMD has none, and cut to its use (76 KB of code became 37): no decryption (encrypted files are
+  refused), no reading on several threads, no streaming readers or resumable filters, no report or chunk pool, no fast
+  paths of the parser and no TIFF predictor, and `RayoMd::Inflate::InflateAll` for its own inflater. `budget.h` is RayoMD's own: every loop over a
+  file's bytes, entries or objects charges it (`Budget::Spend`), every value that is kept too (`Hold`), to the file and to
+  the `Account` all files of a build share, so that a hostile document ends within seconds; a new loop must do so as well,
+  one of a filter must ask `Asked` each 64 KB (`Budget::GoesOn`; the desktop app's own flag, which decodes whole images with them),
+  and a buffer that is kept while a file is open must be charged or given back (`Builder::Trim`). Keep the namespace and
+  the order of the functions, so that the two can be compared. To bring it up to date, read
+  `git -C ../rayopdf log -p 90736c6.. -- src/pdf/value.h 'src/pdf/syntax.*' 'src/pdf/filters.*' 'src/pdf/document.*'`,
+  take what concerns the code that is here, and move the commit in the seven files' headers and here. A fault found
+  here is mended in RayoPDF too.
 - `src/core/svg.h` and `src/core/svg.cpp`
   SVG to a PDF form XObject: a non-recursive XML reader, the CSS cascade for
   presentation attributes, `style` and simple selectors, paths, shapes, clips,
@@ -841,6 +926,22 @@ Important image/link details:
   blocks and pages, and the tree's objects written into one buffer the PDF views
   (StructTreeRoot, elements, ParentTree, IDTree). Built at `-Os`; elements hold no
   heap memory of their own.
+
+  Also formulas (`BeginFormula`), and for PDF/UA-2 the element that each heading, HTML id, note and first reference
+  is, which links and bookmarks name (`StructTarget`, `ElementOf`). What belongs to the place in the text that is
+  painted is in `Flow`, which waits while a note at the foot of a page is painted: a new field of that kind goes there.
+
+- `src/core/formula_texts.h`, `src/core/formula_texts.cpp`, `src/core/text_string.h` and `src/core/text_string.cpp`
+  What a tagged PDF says of each TeX (`FormulaTexts`), once however often it is shown: its `/Alt`, in the buffer of the
+  elements' attributes, and its MathML, a file numbered when it is first shown. They are made of the parse that the
+  layout made (`MathFormula::LastParse`), so ask for them before another formula is laid out. `text_string` writes the
+  PDF text strings: ASCII as it is, else UTF-16 as hex. Built at `-Os`.
+
+- `src/core/spoken_math.h` and `src/core/spoken_math.cpp`
+  A parsed formula in English words, the `/Alt` of a tagged PDF's formulas (`AppendSpokenMath`), and whether it has a
+  command the parser does not know (`HasUnknownCommand`), whose source is its `/Alt` instead. Two formulas that differ
+  must not be said alike: core check 165 (`tests/spoken_tests.inc`) compares the words of some ten thousand formulas
+  with their structure; give it a form for each new construct. Built at `-Os`; fuzz target `math`.
 
 - `src/core/rayomd_pdf_source.h` and `src/core/rayomd_pdf_source.cpp`
   Bounded reversible-profile metadata, SHA-256 integrity (SHA-NI where the CPU has it,
@@ -990,8 +1091,38 @@ Important image/link details:
   goes up to the highest (`kRanges`, `NextCode`). `FaceFor` gives a letter its font: the script's, the text's own, others.
   Built at `-Os`; core check 163 (`tests/right_text_tests.inc`: orders held to the algorithm on random paragraphs, pages read back).
 
+- `src/core/emoji.h` and `src/core/emoji.cpp`
+  Emoji of a document: where one ends (`EmojiEnd`, the sequences of UTS #51 over `EmojiKindOf`), whether a text has any (`HasEmoji`),
+  the glyphs of one and whether they are pictures (`EmojiShaper`: `Shaper` with the font's `ccmp`; each glyph's work charged once
+  a shaper), the font (`EmojiFont`, once a process), and `EmojiSet`, the marks of a build: the pass that writes them (`Marker`: linear, every
+  failed search remembered), what became of each, the operators that show one. Built at `-Os`. Core check 170 (`tests/emoji_tests.inc`);
+  the core tests and `verify_cli.py` take no system font for emoji but their own.
+
+- `src/core/color_font.h` and `src/core/color_font.cpp`
+  A font with colours, mapped and untrusted: `cmap` format 12, the layers and paint graphs of `COLR`, the pictures of `CBDT`. `Look`
+  measures a glyph before it is drawn and keeps what it found for the process, of a strike the indexes of its palette
+  (`ReadPngIndexes`): a PDF makes its mask of them, a page its pixels. `Paint` walks its graph for a `PaintSink`. Built at `-Os`;
+  fuzz target `colorfont`, whose seeds `tests/fuzz/seeds.py` makes.
+
+- `src/core/emoji_fonts.h` and `src/core/emoji_fonts.cpp`
+  The Type 3 fonts of a PDF's emoji. A glyph becomes objects once a process (`EmojiObjects`, kept up to 8 MiB), which refer to each other
+  by place and get numbers in each build. A strike's palette and rows are taken as they lie in the font. Built at `-Os`.
+
+- `src/core/color_tile.h` and `src/core/color_tile.cpp`
+  The same glyphs as pixels for PNG pages (`EmojiTiles`, one a thread, `PageHost`'s), kept by size and quarter of a pixel: a strike halved
+  and scaled as any image, a paint graph in float layers with exact coverage. The layers and masks are in a `TileRoom` that every tile
+  leaves clear, by the boxes that were painted. Built at `-Os`, in PNG builds, and always in the engine library: rayomd-gui draws
+  the emoji of its own text with `DrawColorTile` (which takes the text's colour for a glyph that asks for it, `Glyph::inked`; pages
+  have black), `StrikeLevel` and `ReadStrike`.
+
+- `src/core/tile_kernels.h` and `src/core/tile_kernels.cpp`
+  The rows of such a tile: colours over pixels, the steps of round gradients (two doubles a time: four floats in the focal form
+  pick another step at 0.03 % of Noto's pixels), floats to bytes. C++ references, and SSE2 and AVX2 forms (`ActiveTileKernels`) that
+  give the same bytes, held to each other by core check 170. Linear gradients share `gradientRow` of `src/raster/kernels.h` with the
+  canvas. Built at `-O2`.
+
 - `src/core/unicode_props.h` and `src/core/unicode_props.cpp`
-  What right-to-left text needs to know of characters: `Bidi_Class`, `Joining_Type` (one lookup in three small tables, no
+  Which characters are emoji (`EmojiKindOf`), and what right-to-left text needs to know of characters: `Bidi_Class`, `Joining_Type` (one lookup in three small tables, no
   search), mirrors, brackets, combining classes, the compositions of Hebrew and Arabic and Arabic's presentation forms.
   The tables, `src/core/unicode_props.inc` (9 KB), are generated.
 
@@ -1067,7 +1198,8 @@ Important image/link details:
   RayoMD's zlib/DEFLATE decoder (`ZlibReader`): resumable output a piece at a time
   through a window, two-level decode tables, a fast loop that looks up the next code
   before its refill. It accepts exactly what zlib's `uncompress()` accepts for an output
-  of known size; the core tests hold it to libdeflate on mutated streams.
+  of known size; the core tests hold it to libdeflate on mutated streams. `InflateAll` drives the same decoder over the
+  streams of a PDF someone else wrote: of unknown size, perhaps cut short or without a header.
 
 - `src/core/flate.h` and `src/core/flate.cpp`
   The DEFLATE/zlib encoder behind `--compress` and every re-encoded image: greedy
@@ -1375,7 +1507,7 @@ Important image/link details:
   code a paragraph a line, tables, inline pictures, Word's notes, the TOC field); `omml.cpp`
   formulas as Office Math from the parser's node tree (only what LibreOffice reads too, no empty
   argument, arguments of operators in a row eight deep); `image_info.cpp` the pixel size of a PNG,
-  JPEG or GIF from its header. `docx.h` gives the entries (`BuildDocxEntries`) for the tests and
+  JPEG or GIF from its header, and a JPEG's EXIF orientation. `docx.h` gives the entries (`BuildDocxEntries`) for the tests and
   the fuzz target. What every table, box, alert or hairline has alike is in a style of `styles.xml`, which
   LibreOffice reads as Word does (borders, cell margins, `w:tblStylePr`); run `scripts/generate_packed_parts.py` after a
   change to one. Built at `-Os` (`omml.cpp` with the math units' `small_step_options`); checked
@@ -1404,6 +1536,23 @@ Important image/link details:
   DOCX's, PPTX's and ODT's pictures and the pages of PNG output, whose hosts (`ContentHost`) draw text and images.
   A page's upright boxes and rules go on whole pixels (`SnapBoxes`); a form's keep their places.
   Built at `-O2`.
+
+- `src/core/photo_fit.h` and `src/core/photo_fit.cpp`
+  Photos of one build (`PhotoFitter`): the size each needs (`Reduce`), the turn (`Turn`), the image cache, what a build may decode
+  (`Charge`: before any cache is asked, so that what a build writes never depends on what they hold), and the photos
+  made ahead on the helper threads (`FitAhead`, a `HelperJob`; the build takes them by source, size and file size). A photo
+  that is not reduced keeps the file's own key: never put the option or a size into the key of another file. The PDF's registry, `PictureStore` and
+  `epub_xhtml.cpp` each have one. Built at `-Os`; checked by `tests/photo_tests.inc` (core check 167).
+
+- `src/raster/jpeg_bits.h`, `src/raster/jpeg_bits.cpp`, `src/raster/plane_scale.h`, `src/raster/plane_scale.cpp`, `src/raster/jpeg_encode.h`
+  and `src/raster/jpeg_encode.cpp`
+  Photos from their DCT coefficients. `jpeg_bits.h` has the bits of a scan (`BitReader`: keep it in a local, by value: an address that
+  escapes puts it back in memory, 15 % of a photo) and tables of up to two coefficients a look (`HuffmanTable`). `PlaneScaler` takes a
+  component's blocks to the pixels of the reduced picture, a `Part` of the rows a thread, `EncodeJpeg` writes libjpeg-turbo's bytes and
+  `TurnLevels` jpegtran's. `ShrinkPhoto` and `TurnPhoto` in `jpeg.cpp` read the file for them, on several threads by its restart markers
+  (`PhotoTarget::crew`). Every vector form has a C++ one that core check 167 holds it to. A change of their output needs new goldens from
+  libjpeg-turbo, never from RayoMD, and another `photo 3` in `PhotoFitter::Make`. All are built at `-O2`. `MakeLook` runs
+  for every small JPEG on a PNG page: measure icons too.
 
 - `src/core/form_raster.h` and `src/core/form_raster.cpp`
   The PNGs of SVG pictures (DOCX, PPTX, ODT): `FormRasterizer` draws a `ConvertSvg` form at two pixels a point
@@ -1575,10 +1724,12 @@ Important image/link details:
   from the right, from the algorithm and the fonts' tables to the places of letters on a page; `tests/epub_tests.inc` and `tests/docx_tests.inc` the EPUB and DOCX
   writers, `tests/deck_tests.inc` how a deck is read (syntaxes, directives, limits), `tests/slides_tests.inc`
   slides as PDF (places, sizes, colours, PDF/UA), `tests/right_slides_tests.inc` those with text from the right, `tests/pptx_tests.inc`, `tests/odt_tests.inc`,
-  `tests/html_export_tests.inc` and `tests/png_tests.inc` the writers of those formats, `tests/palette_tests.inc`
+  `tests/html_export_tests.inc` and `tests/png_tests.inc` the writers of those formats, `tests/photo_tests.inc` photos turned and
+  reduced (against libjpeg-turbo's bytes), `tests/spoken_tests.inc` formulas
+  in words, `tests/tagged_two_tests.inc` PDF/UA-2 (the element of every kind of link, `/Ref`, MathML files, late images), `tests/palette_tests.inc`
   drawings in a palette and in bands with their encoder, `tests/packed_parts_tests.inc` the parts deflated ahead.
-  DOCX, PPTX, ODT and HTML
-  are held to `tests/<format>_checks.h`, which the fuzz targets share.
+  DOCX, PPTX, ODT, HTML and tagged PDFs
+  are held to `tests/<format>_checks.h` (`tagged_checks.h`), which the fuzz targets share.
 
 - `tests/fuzz/`
   libFuzzer targets of the engine's untrusted-input entry points (`fuzz_targets.h`): Markdown
@@ -1586,11 +1737,11 @@ Important image/link details:
   and as an EPUB (`buildepub`), a DOCX (`builddocx`), an ODT (`buildodt`), an HTML page (`buildhtml`),
   PNG pages (`buildpng`) and slides, PDF and PPTX (`builddeck`), books of up to eight files through every
   format that takes them (`buildbook`: files split at NUL bytes, every third in a subfolder, parts),
-  `PdfSource::Inspect`, `ParseTheme`
+  `PdfSource::Inspect`, pages of PDF files copied and opened again (`pdfpage`), `ParseTheme`
   and builds with its theme, TrueType and OpenType fonts loaded and subset as a theme's font,
-  bare CFF, image decoding, JPEG files through PNG pages' decoder (`jpeg`), a word in a font of any tables (`shaping`),
+  bare CFF, image decoding, JPEG files through PNG pages' decoder (`jpeg`) and as a document's photos (`photo`), a word in a font of any tables (`shaping`),
   SVG through both hosts, Mermaid diagrams through `Mermaid::ToSvg`
-  and `ConvertSvg`, and `--serve --json`'s request lines (`serve_request`, `fuzz_serve.cpp`).
+  and `ConvertSvg`, formulas in words and as MathML (`math`), and `--serve --json`'s request lines (`serve_request`, `fuzz_serve.cpp`).
   `fuzz_internal.cpp` compiles `tiny_pdf.cpp` inside itself to reach its internal names (and reads fonts into memory instead of
   mapping them, so ASan sees overreads); each target runs on a 2 MiB stack. `-DRAYOMD_FUZZ=ON` with
   clang builds `rayomd-fuzz-<target>` (ASan, UBSan); `tests/fuzz/run.sh BUILD SECONDS` runs them on
@@ -1598,7 +1749,7 @@ Important image/link details:
   builds `rayomd-fuzz-replay`, the ctest entry that runs `tests/fuzz/regressions/<target>/` and
   `tests/fuzz/seeds/<target>/` through the same targets without libFuzzer (`buildepub`,
   `builddocx`, `buildodt`, `buildhtml` and `buildpng` also those of `buildpdf`, whose input they take, `jpeg`
-  those of `image`); a `.rep` regression
+  and `photo` those of `image`); a `.rep` regression
   describes a large input in a few lines (`replay_main.cpp`). Add each input a fuzzer finds there,
   minimized, with the fix. The seeds are synthetic (`seeds.py generate`: no third-party font data).
 
@@ -1657,6 +1808,10 @@ session loop, behind `#if RAYOMD_SERVE_JSON` in both command lines): 12,360 byte
 exactly the binary without the protocol, every PDF the same. Such a build answers
 `--serve --json` with exit 2 and `--doctor` prints `serve_json=disabled`, which
 `tests/verify_cli.py` reads; CI builds and verifies it. Releases keep the default, ON.
+`-DRAYOMD_EMOJI=OFF` leaves out emoji in colour (`emoji.cpp`, `color_font.cpp`, `emoji_fonts.cpp`, `color_tile.cpp`, and behind
+`#if RAYOMD_EMOJI` what calls them): 77,824 bytes less on Linux, every document without `--emoji` the same. Such a build answers
+`--emoji` with exit 2 and `--doctor` prints `emoji=disabled`, which `tests/verify_cli.py` reads; CI builds and verifies it. In the
+engine library `PdfOptions::emoji` stays and does nothing. The core tests need the default, ON, as releases have it.
 `-DRAYOMD_FORMATS=pdf` or any list of `pdf;epub;docx;pptx;odt;html;png` (the default, all of them) compiles
 some output formats: the others' sources are left out, by lists in `CMakeLists.txt` for what one format has alone
 (`RAYOMD_<FORMAT>_SOURCES`) and what some share (`RAYOMD_PACKAGE_SOURCES`, `RAYOMD_XHTML_SOURCES`,
@@ -1898,6 +2053,10 @@ GitHub CI entry points:
   (`WordPartEnd`; long lines of code at blanks first, `CodeRowEnd`).
 - Standard-font text is measured with the exact AFM advances of the font that shows
   it (`kStandardWordAdvances`); keep wrapping, painting, and link rectangles on them.
+- Everything is compiled with `-ffp-contract=off`: without it GCC fuses multiply-adds where the target has them
+  (`-march=native`, the `amd64v3` GCC of GitHub's Ubuntu runners, ARM), and a file then depends on the build, vector
+  code no longer on its C++ reference (`emoji: a row in avx2` failed on the runner alone). To see what another
+  target does, build with `-DCMAKE_CXX_FLAGS=-march=x86-64-v3`.
 - A performance change must not change PDF bytes unless that is its stated
   purpose. Line breaks and coordinates come from floating-point sums, so keep
   the order of those additions when restructuring wrapping or measuring code,
