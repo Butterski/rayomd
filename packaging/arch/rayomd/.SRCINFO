@@ -1,6 +1,6 @@
 pkgbase = rayomd
 	pkgdesc = Tiny native Markdown to PDF, slides, EPUB, DOCX, ODT and HTML converter (no browser, LaTeX or Pandoc)
-	pkgver = 6.2.1
+	pkgver = 6.3.0
 	pkgrel = 1
 	url = https://github.com/Butterski/rayomd
 	arch = x86_64
@@ -15,7 +15,7 @@ pkgbase = rayomd
 	optdepends = noto-fonts: alternative TrueType font and script fallbacks
 	optdepends = noto-fonts-emoji: emoji in colour (--emoji)
 	options = !debug
-	source = rayomd-6.2.1.tar.gz::https://github.com/Butterski/rayomd/archive/refs/tags/v6.2.1.tar.gz
-	sha256sums = c094e6b0194a41ba4b001dde22e166495275fd3a39afe943d92bde3c77452bee
+	source = rayomd-6.3.0.tar.gz::https://github.com/Butterski/rayomd/archive/refs/tags/v6.3.0.tar.gz
+	sha256sums = 174b51f9542ca8b36e6e42cae6b1bf21f2df2978b6a9489ece8c9b1205231e77
 
 pkgname = rayomd
