@@ -1179,7 +1179,10 @@ public:
         builder.next = next_.get();
         builder.markdown = *parse.documentText;
         const std::unique_ptr<DocxSession::Kept>& last = tDocxSession->kept;
-        if (last != nullptr && SameOptions(last->options, parse.Options())) builder.last = last.get();
+        if (last == nullptr) return;
+        if (SameOptions(last->options, parse.Options())) builder.last = last.get();
+        // Room for this body at once, about as long as the last: grown by doubling, one of 30 MB took 15 of an edit's 71 ms.
+        builder.body.reserve(last->body->size() + (size_t(64) << 10));
     }
 
     // Once the package is made: to the caller where its text comes from, to the session the build.
