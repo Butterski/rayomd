@@ -8,7 +8,8 @@ arch=('x86_64')
 url='https://github.com/Butterski/rayomd'
 license=('Apache-2.0' 'LGPL-2.1-or-later')
 optdepends=('ttf-dejavu: TrueType font for non-Latin-1 text (Polish, Cyrillic, ...)'
-            'noto-fonts: alternative TrueType font and script fallbacks')
+            'noto-fonts: alternative TrueType font and script fallbacks'
+            'noto-fonts-emoji: emoji in colour (--emoji)')
 provides=("$_pkgname=$pkgver")
 conflicts=("$_pkgname")
 options=('!strip' '!debug')

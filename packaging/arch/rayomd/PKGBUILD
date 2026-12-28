@@ -11,7 +11,8 @@ makedepends=('cmake' 'gcc')
 checkdepends=('python' 'ttf-dejavu')
 options=('!debug')
 optdepends=('ttf-dejavu: TrueType font for non-Latin-1 text (Polish, Cyrillic, ...)'
-            'noto-fonts: alternative TrueType font and script fallbacks')
+            'noto-fonts: alternative TrueType font and script fallbacks'
+            'noto-fonts-emoji: emoji in colour (--emoji)')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('c094e6b0194a41ba4b001dde22e166495275fd3a39afe943d92bde3c77452bee')
 

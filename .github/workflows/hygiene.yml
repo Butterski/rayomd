@@ -31,6 +31,7 @@ jobs:
           test -f docs/assets/branding/rayomd.png
           test -f docs/assets/branding/rayomd.ico
           test -f docs/assets/demo/ui.png
+          test -f docs/assets/demo/figures.png
           test -f docs/development/performance.md
           test -f docs/development/native_math.md
           test -f tests/verify_cli.py

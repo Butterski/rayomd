@@ -18,7 +18,7 @@ and what degrades, and for slides its section on decks.
 ## 1. Get the binary
 
 ```sh
-rayomd --version          # prints "rayomd 6.2.1"; on Windows: rayomd.exe --version
+rayomd --version          # prints "rayomd 6.3.0"; on Windows: rayomd.exe --version
 ```
 
 If it is not on `PATH`, download the release asset for the platform from
@@ -163,16 +163,16 @@ Options go after the output path, in any order. Style and margin are bare words:
 | One long page for screens | `--page-size=210mmxauto` |
 | Chapter per page | `--page-break-before=h1` (`h2`: sections too) |
 | Footnotes at the foot of the page | `--footnotes=page` (default: after the text) |
-| Numbered figures, tables, equations and links to them (releases after 6.2.1) | no flag: `{#fig:x}` and `@fig:x` in the Markdown, [syntax](references/syntax.md) |
+| Numbered figures, tables, equations and links to them (since 6.3.0) | no flag: `{#fig:x}` and `@fig:x` in the Markdown, [syntax](references/syntax.md) |
 | Archive | `--pdfa` (PDF/A-3b) |
-| Accessible, screen readers | `--pdfua` (tagged PDF/UA-1). Releases after 6.2.1 typeset its formulas, with their words as alternate text and their MathML, and have `--pdfua=2` where PDF/UA-2 is asked for (PDF 2.0; with `--pdfa` PDF/A-4). `lang:` in the front matter sets the language |
+| Accessible, screen readers | `--pdfua` (tagged PDF/UA-1). Since 6.3.0 its formulas are typeset, with their words as alternate text and their MathML, and there is `--pdfua=2` where PDF/UA-2 is asked for (PDF 2.0; with `--pdfa` PDF/A-4). `lang:` in the front matter sets the language |
 | Black-and-white printer | `--black-text` |
 | Smaller file | `--compress` |
 | Obsidian vault note | `--dialect=obsidian`, `--vault=DIR`, `--hide-tags` |
 | Code in one colour / Mermaid as code | `--no-highlight` / `--no-diagrams` |
 | Images outside the Markdown's folder | `--allow-unsafe-local-images` |
 | HTTP/HTTPS images | `--allow-url-images` (Windows, and the Linux `-curl` build) |
-| Smaller file with photos (JPEG), for mail (releases after 6.2.1) | `--image-dpi`, or `--image-dpi=N` (96-600 pixels an inch as shown, alone 150); all formats but PNG |
+| Smaller file with photos (JPEG), for mail (since 6.3.0) | `--image-dpi`, or `--image-dpi=N` (96-600 pixels an inch as shown, alone 150); all formats but PNG |
 | Company look (font, colours, header, footer, cover) | `--theme=FILE` |
 | E-book that reflows (EPUB 3) | `--format=epub` and an output named `.epub` (see above); `--embed-fonts` embeds a theme's font files |
 | Word document to edit (DOCX) | `--format=docx` and an output named `.docx` (see above); `--embed-fonts` embeds a theme's TrueType faces |
@@ -258,7 +258,7 @@ Check `status` is `"ok"` and `pages` is plausible, then:
   Japanese and Korean), or set `RAYOMD_FONT` (the text
   font) or `RAYOMD_FALLBACK_FONT` (taken when the text font lacks characters; the document is
   then drawn in it, so it needs Latin too) to a `.ttf`, `.otf` or `.ttc` file, then export
-  again. If they are emoji, `--emoji` draws them in colour (PDF and PNG, releases after 6.2.1), with the system's font for
+  again. If they are emoji, `--emoji` draws them in colour (PDF and PNG, since 6.3.0), with the system's font for
   them: Noto Color Emoji (`fonts-noto-color-emoji` on Debian and Ubuntu), or what `RAYOMD_EMOJI_FONT` names. Else replace
   symbols no font has.
 - `failed_images` > 0: images shown as their alt text. A relative path resolves from the

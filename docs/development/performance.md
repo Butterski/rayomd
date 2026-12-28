@@ -41,7 +41,7 @@ said; a fresh export is a new `rayomd --export` process, start to exit.
   (4.0: digit-pair numbers, one-lookup widths, formulas without a string per
   word, the static runtime).
 
-## Five features together (2026-12-26)
+## The five features of 6.3.0 together (2026-12-26)
 
 Tagged formulas and PDF/UA-2, photos turned and reduced, pages of PDF files, numbered references and emoji in colour, against 6.2.1
 (g++ 13.3, Docker, Ryzen 5 PRO 4650GE that others used too).

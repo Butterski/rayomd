@@ -9,7 +9,7 @@
 **Markdown to PDF, slides, EPUB, DOCX, HTML and more from a single small executable, a short note in under a millisecond.**<br>
 No browser. No LaTeX. No Pandoc. No runtime.
 
-<a href="https://github.com/Butterski/rayomd/releases/latest"><img alt="Version: 6.2.1 Faster Formats" src="https://img.shields.io/badge/version-6.2.1%20Faster%20Formats-informational?style=for-the-badge"></a>
+<a href="https://github.com/Butterski/rayomd/releases/latest"><img alt="Version: 6.3.0 Figures" src="https://img.shields.io/badge/version-6.3.0%20Figures-informational?style=for-the-badge"></a>
 <a href="https://github.com/Butterski/rayomd/releases"><img alt="Downloads" src="https://img.shields.io/github/downloads/Butterski/rayomd/total?style=for-the-badge&color=2ea44f"></a>
 <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg?style=for-the-badge"></a>
 
@@ -32,14 +32,16 @@ No browser. No LaTeX. No Pandoc. No runtime.
 </div>
 
 > [!TIP]
-> **New in 6.2, Faster Formats:** an EPUB, DOCX, ODT or PPTX takes a fifth to two thirds less time than
-> in 6.1, PNG pages a third to three quarters less, in files up to three times smaller
-> ([by format](#by-format)). A table's columns are as wide as their content wants, an image inside a
-> sentence or a cell stands there in EPUB, DOCX, ODT and HTML, Arabic and Hebrew run from the right in
-> EPUB and HTML, a quote in a PDF is one panel with real bullets, and slides are closer to Marp's and
-> Slidev's own. 6.1 brought [slides](#slides-pdf-pptx-png) (PDF, PPTX), [PNG images](#png-images),
-> [HTML pages](#html-pages) and [OpenDocument text](#opendocument-text-odt), 6.0
-> [EPUB 3](#epub-e-books) and [Word documents](#word-documents-docx).
+> **New in 6.3, Figures:** photos stand [upright](#images), and `--image-dpi` makes a PDF of ten of them
+> 1.3 MB instead of 25. A page of another PDF is [an image](#images) too. Figures, tables, equations and
+> listings are numbered and [referred to](#captions-and-references) in pandoc-crossref's syntax. The
+> formulas of an [accessible PDF](#compression-archiving-and-accessibility-pdf) are typeset and have
+> words, and `--pdfua=2` writes PDF/UA-2. Persian, Arabic, Hebrew and Urdu run
+> [from the right](#persian-arabic-hebrew-and-urdu) in PDFs, PNGs and slides, and `--emoji` shows
+> [emoji in colour](#emoji). 6.2 made every format but PDF [faster](#by-format), 6.1 brought
+> [slides](#slides-pdf-pptx-png) (PDF, PPTX), [PNG images](#png-images), [HTML pages](#html-pages) and
+> [OpenDocument text](#opendocument-text-odt), 6.0 [EPUB 3](#epub-e-books) and
+> [Word documents](#word-documents-docx).
 
 RayoMD reads Markdown once and writes it as a PDF, an EPUB 3, a Word document (DOCX), PowerPoint
 slides (PPTX), an OpenDocument text (ODT), an HTML page or PNG images, in its own C++17 code: a
@@ -74,7 +76,7 @@ A short note in about **0.7 ms**, start to exit, as a PDF, EPUB, DOCX, ODT or HT
 <td width="33%" valign="top">
 
 ### Small
-A **1.5 MB** Linux download and a 1.6 MB Windows download. No browser engine, TeX stack or
+A **1.6 MB** Linux download and a 1.7 MB Windows download. No browser engine, TeX stack or
 runtime to install.
 
 </td>
@@ -140,11 +142,11 @@ Named styles, real lists, notes and tables of contents, and formulas you can edi
 <summary><b>Linux</b>: download and run</summary>
 
 ```sh
-curl -LO https://github.com/Butterski/rayomd/releases/download/v6.2.1/rayomd-6.2.1-linux-x64-static.tar.gz
-tar -xzf rayomd-6.2.1-linux-x64-static.tar.gz
-./rayomd-6.2.1-linux-x64-static/rayomd --export input.md output.pdf
-./rayomd-6.2.1-linux-x64-static/rayomd --export input.md output.docx
-./rayomd-6.2.1-linux-x64-static/rayomd --export slides.md slides.pptx
+curl -LO https://github.com/Butterski/rayomd/releases/download/v6.3.0/rayomd-6.3.0-linux-x64-static.tar.gz
+tar -xzf rayomd-6.3.0-linux-x64-static.tar.gz
+./rayomd-6.3.0-linux-x64-static/rayomd --export input.md output.pdf
+./rayomd-6.3.0-linux-x64-static/rayomd --export input.md output.docx
+./rayomd-6.3.0-linux-x64-static/rayomd --export slides.md slides.pptx
 ```
 
 </details>
@@ -152,7 +154,7 @@ tar -xzf rayomd-6.2.1-linux-x64-static.tar.gz
 <details>
 <summary><b>Windows</b>: the command-line tool, <code>rayomd.exe</code></summary>
 
-Download `rayomd-6.2.1-windows-x64.zip` from
+Download `rayomd-6.3.0-windows-x64.zip` from
 [Releases](https://github.com/Butterski/rayomd/releases/latest) and unpack it. `rayomd.exe`
 is the same CLI as on Linux:
 
@@ -184,12 +186,12 @@ cmake --build build --config Release
 
 </details>
 
-| Package | Size, 6.2 | For |
+| Package | Size, 6.3 | For |
 |---|---:|---|
-| `rayomd-<version>-linux-x64-static.tar.gz` | 1,731 KB | Linux, recommended: no dependency, the fastest start |
-| `rayomd-<version>-windows-x64.zip` | 1,460 KB | Windows: every CLI mode in one `rayomd.exe` |
-| `rayomd-<version>-linux-x64.tar.gz` | 1,345 KB | Linux: needs only glibc |
-| `rayomd-<version>-linux-x64-curl.tar.gz` | 1,347 KB | Linux with HTTP/HTTPS images through libcurl |
+| `rayomd-<version>-linux-x64-static.tar.gz` | 1,976 KB | Linux, recommended: no dependency, the fastest start |
+| `rayomd-<version>-windows-x64.zip` | 1,707 KB | Windows: every CLI mode in one `rayomd.exe` |
+| `rayomd-<version>-linux-x64.tar.gz` | 1,586 KB | Linux: needs only glibc |
+| `rayomd-<version>-linux-x64-curl.tar.gz` | 1,588 KB | Linux with HTTP/HTTPS images through libcurl |
 
 > [!NOTE]
 > Slides and PPTX, ODT, HTML and PNG output are new in 6.1.0, EPUB and DOCX output in 6.0.0. A version
@@ -307,7 +309,10 @@ RayoMD 6.2.0 alone on 2026-12-23, each document in every format: a fresh process
 | In a running process (`--bench`, `tester.md`) | 0.16 ms | 0.27 ms | 0.16 ms | 0.25 ms | 0.13 ms | 0.75 ms | 1.7 ms |
 
 6.1.0, measured beside it, takes 1.2 to 1.8 times as long for an EPUB, a DOCX, an ODT or a PPTX, 1.7
-to 4 times for PNG pages, up to 1.2 times for HTML, and as long for a PDF. A PDF converts the PNG and
+to 4 times for PNG pages, up to 1.2 times for HTML, and as long for a PDF. 6.3.0 takes as long as 6.2
+where a document has none of what it adds: -2 to +3 % on the first three as PDF, EPUB, DOCX and HTML
+(2026-12-28). What the new features cost is in
+[`performance.md`](docs/development/performance.md#the-five-features-of-630-together-2026-12-26). A PDF converts the PNG and
 PNG pages draw it, the others store it as it is; an EPUB writes each formula as an SVG into its text,
 and a DOCX also draws a PNG of each diagram for Word before 2019.
 
@@ -468,6 +473,11 @@ never on another page. Front matter sets the words (`figureTitle: Abbildung`, `f
 RayoMD warns of a name that nothing has and of one given twice. The syntax and its limits are in
 [`native_crossref.md`](docs/development/native_crossref.md).
 
+One file with a page of another PDF, a formula, a table, a photo and emoji, in 6.2.1 and in 6.3.0
+(`--emoji`):
+
+<img src="docs/assets/demo/figures.png" alt="One Markdown file as a PDF in 6.2.1 and in 6.3.0: a page of another PDF, a formula, a table and a photo, each with its number and references to it, and emoji in colour" width="720">
+
 ### HTML in Markdown
 
 Inline HTML as GitHub shows it: `<b>`, `<i>`, `<s>`, `<code>`, `<kbd>`, `<u>`, `<mark>`, `<sup>`
@@ -515,7 +525,8 @@ rayomd --export release.md release.pdf --emoji
 
 Joined emoji, flags, skin tones and keycaps are one picture each. The text keeps its font, so a Latin document stays small, and an
 emoji can be searched and copied as what was written. RayoMD brings no font: it takes Noto Color Emoji (on Debian and Ubuntu
-the package `fonts-noto-color-emoji`) or on Windows Segoe UI Emoji, or the font `RAYOMD_EMOJI_FONT` names. Without the option, or
+the package `fonts-noto-color-emoji`, on Arch Linux `noto-fonts-emoji`) or on Windows Segoe UI Emoji, or the font `RAYOMD_EMOJI_FONT`
+names. Without the option, or
 without such a font, ✅ ⚠️ ❌ print as `[OK]` `[!]` `[X]` and most others as `?`. The other formats leave them to the program that shows the
 file. Which fonts work, and what is left out, is in [`native_emoji.md`](docs/development/native_emoji.md).
 
@@ -1103,7 +1114,7 @@ commands for the common asks, checking the result (`pages`, `failed_images`,
 `missing_characters`) and what to do when a count is not zero, and in
 [`references/syntax.md`](skills/rayomd/references/syntax.md) what renders and what degrades.
 Releases also publish a container image, the static binary on `scratch` with DejaVu Sans (about
-2 MB), for CI jobs and sandboxes; [RayoMD GUI](https://github.com/Butterski/rayomd-gui) shows
+2.5 MB), for CI jobs and sandboxes; [RayoMD GUI](https://github.com/Butterski/rayomd-gui) shows
 the live preview of a note an agent rewrites.
 
 ```sh

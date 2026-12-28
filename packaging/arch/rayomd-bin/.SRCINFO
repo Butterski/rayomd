@@ -8,6 +8,7 @@ pkgbase = rayomd-bin
 	license = LGPL-2.1-or-later
 	optdepends = ttf-dejavu: TrueType font for non-Latin-1 text (Polish, Cyrillic, ...)
 	optdepends = noto-fonts: alternative TrueType font and script fallbacks
+	optdepends = noto-fonts-emoji: emoji in colour (--emoji)
 	provides = rayomd=6.2.1
 	conflicts = rayomd
 	options = !strip
